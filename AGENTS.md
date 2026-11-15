@@ -68,22 +68,42 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 
 **These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.
 
-## Project Guidelines
+**Additional rules:**
+- Be concise in output but thorough in reasoning.
+- Do not re-read files you have already read.
+- User instructions always override this file.
+- Don't wrestle with indentation in the Edit tool — focus on logic, let the project's formatter fix formatting. Use `sed` or `python3` freely when the Edit tool struggles with whitespace.
+
+## Commit & Pull Request Guidelines
+
+- Conventional Commits: `fix:`, `perf:`, `feat:`, `chore:`, `refactor:`, `docs:`; descriptive body explaining the why; append `Co-authored-by:` trailers when applicable.
+- Commit incrementally — one logical change per commit, after lint and tests pass. Present changes for review before committing.
+- PRs: link the issue, summarize the change and verification (tests/benchmarks), and include config/log/pprof evidence for bug fixes.
+
+### Co-Author Format
+
+- Always add co-author information. If closing an issue in commit text, verify against `main` first: `gh issue view <issue-id>`.
+- Only ONE co-author line is allowed. If multiple agents contributed, aggregate into ONE entry.
+
+Format: `Co-authored-by: <AgentName> <Email>`
+
+Valid examples (choose EXACTLY ONE):
+
+```
+Co-authored-by: ZCode <noreply@z.ai>
+```
+
+## Git commit convention
+
+Every commit subject starts with a type prefix — `feat` / `fix` / `chore` / `docs` / `revert` / `refactor` / `perf` / `test` / `build` — optionally scoped: `fix(toolbar): ...`. Subject: imperative, lowercase start, no trailing period, aim ≤ 72 chars; detail goes in the body after a blank line (why, not what); breaking changes take `!` before the colon or a `BREAKING CHANGE:` body footer. Never rewrite pushed history.
+
+## Project-Specific Guidelines
 
 1. **RFC references:** Check `docs/rfc/` first — the project mirrors all referenced RFCs and drafts locally.
-2. Think before acting. Read existing files before writing code.
-3. Be concise in output but thorough in reasoning.
-4. Prefer editing over rewriting whole files.
-5. Do not re-read files you have already read.
-6. Test your code before declaring done.
-7. Keep solutions simple and direct.
-8. User instructions always override this file.
-9. Commit incrementally — every batch of related changes should be committed with a descriptive message. Present changes for review before committing.
-10. Run `go fix ./... && golangci-lint run && golangci-lint fmt` before committing. **Zero warnings required.**
+2. Run `go fix ./... && golangci-lint run && golangci-lint fmt` before committing. **Zero warnings required.**
     - All suppressions are inline `//nolint:NAME // reason` — no global linter excludes
     - Declaration order (`decorder`): `type → const → var → func` in every file
     - Formatter: `gofumpt` — imports sorted alphabetically, no blank-line groups
-11. Don't wrestle with indentation in the Edit tool — focus on logic, let `golangci-lint fmt` fix formatting. Use `sed` or `python3` freely when the Edit tool struggles with whitespace.
 
 ## Version Bumping
 
@@ -371,26 +391,3 @@ Prefix matches logical component, not Go package. `HIJACK:`/`DNSSEC:` → `SECUR
 | [docs/poc/README.md](docs/poc/README.md) | 防御机制概念验证程序（hopguard/spoofguard/splitguard/poisonguard/capsguard） |
 | [docs/rfc/](docs/rfc/) | Mirrored RFCs and drafts (125 txt files) |
 | [docs/rfc/GUIDELINE.md](docs/rfc/GUIDELINE.md) | RFC 精华指南 — 每个 RFC 的关键常量、协议流程、合规状态 |
-
-## Commit & Pull Request Guidelines
-
-- Conventional Commits: `fix:`, `perf:`, `feat:`, `chore:`, `refactor:`, `docs:`; descriptive body explaining the why; append `Co-authored-by:` trailers when applicable.
-- Commit incrementally — one logical change per commit, after lint and tests pass.
-- PRs: link the issue, summarize the change and verification (tests/benchmarks), and include config/log/pprof evidence for bug fixes.
-
-### Co-Author Format
-
-- Always add co-author information. If closing an issue in commit text, verify against `main` first: `gh issue view <issue-id>`.
-- Only ONE co-author line is allowed. If multiple agents contributed, aggregate into ONE entry.
-
-Format: `Co-authored-by: <AgentName> <Email>`
-
-Valid examples (choose EXACTLY ONE):
-
-```
-Co-authored-by: ZCode <noreply@z.ai>
-```
-
-## Git commit convention
-
-Every commit subject starts with a type prefix — `feat` / `fix` / `chore` / `docs` / `revert` / `refactor` / `perf` / `test` / `build` — optionally scoped: `fix(toolbar): ...`. Subject: imperative, lowercase start, no trailing period, aim ≤ 72 chars; detail goes in the body after a blank line (why, not what); breaking changes take `!` before the colon or a `BREAKING CHANGE:` body footer. Applies to our own commits only — upstream searxng commits keep the upstream `[fix] ...` format. Never rewrite pushed history.
