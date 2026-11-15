@@ -1,51 +1,13 @@
 # ZJDNS
 
-```
-███████╗     ██╗██████╗ ███╗   ██╗███████╗
-╚══███╔╝     ██║██╔══██╗████╗  ██║██╔════╝
-  ███╔╝      ██║██║  ██║██╔██╗ ██║███████╗
- ███╔╝  ██   ██║██║  ██║██║╚██╗██║╚════██║
-███████╗╚█████╔╝██████╔╝██║ ╚████║███████║
-╚══════╝ ╚════╝ ╚═════╝ ╚═╝  ╚═══╝╚══════╝
-```
-
 [![Version](https://img.shields.io/badge/Version-4.8.29-informational)](https://github.com/hezhijie0327/ZJDNS/releases)
 [![License](https://img.shields.io/badge/License-Apache%202.0--Commons%20Clause-blue)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go)](https://go.dev/)
 [![Lint](https://img.shields.io/badge/golangci--lint-0%20issues-success)](https://golangci-lint.run/)
 
-高性能递归 DNS 服务器，内置 DNS 防污染、纯内存缓存、DNSSEC、全协议加密传输（TLS/QUIC/HTTPS/HTTP3/DTLS/(PQ)DNSCrypt/TLCP/DTLCP）及 KTLS 内核卸载。
+高性能递归 DNS 服务器，内置 DNS 防污染、纯内存缓存、DNSSEC、全协议加密传输（TLS/QUIC/HTTPS/HTTP3/DTLS/(PQ)DNSCrypt/TLCP/DTLCP）及 KTLS 内核卸载。工程契约见 [AGENTS.md](AGENTS.md)。
 
-## 快速开始
-
-```bash
-# 构建
-go build -o zjdns ./cmd/zjdns
-
-# 默认配置 = 递归解析器（UDP/TCP 监听）
-./zjdns
-
-# 指定配置文件
-./zjdns --config config.json
-
-# 生成示例配置
-./zjdns --generate-config
-
-# 生成 DNSCrypt 配置
-./zjdns --generate-config --dnscrypt --provider example.com
-
-# 查询测试
-dig @127.0.0.1 -p 53 example.com                 # UDP
-dig @127.0.0.1 -p 53 example.com +tcp             # TCP
-kdig @127.0.0.1 -p 853 example.com +tls           # DoT
-kdig @127.0.0.1 -p 853 example.com +quic          # DoQ
-kdig @127.0.0.1 -p 443 example.com +https         # DoH
-
-# 验证 DNSCrypt
-dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT
-```
-
-## 核心特性
+## 特性
 
 ### DNS 解析
 - **递归解析**：从 IANA 根服务器逐步解析至权威服务器，完整 DNSSEC 信任链（根提示 + 延迟排序缓存 + 委派缓存）
@@ -89,7 +51,7 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT
 - **RESINFO**：[RFC 9606](docs/rfc/rfc9606.txt)，`resolver.arpa` 的解析器能力信息（qnamemin/exterr/infourl，随 DDR 发布）
 
 ### 缓存与数据库
-纯内存存储（LRU 缓存 + 原子统计 + 快照规则，[架构参考](docs/ARCHITECTURE.md)），zstd 压缩存储，缓存命中走 pre-packed 直发路径（零分配、纳秒级）。A/AAAA 记录按延迟探测排序。原子计数器统计 + 可选文件快照持久化。懒惰过期 + 条数上限淘汰。
+纯内存存储（LRU 缓存 + 原子统计 + 快照规则，[架构参考](docs/architecture.md)），zstd 压缩存储，缓存命中走 pre-packed 直发路径（零分配、纳秒级）。A/AAAA 记录按延迟探测排序。原子计数器统计 + 可选文件快照持久化。懒惰过期 + 条数上限淘汰。
 
 ### 规则集
 统一的 IP + 域名标签匹配引擎，上游可按标签分流、Zone 可按标签过滤：
@@ -118,6 +80,35 @@ TCP/TLS [RFC 7766](docs/rfc/rfc7766.txt) 查询管线化 + QUIC 原生流复用�
 
 ### KTLS 内核卸载
 TLS 加解密卸载至 Linux 内核（`af_alg` + `setsockopt(TCP_ULP)`）。仅适用 TLS/HTTPS（TCP），非 Linux 静默回退。
+
+## 快速开始
+
+```bash
+# 构建
+go build -o zjdns ./cmd/zjdns
+
+# 默认配置 = 递归解析器（UDP/TCP 监听）
+./zjdns
+
+# 指定配置文件
+./zjdns --config config.json
+
+# 生成示例配置
+./zjdns --generate-config
+
+# 生成 DNSCrypt 配置
+./zjdns --generate-config --dnscrypt --provider example.com
+
+# 查询测试
+dig @127.0.0.1 -p 53 example.com                 # UDP
+dig @127.0.0.1 -p 53 example.com +tcp             # TCP
+kdig @127.0.0.1 -p 853 example.com +tls           # DoT
+kdig @127.0.0.1 -p 853 example.com +quic          # DoQ
+kdig @127.0.0.1 -p 443 example.com +https         # DoH
+
+# 验证 DNSCrypt
+dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT
+```
 
 ## 配置
 
@@ -208,7 +199,6 @@ TLS 加解密卸载至 Linux 内核（`af_alg` + `setsockopt(TCP_ULP)`）。仅�
 ./zjdns --dnsstamp --encode --proto doh \             # 编码为 sdns://
     --stamp-addr 9.9.9.9 --provider-name dns.quad9.net:443 --path /dns-query
 
-
 # 探测上游能力
 ./zjdns --probe --pipeline    tcp://8.8.8.8:53       # [RFC 7766](docs/rfc/rfc7766.txt) 管线化
 ./zjdns --probe --conn-reuse  tls://1.1.1.1:853      # [RFC 1035](docs/rfc/rfc1035.txt) 连接复用
@@ -230,11 +220,11 @@ golangci-lint run && golangci-lint fmt                 # Lint
 | 文档 | 内容 |
 |------|------|
 | [AUDIT.md](AUDIT.md) | 审计 playbook |
-| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构设计、设计决策 |
-| [BENCHMARK.md](docs/benchmark/BENCHMARK.md) | Benchmark 指南 |
-| [DEBUG.md](docs/debug/DEBUG.md) | 调试配置、E2E 测试 |
-| [GUIDELINE.md](docs/rfc/GUIDELINE.md) | RFC 精华指南（RFC 的关键常量/协议流程/合规状态） |
-| [FLOWCHARTS.md](docs/FLOWCHARTS.md) | 架构流程图（查询管道、DNS 防污染、DNSSEC、递归解析） |
+| [architecture.md](docs/architecture.md) | 架构设计、设计决策 |
+| [benchmark.md](docs/benchmark/benchmark.md) | Benchmark 指南 |
+| [debug.md](docs/debug/debug.md) | 调试配置、E2E 测试 |
+| [guideline.md](docs/rfc/guideline.md) | RFC 精华指南（RFC 的关键常量/协议流程/合规状态） |
+| [flowcharts.md](docs/flowcharts.md) | 架构流程图（查询管道、DNS 防污染、DNSSEC、递归解析） |
 
 ## License
 

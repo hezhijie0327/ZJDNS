@@ -1,9 +1,9 @@
 # Benchmark & E2E Test Guide
 
-> **定位**：Go 单元/集成 benchmark + 外部客户端（dnsperf / DNSCrypt-proxy）的 E2E。
-> 全协议出口压测见 [LOADTEST.md](LOADTEST.md)（benchclient 直连单端）；
-> ZJDNS 客户端 ↔ 服务端全链路压测见 [DEBUG.md 双端压测章节](../debug/DEBUG.md#双端压测--pprof-采集zjdns--zjdns)。
-> 三份文档的边界见 [docs/README.md](../README.md)。
+> **Scope**: Go unit/integration benchmarks + E2E with external clients (dnsperf / DNSCrypt-proxy).
+> All-protocol egress load testing: see [loadtest.md](loadtest.md) (benchclient direct-connect single-end);
+> ZJDNS client ↔ server full-chain load testing: see the [debug.md dual-end load test section](../debug/debug.md#dual-end-load-test--pprof-collection-zjdns--zjdns).
+> Boundaries between the three docs: see [docs/README.md](../README.md).
 
 ## Prerequisites
 
@@ -34,13 +34,13 @@ go test -bench=. -short -benchtime=500ms ./... \
 
 ## dnsperf QPS Benchmark (Zone Cache)
 
-外部真实客户端压测（dnsperf ≥ 2.14 支持 `-m udp|tcp|dot|doh`）。
-dnsperf 与 ZJDNS 同机时 UDP 结果受客户端 CPU 饱和约束（见下「解读」）。
+Load testing with a real external client (dnsperf ≥ 2.14 supports `-m udp|tcp|dot|doh`).
+When dnsperf runs on the same host as ZJDNS, UDP results are bounded by client CPU saturation (see "Interpretation" below).
 
-### 1. Zone 命中配置（纯服务端 QPS）
+### 1. Zone-hit config (pure server-side QPS)
 
 ```bash
-# Config: /tmp/zjdns-bench.json（UDP + TCP 同端口）
+# Config: /tmp/zjdns-bench.json (UDP + TCP on the same port)
 {
   "server": {
     "log_level": "error",
@@ -64,12 +64,12 @@ dnsperf -s 127.0.0.1 -p 10533 -d /tmp/dnsperf-data.txt -c 100 -l 30 -Q 500000
 pkill -f zjdns
 ```
 
-TCP 用同一端口加 `-m tcp`。
+For TCP, use the same port plus `-m tcp`.
 
-### 2. DoT / DoH（需要 dnsperf 信任的证书链）
+### 2. DoT / DoH (requires a certificate chain dnsperf trusts)
 
-dnsperf 校验服务端证书，`self_signed: true` 无法通过 — 用 openssl 生成
-CA + 服务端证书，`SSL_CERT_FILE` 指向 CA：
+dnsperf validates the server certificate; `self_signed: true` will not pass — generate a
+CA + server certificate with openssl and point `SSL_CERT_FILE` at the CA:
 
 ```bash
 # /tmp/zjdns-dnsperf-certs/
@@ -82,8 +82,8 @@ openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
   -out server.pem -days 2 -extfile san.cnf
 
 # Config: /tmp/zjdns-bench-dot.json
-# 注意: certificate 必须嵌在 server 下（顶层会被忽略），
-# 且启用安全协议时 server.certificate.domain 为必填项。
+# Note: certificate must be nested under server (top level is ignored),
+# and server.certificate.domain is required when a secure protocol is enabled.
 {
   "server": {
     "log_level": "error",
@@ -113,12 +113,12 @@ SSL_CERT_FILE=/tmp/zjdns-dnsperf-certs/ca.pem \
 pkill -f zjdns
 ```
 
-DoH：把 protocol 换成 `"https": {"port": "10555", "endpoint": "/dns-query"}`，
-加 `-m doh -O doh-uri=https://localhost/dns-query -O tls-sni=localhost`。
+DoH: replace protocol with `"https": {"port": "10555", "endpoint": "/dns-query"}` and
+add `-m doh -O doh-uri=https://localhost/dns-query -O tls-sni=localhost`.
 
-### 3. 参考数据（v4.4.6, Apple M4 Max, 同机回环）
+### 3. Reference numbers (v4.4.6, Apple M4 Max, same-host loopback)
 
-| 协议 | c | QPS | 平均延迟 | 完成 |
+| Protocol | c | QPS | Avg latency | Completion |
 |------|---|-----|---------|------|
 | UDP | 100 | 111,885 | 0.68 ms | 100% / 0 lost |
 | UDP | 8 | 97,984 | 0.33 ms | 100% |
@@ -127,14 +127,14 @@ DoH：把 protocol 换成 `"https": {"port": "10555", "endpoint": "/dns-query"}`
 | DoT | 100 | 181,195 | 0.39 ms | 100% |
 | DoH (H2) | 100 | 103,076 | 0.78 ms | 100% |
 
-### 4. 解读
+### 4. Interpretation
 
-- **同机 UDP ≈ 客户端饱和值**：dnsperf 与服务器抢占同机 CPU，
-  c=100 与 c=8 结果倒挂即客户端受限的信号 — 测服务器 UDP 真实上限需跨机。
-- **TCP c=8 >> c=100 不代表降速**：dnsperf 每连接打满 pipelining 深度，
-  少连接少锁竞争；低并发高 QPS 是 RFC 7766 pipelining 生效的直接证据。
-- DoT 与裸 TCP 几乎持平说明 TLS 加解密在 writer/worker 模型下不是瓶颈。
-- 判定标准：完成率 100%、0 lost、无 SERVFAIL；延迟看 Avg 与 StdDev。
+- **Same-host UDP ≈ client saturation value**: dnsperf and the server contend for the same host's CPU;
+  an inversion between the c=100 and c=8 results signals a client-bound test — measuring the server's true UDP ceiling requires a separate host.
+- **TCP c=8 >> c=100 does not mean slowdown**: dnsperf saturates the pipelining depth on each connection;
+  fewer connections mean less lock contention. High QPS at low concurrency is direct evidence that RFC 7766 pipelining is working.
+- DoT nearly matching plain TCP shows TLS encryption/decryption is not a bottleneck under the writer/worker model.
+- Pass criteria: 100% completion, 0 lost, no SERVFAIL; for latency look at Avg and StdDev.
 
 ## DNSCrypt E2E Test (ZJDNS ↔ dnscrypt-proxy)
 

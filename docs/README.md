@@ -1,41 +1,41 @@
-# ZJDNS 文档索引
+# ZJDNS Documentation Index
 
-本目录是项目的全部文档与测试资产。**阅读顺序**：先 [ARCHITECTURE](ARCHITECTURE.md) 了解系统，
-再按需进入下表对应文档。
+This directory holds all of the project's documentation and test assets. **Reading order**: start with
+[ARCHITECTURE](architecture.md) to understand the system, then consult the relevant doc in the table
+below as needed.
 
-## 导航
+## Navigation
 
-| 文档/目录 | 职责 | 何时看 |
+| Doc/Directory | Purpose | When to read |
 |-----------|------|--------|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | 架构参考：存储设计、中间件链、连接池（4 池 × 三层上限）、防御机制、类型参考、协议实现 | 理解系统设计 |
-| [FLOWCHARTS.md](FLOWCHARTS.md) | 核心功能/协议 mermaid 流程图 | 理解数据流与调用链 |
+| [architecture.md](architecture.md) | Architecture reference: storage design, middleware chain, connection pools (4 pools × three-tier limits), defense mechanisms, type reference, protocol implementations | Understanding the system design |
+| [flowcharts.md](flowcharts.md) | Core feature/protocol mermaid flowcharts | Understanding data flow and call chains |
+| [deps-sync.md](deps-sync.md) | Dependency upstream sync inspection: weekly pin-vs-HEAD check procedure, four-tier change classification, inspection records | Before the weekly dependency inspection |
+| [debug/debug.md](debug/debug.md) | Test configs and E2E guide: loopback all-protocol, defense scenarios, DNSSEC, external tool interop | Before running any manual test |
+| [debug/pprof-dual.sh](debug/pprof-dual.sh) | Dual-end load test & pprof capture script (ZJDNS client ↔ server full chain) | Post-audit-fix leak re-verification |
+| [benchmark/benchmark.md](benchmark/benchmark.md) | Go benchmark + external tool (dnsperf/DNSCrypt-proxy) E2E guide | Performance regression detection |
+| [benchmark/loadtest.md](benchmark/loadtest.md) | benchclient direct-connect single-end all-protocol load test + pprof analysis | Protocol-stack egress load test |
+| [benchmark/benchmark-baseline.txt](benchmark/benchmark-baseline.txt) | `go test -bench` unit/integration baseline (with `-benchmem`) | Refreshing/comparing baselines |
+| [benchmark/loadtest-baseline.txt](benchmark/loadtest-baseline.txt) | benchclient all-protocol QPS/latency baseline (12 protocols) | Refreshing/comparing baselines |
+| [benchmark/loadtest/](benchmark/loadtest/) | benchclient load-test tool source (reuses production `upstream.Client`) | Load testing |
+| [poc/](poc/README.md) | Defense mechanism proof-of-concept programs (hopguard/spoofguard/splitguard/poisonguard/capsguard) | Demo/teaching |
+| [rfc/](rfc/guideline.md) | Mirrored RFC/draft archive + digest guide | Looking up protocol specs |
 
-| [DEPS-SYNC.md](DEPS-SYNC.md) | 依赖上游同步巡检：每周 pin vs HEAD 核查步骤、四档改动分类、巡检记录 | 周度依赖巡检前 |
-| [debug/DEBUG.md](debug/DEBUG.md) | 测试配置与 E2E 指南：loopback 全协议、防御场景、DNSSEC、外部工具对接 | 跑任何手动测试前 |
-| [debug/pprof-dual.sh](debug/pprof-dual.sh) | 双端压测 & pprof 采集脚本（ZJDNS 客户端 ↔ 服务端全链路） | 审计修复后的泄漏复核 |
-| [benchmark/BENCHMARK.md](benchmark/BENCHMARK.md) | Go benchmark + 外部工具（dnsperf/DNSCrypt-proxy）E2E 指南 | 性能回归检测 |
-| [benchmark/LOADTEST.md](benchmark/LOADTEST.md) | benchclient 直连单端全协议压测 + pprof 分析 | 协议栈出口压测 |
-| [benchmark/benchmark-baseline.txt](benchmark/benchmark-baseline.txt) | `go test -bench` 单元/集成基线（带 `-benchmem`） | 刷新/对比基准 |
-| [benchmark/loadtest-baseline.txt](benchmark/loadtest-baseline.txt) | benchclient 全协议 QPS/延迟基线（12 协议） | 刷新/对比基准 |
-| [benchmark/loadtest/](benchmark/loadtest/) | benchclient 压测工具源码（复用生产 `upstream.Client`） | 压测 |
-| [poc/](poc/README.md) | 防御机制概念验证程序（hopguard/spoofguard/splitguard/poisonguard/capsguard） | 演示/教学 |
-| [rfc/](rfc/GUIDELINE.md) | 镜像的 RFC/draft 存档 + 精华指南 | 查协议规范 |
+## Load-test doc boundaries (three docs, no overlap)
 
-## 压测文档边界（三份文档不重叠）
-
-| 文档 | 场景 | 工具 | 验证对象 |
+| Doc | Scenario | Tools | Verification target |
 |------|------|------|----------|
-| BENCHMARK.md | Go 单元/集成 benchmark + 外部客户端 E2E | `go test -bench`、dnsperf、dnscrypt-proxy | 单函数/单协议栈 |
-| LOADTEST.md | benchclient 直连单端，全协议出口压测 | benchclient + pprof 双端 | `upstream.Client` 出口 + 服务端管线 |
-| DEBUG.md「双端压测」 | ZJDNS 转发客户端 → ZJDNS 服务端全链路 | `pprof-dual.sh` + benchclient | 协议 E2E、连接池复用、泄漏 |
+| benchmark.md | Go unit/integration benchmarks + external-client E2E | `go test -bench`, dnsperf, dnscrypt-proxy | Single function / single protocol stack |
+| loadtest.md | benchclient direct-connect single-end, all-protocol egress load test | benchclient + pprof on both ends | `upstream.Client` egress + server pipeline |
+| debug.md "Dual-end load test" | ZJDNS forwarding client → ZJDNS server full chain | `pprof-dual.sh` + benchclient | Protocol E2E, connection-pool reuse, leaks |
 
-> 审计修复后的标准复核流程：跑 `pprof-dual.sh`（判定标准见 DEBUG.md「双端压测」章节），
-> 刷新两条基线（命令见 AGENTS.md），对比无回归。
+> Standard post-audit-fix re-verification flow: run `pprof-dual.sh` (pass criteria in the debug.md
+> "Dual-end load test" section), refresh both baselines (commands in AGENTS.md), compare for no regression.
 
-## 约定
+## Conventions
 
-- **新增 RFC**：先 `cp rfc{number}.txt docs/rfc/` 再实现（见 rfc/GUIDELINE.md）
-- **依赖巡检**：每周按 DEPS-SYNC.md 步骤核查全部直接依赖；结论以 commit 留痕，不落档
-- **审计**：手册在根目录 [AUDIT.md](../AUDIT.md)（教训就地沉淀，无轮次存档）
-- **基线更新**：benchmark 与 loadtest 两条基线在每次性能相关改动后刷新
-- **POC**：防御机制原型与 `server/defense/` 实现对应，改动实现时同步检查；新增/修改 POC 前先读 poc/GUIDELINE.md（界面与代码约定）
+- **New RFCs**: `cp rfc{number}.txt docs/rfc/` first, then implement (see rfc/guideline.md)
+- **Dependency inspection**: weekly, check all direct dependencies per the deps-sync.md steps; conclusions are recorded in commits, not filed as documents
+- **Audit**: the playbook lives at the repo root, [AUDIT.md](../AUDIT.md) (lessons consolidated in place, no per-round archives)
+- **Baseline updates**: both the benchmark and loadtest baselines are refreshed after every performance-related change
+- **POC**: the defense prototypes mirror the `server/defense/` implementations — check them in sync when changing an implementation; read poc/guideline.md (UI and code conventions) before adding/modifying a POC

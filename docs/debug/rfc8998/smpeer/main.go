@@ -13,7 +13,7 @@
 // forwards queries to a plain UDP resolver (-forward, default 223.5.5.5:53)
 // — used to test ZJDNS's own upstream client against an SM-only server.
 //
-// See docs/debug/DEBUG.md § RFC 8998 for the full test procedure.
+// See docs/debug/debug.md § RFC 8998 for the full test procedure.
 package main
 
 import (

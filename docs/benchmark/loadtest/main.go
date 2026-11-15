@@ -12,7 +12,7 @@
 //	go build -o benchclient ./docs/benchmark/loadtest
 //	./benchclient -proto quic -addr 127.0.0.1:10784 -workers 32 -seconds 30
 //
-// See docs/benchmark/LOADTEST.md for the full methodology (server config,
+// See docs/benchmark/loadtest.md for the full methodology (server config,
 // per-protocol addresses, pprof capture and analysis).
 package main
 

@@ -3,7 +3,7 @@
 Loopback SOCKS5 server for `docs/debug/defense/spoofguard-socks5.json`
 (RFC 1928 §7 UDP ASSOCIATE). Replaces the `go run
 github.com/things-go/go-socks5/cmd/socks5@latest` helper from earlier
-revisions of DEBUG.md — that command no longer works (the upstream module
+revisions of debug.md — that command no longer works (the upstream module
 dropped its cmd package) and the library's proxy does not echo UDP relays.
 
 ```bash

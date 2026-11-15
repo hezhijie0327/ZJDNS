@@ -1,5 +1,5 @@
 // Minimal SOCKS5 server with UDP ASSOCIATE for ZJDNS loopback tests
-// (docs/debug/DEBUG.md's documented helper, rebuilt after the upstream
+// (docs/debug/debug.md's documented helper, rebuilt after the upstream
 // cmd package vanished).  Test-only: error paths beyond the handshake are
 // deliberately fire-and-forget, no auth beyond no-auth, one outbound
 // socket per relay (single-upstream rigs).

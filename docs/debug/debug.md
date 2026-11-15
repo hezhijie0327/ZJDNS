@@ -1,11 +1,11 @@
-# Testing & Debug Config
+# Debug Guide
 
 ## Directory Layout
 
 ```
 docs/debug/
-├── DEBUG.md                # this file
-├── pprof-dual.sh           # 双端压测 & pprof 采集脚本（见「双端压测」章节）
+├── debug.md                # this file
+├── pprof-dual.sh           # dual-end load test & pprof collection script (see the "Dual-End Load Test" section)
 ├── domains.txt             # 186 domains (sorted, deduped) for batch tests
 ├── loopback/               # ZJDNS ↔ ZJDNS protocol loopback tests
 │   ├── server.json         # server: all protocols + self-signed TLS + DNSCrypt + TLCP/DTLCP
@@ -58,7 +58,7 @@ docs/debug/
 │   ├── alidns-http3.json    # AliDNS via HTTP3
 │   ├── alidns-quic.json     # AliDNS via QUIC
 │   ├── quad9-dnscrypt.json  # Quad9 via DNSCrypt
-│   ├── dnspod-http-tlcp.json  # DNSpod via HTTP over TLCP (国密)
+│   ├── dnspod-http-tlcp.json  # DNSpod via HTTP over TLCP (ShangMi)
 │   └── fallback.json        # recursive primary + 8.8.8.8 fallback (delayed adoption,
 │                            #   EDE 65280, background cache fill) + pprof for leak checks
 └── rfc8998/                 # RFC 8998 (SM cipher suites for TLS 1.3) tests
@@ -201,55 +201,58 @@ pkill -f "client-tls"
 
 ### MQTYPE Tests (RFC 10029)
 
-ZJDNS ↔ ZJDNS 的 MQTYPE 两条路径：forward + recursive（均本地合并）。
+Two MQTYPE paths for ZJDNS ↔ ZJDNS: forward + recursive (both merge locally).
 
-**场景 A — forward 本地合并（client-mqtype → server）**：
+**Scenario A — forward local merge (client-mqtype → server)**:
 
-server 是 forward 模式（到 223.5.5.5）。client 配置 `mqtype: [1, 28]`，
-A 查询自动附加 MQQUERY{AAAA} 转发给 server；server 收到客户端 MQQUERY 后
-**本地合并**（forward 模式也走 middleware/mqtype.go，逐 QTx 经自己的上游独立解析）。
-真上游不支持 MQTYPE → QTx 走独立普通查询 → 合并成功 → MQTYPE-Response 回显 →
-client warm + 剥离（客户端只见 A），AAAA 二次查询命中缓存。
+The server runs in forward mode (to 223.5.5.5). The client sets `mqtype: [1, 28]`;
+A queries automatically attach MQQUERY{AAAA} and are forwarded to the server; on
+receiving the client's MQQUERY the server **merges locally** (forward mode also goes
+through middleware/mqtype.go, resolving each QTx independently via its own upstream).
+The real upstream does not support MQTYPE → each QTx falls back to a separate plain
+query → merge succeeds → MQTYPE-Response echoed back → client warms the cache +
+strips the bundle (the client sees only A); the second AAAA query hits the cache.
 
 ```bash
 /tmp/zjdns -config docs/debug/loopback/client-mqtype.json &
 sleep 2
-dig +tcp @127.0.0.1 -p 10453 www.cloudflare.com A +short   # 正常 A 回答
-dig +tcp @127.0.0.1 -p 10453 www.cloudflare.com AAAA +short  # 独立解析
+dig +tcp @127.0.0.1 -p 10453 www.cloudflare.com A +short   # normal A answer
+dig +tcp @127.0.0.1 -p 10453 www.cloudflare.com AAAA +short  # resolved independently
 pkill -f "client-mqtype"
 ```
 
-**场景 B — recursive 本地合并（client-mqtype → recursive-mqtype）**：
+**Scenario B — recursive local merge (client-mqtype → recursive-mqtype)**:
 
-recursive-mqtype 是 recursive 模式，收到客户端 MQQUERY 后在本地合并
-（middleware/mqtype.go：逐 QTx 解析 + 合并 + MQTYPE-Response 回显）。
-client 收到合并响应 → warm cache + 剥离捆绑类型 → 客户端只见主类型。
+recursive-mqtype runs in recursive mode and merges locally on receiving the
+client's MQQUERY (middleware/mqtype.go: per-QTx resolution + merge +
+MQTYPE-Response echo). The client receives the merged response → warms the
+cache + strips the bundled types → the client sees only the primary type.
 
 ```bash
 /tmp/zjdns -config docs/debug/loopback/recursive-mqtype.json &
 sleep 2
-# client → recursive-mqtype（10453 → 13733）
+# client → recursive-mqtype (10453 → 13733)
 sed 's/10533/13733/' docs/debug/loopback/client-mqtype.json > /tmp/client-mqtype-rec.json
 /tmp/zjdns -config /tmp/client-mqtype-rec.json &
 sleep 2
-dig +tcp @127.0.0.1 -p 10453 www.cloudflare.com A +short     # 只见 A（AAAA 已剥离）
-dig +tcp @127.0.0.1 -p 10453 www.cloudflare.com AAAA +short  # warm cache 命中（0ms）
+dig +tcp @127.0.0.1 -p 10453 www.cloudflare.com A +short     # only A visible (AAAA stripped)
+dig +tcp @127.0.0.1 -p 10453 www.cloudflare.com AAAA +short  # warm cache hit (0ms)
 pkill -f "client-mqtype"; pkill -f "recursive-mqtype"
 ```
 
-**直连合并验证**（dig 带 MQQUERY，option 20 数据 = uint16 列表，AAAA=28 → `001c`）：
+**Direct merge verification** (dig with MQQUERY; option 20 data = uint16 list, AAAA=28 → `001c`):
 
 ```bash
 dig +tcp +ednsopt=20:001c @127.0.0.1 -p 13733 www.cloudflare.com A +short
-# → A + AAAA 合并返回；FORMERR 校验：+ednsopt=20:001c001c（重复）→ FORMERR
+# → A + AAAA returned merged; FORMERR check: +ednsopt=20:001c001c (duplicate) → FORMERR
 ```
 
-> client-mqtype.json 端口 10453；recursive-mqtype.json 端口 13733
-> （server.json 的 10533 与 server-dnssec.json 的 12733 均不冲突）。
+> client-mqtype.json listens on port 10453; recursive-mqtype.json on port 13733
+> (no conflict with server.json's 10533 or server-dnssec.json's 12733).
 
-### Shared Port Tests (端口共用验证)
+### Shared Port Tests (port sharing verification)
 
-`server-shared.json` 将多个协议合并到同一端口（首包解复用）：
+`server-shared.json` combines multiple protocols on the same port (first-packet demultiplexing):
 
 | Shared Port | Protocols                                | Demux          |
 | ----------- | ---------------------------------------- | -------------- |
@@ -259,11 +262,11 @@ dig +tcp +ednsopt=20:001c @127.0.0.1 -p 13733 www.cloudflare.com A +short
 | UDP 20853   | QUIC(DoQ) + DTLS + DTLCP                 | first-datagram |
 
 ```bash
-# 1. 启动共享端口 server
+# 1. Start the shared-port server
 /tmp/zjdns -config docs/debug/loopback/server-shared.json &
 sleep 3
 
-# 2. 逐个验证各协议通过共享端口正常工作
+# 2. Verify each protocol works through the shared port, one by one
 # TLS (DoT) — shared TCP 20853
 /tmp/zjdns -config docs/debug/loopback/client-shared-tls.json &
 sleep 2
@@ -306,141 +309,147 @@ sleep 2
 dig @127.0.0.1 -p 21554 www.baidu.com A +short
 pkill -f "client-shared-http-tlcp"
 
-# 3. 清理
+# 3. Clean up
 pkill -f "server-shared"
 ```
 
-> 所有 client-shared-\* 指向同一组共享端口（20853/20443），
-> 验证不同协议的首包解复用能正确路由到对应的协议处理器。
+> All client-shared-\* configs point at the same shared port group (20853/20443),
+> verifying that first-packet demultiplexing routes each protocol to the correct handler.
 
-### Shared Port pprof Verification (零分配验证)
+### Shared Port pprof Verification (zero-allocation verification)
 
-共享 UDP 端口的 dispatch 路径经 pprof 实测验证为零堆分配（`addrKey` 替代
-`src.String()`、`PacketBufPool` 替代 `make([]byte, n)`）：
+The shared UDP port's dispatch path has been verified via pprof to make zero heap
+allocations (`addrKey` replaces `src.String()`, `PacketBufPool` replaces `make([]byte, n)`):
 
 ```bash
-# 1. 启动带 pprof 的共享端口 server
+# 1. Start the shared-port server with pprof enabled
 /tmp/zjdns -config <(jq '.server.pprof="6060"' docs/debug/loopback/server-shared.json) &
 sleep 3
 
-# 2. 采集基线 allocs
+# 2. Capture baseline allocs
 curl -s http://127.0.0.1:6060/debug/pprof/allocs -o /tmp/allocs-before.pb.gz
 
-# 3. 启动 client 并发送批量查询（QUIC/DTLS/DTLCP 各 100+）
-#    （使用上方 Shared Port Tests 的 client 配置）
+# 3. Start the clients and send batch queries (100+ each for QUIC/DTLS/DTLCP)
+#    (use the client configs from Shared Port Tests above)
 
-# 4. 采集查询后 allocs 并对比
+# 4. Capture post-query allocs and compare
 curl -s http://127.0.0.1:6060/debug/pprof/allocs -o /tmp/allocs-after.pb.gz
 go tool pprof -top -base /tmp/allocs-before.pb.gz /tmp/allocs-after.pb.gz
-# 期望：shared/udp.go / dtlcp.go dispatch 路径零新增分配
+# Expect: zero new allocations on the shared/udp.go / dtlcp.go dispatch paths
 ```
 
-### Connection Pool Tests (连接复用验证)
+### Connection Pool Tests (connection reuse verification)
 
-验证每个协议只建立 **1 个连接** 服务多次查询（RFC 7766 管道化 / socket 复用），
-而不是每次查询都 dial。统计依据：pool 日志里的 "dialed" 计数应为 1、
-"falling back" 应为 0（0 次降级到每查询连接）。
+Verify that each protocol establishes **exactly 1 connection** serving multiple
+queries (RFC 7766 pipelining / socket reuse) instead of dialing per query.
+Evidence: the "dialed" count in the pool logs should be 1 and "falling back"
+should be 0 (zero downgrades to per-query connections).
 
 ```bash
-# 1. 构建 + 启动全协议 server（DTLS 10434 / DTLCP 8542 / DNSCrypt 12443 等）
+# 1. Build + start the all-protocol server (DTLS 10434 / DTLCP 8542 / DNSCrypt 12443, etc.)
 go build -o /tmp/zjdns ./cmd/zjdns
 /tmp/zjdns -config docs/debug/loopback/server.json &
 sleep 3
 
-# 2. 逐个 client 配置（端口见下表），每个发 5 次查询，然后统计 pool 日志
-#    统计口径（5 次查询下应全部命中）:
-#    - ConnPool 类 (tcp/tls/dtls/tlcp/dtlcp):  "TCPPOOL: dialed new connection" = 1
-#    - UDPPool 类 (udp/dnscrypt):               "UDPPOOL: dialed new socket" = 1
-#    - DoQ (quic):                              "UPSTREAM: dialed new QUIC connection" = 1
-#    - DoH/DoH3/DoH-TLCP (http keep-alive):     lsof -nP -p <pid> 的连接数 = 1
-#    - 所有协议:                                 "falling back" = 0
+# 2. For each client config (ports in the table below), send 5 queries, then tally the pool logs
+#    Counting criteria (all should hold for 5 queries):
+#    - ConnPool family (tcp/tls/dtls/tlcp/dtlcp):  "TCPPOOL: dialed new connection" = 1
+#    - UDPPool family (udp/dnscrypt):              "UDPPOOL: dialed new socket" = 1
+#    - DoQ (quic):                                 "UPSTREAM: dialed new QUIC connection" = 1
+#    - DoH/DoH3/DoH-TLCP (http keep-alive):        lsof -nP -p <pid> connection count = 1
+#    - All protocols:                              "falling back" = 0
 
 /tmp/zjdns -config docs/debug/loopback/client-dtls.json &
 sleep 2
 for i in 1 2 3 4 5; do dig @127.0.0.1 -p 14953 www.baidu.com A +short +time=3 +tries=1; done
-grep -c "TCPPOOL: dialed new connection" /tmp/zjdns.log   # 期望 1
-grep -c "falling back" /tmp/zjdns.log                     # 期望 0
+grep -c "TCPPOOL: dialed new connection" /tmp/zjdns.log   # expect 1
+grep -c "falling back" /tmp/zjdns.log                     # expect 0
 pkill -f "client-dtls"
 
-# DoH 系列无 pool 日志，用 lsof 数连接:
+# The DoH family has no pool logs; count connections with lsof:
 /tmp/zjdns -config docs/debug/loopback/client-https.json &
 sleep 2
 for i in 1 2 3 4 5; do dig @127.0.0.1 -p 11853 www.baidu.com A +short +time=3 +tries=1; done
-lsof -nP -p $! | grep -c "ESTABLISHED"                    # 期望 1 (HTTP keep-alive 复用)
+lsof -nP -p $! | grep -c "ESTABLISHED"                    # expect 1 (HTTP keep-alive reuse)
 pkill -f "client-https"
 ```
 
 > [!NOTE]
-> 日志里的 "ERROR" 匹配多为 `rcode=NOERROR` 误匹配——统计前先 `grep -i "error" | grep -v NOERROR` 排除。
-> DTLS 的连接复用在 Windows 上无 control-message 支持（hopguard 降级），但连接池本身不受影响。
+> Most "ERROR" matches in the logs are false matches on `rcode=NOERROR` — filter them out with `grep -i "error" | grep -v NOERROR` before tallying.
+> DTLS connection reuse has no control-message support on Windows (hopguard degrades), but the connection pool itself is unaffected.
 
-### 双端压测 & pprof 采集（ZJDNS ↔ ZJDNS）
+### Dual-End Load Test & pprof Collection (ZJDNS ↔ ZJDNS)
 
-与 [LOADTEST.md](../benchmark/LOADTEST.md)（benchclient 直连单端）互补：本方法走
-`docs/debug/loopback` 的**完整协议链路** —— ZJDNS 转发客户端（12 种协议 +
-DNSCrypt 4 变体）→ ZJDNS 全协议服务端，两端都开 pprof。用于验证协议栈
-E2E 正确性、连接池复用和内存/goroutine 泄漏。**审计修复后按此流程复核**。
+Complements [loadtest.md](../benchmark/loadtest.md) (benchclient direct, single
+end): this method exercises the **full protocol chain** from `docs/debug/loopback`
+— ZJDNS forwarding clients (12 protocols + 4 DNSCrypt variants) → ZJDNS
+all-protocol server, with pprof enabled on both ends. Used to verify protocol-stack
+E2E correctness, connection pool reuse, and memory/goroutine leaks. **Re-verify
+with this procedure after audit fixes.**
 
-#### 一键脚本（推荐）
+#### One-Click Script (recommended)
 
 ```bash
-bash docs/debug/pprof-dual.sh           # 全部 14 个协议客户端
-bash docs/debug/pprof-dual.sh tls quic  # 指定协议
+bash docs/debug/pprof-dual.sh           # all 14 protocol clients
+bash docs/debug/pprof-dual.sh tls quic  # specific protocols
 ```
 
-脚本自动：生成双端配置（server/client 各注入独立 pprof 端口，server 附带
-spill 持久化）→ 启动 server → 逐协议 dig 冒烟 + benchclient 压测 → 双端
-pprof 采样 → 停止并输出汇总（panic / falling back / 池 dialed 计数）。
-产物存 `/tmp/zjdns-pprof/`（g-\<proto\>.prof = client goroutine、
-h-\<proto\>.prof = client heap、hs-\<proto\>.prof = server heap、各端日志）。
+The script automatically: generates dual-end configs (injects a separate pprof
+port into server/client each, plus spill persistence on the server) → starts the
+server → per-protocol dig smoke test + benchclient load test → pprof sampling on
+both ends → stops and prints a summary (panic / falling back / pool dialed counts).
+Artifacts land in `/tmp/zjdns-pprof/` (g-\<proto\>.prof = client goroutine,
+h-\<proto\>.prof = client heap, hs-\<proto\>.prof = server heap, plus per-end logs).
 
-#### 手动流程
+#### Manual Procedure
 
 ```bash
-# 1. 构建
+# 1. Build
 go build -o /tmp/zjdns ./cmd/zjdns
 (cd docs && go build -o /tmp/benchclient ./benchmark/loadtest)
 
-# 2. 生成双端配置：从 loopback 复制并注入 pprof（端口见下）
-#    server:  pprof=16060, features.cache 三个 state_file
-#    client-*: 各自独立 pprof（17061-17074）
-# 3. 启动 server + 逐个 client，dig 冒烟 + 压测 + 采样：
+# 2. Generate dual-end configs: copy from loopback and inject pprof (ports below)
+#    server:  pprof=16060, the three features.cache state_file entries
+#    client-*: separate pprof port each (17061-17074)
+# 3. Start server + each client, dig smoke test + load test + sampling:
 /tmp/zjdns -config /tmp/zjdns-pprof/server.json &
 /tmp/zjdns -config /tmp/zjdns-pprof/client-tls.json &
 sleep 2.5
-dig @127.0.0.1 -p 10753 www.baidu.com A +short        # 冒烟
+dig @127.0.0.1 -p 10753 www.baidu.com A +short        # smoke test
 /tmp/benchclient -proto udp -addr 127.0.0.1:10753 -workers 8 -seconds 8
 curl -s "http://127.0.0.1:17063/debug/pprof/heap" -o /tmp/h.prof
 curl -s "http://127.0.0.1:17063/debug/pprof/goroutine" -o /tmp/g.prof
-# 4. 分析（同 LOADTEST.md §4-5：inuse_space / goroutine / 内存收敛对比）
+# 4. Analysis (same as loadtest.md §4-5: inuse_space / goroutine / memory convergence comparison)
 go tool pprof -top -inuse_space /tmp/h.prof
 go tool pprof -top /tmp/g.prof
 ```
 
-#### 判定标准
+#### Pass Criteria
 
-| 指标      | 通过标准                                              | 检查命令                               |
-| --------- | ----------------------------------------------------- | -------------------------------------- |
-| 协议连通  | 14/14 dig 冒烟成功                                    | 脚本输出 smoke 列                      |
-| 压测      | ok>0 且 fail=0                                        | 脚本输出 ok/fail 列                    |
-| goroutine | 压测后与前次采样一致（±协议固有结构）                 | `go tool pprof -top g-*.prof`          |
-| 内存收敛  | 同端两轮压测 inuse_space 精确一致（warm-up 后零增长） | 前后两次 `-inuse_space` 对比           |
-| 无 panic  | 全部日志 `PANIC` 计数 = 0                             | `grep -c PANIC /tmp/zjdns-pprof/*.log` |
-| 池复用    | 每协议 "dialed" = 1、"falling back" = 0               | 见「Connection Pool Tests」统计口径    |
+| Metric             | Pass criterion                                                        | Check command                          |
+| ------------------ | --------------------------------------------------------------------- | -------------------------------------- |
+| Protocol connectivity | 14/14 dig smoke tests pass                                         | smoke column in script output          |
+| Load test          | ok>0 and fail=0                                                       | ok/fail columns in script output       |
+| goroutine          | Post-load matches the previous sample (± protocol-inherent structure) | `go tool pprof -top g-*.prof`          |
+| Memory convergence | Two load rounds on the same end show identical inuse_space (zero growth after warm-up) | compare the two `-inuse_space` runs |
+| No panic           | `PANIC` count = 0 across all logs                                     | `grep -c PANIC /tmp/zjdns-pprof/*.log` |
+| Pool reuse         | Per protocol "dialed" = 1, "falling back" = 0                         | see the counting criteria in "Connection Pool Tests" |
 
 > [!IMPORTANT]
-> **内存收敛是泄漏判定的核心**：第一轮压测的内存增长是 warm-up（zstd
-> encoder、lrumap 容量预分配、dns 包池），第二轮必须与第一轮**精确一致**。
-> 2026-08 审计实践：round1=16.59MB → round2=16.08MB → idle=16.08MB。
-> 若第二轮仍增长，先 `go tool pprof -top -inuse_space` 看增长构成再定位。
+> **Memory convergence is the core of leak detection**: memory growth in the
+> first load round is warm-up (zstd encoder, lrumap capacity preallocation, dns
+> message pools); the second round must match the first **exactly**.
+> 2026-08 audit practice: round1=16.59MB → round2=16.08MB → idle=16.08MB.
+> If the second round still grows, run `go tool pprof -top -inuse_space` first
+> to see what the growth consists of before locating it.
 
-#### 已发现问题（参考）
+#### Known Issues Found (reference)
 
-| 日期    | 问题                                                           | 修复                                                                          |
+| Date    | Issue                                                          | Fix                                                                           |
 | ------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| 2026-08 | 递归模式 UDP 池按权威 NS 地址无界建键、死连接钉住（H1）        | `ReapDead` 周期回收 + 空键删除（pool/udp.go）                                 |
-| 2026-08 | 代理 DoQ/DoH3 泄漏 SOCKS5 relay：2 fd + 1 goroutine/连接（H3） | quic.Conn Context.Done 钩子关闭 pconn（tls/quic.go）                          |
-| 2026-08 | 快照保存持 LRU 锁跨磁盘写，周期保存停顿全部缓存（H5）          | 锁内收集、锁外序列化；后由 spillfile 追加写取代（淘汰时落盘，无周期全量保存） |
+| 2026-08 | Recursive-mode UDP pool keyed unboundedly by authoritative NS address; dead connections pinned (H1) | `ReapDead` periodic reaping + empty-key deletion (pool/udp.go)                |
+| 2026-08 | Proxied DoQ/DoH3 leaked the SOCKS5 relay: 2 fds + 1 goroutine per connection (H3) | quic.Conn Context.Done hook closes pconn (tls/quic.go)                        |
+| 2026-08 | Snapshot save held the LRU lock across the disk write; periodic saves stalled the entire cache (H5) | Collect under the lock, serialize outside it; later replaced by spillfile append writes (spill on eviction, no periodic full saves) |
 
 ### RFC Feature Tests
 
@@ -470,9 +479,11 @@ dig @127.0.0.1 -p 10533 deep.sub.nonexistent-xyz12345.com A +noall +comments  # 
 
 ### RFC 8198 Aggressive NSEC Caching (recursive mode)
 
-递归 + DNSSEC 验证实例上，验证过的 NXDOMAIN 会把 RRSIG 验证过的 NSEC/NSEC3 喂入
-区间索引（`cache/nsec.go`）；同区间内的其他名字直接本地合成 NXDOMAIN/NODATA，
-不再发上游查询。转发的 AD 启发式不参与；NSEC3 Opt-Out 区域（如 .com/.de）不合成。
+On a recursive + DNSSEC-validating instance, a validated NXDOMAIN feeds the
+RRSIG-validated NSEC/NSEC3 records into the range index (`cache/nsec.go`); other
+names within the same range synthesize NXDOMAIN/NODATA locally without any
+upstream query. The forwarding AD heuristic does not participate; NSEC3 Opt-Out
+zones (e.g. .com/.de) do not synthesize.
 
 ```bash
 /tmp/zjdns -config <(jq '.server.log_level="debug:CACHE"' docs/debug/loopback/server-dnssec.json) &
@@ -763,7 +774,7 @@ dig @127.0.0.1 -p 12053 www.baidu.com A +short
 | TCP 4096 response cap          | §5.4.7         | built-in               | enforced                                                      |
 | Cert TC + classical preserve   | §5.5/§11.3     | built-in               | PQ omitted → TC=true                                          |
 | EWMA adaptive query sizing     | §5.4.2         | built-in               | SimpleEWMA(2/31), shrink < ½ budget ≥512, TC doubles + resets |
-| Client TC doubling             | §5.4.2         | built-in               | O(log n) escalation, ≤4096, 7 次后 TCP                        |
+| Client TC doubling             | §5.4.2         | built-in               | O(log n) escalation, ≤4096, TCP after 7 doublings             |
 | Shared key cache               | §8             | built-in               | 2048-entry LRU                                                |
 | PQ downgrade protection        | §11.9          | `pqdnscrypt: true`     | refuses classical fallback                                    |
 | Ephemeral keys                 | dnscrypt-proxy | `ephemeral_keys: true` | per-query X25519 key pair                                     |
@@ -936,10 +947,10 @@ go build -o /tmp/smpeer ./docs/debug/rfc8998/smpeer
 sleep 3
 
 /tmp/smpeer -mode client -addr 127.0.0.1:10853 -name www.baidu.com
-# 判定: negotiated ... cipher=TLS_SM4_GCM_SM3 group=CurveSM2 + 真实 A 记录
+# Verdict: negotiated ... cipher=TLS_SM4_GCM_SM3 group=CurveSM2 + a real A record
 /tmp/smpeer -mode doh -addr 127.0.0.1:10443 -name www.qq.com
-# 判定: 同上 + HTTP/1.1 200 OK
-# 服务端佐证: server 日志 "TLS: handshake from ... cipher=TLS_SM4_GCM_SM3 group=CurveSM2"
+# Verdict: same as above + HTTP/1.1 200 OK
+# Server-side corroboration: server log "TLS: handshake from ... cipher=TLS_SM4_GCM_SM3 group=CurveSM2"
 ```
 
 ### B. ZJDNS upstream client → SM-only server
@@ -952,8 +963,8 @@ sed 's/10853/11853/; s/zjdns-test.local/smpeer.local/; s/10753/11053/g' \
 /tmp/zjdns -config /tmp/client-sm-upstream.json &
 sleep 3
 dig @127.0.0.1 -p 11053 www.taobao.com A +short
-# 判定: 真实 A 记录; client 日志 "UPSTREAM: negotiated for 127.0.0.1:11853
-#       — cipher=TLS_SM4_GCM_SM3 group=CurveSM2"; smpeer 侧 connection 同值
+# Verdict: a real A record; client log "UPSTREAM: negotiated for 127.0.0.1:11853
+#       — cipher=TLS_SM4_GCM_SM3 group=CurveSM2"; smpeer side shows the same values
 pkill -f "client-sm-upstream"; pkill -f smpeer
 ```
 
@@ -966,7 +977,7 @@ pkill -f "client-sm-upstream"; pkill -f smpeer
 sleep 3 && dig @127.0.0.1 -p 11553 www.baidu.com A +short && pkill -f alidns-tls
 
 # SM-only offer against public resolvers (expect handshake failure — no public
-# RFC 8998 DoT deployment observed as of 2026-09; AliDNS/DNSPod serve 国密 via
+# RFC 8998 DoT deployment observed as of 2026-09; AliDNS/DNSPod serve ShangMi via
 # TLCP instead):
 /tmp/smpeer -mode client -addr 223.5.5.5:853 -server-name dns.alidns.com -name www.baidu.com
 /tmp/smpeer -mode client -addr 1.12.12.12:853 -server-name dot.pub -name www.baidu.com
@@ -1065,11 +1076,11 @@ For interactive debugging, create `config.debug.json` (not committed):
 
 Port 15353 (non-privileged), pure recursive, cache enabled with latency probing. Start: `./zjdns -config config.debug.json`.
 
-### 其他配置键速查（config.example.json 有示例但无专文）
+### Other Config Keys Quick Reference (examples in config.example.json, no dedicated doc)
 
-| 键                                        | 位置                   | 说明                                 |
-| ----------------------------------------- | ---------------------- | ------------------------------------ |
-| `features.dns64.prefer_ipv4`（默认 true） | `config/ecs.go:95,136` | ECS 查询偏好 IPv4（缺失时默认 true） |
+| Key                                        | Location               | Description                          |
+| ------------------------------------------ | ---------------------- | ------------------------------------ |
+| `features.dns64.prefer_ipv4` (default true) | `config/ecs.go:95,136` | ECS queries prefer IPv4 (defaults to true when absent) |
 
 ### Test Domains
 
@@ -1093,7 +1104,7 @@ dig @127.0.0.1 -p 15353 zhijie-online.mail.protection.outlook.com A +short
 dig @127.0.0.1 -p 15353 home.console.aliyun.com A
 
 # Stats
-dig @127.0.0.1 -p 15353 zjdns.whoami CH TXT +short        # 客户端源 IP（a8f15d4）
+dig @127.0.0.1 -p 15353 zjdns.whoami CH TXT +short        # client source IP (a8f15d4)
 dig @127.0.0.1 -p 15353 zjdns.stats CH TXT +short
 dig @127.0.0.1 -p 15353 zjdns.stats.clear CH TXT +short
 dig @127.0.0.1 -p 15353 zjdns.cache.clear CH TXT +short
@@ -1101,38 +1112,38 @@ dig @127.0.0.1 -p 15353 zjdns.latency.clear CH TXT +short
 dig @127.0.0.1 -p 15353 zjdns.querylog.clear CH TXT +short
 dig @127.0.0.1 -p 15353 zjdns.dnscrypt.clear CH TXT +short
 
-# DNSCrypt 证书窗口持久化：配置 certificate.dnscrypt.state_file 后写入该路径
-# （默认空 = 不持久化，重启重新铸窗口；server/protocol/dnscrypt/persist_file.go）
+# DNSCrypt cert-window persistence: written to this path once certificate.dnscrypt.state_file is set
+# (default empty = no persistence; a restart mints a fresh window; server/protocol/dnscrypt/persist_file.go)
 ls -la /tmp/zjdns-persist/zjdns.dnscrypt
 ```
 
 ## Query Stats & Debug
 
-查询统计（`query_stats`）和查询日志（`query_log`）是纯内存实现（`internal/stats/journal.go`，由 Stats 中间件统一记录）：原子计数器 + 每种 RCODE 的 top-N 域名 journal，重启后归零。整个服务器无 SQLite——缓存/延迟/委派（lrumap）、规则（快照）全部内存化，持久化有两类：spill 第二层（配置 `features.cache.*.state_file` 后启用，`internal/spillfile` append-log：淘汰落盘、miss 提升、关机 flush、周期压实）和 DNSCrypt 状态文件（`zjdns.dnscrypt`）。
+Query statistics (`query_stats`) and the query log (`query_log`) are pure in-memory implementations (`internal/stats/journal.go`, recorded centrally by the Stats middleware): atomic counters + a per-RCODE top-N domain journal, reset to zero on restart. The entire server has no SQLite — cache/latency/delegations (lrumap) and rules (snapshots) are all in memory; there are two kinds of persistence: the spill second tier (enabled by configuring `features.cache.*.state_file`; `internal/spillfile` append-log: spill on eviction, promotion on miss, flush on shutdown, periodic compaction) and the DNSCrypt state file (`zjdns.dnscrypt`).
 
 ```bash
-# 实时统计（聚合计数）
+# Real-time stats (aggregate counters)
 dig @127.0.0.1 -p 15353 zjdns.stats CH TXT +short
-# 示例输出：
+# Example output:
 # "entries=4 total=6 avg=0.0ms"
 # "hit=2(33.3%) miss=4(66.7%)"
 
-# 每 RCODE top-N 域名（NXDOMAIN/SERVFAIL 排查）
+# Per-RCODE top-N domains (NXDOMAIN/SERVFAIL troubleshooting)
 dig @127.0.0.1 -p 15353 zjdns.stats.rcode CH TXT +short
-# 示例输出：
+# Example output:
 # "top-rcode0: www.baidu.com.=1 www.qq.com.=1 ..."
 # "top-rcode3: nonexistent.example.com.=3"
 
-# 重置计数器 / 清空 journal（CHAOS 控制端点，仅限回环地址）
+# Reset counters / clear the journal (CHAOS control endpoints, loopback addresses only)
 dig @127.0.0.1 -p 15353 zjdns.stats.clear CH TXT +short
 dig @127.0.0.1 -p 15353 zjdns.querylog.clear CH TXT +short
 ```
 
-整个服务器**无数据库、无 SQL 工具**——热数据在内存（`lrumap` 缓存/延迟/委派 + `statsjournal` 统计 + 快照规则），配置 `state_file` 时缓存/延迟/委派各有一个磁盘 spill 第二层（`internal/spillfile`）。日常排查全部通过 `zjdns.stats` 完成。
+The entire server has **no database and no SQL tooling** — hot data lives in memory (`lrumap` cache/latency/delegations + `statsjournal` statistics + snapshot rules); when `state_file` is configured, cache/latency/delegations each get a disk spill second tier (`internal/spillfile`). All routine troubleshooting is done through `zjdns.stats`.
 
-### 排查 SERVFAIL 域名
+### Troubleshooting SERVFAIL Domains
 
-找出**只出 SERVFAIL 从未成功**的域名——这种往往是被误判的 DNSSEC bogus、上游不通等问题。先用 `.stats` 看 `top-rcode2`（SERVFAIL）的域名，再确认对应缓存条目：
+Find domains that **only ever return SERVFAIL and never succeed** — these are often misjudged DNSSEC bogus, unreachable upstreams, and similar issues. First use `.stats` to see the `top-rcode2` (SERVFAIL) domains, then confirm the corresponding cache entries:
 
 ```bash
 dig @127.0.0.1 -p 15353 zjdns.stats CH TXT +short | grep top-rcode2

@@ -1,0 +1,250 @@
+# Load Test Guide
+
+> **Scope**: all-protocol egress load testing with benchclient **direct-connect single-end**. For ZJDNS
+> client → server **full-chain** E2E load testing see the [debug.md dual-end load test section](../debug/debug.md#dual-end-load-test--pprof-collection-zjdns--zjdns)
+> (`pprof-dual.sh`); for Go benchmarks see [benchmark.md](benchmark.md). Boundaries between the three docs:
+> see [docs/README.md](../README.md).
+
+This guide describes how to run **all-protocol load tests** against ZJDNS and analyze bottlenecks / leaks.
+The load-test tool `benchclient` reuses the production code path (`server/upstream.Client` — the same egress
+as real forwarding/recursion traffic); the server and client each expose a pprof endpoint, so profiles from
+both sides can be captured simultaneously for comparative analysis.
+
+This methodology has found and fixed five real issues (see "Known issues" at the end) and can be reused as-is.
+
+## Table of contents
+
+- [1. Environment setup](#1-environment-setup)
+- [2. Server config and startup](#2-server-config-and-startup)
+- [3. Client build and usage](#3-client-build-and-usage)
+- [4. pprof capture](#4-pprof-capture)
+- [5. Analysis workflow](#5-analysis-workflow)
+- [6. Known issues (reference)](#6-known-issues-reference)
+
+## 1. Environment setup
+
+```bash
+# Build the ZJDNS server
+go build -o /tmp/zjdns-server ./cmd/zjdns
+
+# Build the load-test client
+(cd docs && go build -o /tmp/benchclient ./benchmark/loadtest)
+
+# Optional: UDP/TCP comparison load test (C program, high-concurrency friendly)
+brew install dnsperf
+```
+
+## 2. Server config and startup
+
+The load-test server needs: **all-protocol listeners + pprof + static zone rules**. Zone rules keep queries
+entirely local (no external-network dependency), purely stressing the protocol stack and the server pipeline.
+
+```bash
+mkdir -p /tmp/zjdns-bench && cat > /tmp/zjdns-bench/server.json << 'EOF'
+{
+  "server": {
+    "pprof": "6060",
+    "log_level": "error",
+    "protocol": {
+      "udp": "10533", "tcp": "10533", "tls": "10853", "quic": "10784",
+      "https": { "port": "10443", "endpoint": "/dns-query" },
+      "http3": { "port": "10444", "endpoint": "/dns-query" },
+      "dtls": "10434", "dnscrypt": "12443", "tlcp": "10850",
+      "http_tlcp": { "port": "10440", "endpoint": "/dns-query" },
+      "dtlcp": "8542"
+    },
+    "certificate": {
+      "domain": "zjdns-test.local",
+      "tls": { "self_signed": true },
+      "tlcp": { "self_signed": true },
+      "dnscrypt": {
+        "private_key": "BC1F1237E602BAF1F302329495008EC8A662AC33444A191E3CC4A8B44583D3BE1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53",
+        "public_key": "1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53"
+      }
+    },
+    "features": { "cache": {} }
+  },
+  "upstream": [{ "address": "223.5.5.5:53", "protocol": "udp" }],
+  "zone": [
+    { "name": "www.bench.test", "answer": [ { "type": 1, "ttl": 3600, "content": "1.2.3.4" } ] }
+  ]
+}
+EOF
+
+# Start (note the PID for cleanup)
+nohup /tmp/zjdns-server -config /tmp/zjdns-bench/server.json > /tmp/zjdns-bench/server.log 2>&1 &
+
+# Smoke test
+dig @127.0.0.1 -p 10533 www.bench.test A +short   # should print 1.2.3.4
+```
+
+> **Note**: `log_level: "error"` minimizes logging overhead during load tests. Switch to `"debug"` when troubleshooting.
+
+> **Port conflicts**: before starting, confirm the ports are not held by another instance (`lsof -i :10533`).
+> When restarting repeatedly during testing, use `pkill -f zjdns-server` to clean up leftovers (stale instances
+> hold ports and skew results).
+
+## 3. Client build and usage
+
+```bash
+(cd docs && go build -o /tmp/benchclient ./benchmark/loadtest)
+```
+
+```text
+Usage:
+  -proto string      Protocol: udp tcp tls quic https http3 dtls tlcp http-tlcp dtlcp dnscrypt dnscrypt-tcp
+  -addr string       Server address (full URL for https/http3/http-tlcp)
+  -servername string TLS ServerName (provider name for DNSCrypt)
+  -public-key string DNSCrypt provider public key (hex)
+  -workers int       Concurrency (default 32)
+  -seconds int       Duration in seconds (default 30)
+  -qname string      Query name (default www.bench.test., must match a zone rule)
+  -d string          qname file (one domain per line, rotated; overrides -qname)
+  -o string          Append result lines to a file (same format as stdout)
+  -pprof string      Client pprof address (default 127.0.0.1:6061)
+```
+
+Per-protocol address reference (matching the server config above):
+
+| Protocol | `-proto` | `-addr` | Notes |
+|------|----------|---------|------|
+| UDP | `udp` | `127.0.0.1:10533` | |
+| TCP | `tcp` | `127.0.0.1:10533` | |
+| TLS | `tls` | `127.0.0.1:10853` | `-servername zjdns-test.local` |
+| QUIC | `quic` | `127.0.0.1:10784` | |
+| HTTPS | `https` | `https://127.0.0.1:10443/dns-query` | |
+| HTTP3 | `http3` | `https://127.0.0.1:10444/dns-query` | |
+| DTLS | `dtls` | `127.0.0.1:10434` | |
+| TLCP | `tlcp` | `127.0.0.1:10850` | |
+| HTTP-TLCP | `http-tlcp` | `https://127.0.0.1:10440/dns-query` | |
+| DTLCP | `dtlcp` | `127.0.0.1:8542` | |
+| DNSCrypt | `dnscrypt` | `127.0.0.1:12443` | `-servername 2.dnscrypt-cert.zjdns-test.local` `-public-key 1498ACC3...` |
+| DNSCrypt-TCP | `dnscrypt-tcp` | `127.0.0.1:12443` | Same as DNSCrypt |
+
+Example (single protocol, 10 seconds, 32 workers, results to file):
+
+```bash
+/tmp/benchclient -proto quic -addr 127.0.0.1:10784 -workers 32 -seconds 10 -o /tmp/results.txt
+# proto=quic       ok=236487  fail=0      qps=23648.7    avg=1.35    ms min=0.18    ms max=204.45  ms
+```
+
+One full-protocol round (5 seconds each, `-o` to file):
+
+```bash
+PK="1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53"
+SN="2.dnscrypt-cert.zjdns-test.local"
+:> docs/benchmark/loadtest-baseline.txt  # truncate
+# NOTE: explicit branches instead of `$args` variable expansion — zsh does not
+# word-split unquoted variables by default; `$args` would be treated as a single
+# argument, breaking flag parsing (usage output).
+for proto in udp tcp tls quic https http3 dtls tlcp http-tlcp dtlcp dnscrypt dnscrypt-tcp; do
+  case "$proto" in
+    udp|tcp) addr="127.0.0.1:10533" ;;
+    tls)     addr="127.0.0.1:10853" ;;
+    quic)    addr="127.0.0.1:10784" ;;
+    https)   addr="https://127.0.0.1:10443/dns-query" ;;
+    http3)   addr="https://127.0.0.1:10444/dns-query" ;;
+    dtls)    addr="127.0.0.1:10434" ;;
+    tlcp)    addr="127.0.0.1:10850" ;;
+    http-tlcp) addr="https://127.0.0.1:10440/dns-query" ;;
+    dtlcp)   addr="127.0.0.1:8542" ;;
+    dnscrypt|dnscrypt-tcp) addr="127.0.0.1:12443" ;;
+  esac
+  if [ "$proto" = "dnscrypt" ] || [ "$proto" = "dnscrypt-tcp" ]; then
+    /tmp/benchclient -proto "$proto" -addr "$addr" -workers 32 -seconds 5 \
+      -o docs/benchmark/loadtest-baseline.txt -public-key "$PK" -servername "$SN"
+  else
+    /tmp/benchclient -proto "$proto" -addr "$addr" -workers 32 -seconds 5 \
+      -o docs/benchmark/loadtest-baseline.txt
+  fi
+  # High-QPS machines: back-to-back TCP-family protocols exhaust the
+  # ephemeral port range (TIME_WAIT 60s) — "can't assign requested
+  # address" on tls/https.  Cooldown lets ports recycle (observed 2026-08
+  # on a 100k+ qps host; the 38k-qps baseline machine did not need it).
+  sleep 20
+done
+```
+
+
+dnsperf comparison (UDP/TCP high concurrency; the client cannot expose pprof — it is a C program):
+
+```bash
+echo "www.bench.test A" > /tmp/q.txt
+dnsperf -s 127.0.0.1 -p 10533 -d /tmp/q.txt -c 1000 -l 60 -Q 5000000
+```
+
+## 4. pprof capture
+
+Server pprof is on `6060`, client on `6061` (changeable via `-pprof`).
+
+**Capture a CPU profile during the load test** (`seconds` covers the load-test window):
+
+```bash
+# Start the load test first (background), then capture a 30-second profile 3 seconds in
+/tmp/benchclient -proto quic -addr 127.0.0.1:10784 -workers 32 -seconds 40 > /tmp/run.txt 2>&1 &
+sleep 3
+curl -s -o /tmp/quic-server.cpu 'http://127.0.0.1:6060/debug/pprof/profile?seconds=30'
+curl -s -o /tmp/quic-client.cpu 'http://127.0.0.1:6061/debug/pprof/profile?seconds=30'
+wait
+```
+
+**Heap snapshot** (capture after the load test ends and connections are reclaimed — avoids counting in-flight connections as leaks):
+
+```bash
+curl -s -o /tmp/server-heap.prof 'http://127.0.0.1:6060/debug/pprof/heap'
+```
+
+**Goroutine count** (leak detection: before the load test vs after, waiting for idle reclamation):
+
+```bash
+curl -s 'http://127.0.0.1:6060/debug/pprof/goroutine?debug=1' | grep 'goroutine profile: total'
+# Before load test: goroutine profile: total 140
+# After load test (wait 60s for reclamation): goroutine profile: total 140   ← no leak
+```
+
+**block profile** (where queries stall — locating waits/lock contention, especially useful on the client side):
+
+```bash
+curl -s -o /tmp/client.block 'http://127.0.0.1:6061/debug/pprof/block?seconds=20'
+```
+
+## 5. Analysis workflow
+
+```bash
+# CPU bottleneck (server) — top for hotspots, or generate a flame graph
+go tool pprof -top -nodecount=20 /tmp/quic-server.cpu
+go tool pprof -http=:8080 /tmp/quic-server.cpu        # browser flame graph
+
+# Memory (inuse_space for real usage, alloc_objects for allocation hotspots)
+go tool pprof -top -inuse_space /tmp/server-heap.prof
+go tool pprof -top -alloc_objects /tmp/server-heap.prof
+
+# Goroutine leaks (state distribution + time stuck)
+curl -s 'http://127.0.0.1:6060/debug/pprof/goroutine?debug=2' > /tmp/goroutines.txt
+grep -oE 'goroutine [0-9]+ \[[^]]+\]' /tmp/goroutines.txt | sort | uniq -c | sort -rn
+
+# Blocking (block profile)
+go tool pprof -top -nodecount=10 /tmp/client.block
+```
+
+**Interpretation guide**:
+
+| Symptom | Meaning |
+|------|------|
+| `syscall.rawsyscalln` + `kevent`/`pthread_cond` dominate | I/O-bound (network polling), not an application-logic bottleneck |
+| Application middleware (Zone/EDNS/Cache) low share | The pipeline itself is healthy |
+| block profile shows heavy blocking in one library call (e.g. `OpenStreamSync`) | Protocol-stack quota/wait issue |
+| Goroutine count does not fall back after the load test | Connection/goroutine leak (wait for idle reclamation before concluding) |
+| One protocol's QPS an order of magnitude below the rest | That protocol path has a bottleneck (see Known issues) |
+
+## 6. Known issues (reference)
+
+Three issues this methodology previously found and fixed — usable as troubleshooting templates:
+
+| Issue | Symptom | Root cause | Fix |
+|------|------|------|------|
+| **DoQ throughput collapse** | QUIC at 78 QPS (other protocols 20-27k); block profile 73% blocked in `OpenStreamSync` | Server `MaxIncomingStreams=256` exhausts the client's stream quota within seconds; quic-go only sends MAX_STREAMS after streams fully close (dragged down by the 25ms ACK delay) | Quota 256→65535 + client `OpenStreamSync` 100ms budget (fast connection switch on quota exhaustion) → 22,971 QPS |
+| **TCP fallback ID mismatch** | 1.5% of TCP queries report `dns: ID mismatch` (5812/371069) | The pool rewrites msg.ID then fails; the fallback miekg path reuses msg.Data with a stale trackingID | Clear `msg.Data` when pool `Exchange` fails → 331,823 queries, 0 failures |
+| **DTLCP total failure under concurrency** | All concurrent client handshakes time out (single connection fine at 9.3k QPS) | gotlcp shares one UDP socket across all connections; during synchronous accept, new clients' handshake packets are "stolen" by the current connection | Server-side per-client datagram demultiplexing (`demuxPacketConn`), independent queue + goroutine per connection → 25,442 QPS |
+| **Cache query ORDER BY overhead** | `_sqlite3VdbeExec` at 31.8% of CPU (building temporary btrees); all-protocol QPS depressed | The `ORDER BY CASE ecs_prefix` expression in `StmtEntryFallback` makes SQLite build a temporary btree per query | Drop ORDER BY/LIMIT; pick the best candidate from ≤5 rows on the Go side → QPS +12~24% |
+| **bogus cache + sticky EDE** | `dnssec_enforce` instances hit unvalidated cache entries, bypassing enforce; properly signed domains show EDE 6 (DNSSEC Bogus) with no caching | (a) bogus results written to the shared cache are then hit directly by enforce instances (b) `chain.lastEDECode` from a mid-chain validation failure sticks to the final validated response | (a) `dnssecCacheable` forbids caching unvalidated+bogus-EDE (b) reset `lastEDECode` on validation success → baseline 0 failures (2026-08-08 baseline: tls=15 fail is measurement noise, all other protocols 0) |

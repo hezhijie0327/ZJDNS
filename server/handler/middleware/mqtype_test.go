@@ -750,7 +750,7 @@ func TestMergeRRs_DataBytesStayExact(t *testing.T) {
 // TestMQTYPE_Chain_MissPath_RecursivePseudoServer: the recursive-only
 // config puts a protocol=recursive pseudo-server in the upstream list —
 // the forwarding gate must not treat it as a real upstream, or the merge
-// is silently skipped in recursive mode (live-test catch, DEBUG.md).
+// is silently skipped in recursive mode (live-test catch, debug.md).
 func TestMQTYPE_Chain_MissPath_RecursivePseudoServer(t *testing.T) {
 	store := mqTestStore(t)
 	defer func() { _ = store.Close() }()

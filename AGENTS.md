@@ -74,9 +74,10 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 - User instructions always override this file.
 - Don't wrestle with indentation in the Edit tool — focus on logic, let the project's formatter fix formatting. Use `sed` or `python3` freely when the Edit tool struggles with whitespace.
 
-## Commit & Pull Request Guidelines
+## Git commit convention
 
-- Conventional Commits: `fix:`, `perf:`, `feat:`, `chore:`, `refactor:`, `docs:`; descriptive body explaining the why; append `Co-authored-by:` trailers when applicable.
+Every commit subject starts with a type prefix — `feat` / `fix` / `chore` / `docs` / `revert` / `refactor` / `perf` / `test` / `build` — optionally scoped: `fix(toolbar): ...`. Subject: imperative, lowercase start, no trailing period, aim ≤ 72 chars; detail goes in the body after a blank line (why, not what); breaking changes take `!` before the colon or a `BREAKING CHANGE:` body footer. Never rewrite pushed history.
+
 - Commit incrementally — one logical change per commit, after lint and tests pass. Present changes for review before committing.
 - PRs: link the issue, summarize the change and verification (tests/benchmarks), and include config/log/pprof evidence for bug fixes.
 
@@ -93,36 +94,28 @@ Valid examples (choose EXACTLY ONE):
 Co-authored-by: ZCode <noreply@z.ai>
 ```
 
-## Git commit convention
+## Documentation format
 
-Every commit subject starts with a type prefix — `feat` / `fix` / `chore` / `docs` / `revert` / `refactor` / `perf` / `test` / `build` — optionally scoped: `fix(toolbar): ...`. Subject: imperative, lowercase start, no trailing period, aim ≤ 72 chars; detail goes in the body after a blank line (why, not what); breaking changes take `!` before the colon or a `BREAKING CHANGE:` body footer. Never rewrite pushed history.
+Family-wide Markdown rules, shared verbatim across all ZJ projects:
 
-## Project-Specific Guidelines
+- **Language**: AGENTS.md, AUDIT.md, DESIGN.md and other agent-facing docs are English; README.md is Chinese (human-facing). Keep literal UI strings and code identifiers verbatim.
+- **AGENTS.md skeleton** — generic sections first, then project; omit sections that don't apply, keep the order:
+  `# AGENTS.md` → 1–2 sentence intro (what the project is + key doc links) → Behavioral Guidelines → Git commit convention → Documentation format → Project → Commands → Architecture → Conventions (Gotchas as a subsection) → project-specific sections → Key Docs.
+- **README.md skeleton**: `# <project>` → one-line positioning + stack + key links → 特性 → 快速开始 → 配置 / 用法 → 文档 → License (omit as needed).
+- **Formatting**: ATX headings (`#`), never skip a level; code fences always carry a language tag (`bash`, `go`, `json`, `text` for trees); tables for structured reference; no decorative emoji in headings or bullets; bold for key terms only.
 
-1. **RFC references:** Check `docs/rfc/` first — the project mirrors all referenced RFCs and drafts locally.
-2. Run `go fix ./... && golangci-lint run && golangci-lint fmt` before committing. **Zero warnings required.**
+## Project
+
+ZJDNS is a high-performance recursive DNS server. Full architecture: [docs/architecture.md](docs/architecture.md).
+Audit framework: [AUDIT.md](AUDIT.md) (single-file playbook at the repo root; lessons are backfilled in place, no per-round archives).
+
+- **RFC references:** Check `docs/rfc/` first — the project mirrors all referenced RFCs and drafts locally.
+- Run `go fix ./... && golangci-lint run && golangci-lint fmt` before committing. **Zero warnings required.**
     - All suppressions are inline `//nolint:NAME // reason` — no global linter excludes
     - Declaration order (`decorder`): `type → const → var → func` in every file
     - Formatter: `gofumpt` — imports sorted alphabetically, no blank-line groups
 
-## Version Bumping
-
-Use `sh scripts/bump-version.sh <patch|minor|major>`.
-
-| Component | Semantics |
-|-----------|-----------|
-| **Z (patch)** | Bug fixes, perf, refactors, lint, deps, small features |
-| **Y (minor)** | Large features, new protocols, new config options, schema changes |
-| **X (major)** | Breaking changes, removed features |
-
-**Default to Z (patch).** Only bump Y for substantial features (new protocol, major config surface).
-
-**Always amend the version bump into the feature commit:**
-```bash
-git reset --soft HEAD~2 && git commit  # or git commit --amend for single commit
-```
-
-## Build, Test & Lint
+## Commands
 
 ```bash
 # One-time per clone (and after every eTLS version bump): materialise the
@@ -200,44 +193,24 @@ Module path: `zjdns` (Go 1.27.0, pure Go — `CGO_ENABLED=0` compatible).
 
 Key dependencies: `codeberg.org/miekg/dns` (DNS), `github.com/quic-go/quic-go` (QUIC/DoQ/DoH3), `gitlab.com/go-extension/http` (eHTTP — net/http with native eTLS for DoH), `gitlab.com/go-extension/tls` (eTLS — crypto/tls fork with KTLS), `github.com/pion/dtls/v3` (DTLS 1.2+), `github.com/cloudflare/circl` (X-Wing PQ/T KEM for DNSCrypt), `gitee.com/Trisia/gotlcp` (TLCP + DTLCP — SM2/SM3/SM4, pure Go).
 
-## Coding Standards
+## Version Bumping
 
-### Naming
-- PascalCase exported, camelCase unexported. Acronyms all-caps (`DNS`, `TLS`, `QUIC`) except as first word (`dnssecStatus`).
-- `Default` prefix for value constants. `ErrXxx` for sentinel errors. Constructors: `New`/`NewXxx`. No `Get` prefix. Bool: `IsXxx`/`HasXxx`.
-- Avoid stutter: `cache.Entry` not `cache.CacheEntry`.
+Use `sh scripts/bump-version.sh <patch|minor|major>`.
 
-### Performance
-- `log.NowUnix()` instead of `time.Now()` on hot paths (zero-alloc).
-- `strings.Builder` over `fmt.Sprintf`; `strconv.Itoa` over `fmt.Sprint`; sub-slicing over `strings.TrimSuffix`.
-- `slices.SortStableFunc` over `sort.SliceStable`; `strings.EqualFold` over `strings.ToLower`.
-- Hoist allocations out of loops. Pre-parse strings to uint16 at load time.
+| Component | Semantics |
+|-----------|-----------|
+| **Z (patch)** | Bug fixes, perf, refactors, lint, deps, small features |
+| **Y (minor)** | Large features, new protocols, new config options, schema changes |
+| **X (major)** | Breaking changes, removed features |
 
-### File Organization
-- One file per concern, split at ~500 lines. Declaration order: `type → const → var → func`.
-- `New*` constructors immediately follow their type. All magic numbers as named constants in `config/defaults*.go`.
+**Default to Z (patch).** Only bump Y for substantial features (new protocol, major config surface).
 
-### Constructors & Interfaces
-- Return concrete types, accept interfaces. Group >5 params into config structs.
-- Two-phase init for circular deps (`New()` then `SetXxx()`). `sync.Once` for singleton constructors.
-- Define interfaces in the consumer package, not the producer.
-
-### Concurrency
-- Pointer receivers for structs with mutex/atomic fields.
-- `sync.Pool.Put()` zeroes state — never read after Put.
-- Every goroutine gets a context. Use `errgroup` for shared lifecycle.
-
-### Anti-patterns
-- No rate limiting or per-IP connection limits. No `Get`/`Mgr`/`Manager`/`Handler` prefixes.
-- No Hungarian notation, no `snake_case`/`UPPER_SNAKE_CASE`. Use `any` not `interface{}`.
-- No `server/` sub-package importing `server/` parent (except `handler/middleware → handler`).
-- No domain↔domain imports (except `edns→config`).
-- No `internal/`→domain imports (except `internal/latency→config`).
+**Always amend the version bump into the feature commit:**
+```bash
+git reset --soft HEAD~2 && git commit  # or git commit --amend for single commit
+```
 
 ## Architecture
-
-ZJDNS is a high-performance recursive DNS server. Full architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-Audit framework: [AUDIT.md](AUDIT.md)（根目录单文件 playbook，教训就地沉淀，不设轮次存档）.
 
 ### Project Structure
 
@@ -335,6 +308,40 @@ All layers share a mutable `QueryContext`. Any layer may short-circuit by settin
 | **Splitguard** | TCP upstream | Random [1,4] payload segmentation (no time jitter) |
 | **Capsguard** | All upstream (per-upstream `capsguard`) | `defense.RandomizeCase` flips the case bit of each ASCII letter in the outbound question (draft-vixie-dnsext-dns0x20 §5.1); `ExecuteQuery` discards responses that don't echo the randomized case and retries once unrandomized (§6.4); after `DefaultCapsGuardDowngradeAfter` (8) mismatches an address skips randomisation outright for `DefaultCapsGuardRetryAfter` (10min) — no doubled query, no per-query timing signature. Upstream-echoed record case is folded to lowercase at the resolver exit (`resolver.Query` → `dnsutil.FoldCase`, §5.4); cache-hit responses patch the stored wire back to the client's case (`handler/response.go` `patchQuestionCase`) |
 
+## Conventions
+
+### Naming
+- PascalCase exported, camelCase unexported. Acronyms all-caps (`DNS`, `TLS`, `QUIC`) except as first word (`dnssecStatus`).
+- `Default` prefix for value constants. `ErrXxx` for sentinel errors. Constructors: `New`/`NewXxx`. No `Get` prefix. Bool: `IsXxx`/`HasXxx`.
+- Avoid stutter: `cache.Entry` not `cache.CacheEntry`.
+
+### Performance
+- `log.NowUnix()` instead of `time.Now()` on hot paths (zero-alloc).
+- `strings.Builder` over `fmt.Sprintf`; `strconv.Itoa` over `fmt.Sprint`; sub-slicing over `strings.TrimSuffix`.
+- `slices.SortStableFunc` over `sort.SliceStable`; `strings.EqualFold` over `strings.ToLower`.
+- Hoist allocations out of loops. Pre-parse strings to uint16 at load time.
+
+### File Organization
+- One file per concern, split at ~500 lines. Declaration order: `type → const → var → func`.
+- `New*` constructors immediately follow their type. All magic numbers as named constants in `config/defaults*.go`.
+
+### Constructors & Interfaces
+- Return concrete types, accept interfaces. Group >5 params into config structs.
+- Two-phase init for circular deps (`New()` then `SetXxx()`). `sync.Once` for singleton constructors.
+- Define interfaces in the consumer package, not the producer.
+
+### Concurrency
+- Pointer receivers for structs with mutex/atomic fields.
+- `sync.Pool.Put()` zeroes state — never read after Put.
+- Every goroutine gets a context. Use `errgroup` for shared lifecycle.
+
+### Anti-patterns
+- No rate limiting or per-IP connection limits. No `Get`/`Mgr`/`Manager`/`Handler` prefixes.
+- No Hungarian notation, no `snake_case`/`UPPER_SNAKE_CASE`. Use `any` not `interface{}`.
+- No `server/` sub-package importing `server/` parent (except `handler/middleware → handler`).
+- No domain↔domain imports (except `edns→config`).
+- No `internal/`→domain imports (except `internal/latency→config`).
+
 ## Key Types
 
 | Type | Package | Notes |
@@ -360,7 +367,7 @@ All layers share a mutable `QueryContext`. Any layer may short-circuit by settin
 | `Message` / `Buffer` | `internal/pool` | sync.Pool allocators for DNS messages |
 | `DNSStamp` | `internal/stamp` | sdns:// stamp parser/encoder (8 protocol types) |
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full type reference and design decisions.
+See [docs/architecture.md](docs/architecture.md) for full type reference and design decisions.
 
 ## Logging
 
@@ -378,16 +385,16 @@ Prefix matches logical component, not Go package. `HIJACK:`/`DNSSEC:` → `SECUR
 
 | Doc | Content |
 |-----|---------|
-| [docs/README.md](docs/README.md) | **文档索引** — 导航树、压测文档边界、约定（新文件先看这里） |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Full architecture, storage design, type reference |
-| [docs/FLOWCHARTS.md](docs/FLOWCHARTS.md) | 核心功能/协议 mermaid 流程图 |
-| [AUDIT.md](AUDIT.md) | Audit playbook — dimensions, gates, root-cause patterns（历轮教训就地沉淀） |
-| [docs/debug/DEBUG.md](docs/debug/DEBUG.md) | Debug config, test domains, TLCP/DTLCP E2E tests, 双端压测判定标准 |
-| [docs/debug/pprof-dual.sh](docs/debug/pprof-dual.sh) | 双端压测 & pprof 采集脚本（审计修复后泄漏复核） |
-| [docs/benchmark/BENCHMARK.md](docs/benchmark/BENCHMARK.md) | Benchmark & E2E test guide (dnsperf, DNSCrypt, defense) |
-| [docs/benchmark/LOADTEST.md](docs/benchmark/LOADTEST.md) | 全协议压测方法指南（benchclient 直连单端、pprof 双端采集、瓶颈分析） |
-| [docs/benchmark/benchmark-baseline.txt](docs/benchmark/benchmark-baseline.txt) | `go test -bench` 基线（`-benchmem`，AGENTS.md 命令刷新） |
-| [docs/benchmark/loadtest-baseline.txt](docs/benchmark/loadtest-baseline.txt) | benchclient 全协议 QPS/延迟基线数据（12 协议，每轮更新） |
-| [docs/poc/README.md](docs/poc/README.md) | 防御机制概念验证程序（hopguard/spoofguard/splitguard/poisonguard/capsguard） |
+| [docs/README.md](docs/README.md) | **Doc index** — navigation tree, load-test doc boundaries, conventions (read this first for new files) |
+| [docs/architecture.md](docs/architecture.md) | Full architecture, storage design, type reference |
+| [docs/flowcharts.md](docs/flowcharts.md) | Mermaid flowcharts of core features/protocols |
+| [AUDIT.md](AUDIT.md) | Audit playbook — dimensions, gates, root-cause patterns (lessons from every round backfilled in place) |
+| [docs/debug/debug.md](docs/debug/debug.md) | Debug config, test domains, TLCP/DTLCP E2E tests, dual-end load-test acceptance criteria |
+| [docs/debug/pprof-dual.sh](docs/debug/pprof-dual.sh) | Dual-end load-test & pprof capture script (leak re-check after audit fixes) |
+| [docs/benchmark/benchmark.md](docs/benchmark/benchmark.md) | Benchmark & E2E test guide (dnsperf, DNSCrypt, defense) |
+| [docs/benchmark/loadtest.md](docs/benchmark/loadtest.md) | All-protocol load-test methodology (benchclient direct single-end, pprof dual-end capture, bottleneck analysis) |
+| [docs/benchmark/benchmark-baseline.txt](docs/benchmark/benchmark-baseline.txt) | `go test -bench` baseline (`-benchmem`, refreshed via the AGENTS.md command) |
+| [docs/benchmark/loadtest-baseline.txt](docs/benchmark/loadtest-baseline.txt) | benchclient all-protocol QPS/latency baseline (12 protocols, updated each round) |
+| [docs/poc/README.md](docs/poc/README.md) | Defense-mechanism proof-of-concept programs (hopguard/spoofguard/splitguard/poisonguard/capsguard) |
 | [docs/rfc/](docs/rfc/) | Mirrored RFCs and drafts (125 txt files) |
-| [docs/rfc/GUIDELINE.md](docs/rfc/GUIDELINE.md) | RFC 精华指南 — 每个 RFC 的关键常量、协议流程、合规状态 |
+| [docs/rfc/guideline.md](docs/rfc/guideline.md) | RFC digest — key constants, protocol flows, compliance status per RFC |

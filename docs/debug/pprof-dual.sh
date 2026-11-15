@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 双端压测 & pprof 采集（ZJDNS ↔ ZJDNS）
 #
-# 与 LOADTEST.md 的区别：LOADTEST 用 benchclient 直连单端，本脚本走
+# 与 loadtest.md 的区别：LOADTEST 用 benchclient 直连单端，本脚本走
 # docs/debug/loopback 的完整协议链路 —— ZJDNS 转发客户端（12 种协议 +
 # DNSCrypt 4 变体）→ ZJDNS 全协议服务端，两端都开 pprof。用于验证
 # 协议栈 E2E 正确性、连接池复用和内存/goroutine 泄漏。
@@ -20,7 +20,7 @@
 set -u
 cd "$(dirname "$0")/../.."
 
-# ── 端口表（client 监听端口 = DEBUG.md 端口表）──
+# ── 端口表（client 监听端口 = debug.md 端口表）──
 declare -A PORTS=(
   [udp]=10553 [tcp]=10653 [tls]=10753 [https]=11853 [http3]=13953
   [quic]=10953 [dtls]=14953 [tlcp]=14553 [http-tlcp]=13553 [dtlcp]=14653
