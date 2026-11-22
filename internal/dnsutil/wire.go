@@ -1,12 +1,15 @@
 package dnsutil
 
 import (
+	_ "embed"
 	"fmt"
 
 	"github.com/klauspost/compress/zstd"
 )
 
-const zstdCompressLevel = zstd.SpeedDefault
+// zstdCompressLevel is SpeedFastest: with the dictionary the fastest level
+// lands within ~1% of SpeedDefault's ratio at ~40% lower encode CPU.
+const zstdCompressLevel = zstd.SpeedFastest
 
 // zstdEncoderConcurrency caps the encoder pool size.  klauspost's Encoder
 // keeps one ~1MB encoder per concurrent EncodeAll (default: GOMAXPROCS) —
@@ -14,6 +17,31 @@ const zstdCompressLevel = zstd.SpeedDefault
 // compressors are far beyond the actual need; the cap bounds resident
 // memory to ~4MB instead of ~20MB+ on multi-core hosts.
 const zstdEncoderConcurrency = 4
+
+// zstdDict is a trained dictionary for small DNS wire-format frames
+// (wire_dict.bin).  Cached wires above the compression threshold are only a
+// few hundred bytes — too small for zstd to build useful entropy tables from
+// scratch (it barely beat 4:5).  A dictionary pre-seeds those tables with
+// DNS's repetitive structure (headers, type/class/TTL windows, RRSIG/NSEC
+// shapes, common labels): on a representative corpus of packed responses
+// (A/AAAA/CNAME/MX/TXT/NS/SOA/DNSSEC, 258–692B) it cuts the compressed size
+// a further ~2.6× (75.7% → 29.4% of raw) while making encode ~7% and decode
+// ~2× FASTER at SpeedFastest — the dictionary shifts the level tradeoff so
+// the fastest level beats the old default on both axes.
+//
+// Regenerate with a corpus of packed >256B response wires (see the
+// benchmark corpus recipe in the wire compression benchmarks):
+//
+//	zstd --train corpus/*.bin --maxdict=16K -o wire_dict.bin
+//
+// Compat: frames written WITHOUT the dictionary (entries persisted by older
+// versions) decode fine through the dict-configured decoder, so upgrading
+// keeps old spill files readable.  The reverse is rejected ("unknown
+// dictionary") — never swap the embedded dict for an incompatible one
+// without keeping the previous dict loaded via WithDecoderDicts as well.
+//
+//go:embed wire_dict.bin
+var zstdDict []byte
 
 // zstd encoder/decoder for wire format compression. Created once, reused forever.
 var (
@@ -26,11 +54,12 @@ func init() {
 	zstdEncoder, err = zstd.NewWriter(nil,
 		zstd.WithEncoderLevel(zstdCompressLevel),
 		zstd.WithEncoderConcurrency(zstdEncoderConcurrency),
+		zstd.WithEncoderDict(zstdDict),
 	)
 	if err != nil {
 		panic(fmt.Sprintf("zstd encoder init: %v", err))
 	}
-	zstdDecoder, err = zstd.NewReader(nil)
+	zstdDecoder, err = zstd.NewReader(nil, zstd.WithDecoderDicts(zstdDict))
 	if err != nil {
 		panic(fmt.Sprintf("zstd decoder init: %v", err))
 	}
