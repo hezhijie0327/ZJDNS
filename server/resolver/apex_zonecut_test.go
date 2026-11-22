@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"zjdns/edns"
+	zdnsutil "zjdns/internal/dnsutil"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -249,7 +250,7 @@ func startMockDNS(t *testing.T, handler dns.HandlerFunc) string {
 // replyMsg builds an authoritative NOERROR reply to req.  The fork's server
 // writes packed messages; the caller fills the sections before Pack.
 func replyMsg(req *dns.Msg) *dns.Msg {
-	m := dnsutil.SetReply(new(dns.Msg), req)
+	m := zdnsutil.SetReply(new(dns.Msg), req)
 	m.Authoritative = true
 	return m
 }

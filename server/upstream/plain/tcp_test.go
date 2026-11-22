@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	zdnsutil "zjdns/internal/dnsutil"
+
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
 )
@@ -45,7 +47,7 @@ func startTCPResponder(t *testing.T, mutate func(reply, req *dns.Msg)) string {
 				if err := req.Unpack(); err != nil {
 					return
 				}
-				reply := dnsutil.SetReply(new(dns.Msg), req)
+				reply := zdnsutil.SetReply(new(dns.Msg), req)
 				mutate(reply, req)
 				if err := reply.Pack(); err != nil {
 					return

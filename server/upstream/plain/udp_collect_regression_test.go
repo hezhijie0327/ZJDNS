@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 	"zjdns/config"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/lrumap"
 	"zjdns/server/defense"
 	"zjdns/server/upstream/pool"
@@ -108,7 +109,7 @@ func (s *collectTestServer) nonceIP() netip.Addr {
 func (s *collectTestServer) reply(peer net.Addr, req *dns.Msg, ip netip.Addr, count int) {
 	for range count {
 		resp := new(dns.Msg)
-		dnsutil.SetReply(resp, req)
+		zdnsutil.SetReply(resp, req)
 		resp.Extra = []dns.RR{optRR()}
 		resp.Answer = []dns.RR{&dns.A{
 			Hdr:  dns.Header{Name: req.Question[0].Header().Name, Class: dns.ClassINET, TTL: 60},

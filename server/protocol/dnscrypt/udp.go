@@ -177,7 +177,7 @@ func (s *Server) handleSaturated(ctx context.Context, b []byte, addr net.Addr, p
 	// overload response (which reads m via the response writer) is out.
 	defer pool.DefaultMessage.Put(m)
 	resp := &dns.Msg{}
-	dnsutil.SetReply(resp, m)
+	zdnsutil.SetReply(resp, m)
 	resp.Rcode = dns.RcodeServerFailure
 	rw := &udpResponseWriter{
 		conn:    pc,

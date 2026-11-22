@@ -8,6 +8,7 @@ import (
 	"testing"
 	"zjdns/config"
 	"zjdns/edns"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/server/handler"
 
 	"codeberg.org/miekg/dns"
@@ -29,7 +30,7 @@ func BenchmarkResponseServePrePacked(b *testing.B) {
 	req.ID = 0xBEEF
 
 	packed := new(dns.Msg)
-	dnsutil.SetReply(packed, req)
+	zdnsutil.SetReply(packed, req)
 	packed.Answer = []dns.RR{&dns.A{
 		Hdr:  dns.Header{Name: "example.com.", TTL: 300, Class: dns.ClassINET},
 		Addr: netip.MustParseAddr("192.0.2.1"),
@@ -93,7 +94,7 @@ func BenchmarkResponseServeLargeWire(b *testing.B) {
 	req.ID = 0xBEEF
 
 	packed := new(dns.Msg)
-	dnsutil.SetReply(packed, req)
+	zdnsutil.SetReply(packed, req)
 	packed.RecursionAvailable = true
 	for range 100 {
 		packed.Answer = append(packed.Answer, &dns.A{

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 	"zjdns/config"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/lrumap"
 
 	"codeberg.org/miekg/dns"
@@ -59,7 +60,7 @@ func startFakeEchoUDPServer(tb testing.TB, lowercase bool) (addr string, receive
 			srv.received = append(srv.received, req.Question[0].Header().Name)
 			srv.mu.Unlock()
 
-			resp := dnsutil.SetReply(new(dns.Msg), req)
+			resp := zdnsutil.SetReply(new(dns.Msg), req)
 			resp.Authoritative = true
 			qname := req.Question[0].Header().Name
 			if lowercase {

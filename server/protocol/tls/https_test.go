@@ -26,7 +26,7 @@ func (h *ipCaptureHandler) ServeDNS(req *dns.Msg, meta edns.RequestMeta) *dns.Ms
 	h.got = meta.ClientIP
 	h.name = meta.ClientName
 	resp := new(dns.Msg)
-	dnsutil.SetReply(resp, req)
+	zdnsutil.SetReply(resp, req)
 	return resp
 }
 

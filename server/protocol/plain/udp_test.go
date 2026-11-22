@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	zdnsutil "zjdns/internal/dnsutil"
+
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
 )
@@ -23,7 +25,7 @@ func (nopGroup) Go(f func() error) { go func() { _ = f() }() }
 func replyHandler() dns.Handler {
 	return dns.HandlerFunc(func(_ context.Context, w dns.ResponseWriter, r *dns.Msg) {
 		resp := new(dns.Msg)
-		dnsutil.SetReply(resp, r)
+		zdnsutil.SetReply(resp, r)
 		resp.Answer = append(resp.Answer, &dns.A{
 			Hdr:  dns.Header{Name: "example.com.", TTL: 60, Class: dns.ClassINET},
 			Addr: netip.MustParseAddr("1.2.3.4"),

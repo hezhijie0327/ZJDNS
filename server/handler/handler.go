@@ -17,7 +17,6 @@ import (
 	"zjdns/server/resolver"
 
 	"codeberg.org/miekg/dns"
-	"codeberg.org/miekg/dns/dnsutil"
 )
 
 // Question is a type alias for resolver.Question.
@@ -82,7 +81,7 @@ func (h *Handler) ServeDNS(req *dns.Msg, meta edns.RequestMeta) *dns.Msg {
 	if req == nil || len(req.Question) == 0 {
 		msg := pool.DefaultMessage.Get()
 		if req != nil {
-			dnsutil.SetReply(msg, req)
+			zdnsutil.SetReply(msg, req)
 		} else {
 			msg.Response = true
 		}

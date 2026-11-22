@@ -13,6 +13,7 @@ import (
 	"zjdns/dnscert"
 	"zjdns/edns"
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
+	zdnsutil "zjdns/internal/dnsutil"
 	serverdnscrypt "zjdns/server/protocol/dnscrypt"
 
 	"codeberg.org/miekg/dns"
@@ -25,7 +26,7 @@ type testDNSHandler struct{}
 type bigResponseHandler struct{ n int }
 
 func (h *testDNSHandler) ServeDNS(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
-	reply := dnsutil.SetReply(new(dns.Msg), req)
+	reply := zdnsutil.SetReply(new(dns.Msg), req)
 	reply.Authoritative = true
 	q := req.Question[0]
 	rr := &dns.A{
@@ -440,7 +441,7 @@ func TestCertCacheRetainedOnTimeout(t *testing.T) {
 }
 
 func (h *bigResponseHandler) ServeDNS(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
-	reply := dnsutil.SetReply(new(dns.Msg), req)
+	reply := zdnsutil.SetReply(new(dns.Msg), req)
 	reply.Authoritative = true
 	qname := req.Question[0].Header().Name
 	for i := range h.n {

@@ -3,16 +3,16 @@ module zjdns
 go 1.27.0
 
 require (
-	codeberg.org/miekg/dns v0.6.134-0.20261113152910-1e99c56b650f
-	gitee.com/Trisia/gotlcp v1.6.2
-	github.com/cloudflare/circl v1.6.6-0.20261103013143-009e98e5d362
-	github.com/emmansun/gmsm v0.45.3
-	github.com/klauspost/compress v1.20.5-0.20261111161630-7213df05def4
-	github.com/pion/dtls/v4 v4.0.3-0.20261112210330-6a1a5cd31046
-	github.com/quic-go/quic-go v0.65.1-0.20261110205607-8d34dbcccc21
+	codeberg.org/miekg/dns v0.6.140
+	gitee.com/Trisia/gotlcp v1.6.3
+	github.com/cloudflare/circl v1.6.6-0.20261116231535-31be93db4772
+	github.com/emmansun/gmsm v0.45.4
+	github.com/klauspost/compress v1.20.5
+	github.com/pion/dtls/v4 v4.0.3-0.20261114100000-67c3adf17666
+	github.com/quic-go/quic-go v0.65.1-0.20261121205520-3f8632b6db5c
 	gitlab.com/go-extension/tls v0.0.0-20261021190435-364702b25a0c
 	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.62.0
+	golang.org/x/net v0.63.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
 )

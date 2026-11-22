@@ -8,7 +8,6 @@ import (
 	"zjdns/internal/ttl"
 
 	"codeberg.org/miekg/dns"
-	"codeberg.org/miekg/dns/dnsutil"
 )
 
 // BuildResponseMsg creates a basic DNS response message from a request.
@@ -19,7 +18,7 @@ func BuildResponseMsg(req *dns.Msg) *dns.Msg {
 
 	switch {
 	case req != nil && len(req.Question) > 0:
-		dnsutil.SetReply(msg, req)
+		zdnsutil.SetReply(msg, req)
 	case req != nil:
 		msg.Response = true
 		msg.Rcode = dns.RcodeFormatError

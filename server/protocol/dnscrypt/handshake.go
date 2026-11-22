@@ -10,6 +10,7 @@ import (
 	"time"
 	"zjdns/config"
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
 
@@ -44,7 +45,7 @@ func (s *Server) handleHandshake(b []byte, isUDP bool) (res []byte, err error) {
 		// the client waiting out its own timeout (a perceived hang), while
 		// an explicit REFUSED fails the fetch in one RTT.
 		refused := pool.DefaultMessage.Get()
-		dnsutil.SetReply(refused, m)
+		zdnsutil.SetReply(refused, m)
 		refused.Rcode = dns.RcodeRefused
 		// RA=1 like the cert path: this server is a recursive resolver, the
 		// REFUSED is policy, not lack of recursion.  AA stays 0 — a refusal is
@@ -91,7 +92,7 @@ func (s *Server) handleHandshake(b []byte, isUDP bool) (res []byte, err error) {
 		// Pack a temporary classical-only response to measure the wire size.
 		// Use m (still alive — not yet returned to the pool) for SetReply.
 		tmp := pool.DefaultMessage.Get()
-		dnsutil.SetReply(tmp, m)
+		zdnsutil.SetReply(tmp, m)
 		tmp.Answer = append(tmp.Answer, &dns.TXT{
 			Hdr: dns.Header{
 				Name:  q.Header().Name,
@@ -113,7 +114,7 @@ func (s *Server) handleHandshake(b []byte, isUDP bool) (res []byte, err error) {
 
 	// Build the actual reply.
 	reply := pool.DefaultMessage.Get()
-	dnsutil.SetReply(reply, m)
+	zdnsutil.SetReply(reply, m)
 	pool.DefaultMessage.Put(m)
 	m = nil // prevent defer from double-Put
 

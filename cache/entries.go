@@ -350,7 +350,7 @@ func (s *Cache) Set(qname string, qtype, qclass uint16, ecs *config.ECSOption,
 	}
 
 	msg := pool.DefaultMessage.Get()
-	dnsutil.SetReply(msg, queryMsg)
+	zdnsutil.SetReply(msg, queryMsg)
 	// The pre-packed wire is served verbatim on cache hits (both the
 	// direct-wire fast path and the Unpack path re-derive header flags from
 	// the stored wire) — complete the fields SetReply leaves wrong: RA

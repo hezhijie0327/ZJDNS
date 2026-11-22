@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 
+	zdnsutil "zjdns/internal/dnsutil"
+
 	"codeberg.org/miekg/dns"
-	"codeberg.org/miekg/dns/dnsutil"
 )
 
 func TestProbeDNSQuery_UDP(t *testing.T) {
@@ -57,7 +58,7 @@ func TestProbeDNSQuery_UDPIgnoresGarbage(t *testing.T) {
 			return
 		}
 		m := new(dns.Msg)
-		dnsutil.SetReply(m, req)
+		zdnsutil.SetReply(m, req)
 		m.Rcode = dns.RcodeRefused
 		if err := m.Pack(); err != nil {
 			return
@@ -96,7 +97,7 @@ func TestProbeDNSQuery_UDPIgnoresQueryEcho(t *testing.T) {
 			return
 		}
 		m := new(dns.Msg)
-		dnsutil.SetReply(m, req)
+		zdnsutil.SetReply(m, req)
 		m.Rcode = dns.RcodeRefused
 		if err := m.Pack(); err != nil {
 			return
@@ -182,7 +183,7 @@ func startTestDNSServer(t *testing.T, tcp bool) (port int, stop func()) {
 	t.Helper()
 	handler := dns.HandlerFunc(func(_ context.Context, w dns.ResponseWriter, req *dns.Msg) {
 		m := new(dns.Msg)
-		dnsutil.SetReply(m, req)
+		zdnsutil.SetReply(m, req)
 		m.Rcode = dns.RcodeRefused
 		_, _ = m.WriteTo(w)
 	})

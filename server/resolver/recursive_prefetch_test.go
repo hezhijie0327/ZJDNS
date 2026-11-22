@@ -8,6 +8,7 @@ import (
 	"time"
 	"zjdns/config"
 	"zjdns/edns"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	"zjdns/internal/lrumap"
 	"zjdns/server/defense"
@@ -81,7 +82,7 @@ func TestResolve_FirstIterationDNSKEYPrefetch(t *testing.T) {
 				case <-ctx.Done():
 					return &upstream.Result{Error: ctx.Err()}
 				}
-				resp := dnsutil.SetReply(new(dns.Msg), msg)
+				resp := zdnsutil.SetReply(new(dns.Msg), msg)
 				resp.Ns = append(resp.Ns, &dns.NS{
 					Hdr: dns.Header{Name: "test.", Class: dns.ClassINET, TTL: 300},
 					Ns:  "ns.test.",
@@ -93,7 +94,7 @@ func TestResolve_FirstIterationDNSKEYPrefetch(t *testing.T) {
 				if len(msg.Question) > 0 && dns.RRToType(msg.Question[0]) == dns.TypeDNSKEY {
 					dnskeySeen.Store(true)
 				}
-				resp := dnsutil.SetReply(new(dns.Msg), msg)
+				resp := zdnsutil.SetReply(new(dns.Msg), msg)
 				resp.Answer = append(resp.Answer, aRec("example.test.", "192.0.2.1"))
 				return &upstream.Result{Response: resp}
 			}

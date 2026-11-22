@@ -15,7 +15,7 @@ func TestTruncateWire(t *testing.T) {
 	req.ID = 0xBEEF
 
 	msg := new(dns.Msg)
-	dnsutil.SetReply(msg, req)
+	zdnsutil.SetReply(msg, req)
 	msg.RecursionAvailable = true
 	for range 10 {
 		msg.Answer = append(msg.Answer, &dns.A{
@@ -61,7 +61,7 @@ func TestTruncateWire_KeepsOPT(t *testing.T) {
 	req.ID = 0xBEEF
 
 	msg := new(dns.Msg)
-	dnsutil.SetReply(msg, req)
+	zdnsutil.SetReply(msg, req)
 	msg.RecursionAvailable = true
 	msg.UDPSize = 1232
 	msg.Answer = []dns.RR{&dns.A{

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"zjdns/config"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
 	"zjdns/server/handler"
@@ -68,7 +69,7 @@ func (m *Validation) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			}
 			msg := pool.DefaultMessage.Get()
 			if qctx.Req != nil {
-				dnsutil.SetReply(msg, qctx.Req)
+				zdnsutil.SetReply(msg, qctx.Req)
 			} else {
 				msg.Response = true
 			}
@@ -85,7 +86,7 @@ func (m *Validation) Wrap(next handler.QueryHandler) handler.QueryHandler {
 				log.Debugf("QUERY: rejecting non-query opcode %d with NOTIMP", req.Opcode)
 			}
 			msg := pool.DefaultMessage.Get()
-			dnsutil.SetReply(msg, req)
+			zdnsutil.SetReply(msg, req)
 			msg.Rcode = dns.RcodeNotImplemented
 			qctx.Res = msg
 			return nil
@@ -99,7 +100,7 @@ func (m *Validation) Wrap(next handler.QueryHandler) handler.QueryHandler {
 				log.Debugf("QUERY: rejecting multi-question query (%d questions) with FORMERR", len(qctx.Req.Question))
 			}
 			msg := pool.DefaultMessage.Get()
-			dnsutil.SetReply(msg, qctx.Req)
+			zdnsutil.SetReply(msg, qctx.Req)
 			msg.Rcode = dns.RcodeFormatError
 			qctx.Res = msg
 			return nil
@@ -116,7 +117,7 @@ func (m *Validation) Wrap(next handler.QueryHandler) handler.QueryHandler {
 				log.Debugf("QUERY: rejecting non-IN/CHAOS class %d for %s with REFUSED", qd.Header().Class, qname)
 			}
 			msg := pool.DefaultMessage.Get()
-			dnsutil.SetReply(msg, qctx.Req)
+			zdnsutil.SetReply(msg, qctx.Req)
 			msg.Rcode = dns.RcodeRefused
 			qctx.Res = msg
 			return nil
@@ -154,7 +155,7 @@ func (m *Validation) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			}
 		}
 		msg := pool.DefaultMessage.Get()
-		dnsutil.SetReply(msg, qctx.Req)
+		zdnsutil.SetReply(msg, qctx.Req)
 		// RFC 9824 §3.5: NXNAME (Meta-TYPE 128) queries MUST be answered with
 		// FORMERR; AXFR/IXFR remain REFUSED (transfer rejection).
 		if qtype == dns.TypeNXNAME {

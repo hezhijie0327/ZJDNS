@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 	"zjdns/edns"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/server/upstream"
 
 	"codeberg.org/miekg/dns"
@@ -65,7 +66,7 @@ func TestResolve_PoisonProbeOverlapsDataQuery(t *testing.T) {
 				if len(msg.Question) > 0 && dns.RRToType(msg.Question[0]) == dns.TypeDNSKEY {
 					return nsReply(msg, dns.RcodeSuccess)
 				}
-				resp := dnsutil.SetReply(new(dns.Msg), msg)
+				resp := zdnsutil.SetReply(new(dns.Msg), msg)
 				resp.Ns = append(resp.Ns, tldNS("ns1.test."), tldNS("ns2.test."))
 				resp.Extra = append(resp.Extra, aRec("ns1.test.", "10.9.0.2"), aRec("ns2.test.", "10.9.0.3"))
 				return &upstream.Result{Response: resp}
@@ -75,7 +76,7 @@ func TestResolve_PoisonProbeOverlapsDataQuery(t *testing.T) {
 					if len(msg.Pseudo) == 0 {
 						// Bare query = the hijack probe.
 						if c.poisonProbe {
-							resp := dnsutil.SetReply(new(dns.Msg), msg)
+							resp := zdnsutil.SetReply(new(dns.Msg), msg)
 							resp.Answer = append(resp.Answer, aRec(qname, "93.46.8.89")) // GFW blackhole injection
 							return &upstream.Result{Response: resp}
 						}
@@ -85,7 +86,7 @@ func TestResolve_PoisonProbeOverlapsDataQuery(t *testing.T) {
 						return nsReply(msg, dns.RcodeSuccess) // clean — no answer records
 					}
 					// EDNS query = the walk's data query → referral to child zone.
-					resp := dnsutil.SetReply(new(dns.Msg), msg)
+					resp := zdnsutil.SetReply(new(dns.Msg), msg)
 					resp.Ns = append(resp.Ns, childNS("ns1.child.test."), childNS("ns2.child.test."))
 					resp.Extra = append(resp.Extra, aRec("ns1.child.test.", "10.9.0.4"), aRec("ns2.child.test.", "10.9.0.5"))
 					return &upstream.Result{Response: resp}
@@ -95,7 +96,7 @@ func TestResolve_PoisonProbeOverlapsDataQuery(t *testing.T) {
 				if !delayed(ctx, levelDelay) {
 					return &upstream.Result{Error: ctx.Err()}
 				}
-				resp := dnsutil.SetReply(new(dns.Msg), msg)
+				resp := zdnsutil.SetReply(new(dns.Msg), msg)
 				resp.Answer = append(resp.Answer, aRec(qname, "192.0.2.1"))
 				return &upstream.Result{Response: resp}
 			}

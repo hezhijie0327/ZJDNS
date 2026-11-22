@@ -59,7 +59,7 @@ func TestDOHCacheControl(t *testing.T) {
 // pins that the decrement leaves EDNS metadata intact.
 func TestExecuteDoHRequestAgeTTL(t *testing.T) {
 	resp := new(dns.Msg)
-	dnsutil.SetReply(resp, new(dns.Msg))
+	SetReply(resp, new(dns.Msg))
 	resp.Answer = []dns.RR{
 		&dns.A{Hdr: dns.Header{Name: "cached.example.com.", Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("192.0.2.1")},
 	}

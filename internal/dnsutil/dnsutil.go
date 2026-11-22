@@ -244,3 +244,26 @@ func SetQuestionAny(m *dns.Msg, z string, t uint16, c ...uint16) {
 		RRType: t,
 	}}
 }
+
+// SetReply creates a reply message from r in m: it copies the ID, opcode and
+// question; the RecursionDesired, CheckingDisabled and Security bits are
+// copied for query opcodes; all other sections are reset.  It replicates the
+// two-argument dnsutil.SetReply removed upstream in codeberg.org/miekg/dns
+// v0.6.140 (whose one-argument successor mutates the request in place,
+// clashing with pooled request messages), and unlike Msg.Copy it never shares
+// the Data buffer between request and reply.
+func SetReply(m, r *dns.Msg) *dns.Msg {
+	m.ID = r.ID
+	m.Response = true
+	m.Opcode = r.Opcode
+	if m.Opcode == dns.OpcodeQuery {
+		m.RecursionDesired = r.RecursionDesired
+		m.CheckingDisabled = r.CheckingDisabled
+		m.Security = r.Security
+	}
+	m.Flags = 0 // RFC 6891, section 6.1.4: a sender zeroes these.
+	m.Rcode = dns.RcodeSuccess
+	m.Question = r.Question
+	m.Reset()
+	return m
+}

@@ -42,8 +42,9 @@ import (
 
 	"golang.org/x/net/ipv4"
 
+	zdnsutil "zjdns/internal/dnsutil"
+
 	"codeberg.org/miekg/dns"
-	"codeberg.org/miekg/dns/dnsutil"
 )
 
 // ttlConn stamps a chosen IP TTL on every WriteTo.
@@ -115,7 +116,7 @@ func answer(fakePC, realPC net.PacketConn, src net.Addr, q *dns.Msg, fakes int, 
 		fakeQname = strings.ToLower(fakeQname)
 	}
 	for i := range fakes {
-		fake := dnsutil.SetReply(new(dns.Msg), q)
+		fake := zdnsutil.SetReply(new(dns.Msg), q)
 		// The GFW empirical shape carries no OPT — drop the DO bit
 		// SetReply copied from the query (the fork's Pack materialises an
 		// OPT whenever Security is set).  -fake-edns keeps it to model a
@@ -136,7 +137,7 @@ func answer(fakePC, realPC net.PacketConn, src net.Addr, q *dns.Msg, fakes int, 
 
 	time.Sleep(delay)
 
-	realMsg := dnsutil.SetReply(new(dns.Msg), q)
+	realMsg := zdnsutil.SetReply(new(dns.Msg), q)
 	realMsg.ID = q.ID
 	realMsg.Answer = []dns.RR{&dns.A{
 		Hdr:  dns.Header{Name: q.Question[0].Header().Name, Class: dns.ClassINET, TTL: 300},

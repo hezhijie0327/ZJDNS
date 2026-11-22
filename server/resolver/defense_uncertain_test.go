@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 	"zjdns/edns"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/server/upstream"
 
 	"codeberg.org/miekg/dns"
-	"codeberg.org/miekg/dns/dnsutil"
 )
 
 // TestApplyDefenseUncertainty verifies the terminal-walk marking: an
@@ -54,7 +54,7 @@ func TestResolveDefenseUncertainPropagation(t *testing.T) {
 	t.Cleanup(func() { rootHints = oldHints })
 
 	rootHandler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
-		resp := dnsutil.SetReply(new(dns.Msg), msg)
+		resp := zdnsutil.SetReply(new(dns.Msg), msg)
 		resp.Ns = append(resp.Ns, &dns.NS{
 			Hdr: dns.Header{Name: "test.", Class: dns.ClassINET, TTL: 300},
 			Ns:  "ns.test.",
@@ -63,7 +63,7 @@ func TestResolveDefenseUncertainPropagation(t *testing.T) {
 		return &upstream.Result{Response: resp}
 	}
 	tldHandler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
-		resp := dnsutil.SetReply(new(dns.Msg), msg)
+		resp := zdnsutil.SetReply(new(dns.Msg), msg)
 		resp.Answer = append(resp.Answer, aRec("example.test.", "192.0.2.1"))
 		// The defense layer could not positively verify this UDP response.
 		return &upstream.Result{Response: resp, Uncertain: true}
@@ -99,7 +99,7 @@ func TestResolveDefenseUncertainPropagation(t *testing.T) {
 	verified := &fakeNSClient{handlers: map[string]nsScriptHandler{
 		"10.9.0.1:53": rootHandler,
 		"10.9.0.2:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
-			resp := dnsutil.SetReply(new(dns.Msg), msg)
+			resp := zdnsutil.SetReply(new(dns.Msg), msg)
 			resp.Answer = append(resp.Answer, aRec("example.test.", "192.0.2.1"))
 			return &upstream.Result{Response: resp}
 		},

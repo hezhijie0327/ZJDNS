@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"testing"
 	"zjdns/config"
+	zdnsutil "zjdns/internal/dnsutil"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -157,7 +158,7 @@ func TestParseFromDNS_ClientSubnetRoundTrip(t *testing.T) {
 
 			// Apply the parsed ECS to a response message.
 			resp := new(dns.Msg)
-			dnsutil.SetReply(resp, req)
+			zdnsutil.SetReply(resp, req)
 			h.ApplyToMessage(resp, parsed, false, "", nil, false, true, 0)
 
 			// Verify the response contains the client's SUBNET.

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"testing"
 	"zjdns/config"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 
 	"codeberg.org/miekg/dns"
@@ -47,7 +48,7 @@ func startFakeUDPServer(tb testing.TB) (addr string, shutdown func()) {
 			}
 			req.Data = nil
 
-			resp := dnsutil.SetReply(new(dns.Msg), req)
+			resp := zdnsutil.SetReply(new(dns.Msg), req)
 			resp.Authoritative = true
 			if len(req.Question) > 0 {
 				qtype := dns.RRToType(req.Question[0])
@@ -211,7 +212,7 @@ func handleFakeTCPConn(conn net.Conn) {
 		}
 		req.Data = nil
 
-		resp := dnsutil.SetReply(new(dns.Msg), req)
+		resp := zdnsutil.SetReply(new(dns.Msg), req)
 		resp.Authoritative = true
 		if len(req.Question) > 0 {
 			qtype := dns.RRToType(req.Question[0])

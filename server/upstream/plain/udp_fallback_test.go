@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	zdnsutil "zjdns/internal/dnsutil"
+
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
 )
@@ -34,7 +36,7 @@ func TestExchangeOneShotUDP(t *testing.T) {
 				continue
 			}
 			reply := new(dns.Msg)
-			dnsutil.SetReply(reply, req)
+			zdnsutil.SetReply(reply, req)
 			if err := reply.Pack(); err != nil {
 				continue
 			}

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"zjdns/config"
 	"zjdns/edns"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/server/handler"
 
 	"codeberg.org/miekg/dns"
@@ -27,7 +28,7 @@ func newResponseChain(t *testing.T, secure bool) (handler.QueryHandler, *dns.Msg
 	req.ID = 0xBEEF
 
 	packed := new(dns.Msg)
-	dnsutil.SetReply(packed, req)
+	zdnsutil.SetReply(packed, req)
 	packed.Answer = []dns.RR{&dns.A{
 		Hdr:  dns.Header{Name: "example.com.", TTL: 300, Class: dns.ClassINET},
 		Addr: netip.MustParseAddr("192.0.2.1"),
@@ -113,7 +114,7 @@ func TestResponseMiddleware_PrePackedUnpackFailure(t *testing.T) {
 	req.ID = 0xBEEF
 
 	packed := new(dns.Msg)
-	dnsutil.SetReply(packed, req)
+	zdnsutil.SetReply(packed, req)
 	packed.Answer = []dns.RR{&dns.A{
 		Hdr:  dns.Header{Name: "example.com.", TTL: 300, Class: dns.ClassINET},
 		Addr: netip.MustParseAddr("192.0.2.1"),
@@ -192,7 +193,7 @@ func prePackedWithNSEC(t *testing.T) (req, packed *dns.Msg) {
 	req.ID = 0xBEEF
 
 	packed = new(dns.Msg)
-	dnsutil.SetReply(packed, req)
+	zdnsutil.SetReply(packed, req)
 	packed.RecursionAvailable = true
 	packed.Ns = []dns.RR{
 		&dns.NSEC{Hdr: dns.Header{Name: "alpha.example.com.", Class: dns.ClassINET, TTL: 600}, NextDomain: "zulu.example.com."},
@@ -346,7 +347,7 @@ func TestResponseMiddleware_TCPKeepalive(t *testing.T) {
 	}
 	next := handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
 		res := new(dns.Msg)
-		dnsutil.SetReply(res, qctx.Req)
+		zdnsutil.SetReply(res, qctx.Req)
 		res.Answer = []dns.RR{&dns.A{
 			Hdr:  dns.Header{Name: "example.com.", TTL: 300, Class: dns.ClassINET},
 			Addr: netip.MustParseAddr("192.0.2.1"),

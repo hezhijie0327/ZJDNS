@@ -64,7 +64,7 @@ func handleFakePipeConn(conn net.Conn, done chan struct{}) {
 		}
 		req.Data = nil
 
-		resp := dnsutil.SetReply(new(dns.Msg), req)
+		resp := zdnsutil.SetReply(new(dns.Msg), req)
 		resp.Authoritative = true
 		if len(req.Question) > 0 {
 			qtype := dns.RRToType(req.Question[0])

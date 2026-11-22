@@ -13,7 +13,7 @@ import (
 // an EDNS OPT in Additional, returning the wire.
 func buildTruncatable(t *testing.T, withOPT bool) []byte {
 	t.Helper()
-	resp := dnsutil.SetReply(new(dns.Msg), dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA))
+	resp := SetReply(new(dns.Msg), dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA))
 	resp.Answer = append(resp.Answer, &dns.A{
 		Hdr:  dns.Header{Name: "example.com.", TTL: 60, Class: dns.ClassINET},
 		Addr: netip.MustParseAddr("93.184.216.34"),

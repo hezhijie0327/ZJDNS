@@ -10,6 +10,7 @@ import (
 	"time"
 	"zjdns/config"
 	"zjdns/edns"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/server/defense"
 	"zjdns/server/upstream"
 
@@ -64,7 +65,7 @@ func (f *fakeNSClient) ExecuteQuery(ctx context.Context, msg *dns.Msg, server *c
 // nsReply builds an rcode response echoing the query's question (the
 // responseEchoesQuestion gate rejects anything else).
 func nsReply(msg *dns.Msg, rcode int) *upstream.Result {
-	resp := dnsutil.SetReply(new(dns.Msg), msg)
+	resp := zdnsutil.SetReply(new(dns.Msg), msg)
 	resp.Rcode = uint16(rcode) //nolint:gosec // G115: rcode — protocol-bounded uint16
 	return &upstream.Result{Response: resp}
 }
@@ -282,7 +283,7 @@ func TestProbeTLDForPoison_AnyPoisonedWins(t *testing.T) {
 			return nsReply(msg, dns.RcodeSuccess) // clean — no answer records
 		},
 		"10.0.0.2:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
-			resp := dnsutil.SetReply(new(dns.Msg), msg)
+			resp := zdnsutil.SetReply(new(dns.Msg), msg)
 			resp.Answer = append(resp.Answer, aRec(qname, "93.46.8.89")) // GFW blackhole injection
 			return &upstream.Result{Response: resp}
 		},
@@ -421,7 +422,7 @@ func TestFilterByFamily_Policies(t *testing.T) {
 // after DefaultFanoutWidenDelay — the walk must still succeed.
 func TestQueryNameserversConcurrent_WidenBeyondFirstBatch(t *testing.T) {
 	handler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
-		resp := dnsutil.SetReply(new(dns.Msg), msg)
+		resp := zdnsutil.SetReply(new(dns.Msg), msg)
 		resp.Answer = append(resp.Answer, aRec("widen.test.", "192.0.2.1"))
 		return &upstream.Result{Response: resp}
 	}

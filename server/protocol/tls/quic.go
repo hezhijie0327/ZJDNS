@@ -17,7 +17,6 @@ import (
 	"zjdns/internal/pool"
 
 	"codeberg.org/miekg/dns"
-	"codeberg.org/miekg/dns/dnsutil"
 	"github.com/quic-go/quic-go"
 	"golang.org/x/sync/errgroup"
 )
@@ -269,7 +268,7 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 	// server must either queue the query until the handshake completes or
 	// reply REFUSED with EDE "Too Early" — a stream reset is neither.
 	if used0RTT && req.Opcode != dns.OpcodeQuery && req.Opcode != dns.OpcodeNotify {
-		refused := dnsutil.SetReply(&dns.Msg{}, req)
+		refused := zdnsutil.SetReply(&dns.Msg{}, req)
 		refused.Rcode = dns.RcodeRefused
 		if err := s.respondQUIC(stream, refused); err != nil {
 			log.Debugf("TLS: DoQ 0-RTT REFUSED send failed: %v", err)

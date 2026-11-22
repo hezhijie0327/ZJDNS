@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"testing"
 	"zjdns/config"
+	zdnsutil "zjdns/internal/dnsutil"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -16,7 +17,7 @@ func oversizedResponse(b *testing.B, n int) (msg *dns.Msg, wire []byte) {
 	req := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
 	req.ID = 0xBEEF
 	msg = new(dns.Msg)
-	dnsutil.SetReply(msg, req)
+	zdnsutil.SetReply(msg, req)
 	msg.RecursionAvailable = true
 	for range n {
 		msg.Answer = append(msg.Answer, &dns.A{
