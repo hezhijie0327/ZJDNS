@@ -3,14 +3,14 @@ module zjdns
 go 1.27.0
 
 require (
-	codeberg.org/miekg/dns v0.6.140
+	codeberg.org/miekg/dns v0.6.153-0.20261130143533-5756a9ee2867
 	gitee.com/Trisia/gotlcp v1.6.3
 	github.com/cloudflare/circl v1.6.6-0.20261116231535-31be93db4772
 	github.com/emmansun/gmsm v0.45.4
-	github.com/klauspost/compress v1.20.5
-	github.com/pion/dtls/v4 v4.0.3-0.20261114100000-67c3adf17666
-	github.com/quic-go/quic-go v0.65.1-0.20261121205520-3f8632b6db5c
-	gitlab.com/go-extension/tls v0.0.0-20261021190435-364702b25a0c
+	github.com/klauspost/compress v1.20.6-0.20261201214402-0efa8e0e6f71
+	github.com/pion/dtls/v4 v4.0.3-0.20261202055351-aaa6c7c45d5e
+	github.com/quic-go/quic-go v0.66.1-0.20261130004946-1dbb5a9c64e1
+	gitlab.com/go-extension/tls v0.0.0-20261130204206-281d4dfba43b
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.63.0
 	golang.org/x/sync v0.25.0
@@ -19,12 +19,12 @@ require (
 
 require (
 	github.com/RyuaNerin/go-krypto v1.3.0 // indirect
-	github.com/andybalholm/brotli v1.3.0 // indirect
 	github.com/blang/semver/v4 v4.0.0 // indirect
 	github.com/cronokirby/saferith v0.33.1-0.20250226174546-1f11f94ce488 // indirect
 	github.com/dgryski/go-camellia v0.0.0-20191119043421-69a8a13fb23d // indirect
+	github.com/molecule-man/go-brrr v1.3.1 // indirect
 	github.com/pion/logging v0.2.4 // indirect
-	github.com/pion/transport/v5 v5.1.5 // indirect
+	github.com/pion/transport/v5 v5.1.6 // indirect
 	github.com/pmorjan/kmod v1.1.1 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/rogpeppe/go-internal v1.15.0 // indirect
@@ -32,7 +32,7 @@ require (
 	gitlab.com/go-extension/ffdh v0.0.0-20251208192952-367b797915cb // indirect
 	gitlab.com/go-extension/hash v0.0.0-20250912170447-263d1d8375e4 // indirect
 	gitlab.com/go-extension/io v0.0.0-20260929105507-614496a44375 // indirect
-	gitlab.com/go-extension/rand v0.0.0-20240303103951-707937a049b5 // indirect
+	gitlab.com/go-extension/rand v0.0.0-20261128182600-756dfcfec01a // indirect
 	gitlab.com/go-extension/utils v0.0.0-20251006173700-b62b19cda891 // indirect
 	go.uber.org/mock v0.6.0 // indirect
 	golang.org/x/text v0.44.0 // indirect

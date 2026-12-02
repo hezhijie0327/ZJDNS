@@ -145,15 +145,15 @@ func TestUDPAcceptSemantics(t *testing.T) {
 		t.Fatalf("want NOTIMP for opcode 15, got %d", reply.Rcode)
 	}
 
-	// RRSIG query — REFUSED.
+	// RRSIG query — FORMERR (aligned with upstream DefaultMsgAcceptFunc / BIND).
 	rrsig := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeRRSIG)
 	rrsig.ID = 0x24
 	if err := rrsig.Pack(); err != nil {
 		t.Fatalf("pack: %v", err)
 	}
 	reply, _ = exchange(t, client, rrsig.Data, true)
-	if reply.Rcode != dns.RcodeRefused {
-		t.Fatalf("want REFUSED for RRSIG query, got %d", reply.Rcode)
+	if reply.Rcode != dns.RcodeFormatError {
+		t.Fatalf("want FORMERR for RRSIG query, got %d", reply.Rcode)
 	}
 
 	// Truncated garbage — silently dropped.

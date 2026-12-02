@@ -33,25 +33,12 @@ refresh).
 
 ## Patches
 
-### 0001 — kernel_linux.go: missing `fallthrough` in the >=6.19 capability case
-
-`init()`'s version-capability switch added the `TLS_TX_MAX_PAYLOAD` (>=6.19)
-arm without `fallthrough`. Go switches do not fall through implicitly, so on
-kernels >= 6.19 the switch exits after that first arm and `kernel.TLS` stays
-false — eTLS then silently skips kernel offload for every connection
-(`setup()` returns at `if !kernel.TLS`), with no log line and no setsockopt
-attempt (strace shows zero `TCP_ULP`).
-
-Isolated A/B proof with a simulated `7.2.8-x64v2-xanmod1` uname: upstream
-installs nothing (`TlsTxSw` unchanged); with the fallthrough the install
-sequence `TCP_ULP → TLS_RX/TLS_TX` succeeds and `TlsTxSw` increments.
-
-### 0002 — kernel_linux.go: semver.Parse rejects 4-part vendor kernel releases
+### 0001 — kernel_linux.go: semver.Parse rejects 4-part vendor kernel releases
 
 `init()` parsed `uname.Release` with strict semver. Vendor releases with a
 4-part version core (WSL `6.18.33.2-microsoft-standard-WSL2`, BSP kernels)
 are invalid semver, so the parse failed and `init()` returned before setting
-any capability — same silent KTLS disable, different gate. Fix: on parse
+any capability — silently disabling KTLS process-wide. Fix: on parse
 failure, coerce the pre-release base's first three dot segments to
 MAJOR.MINOR.PATCH and retry; any other malformed release keeps the upstream
 behaviour. Every capability threshold is a minor-version boundary, so the
@@ -61,10 +48,13 @@ Verified on WSL (real `6.18.33.2-microsoft-standard-WSL2`): upstream code
 makes zero `TCP_ULP` attempts; with the coercion the shared-port DoT/DoH
 install sequence succeeds and `TlsTxSw` increments.
 
-## Re-sync (after upstream fixes these / when bumping the pin)
+(Previously this directory also carried a patch for a missing `fallthrough` in
+the `>=6.19` capability case; fixed upstream in `v0.0.0-20261130204206-281d4dfba43b`.)
 
-1. Update the `require` version in `go.mod` (upstream fixed both bugs:
-   also delete the patches here, the replace line in `go.mod`, this
+## Re-sync (after upstream fixes this / when bumping the pin)
+
+1. Update the `require` version in `go.mod` (once upstream fixes the remaining
+   bug: also delete the patch here, the replace line in `go.mod`, this
    directory, `scripts/prepare-etls.{sh,ps1}`, the `.gitignore` stanza and
    the `.etls-patched/README.md` bootstrap).
 2. Bump only: `sh scripts/prepare-etls.sh` (or the `.ps1` twin) — if a patch fails to apply,
