@@ -214,7 +214,9 @@ func TestDetectTCPProtocol_PeekStalledPartialHeader(t *testing.T) {
 	// sniff budget.
 	_ = client.Close()
 	_ = server.Close()
-	<-done
+	if err := <-done; err == nil {
+		t.Fatal("expected error after closing stalled peer")
+	}
 
 	burned := runtimeGoroutineCPUTime(t) - before
 	// A hot poll loop burns 100% of one core for its window (>300ms here).

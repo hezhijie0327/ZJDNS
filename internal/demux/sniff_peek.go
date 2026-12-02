@@ -13,11 +13,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// errPeekFallback signals that the conn cannot be peeked (not syscall-backed,
-// or recvfrom rejected MSG_PEEK) — sniffHeader falls back to the destructive
-// read path, which works for any net.Conn.
-var errPeekFallback = errors.New("demux: conn does not support MSG_PEEK")
-
 // Backoff bounds for a stalled partial-header peer: poll(2) is level-triggered
 // and MSG_PEEK never consumes, so bytes already queued keep POLLIN permanently
 // ready — without a zero-progress backoff a peer sending 1–4 bytes and stalling
@@ -26,6 +21,11 @@ const (
 	peekStallBackoffStart = time.Millisecond
 	peekStallBackoffMax   = 50 * time.Millisecond
 )
+
+// errPeekFallback signals that the conn cannot be peeked (not syscall-backed,
+// or recvfrom rejected MSG_PEEK) — sniffHeader falls back to the destructive
+// read path, which works for any net.Conn.
+var errPeekFallback = errors.New("demux: conn does not support MSG_PEEK")
 
 // sniffHeader reads the record header non-destructively: recvfrom(MSG_PEEK)
 // leaves every byte queued, so the TLS route can hand the raw *net.TCPConn to

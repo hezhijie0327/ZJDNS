@@ -24,7 +24,7 @@ const udpRcvBufTarget = 1 << 22 // 4 MiB
 // the same choice dnscrypt-proxy makes.
 func UDPListenControl(multiShard bool) func(string, string, syscall.RawConn) error {
 	return func(network, _ string, c syscall.RawConn) error {
-		isV6 := len(network) > 0 && network[len(network)-1] == '6'
+		isV6 := network != "" && network[len(network)-1] == '6'
 		var serr error
 		err := c.Control(func(fd uintptr) {
 			if multiShard {
