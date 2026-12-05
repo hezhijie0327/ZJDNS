@@ -25,14 +25,14 @@ declare -A PORTS=(
   [udp]=10553 [tcp]=10653 [tls]=10753 [https]=11853 [http3]=13953
   [quic]=10953 [dtls]=14953 [tlcp]=14553 [http-tlcp]=13553 [dtlcp]=14653
   [dnscrypt]=12444 [dnscrypt-classic]=12445 [dnscrypt-ephemeral]=12446
-  [dnscrypt-ephemeral-classical]=22544
+  [dnscrypt-ephemeral-classical]=22544 [odoh]=12953 [odoh-relay]=12954
 )
 declare -A PPROF=(
   [server]=16060
   [udp]=17061 [tcp]=17062 [tls]=17063 [https]=17064 [http3]=17065
   [quic]=17066 [dtls]=17067 [tlcp]=17068 [http-tlcp]=17069 [dtlcp]=17070
   [dnscrypt]=17071 [dnscrypt-classic]=17072 [dnscrypt-ephemeral]=17073
-  [dnscrypt-ephemeral-classical]=17074
+  [dnscrypt-ephemeral-classical]=17074 [odoh]=17075 [odoh-relay]=17076
 )
 
 WORK=/tmp/zjdns-pprof
@@ -61,7 +61,7 @@ json.dump(srv, open(f'{work}/server.json', 'w'), indent=1)
 pprof = {'udp':17061,'tcp':17062,'tls':17063,'https':17064,'http3':17065,
          'quic':17066,'dtls':17067,'tlcp':17068,'http-tlcp':17069,'dtlcp':17070,
          'dnscrypt':17071,'dnscrypt-classic':17072,'dnscrypt-ephemeral':17073,
-         'dnscrypt-ephemeral-classical':17074}
+         'dnscrypt-ephemeral-classical':17074,'odoh':17075,'odoh-relay':17076}
 for name, p in pprof.items():
     cfg = json.load(open(f'docs/debug/loopback/client-{name}.json'))
     cfg['server']['pprof'] = str(p)

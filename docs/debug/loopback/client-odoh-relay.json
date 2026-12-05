@@ -1,0 +1,18 @@
+{
+  "server": {
+    "log_level": "debug",
+    "protocol": {
+      "udp": "12954",
+      "tcp": "12954"
+    }
+  },
+  "upstream": [
+    {
+      "address": "https://127.0.0.1:10445/dns-query",
+      "protocol": "odoh",
+      "server_name": "zjdns-test.local",
+      "skip_tls_verify": true,
+      "relay": "https://127.0.0.1:10445/proxy{?targethost,targetpath}"
+    }
+  ]
+}

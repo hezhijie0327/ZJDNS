@@ -17,6 +17,8 @@ docs/debug/
 │   ├── client-tls.json     # client: TLS → server
 │   ├── client-https.json   # client: HTTPS → server
 │   ├── client-http3.json   # client: HTTP3 → server
+│   ├── client-odoh.json    # client: ODoH → server (configs auto-fetched)
+│   ├── client-odoh-relay.json # client: ODoH via server relay endpoint (/proxy)
 │   ├── client-quic.json    # client: QUIC → server
 │   ├── client-dtls.json    # client: DTLS → server
 │   ├── client-tlcp.json    # client: TLCP → server
@@ -187,6 +189,8 @@ client) — point `client-mqtype.json` at it via `sed 's/10533/13733/'`.
 | `client-tls.json` | 10753 | DoT | 10853 |
 | `client-https.json` | 11853 | DoH | 10443 |
 | `client-http3.json` | 13953 | DoH3 | 10444 |
+| `client-odoh.json` | 12953 | ODoH (target) | 10445 |
+| `client-odoh-relay.json` | 12954 | ODoH via relay | 10445 (/proxy) |
 | `client-quic.json` | 10953 | DoQ | 10784 |
 | `client-dtls.json` | 14953 | DTLS | 10434 |
 | `client-tlcp.json` | 14553 | TLCP | 10850 |
@@ -232,6 +236,15 @@ sleep 2
 dig @127.0.0.1 -p 10753 www.baidu.com A +short          # UDP (default)
 dig @127.0.0.1 -p 10753 www.baidu.com A +short +tcp     # TCP
 pkill -f "client-tls"
+
+# ODoH client — the first query fetches the target key config from
+# /.well-known/odohconfigs (cached 24h; a 401 refetches automatically).
+# client-odoh-relay.json additionally routes the sealed query through the
+# server's own relay endpoint (/proxy).
+/tmp/zjdns -config docs/debug/loopback/client-odoh.json &
+sleep 2
+dig @127.0.0.1 -p 12953 www.baidu.com A +short
+pkill -f "client-odoh.json"
 ```
 
 ### MQTYPE Tests (RFC 10029)
@@ -741,6 +754,166 @@ dig @127.0.0.1 -p 10533 www.google.com A +short
 
 pkill -f "recursive-defense"
 ```
+
+## oDoH Tests (RFC 9230)
+
+Oblivious DoH: the client HPKE-encrypts every query under the target's
+published key config; a relay forwards ciphertext it cannot read.  ZJDNS
+implements all three roles:
+
+| Role | Endpoint | Config |
+|------|----------|--------|
+| Target | `POST {protocol.odoh.endpoint}` (default `/dns-query`) | `protocol.odoh.{port,endpoint,key_seed}` |
+| Relay | `POST /proxy?targethost=&targetpath=` | `protocol.odoh.mode: relay` (or `dual`) |
+| Key config | `GET /.well-known/odohconfigs` | served in `target`/`dual` mode |
+
+`mode` selects the role: `target` (default), `relay`, `dual`.  `key_seed`
+(hex, ≥16 bytes) pins the HPKE key across restarts — identical seeds also
+derive identical keys in routedns (`key-seed`), so the same hex works on
+both servers.  Without it a fresh key is generated per boot (clients
+refetch configs automatically; a 401 from a rotated target triggers a
+refetch-and-retry on the client side).
+
+### Loopback E2E (ZJDNS ↔ ZJDNS)
+
+```bash
+/tmp/zjdns -config docs/debug/loopback/server.json &
+sleep 3
+
+# Target path: configs discovery + encrypted exchange.
+curl -sk https://127.0.0.1:10445/.well-known/odohconfigs | xxd -l 8   # 002c 0001 0028 ...
+/tmp/zjdns -config docs/debug/loopback/client-odoh.json &
+sleep 2
+dig @127.0.0.1 -p 12953 www.baidu.com A +short
+dig @127.0.0.1 -p 12953 nonexistent-blank-zzz.invalid A | grep status   # NXDOMAIN propagates
+pkill -f "client-odoh.json"
+
+# Relay path: client -> /proxy -> target on the same listener.
+/tmp/zjdns -config docs/debug/loopback/client-odoh-relay.json &
+sleep 2
+dig @127.0.0.1 -p 12954 www.baidu.com A +short
+pkill -f "client-odoh-relay.json"
+pkill -f "loopback/server.json"
+```
+
+Expected: valid answers through both paths; NXDOMAIN survives the round
+trip; `server.json` publishes one stable key config per boot.
+
+### HTTP envelope behavior (target)
+
+```bash
+/tmp/zjdns -config docs/debug/loopback/server.json &
+sleep 3
+curl -sk -o /dev/null -w "%{http_code}\n" https://127.0.0.1:10445/dns-query                      # 405 (GET)
+curl -sk -o /dev/null -w "%{http_code}\n" -X POST -H "Content-Type: application/dns-message" \
+  --data-binary @/dev/null https://127.0.0.1:10445/dns-query                                     # 415 (wrong media type)
+curl -sk -o /dev/null -w "%{http_code}\n" -X POST -H "Content-Type: application/oblivious-dns-message" \
+  --data-binary "garbage" https://127.0.0.1:10445/dns-query                                      # 400 (bad envelope)
+curl -sk -o /dev/null -w "%{http_code}\n" -X POST -H "Content-Type: application/oblivious-dns-message" \
+  --data-binary "$(printf '\x01\xff\xff\x00\x00\x00\x00')" https://127.0.0.1:10445/dns-query   # 401 (unknown key_id)
+pkill -f "loopback/server.json"
+```
+
+## oDoH Interop (ZJDNS ↔ RouteDNS)
+
+routedns implements all three oDoH roles on the shared odoh-go library
+(RFC 9230 wire format).  Verified matrix (all four paths answer real
+upstream traffic):
+
+| Path | Client | Target | Status |
+|------|--------|--------|--------|
+| A | routedns `protocol = "odoh"` | ZJDNS target | pass (A/AAAA/MX/TXT/NXDOMAIN) |
+| B | ZJDNS `protocol: "odoh"` | routedns target | pass (auto `/.well-known/odohconfigs` discovery) |
+| C | ZJDNS `protocol: "odoh"` + `relay` | ZJDNS relay → target | pass |
+| D | routedns → routedns (control) | routedns target | pass |
+
+> [!IMPORTANT]
+> routedns's client strictly verifies TLS (no skip option) and its relay
+> regex rejects IP targets — for loopback tests give BOTH servers the same
+> `key_seed`/`key-seed` hex so the target configs are pinned (`target-config`
+> on routedns clients), pin the ZJDNS cert as routedns's client `ca`, and
+> generate a cert carrying an IP SAN for ZJDNS:
+
+```bash
+# One-time cert for ZJDNS (routedns verifies hostnames strictly).
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -keyout /tmp/zjdns.crt.key -out /tmp/zjdns.crt \
+  -subj "/CN=zjdns-test.local" -days 365 \
+  -addext "subjectAltName=IP:127.0.0.1,DNS:zjdns-test.local,DNS:localhost"
+```
+
+`/tmp/zjdns-odoh-test/server.json` (ZJDNS target, dual mode, shared seed):
+
+```json
+{
+  "log_level": "warning",
+  "server": {
+    "protocol": {
+      "udp": "10533",
+      "odoh": { "port": "10445", "endpoint": "/dns-query", "mode": "dual",
+                "key_seed": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7" }
+    },
+    "certificate": {
+      "domain": "zjdns-test.local",
+      "tls": { "cert_file": "/tmp/zjdns.crt", "key_file": "/tmp/zjdns.crt.key" }
+    }
+  },
+  "upstream": [{ "address": "223.5.5.5:53", "protocol": "udp" }]
+}
+```
+
+`/tmp/zjdns-odoh-test/rdns-target.toml` (routedns target, same seed):
+
+```toml
+[listeners.odoh-target]
+address = "127.0.0.1:14533"
+protocol = "odoh"
+resolver = "backend"
+key-seed = "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+server-crt = "/tmp/rdns.crt"
+server-key = "/tmp/rdns.key"
+
+[resolvers.backend]
+address = "127.0.0.1:10533"
+protocol = "udp"
+```
+
+`/tmp/zjdns-odoh-test/rdns-client.toml` (routedns client → ZJDNS target;
+`target-config` is the hex of ZJDNS's `/.well-known/odohconfigs`, which the
+shared seed makes identical to routedns's own blob):
+
+```toml
+[resolvers.zjdns-odoh]
+protocol = "odoh"
+target = "https://127.0.0.1:10445/dns-query"
+target-config = "<curl -sk https://127.0.0.1:10445/.well-known/odohconfigs | xxd -p | tr -d '\n'>"
+ca = "/tmp/zjdns.crt"
+
+[listeners.rdns-client]
+address = "127.0.0.1:15353"
+protocol = "udp"
+resolver = "zjdns-odoh"
+```
+
+```bash
+/tmp/zjdns -config /tmp/zjdns-odoh-test/server.json &
+nohup /path/to/routedns /tmp/zjdns-odoh-test/rdns-target.toml &
+nohup /path/to/routedns /tmp/zjdns-odoh-test/rdns-client.toml &
+sleep 3
+
+dig @127.0.0.1 -p 15353 example.com A +short            # path A (routedns -> ZJDNS)
+# path B: any ZJDNS client with upstream protocol "odoh" pointing at
+# https://127.0.0.1:14533/dns-query (configs auto-fetch, skip_tls_verify ok)
+pkill -f routedns; pkill -f "zjdns-odoh-test/server.json"
+```
+
+> [!NOTE]
+> routedns config files are positional arguments (`routedns file.toml`),
+> not `--config`.  Path-B fetches configs directly from the target host
+> (one unproxied request — routedns documents the same behavior).
+> ZJDNS's relay accepts `host:port` targethosts and IP targets; routedns's
+> relay regex accepts only bare hostnames, so loopback relay chains should
+> use the ZJDNS relay.
 
 ## RouteDNS DTLS Test (ZJDNS ↔ RouteDNS)
 

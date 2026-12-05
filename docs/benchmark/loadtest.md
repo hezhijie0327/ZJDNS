@@ -49,6 +49,7 @@ mkdir -p /tmp/zjdns-bench && cat > /tmp/zjdns-bench/server.json << 'EOF'
       "udp": "10533", "tcp": "10533", "tls": "10853", "quic": "10784",
       "https": { "port": "10443", "endpoint": "/dns-query" },
       "http3": { "port": "10444", "endpoint": "/dns-query" },
+      "odoh": { "port": "10445", "endpoint": "/dns-query", "mode": "dual" },
       "dtls": "10434", "dnscrypt": "12443", "tlcp": "10850",
       "http_tlcp": { "port": "10440", "endpoint": "/dns-query" },
       "dtlcp": "8542"
@@ -92,10 +93,13 @@ dig @127.0.0.1 -p 10533 www.bench.test A +short   # should print 1.2.3.4
 
 ```text
 Usage:
-  -proto string      Protocol: udp tcp tls quic https http3 dtls tlcp http-tlcp dtlcp dnscrypt dnscrypt-tcp
-  -addr string       Server address (full URL for https/http3/http-tlcp)
+  -proto string      Protocol: udp tcp tls quic https http3 odoh dtls tlcp http-tlcp dtlcp dnscrypt dnscrypt-tcp
+  -addr string       Server address (full URL for https/http3/odoh/http-tlcp)
   -servername string TLS ServerName (provider name for DNSCrypt)
   -public-key string DNSCrypt provider public key (hex)
+  -odoh-relay string ODoH relay URI template for -proto odoh, e.g.
+                     https://127.0.0.1:10445/proxy{?targethost,targetpath}
+                     (empty = direct to the target)
   -workers int       Concurrency (default 32)
   -seconds int       Duration in seconds (default 30)
   -qname string      Query name (default www.bench.test., must match a zone rule)
@@ -114,6 +118,7 @@ Per-protocol address reference (matching the server config above):
 | QUIC | `quic` | `127.0.0.1:10784` | |
 | HTTPS | `https` | `https://127.0.0.1:10443/dns-query` | |
 | HTTP3 | `http3` | `https://127.0.0.1:10444/dns-query` | |
+| ODoH | `odoh` | `https://127.0.0.1:10445/dns-query` | RFC 9230; add `-odoh-relay https://127.0.0.1:10445/proxy{?targethost,targetpath}` for the relay chain |
 | DTLS | `dtls` | `127.0.0.1:10434` | |
 | TLCP | `tlcp` | `127.0.0.1:10850` | |
 | HTTP-TLCP | `http-tlcp` | `https://127.0.0.1:10440/dns-query` | |
@@ -138,13 +143,14 @@ SN="2.dnscrypt-cert.zjdns-test.local"
 # NOTE: explicit branches instead of `$args` variable expansion — zsh does not
 # word-split unquoted variables by default; `$args` would be treated as a single
 # argument, breaking flag parsing (usage output).
-for proto in udp tcp tls quic https http3 dtls tlcp http-tlcp dtlcp dnscrypt dnscrypt-tcp; do
+for proto in udp tcp tls quic https http3 odoh dtls tlcp http-tlcp dtlcp dnscrypt dnscrypt-tcp; do
   case "$proto" in
     udp|tcp) addr="127.0.0.1:10533" ;;
     tls)     addr="127.0.0.1:10853" ;;
     quic)    addr="127.0.0.1:10784" ;;
     https)   addr="https://127.0.0.1:10443/dns-query" ;;
     http3)   addr="https://127.0.0.1:10444/dns-query" ;;
+    odoh)    addr="https://127.0.0.1:10445/dns-query" ;;
     dtls)    addr="127.0.0.1:10434" ;;
     tlcp)    addr="127.0.0.1:10850" ;;
     http-tlcp) addr="https://127.0.0.1:10440/dns-query" ;;
