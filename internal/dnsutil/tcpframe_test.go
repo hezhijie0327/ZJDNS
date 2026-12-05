@@ -187,9 +187,9 @@ func TestWriteTCPMsgSegmented_SegSizeLargerThanPayload(t *testing.T) {
 }
 
 // TestPackStreamFrame_PrePacked verifies the cache-hit direct-send path: a
-// response whose Data is populated and RR sections nil must be copied into
-// the frame verbatim — re-Packing would serialize the nil sections into a
-// header-only wire.
+// response whose Data is populated and RR sections nil must be used verbatim
+// as the frame (the fork-style wire already is the stream frame) — re-Packing
+// would serialize the nil sections into a header-only wire.
 func TestPackStreamFrame_PrePacked(t *testing.T) {
 	q := new(dns.Msg)
 	mdnsutil.SetQuestion(q, "example.com.", dns.TypeA)
@@ -206,14 +206,14 @@ func TestPackStreamFrame_PrePacked(t *testing.T) {
 	if !ok || !aliased {
 		t.Fatalf("ok=%v aliased=%v, want true/true", ok, aliased)
 	}
-	if len(frame) != DNSFramePrefixLen+len(wire) {
-		t.Fatalf("frame len = %d, want %d", len(frame), DNSFramePrefixLen+len(wire))
+	if len(frame) != len(wire) {
+		t.Fatalf("frame len = %d, want %d", len(frame), len(wire))
 	}
-	if !bytes.Equal(frame[DNSFramePrefixLen:], wire) {
+	if !bytes.Equal(frame, wire) {
 		t.Fatal("pre-packed wire must be copied verbatim")
 	}
-	if int(binary.BigEndian.Uint16(frame[:DNSFramePrefixLen])) != len(wire) {
-		t.Fatal("length prefix must carry the wire length")
+	if int(binary.BigEndian.Uint16(frame[:DNSFramePrefixLen])) != len(wire)-dns.MsgPrefixSize {
+		t.Fatal("length prefix must carry the bare wire length")
 	}
 	if msg.Data == nil {
 		t.Fatal("pre-packed Data must stay set — its owner releases it via Message.Put")
@@ -240,7 +240,7 @@ func TestPackStreamFrame_PacksIntoSpare(t *testing.T) {
 		t.Fatal("packed Data must be cleared so Message.Put never releases frame memory")
 	}
 	un := new(dns.Msg)
-	un.Data = frame[DNSFramePrefixLen:]
+	un.Data = frame
 	if err := un.Unpack(); err != nil {
 		t.Fatalf("packed frame does not unpack: %v", err)
 	}
@@ -250,7 +250,8 @@ func TestPackStreamFrame_PacksIntoSpare(t *testing.T) {
 }
 
 // TestPackStreamFrame_OversizeHeapFallback verifies a pre-packed wire larger
-// than dst lands on the heap frame and is reported as not aliased.
+// than dst is returned as-is — the fork-style wire already is the frame, so
+// it is not copied; aliased is false because the frame is not dst-backed.
 func TestPackStreamFrame_OversizeHeapFallback(t *testing.T) {
 	wire := make([]byte, 4096)
 	msg := new(dns.Msg)
@@ -262,17 +263,17 @@ func TestPackStreamFrame_OversizeHeapFallback(t *testing.T) {
 	if !ok || aliased {
 		t.Fatalf("ok=%v aliased=%v, want true/false", ok, aliased)
 	}
-	if len(frame) != DNSFramePrefixLen+len(wire) {
-		t.Fatalf("frame len = %d, want %d", len(frame), DNSFramePrefixLen+len(wire))
+	if len(frame) != len(wire) {
+		t.Fatalf("frame len = %d, want %d", len(frame), len(wire))
 	}
-	if !bytes.Equal(frame[DNSFramePrefixLen:], wire) {
-		t.Fatal("oversize wire must be copied into the heap frame")
+	if !bytes.Equal(frame, wire) {
+		t.Fatal("oversize wire must be returned as the frame as-is")
 	}
 }
 
-// TestPackStreamFrame_ShortDstHeapFallback verifies a dst without room for
-// prefix + wire (cap < 2*DNSFramePrefixLen) must not panic on the aliased
-// slice — the message is packed fresh and copied into a heap frame.
+// TestPackStreamFrame_ShortDstHeapFallback verifies a dst without spare
+// capacity must not panic — Pack allocates its own buffer and the heap frame
+// (fork-style, prefix included) unpacks cleanly.
 func TestPackStreamFrame_ShortDstHeapFallback(t *testing.T) {
 	msg := new(dns.Msg)
 	mdnsutil.SetQuestion(msg, "example.com.", dns.TypeA)
@@ -285,7 +286,7 @@ func TestPackStreamFrame_ShortDstHeapFallback(t *testing.T) {
 		t.Fatalf("ok=%v aliased=%v, want true/false", ok, aliased)
 	}
 	un := new(dns.Msg)
-	un.Data = frame[DNSFramePrefixLen:]
+	un.Data = frame
 	if err := un.Unpack(); err != nil {
 		t.Fatalf("heap frame does not unpack: %v", err)
 	}

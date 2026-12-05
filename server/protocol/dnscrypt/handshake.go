@@ -25,7 +25,8 @@ func (s *Server) handleHandshake(b []byte, isUDP bool) (res []byte, err error) {
 			pool.DefaultMessage.Put(m)
 		}
 	}()
-	m.Data = b
+	// b is a bare datagram; Unpack wants fork-style Msg.Data.
+	m.Data = zdnsutil.WithWirePrefix(b)
 	err = m.Unpack()
 	if err != nil {
 		return nil, fmt.Errorf("unpacking handshake message: %w", err)
@@ -56,9 +57,10 @@ func (s *Server) handleHandshake(b []byte, isUDP bool) (res []byte, err error) {
 			return nil, fmt.Errorf("packing refused handshake response: %w", packErr)
 		}
 		// Same copy discipline as the success path: res must not alias
-		// refused.Data — the pool zeroes it on Put.
-		res = make([]byte, len(refused.Data))
-		copy(res, refused.Data)
+		// refused.Data — the pool zeroes it on Put.  res is returned as a
+		// bare datagram — strip Msg.Data's length prefix.
+		res = make([]byte, len(refused.Data)-dns.MsgPrefixSize)
+		copy(res, refused.Data[dns.MsgPrefixSize:])
 		pool.DefaultMessage.Put(refused)
 		log.Debugf("DNSCRYPT: refusing non-cert query %s (qtype=%s)", qName, dns.TypeToString[dns.RRToType(q)])
 		return res, nil
@@ -107,7 +109,7 @@ func (s *Server) handleHandshake(b []byte, isUDP bool) (res []byte, err error) {
 			pool.DefaultMessage.Put(tmp)
 			return nil, fmt.Errorf("packing handshake response: %w", packErr)
 		}
-		baseSize := len(tmp.Data)
+		baseSize := len(tmp.Data) - dns.MsgPrefixSize
 		pool.DefaultMessage.Put(tmp)
 		pqFits = baseSize+newest.pqWireSize <= len(b)
 	}
@@ -154,9 +156,10 @@ func (s *Server) handleHandshake(b []byte, isUDP bool) (res []byte, err error) {
 	}
 	// res must be a copy of reply.Data, not an alias.  After
 	// pool.DefaultMessage.Put(reply), reply.Data's backing memory is zeroed
-	// and available for reuse by another goroutine.
-	res = make([]byte, len(reply.Data))
-	copy(res, reply.Data)
+	// and available for reuse by another goroutine.  res is returned as a
+	// bare datagram — strip Msg.Data's length prefix.
+	res = make([]byte, len(reply.Data)-dns.MsgPrefixSize)
+	copy(res, reply.Data[dns.MsgPrefixSize:])
 	pool.DefaultMessage.Put(reply)
 	return res, nil
 }

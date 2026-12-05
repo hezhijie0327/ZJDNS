@@ -206,7 +206,8 @@ func (s *Server) respondDOH(w http.ResponseWriter, response *dns.Msg) error {
 			return fmt.Errorf("pack response: %w", err)
 		}
 	}
-	bytes := response.Data
+	// RFC 8484 body = bare DNS message — strip Msg.Data's length prefix.
+	bytes := response.Data[dns.MsgPrefixSize:]
 
 	w.Header().Set("Content-Type", dnshttp.MimeType)
 	// RFC 8484 §5.1: Cache-Control max-age SHOULD equal the smallest TTL

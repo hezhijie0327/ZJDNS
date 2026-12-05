@@ -188,12 +188,14 @@ func tcpQuery(server string, segmented bool) (answers []string, err error) {
 	if _, err := io.ReadFull(conn, hdr); err != nil {
 		return nil, err // RST lands here on DPI interference
 	}
-	body := make([]byte, binary.BigEndian.Uint16(hdr))
-	if _, err := io.ReadFull(conn, body); err != nil {
+	// Keep prefix + body together — the fork-style frame is what Unpack wants.
+	frame := make([]byte, dns.MsgPrefixSize+int(binary.BigEndian.Uint16(hdr)))
+	copy(frame, hdr)
+	if _, err := io.ReadFull(conn, frame[dns.MsgPrefixSize:]); err != nil {
 		return nil, err
 	}
 	resp := new(dns.Msg)
-	resp.Data = body
+	resp.Data = frame
 	if err := resp.Unpack(); err != nil {
 		return nil, err
 	}

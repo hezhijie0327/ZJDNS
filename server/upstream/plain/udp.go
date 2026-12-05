@@ -2,6 +2,7 @@ package plain
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -121,26 +122,33 @@ func (c *Client) exchangeOneShotUDP(ctx context.Context, msg *dns.Msg, addr stri
 	}
 	_ = conn.SetDeadline(deadline)
 
-	if _, err := conn.Write(msg.Data); err != nil {
+	// UDP datagrams carry the message only — Msg.Data's 2-byte TCP-style
+	// length prefix (MsgPrefixSize) is stripped on write.
+	if _, err := conn.Write(msg.Data[dns.MsgPrefixSize:]); err != nil {
 		return nil, fmt.Errorf("write: %w", err)
 	}
 
 	// Protocol-max read bound: the pooled path caps at 16 KiB, but this cold
 	// path would rather over-allocate once than truncate mid-record (a
 	// half-record breaks Unpack where a TC-flagged response would not).
-	buf := make([]byte, dns.MaxMsgSize)
+	// Datagrams are read at MsgPrefixSize so the delivered Msg.Data is
+	// fork-style: length prefix + datagram.
+	buf := make([]byte, dns.MsgPrefixSize+dns.MaxMsgSize)
 	for {
-		n, err := conn.Read(buf)
+		n, err := conn.Read(buf[dns.MsgPrefixSize:])
 		if err != nil {
 			return nil, fmt.Errorf("read: %w", err)
 		}
 		// ID match guards against stale replies from a previous query on a
 		// recycled NAT mapping; anything else is read and discarded.
-		if n < 12 || buf[0] != msg.Data[0] || buf[1] != msg.Data[1] {
+		if n < 12 ||
+			buf[dns.MsgPrefixSize] != msg.Data[dns.MsgPrefixSize] ||
+			buf[dns.MsgPrefixSize+1] != msg.Data[dns.MsgPrefixSize+1] {
 			continue
 		}
 		response := pool.DefaultMessage.Get()
-		response.Data = buf[:n]
+		response.Data = buf[:dns.MsgPrefixSize+n]
+		binary.BigEndian.PutUint16(response.Data, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
 		if err := response.Unpack(); err != nil {
 			pool.DefaultMessage.Put(response)
 			return nil, fmt.Errorf("unpack: %w", err)
@@ -414,12 +422,15 @@ func (c *Client) executeUDPCollect(ctx context.Context, msg *dns.Msg, server *co
 					}
 					return nil, false, errCollectClosed
 				}
-				// Gate on 12 bytes first — processPacket reads raw[6..9] for
-				// the fast-signal checks; a 2-9 byte datagram with a matching
-				// ID would index out of range (the multi-read path gates
-				// n<12).  ID/length validation also runs BEFORE HopGuard Feed
-				// so that stray datagrams never enter the TTL histogram.
-				if len(pkt.Data) < 12 || uint16(pkt.Data[0])<<8|uint16(pkt.Data[1]) != trackingID {
+				// Gate on 12 bytes first — processPacket reads raw[8..11] (the
+				// header behind Msg.Data's 2-byte length prefix) for the
+				// fast-signal checks; a 2-9 byte datagram with a matching ID
+				// would index out of range (the multi-read path gates the
+				// datagram at 12 bytes).  ID/length validation also runs BEFORE
+				// HopGuard Feed so that stray datagrams never enter the TTL
+				// histogram.
+				if len(pkt.Data) < dns.MsgPrefixSize+12 ||
+					uint16(pkt.Data[dns.MsgPrefixSize])<<8|uint16(pkt.Data[dns.MsgPrefixSize+1]) != trackingID {
 					pkt.Release() // every rejected packet returns its tiered buffer
 					continue
 				}
@@ -683,7 +694,7 @@ func (c *Client) exchangeViaProxyUDP(ctx context.Context, msg *dns.Msg, addr str
 		return nil, err
 	}
 
-	pconn, err := dialProxyUDP(ctx, proxyDialer, addr, msg.Data)
+	pconn, err := dialProxyUDP(ctx, proxyDialer, addr, msg.Data[dns.MsgPrefixSize:])
 	if err != nil {
 		return nil, err
 	}
@@ -704,15 +715,17 @@ func (c *Client) exchangeViaProxyUDP(ctx context.Context, msg *dns.Msg, addr str
 
 	// Read until a datagram carrying the query ID and echoing the question
 	// arrives — a stray datagram from the relay is read and discarded, never
-	// served as this query's response (RFC 7766 §7 discipline).
+	// served as this query's response (RFC 7766 §7 discipline).  Datagrams
+	// are read at MsgPrefixSize so the delivered Msg.Data is fork-style.
 	for {
-		n, _, readErr := pconn.ReadFrom(*respBuf)
+		n, _, readErr := pconn.ReadFrom((*respBuf)[dns.MsgPrefixSize:])
 		if readErr != nil {
 			return nil, readErr
 		}
 
 		response := pool.DefaultMessage.Get()
-		response.Data = (*respBuf)[:n]
+		response.Data = (*respBuf)[:dns.MsgPrefixSize+n]
+		binary.BigEndian.PutUint16(response.Data, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
 		if err := response.Unpack(); err != nil {
 			pool.DefaultMessage.Put(response)
 			return nil, err

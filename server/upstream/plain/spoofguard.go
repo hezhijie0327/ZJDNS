@@ -213,11 +213,12 @@ func (s *spoofguardState) processPacket(raw []byte, n int, query *dns.Msg, addr 
 
 	// Fast signals from raw header — check first, before EDNS gate.
 	// AN≥2, NS>0, or AD=1 are strong authority signals regardless of
-	// whether the server supports EDNS.
-	ancount := uint16(raw[6])<<8 | uint16(raw[7])
-	nscount := uint16(raw[8])<<8 | uint16(raw[9])
-	ad := (raw[3] >> 5) & 1
-	rcode := int(raw[3] & 0x0F)
+	// whether the server supports EDNS.  raw is fork-style Msg.Data: the
+	// DNS header starts at MsgPrefixSize, behind the 2-byte length prefix.
+	ancount := uint16(raw[dns.MsgPrefixSize+6])<<8 | uint16(raw[dns.MsgPrefixSize+7])
+	nscount := uint16(raw[dns.MsgPrefixSize+8])<<8 | uint16(raw[dns.MsgPrefixSize+9])
+	ad := (raw[dns.MsgPrefixSize+3] >> 5) & 1
+	rcode := int(raw[dns.MsgPrefixSize+3] & 0x0F)
 
 	if ancount >= 2 || nscount > 0 || ad == 1 {
 		resp := s.unpackMatching(raw, n, query)

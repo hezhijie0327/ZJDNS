@@ -43,7 +43,10 @@ func startTCPResponder(t *testing.T, mutate func(reply, req *dns.Msg)) string {
 					return
 				}
 				req := new(dns.Msg)
-				req.Data = line
+				// line is the bare message body (the 2-byte frame prefix was
+				// consumed above) — wrap it into fork-style Msg.Data.
+				req.Data = append(make([]byte, 2, 2+len(line)), line...)
+				binary.BigEndian.PutUint16(req.Data, uint16(len(line))) //nolint:gosec // G115: DNS length prefix — bounded by the frame read
 				if err := req.Unpack(); err != nil {
 					return
 				}
@@ -52,10 +55,9 @@ func startTCPResponder(t *testing.T, mutate func(reply, req *dns.Msg)) string {
 				if err := reply.Pack(); err != nil {
 					return
 				}
-				frame := make([]byte, 2+len(reply.Data))
-				binary.BigEndian.PutUint16(frame[:2], uint16(len(reply.Data))) //nolint:gosec // G115: DNS length prefix — reply ≤ 65535 by construction
-				copy(frame[2:], reply.Data)
-				_, _ = conn.Write(frame)
+				// The fork-style packed Msg.Data already carries the length
+				// prefix — it IS the frame.
+				_, _ = conn.Write(reply.Data)
 			}(conn)
 		}
 	}()

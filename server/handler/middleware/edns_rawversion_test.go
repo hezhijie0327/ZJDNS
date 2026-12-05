@@ -30,7 +30,9 @@ func rawQuery(id, flags, qtype uint16, name string, optRR []byte) []byte {
 		body = append(body, optRR...)
 		binary.BigEndian.PutUint16(hdr[10:12], 1) // ARCOUNT
 	}
-	return append(append(make([]byte, 0, len(hdr)+len(body)), hdr...), body...) //nolint:makezero // test builder: hdr is fully written before this append
+	wire := append(append(make([]byte, 0, len(hdr)+len(body)), hdr...), body...) //nolint:makezero // test builder: hdr is fully written before this append
+	// Fork-style Msg.Data: 2-byte length prefix + message (what Unpack wants).
+	return append(make([]byte, 2, 2+len(wire)), wire...)
 }
 
 // optRRWire builds an OPT pseudo-record: bufsize in CLASS, version in TTL

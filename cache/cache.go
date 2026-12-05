@@ -132,9 +132,11 @@ func (e *Entry) rebuildResponseWire() {
 	// Skip 12-byte header + question section to find the first RR.  A
 	// label-aware walk, not a zero-byte scan: QNAME label content may
 	// legally contain NUL octets (RFC 1035 §3.1), which a zero-byte scan
-	// would stop mid-name and misalign the offset table.
+	// would stop mid-name and misalign the offset table.  The walk runs on
+	// the bare message behind Msg.Data's 2-byte length prefix.
+	bare := msg.Data[dns.MsgPrefixSize:]
 	pos := dns.MsgHeaderSize
-	off, ok := zdnsutil.SkipWireName(msg.Data, pos)
+	off, ok := zdnsutil.SkipWireName(bare, pos)
 	if !ok {
 		return
 	}
@@ -143,11 +145,11 @@ func (e *Entry) rebuildResponseWire() {
 	// Scan TTL offsets in the answer, authority and additional sections.
 	offsets := make([]uint16, 0, 8)
 	pos = questionEnd
-	for pos+10 <= len(msg.Data) {
+	for pos+10 <= len(bare) {
 		// Skip owner name.
 		off := pos
-		for off < len(msg.Data) {
-			l := msg.Data[off]
+		for off < len(bare) {
+			l := bare[off]
 			if l == 0 {
 				off++
 				break
@@ -158,12 +160,12 @@ func (e *Entry) rebuildResponseWire() {
 			}
 			off += int(l) + 1
 		}
-		if off+10 > len(msg.Data) {
+		if off+10 > len(bare) {
 			break
 		}
 		ttlOff := off + 4
 		offsets = append(offsets, uint16(ttlOff)) //nolint:gosec // G115: wire format offset bounded by message size
-		rdLen := int(binary.BigEndian.Uint16(msg.Data[off+8:]))
+		rdLen := int(binary.BigEndian.Uint16(bare[off+8:]))
 		pos = off + 10 + rdLen
 	}
 
@@ -218,14 +220,16 @@ func (e *Entry) ShouldPrefetch(thresholdPercent int) bool {
 // (RFC 6891 §6.1.3).  Reading only the low nibble would misclassify e.g.
 // BADVERS (16) as NOERROR, breaking RCODE-match checks (RFC 10029 §3.4).
 func (e *Entry) WireRcode() uint16 {
+	// Walk the bare message behind Msg.Data's 2-byte length prefix.
 	wire := e.ResponseWire
-	if len(wire) < 4 {
+	if len(wire) < dns.MsgPrefixSize+4 {
 		return 0
 	}
-	rcode := uint16(wire[3] & 0x0F) //nolint:gosec // G115: DNS rcode — protocol-bounded byte
+	rcode := uint16(wire[dns.MsgPrefixSize+3] & 0x0F) //nolint:gosec // G115: DNS rcode — protocol-bounded byte
 	// Scan the wire for the OPT record.  The cached wire's question section
 	// is uncompressed (canonical qname built by Set), so a plain label walk
 	// finds its end.
+	wire = wire[dns.MsgPrefixSize:]
 	pos := dns.MsgHeaderSize
 	for pos < len(wire) {
 		l := int(wire[pos])
@@ -271,5 +275,5 @@ func (e *Entry) WireRcode() uint16 {
 // response as received, needed for flag-match checks (RFC 10029 §3.4).
 func (e *Entry) WireAuthoritative() bool {
 	wire := e.ResponseWire
-	return len(wire) >= 4 && wire[2]&0x04 != 0
+	return len(wire) >= dns.MsgPrefixSize+4 && wire[dns.MsgPrefixSize+2]&0x04 != 0
 }

@@ -55,7 +55,7 @@ func (s *Server) handleDNSRequest(w dns.ResponseWriter, req *dns.Msg) {
 		// for tunnel overhead) — larger responses get truncated (TC=1) and
 		// the client retries over TCP, avoiding IP fragmentation.
 		udpSize := min(max(req.UDPSize, dns.MinMsgSize), config.DefaultMaxUDPResponseSize)
-		if len(response.Data) > int(udpSize) {
+		if len(response.Data)-dns.MsgPrefixSize > int(udpSize) {
 			// Wire-level truncation (RFC 2181 §9 + RFC 9715 R3): set TC,
 			// drop every RR section, keep header + question (+ OPT).  No
 			// Unpack/Pack round-trip — pre-packed cache wires stay

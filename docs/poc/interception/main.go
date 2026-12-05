@@ -32,6 +32,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"flag"
 	"fmt"
 	"log"
@@ -78,15 +79,16 @@ func main() {
 
 	log.Printf("interception rig listening on %s (fakes=%d arm=%d delay=%v fakeTTL=%d realTTL=%d, truth=%s)",
 		*addr, *fakes, *arm, *delay, *fakeTTL, *realTTL, realAnswer)
-	buf := make([]byte, 4096)
+	buf := make([]byte, dns.MsgPrefixSize+4096)
 	var seq int
 	for {
-		n, src, err := pc.ReadFrom(buf)
+		n, src, err := pc.ReadFrom(buf[dns.MsgPrefixSize:])
 		if err != nil {
 			log.Fatal(err)
 		}
 		q := new(dns.Msg)
-		q.Data = buf[:n]
+		q.Data = buf[:dns.MsgPrefixSize+n]
+		binary.BigEndian.PutUint16(q.Data, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
 		if err := q.Unpack(); err != nil || len(q.Question) != 1 {
 			continue
 		}
@@ -131,7 +133,8 @@ func answer(fakePC, realPC net.PacketConn, src net.Addr, q *dns.Msg, fakes int, 
 			Addr: netip.MustParseAddr(fmt.Sprintf("66.66.%d.%d", (seq+i)%250+1, (seq*7+i*13)%250+1)),
 		}}
 		if err := fake.Pack(); err == nil {
-			_, _ = fakePC.WriteTo(fake.Data, src)
+			// UDP datagrams carry the bare message — strip Msg.Data's prefix.
+			_, _ = fakePC.WriteTo(fake.Data[dns.MsgPrefixSize:], src)
 		}
 	}
 
@@ -147,6 +150,6 @@ func answer(fakePC, realPC net.PacketConn, src net.Addr, q *dns.Msg, fakes int, 
 	// fork's Pack materialises the OPT; a manual one here would duplicate
 	// it and fail the pack (the real response silently never sent).
 	if err := realMsg.Pack(); err == nil {
-		_, _ = realPC.WriteTo(realMsg.Data, src)
+		_, _ = realPC.WriteTo(realMsg.Data[dns.MsgPrefixSize:], src)
 	}
 }

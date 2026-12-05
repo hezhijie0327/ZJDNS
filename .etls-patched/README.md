@@ -24,7 +24,9 @@ go get gitlab.com/go-extension/tls
 - Application-Layer Protocol Settings (ALPS)
 - GREASE
 - Custom extension
-- Custom fingerprint via [tlsfinger](https://gitlab.com/go-extension/tlsfinger)
+- The latest SSLKEYLOGFILE specification (RFC 9850)
+- Custom fingerprint for Client via [tlsfinger](https://gitlab.com/go-extension/tlsfinger)
+- Custom fingerprint for Server
 
 ## Credits
 

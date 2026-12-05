@@ -122,21 +122,19 @@ func (c *Client) exchangeOverTLS(ctx context.Context, msg *dns.Msg, addr string,
 		_ = tlsConn.SetDeadline(deadline)
 	}
 
-	// Pack the message and write as a TCP frame (2-byte length prefix).
-	// WriteTo/ReadFrom require dns.ResponseWriter — *eTLS.Conn does not
-	// implement it, so we use the same raw frame I/O as the pool path.
+	// Pack and write as a TCP frame — the fork-style packed Msg.Data already
+	// carries the 2-byte length prefix.  WriteTo/ReadFrom require
+	// dns.ResponseWriter — *eTLS.Conn does not implement it, so we use the
+	// same raw frame I/O as the pool path.
 	if err := msg.Pack(); err != nil {
 		return nil, err
 	}
-	frame := make([]byte, 2+len(msg.Data))
-	frame[0] = byte(len(msg.Data) >> 8) //nolint:gosec // G115: DNS message ≤ 65535
-	frame[1] = byte(len(msg.Data))      //nolint:gosec // G115: DNS message ≤ 65535
-	copy(frame[2:], msg.Data)
-	if _, err := tlsConn.Write(frame); err != nil {
+	if _, err := tlsConn.Write(msg.Data); err != nil {
 		return nil, fmt.Errorf("tls: write: %w", err)
 	}
 
-	// Read the response: 2-byte length prefix + payload.
+	// Read the response: 2-byte length prefix + payload, kept together so
+	// the delivered Msg.Data is fork-style.
 	lenBuf := make([]byte, 2)
 	if _, err := io.ReadFull(tlsConn, lenBuf); err != nil {
 		return nil, fmt.Errorf("tls: read length: %w", err)
@@ -145,8 +143,9 @@ func (c *Client) exchangeOverTLS(ctx context.Context, msg *dns.Msg, addr string,
 	if packetLen > dns.MaxMsgSize {
 		return nil, fmt.Errorf("tls: response too large: %d", packetLen)
 	}
-	buf := make([]byte, packetLen)
-	if _, err := io.ReadFull(tlsConn, buf); err != nil {
+	buf := make([]byte, dns.MsgPrefixSize+packetLen)
+	copy(buf, lenBuf)
+	if _, err := io.ReadFull(tlsConn, buf[dns.MsgPrefixSize:]); err != nil {
 		return nil, fmt.Errorf("tls: read body: %w", err)
 	}
 

@@ -2,6 +2,7 @@ package plain
 
 import (
 	"context"
+	"encoding/binary"
 	"net"
 	"testing"
 	"time"
@@ -24,14 +25,15 @@ func TestExchangeOneShotUDP(t *testing.T) {
 	defer func() { _ = responder.Close() }()
 
 	go func() {
-		buf := make([]byte, 1500)
+		buf := make([]byte, dns.MsgPrefixSize+1500)
 		for {
-			n, addr, err := responder.ReadFrom(buf)
+			n, addr, err := responder.ReadFrom(buf[dns.MsgPrefixSize:])
 			if err != nil {
 				return
 			}
 			req := new(dns.Msg)
-			req.Data = append(req.Data[:0], buf[:n]...)
+			req.Data = append(req.Data[:0], buf[:dns.MsgPrefixSize+n]...)
+			binary.BigEndian.PutUint16(req.Data, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
 			if err := req.Unpack(); err != nil {
 				continue
 			}
@@ -40,11 +42,12 @@ func TestExchangeOneShotUDP(t *testing.T) {
 			if err := reply.Pack(); err != nil {
 				continue
 			}
-			// First a stale reply with a mismatched ID, then the real one.
-			stale := append([]byte(nil), reply.Data...)
+			// First a stale reply with a mismatched ID, then the real one —
+			// bare datagrams (strip Msg.Data's length prefix).
+			stale := append([]byte(nil), reply.Data[dns.MsgPrefixSize:]...)
 			stale[0], stale[1] = 0xDE, 0xAD
 			_, _ = responder.WriteTo(stale, addr)
-			_, _ = responder.WriteTo(reply.Data, addr)
+			_, _ = responder.WriteTo(reply.Data[dns.MsgPrefixSize:], addr)
 		}
 	}()
 

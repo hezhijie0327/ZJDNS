@@ -2,6 +2,7 @@ package plain
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"net/netip"
@@ -55,14 +56,15 @@ func (s *collectTestServer) addr() string { return s.pc.LocalAddr().String() }
 func (s *collectTestServer) setMode(mode string) { s.mode.Store(mode) }
 
 func (s *collectTestServer) serve() {
-	buf := make([]byte, 4096)
+	buf := make([]byte, dns.MsgPrefixSize+4096)
 	for {
-		n, peer, err := s.pc.ReadFrom(buf)
+		n, peer, err := s.pc.ReadFrom(buf[dns.MsgPrefixSize:])
 		if err != nil {
 			return
 		}
 		req := new(dns.Msg)
-		req.Data = append(req.Data[:0], buf[:n]...)
+		req.Data = append(req.Data[:0], buf[:dns.MsgPrefixSize+n]...)
+		binary.BigEndian.PutUint16(req.Data, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
 		if err := req.Unpack(); err != nil {
 			continue
 		}
@@ -118,7 +120,8 @@ func (s *collectTestServer) reply(peer net.Addr, req *dns.Msg, ip netip.Addr, co
 		if err := resp.Pack(); err != nil {
 			return
 		}
-		if _, err := s.pc.WriteTo(resp.Data, peer); err != nil {
+		// Bare datagram — strip Msg.Data's length prefix.
+		if _, err := s.pc.WriteTo(resp.Data[dns.MsgPrefixSize:], peer); err != nil {
 			return
 		}
 	}

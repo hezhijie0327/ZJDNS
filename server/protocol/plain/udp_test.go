@@ -2,6 +2,7 @@ package plain
 
 import (
 	"context"
+	"encoding/binary"
 	"net"
 	"net/netip"
 	"testing"
@@ -73,7 +74,7 @@ func query(id uint16) []byte {
 	if err := req.Pack(); err != nil {
 		panic(err)
 	}
-	return req.Data
+	return req.Data[dns.MsgPrefixSize:] // bare datagram for the UDP socket
 }
 
 // exchange sends wire and reads one reply (ok=false on read timeout).
@@ -82,9 +83,9 @@ func exchange(t *testing.T, client *net.UDPConn, wire []byte, wantReply bool) (*
 	if _, err := client.Write(wire); err != nil {
 		t.Fatalf("send: %v", err)
 	}
-	buf := make([]byte, 1500)
+	buf := make([]byte, dns.MsgPrefixSize+1500)
 	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
-	n, err := client.Read(buf)
+	n, err := client.Read(buf[dns.MsgPrefixSize:])
 	if err != nil {
 		if wantReply {
 			t.Fatalf("read reply: %v", err)
@@ -92,7 +93,8 @@ func exchange(t *testing.T, client *net.UDPConn, wire []byte, wantReply bool) (*
 		return nil, false
 	}
 	reply := new(dns.Msg)
-	reply.Data = buf[:n]
+	reply.Data = buf[:dns.MsgPrefixSize+n]
+	binary.BigEndian.PutUint16(reply.Data, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
 	if err := reply.Unpack(); err != nil {
 		t.Fatalf("unpack reply: %v", err)
 	}
@@ -112,13 +114,16 @@ func TestUDPServesValidQuery(t *testing.T) {
 
 func TestUDPAcceptSemantics(t *testing.T) {
 	_, client := startTestListener(t, replyHandler())
-	buf := make([]byte, 1500)
+	buf := make([]byte, dns.MsgPrefixSize+1500)
 
 	// QR=1 — silently ignored.
 	qr := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
 	qr.ID = 0x21
 	qr.Response = true
-	if _, ok := exchange(t, client, qr.Data, false); ok {
+	if err := qr.Pack(); err != nil {
+		t.Fatalf("pack: %v", err)
+	}
+	if _, ok := exchange(t, client, qr.Data[dns.MsgPrefixSize:], false); ok {
 		t.Fatal("QR=1 must not be answered")
 	}
 
@@ -128,7 +133,7 @@ func TestUDPAcceptSemantics(t *testing.T) {
 	if err := noQ.Pack(); err != nil {
 		t.Fatalf("pack: %v", err)
 	}
-	reply, ok := exchange(t, client, noQ.Data, true)
+	reply, ok := exchange(t, client, noQ.Data[dns.MsgPrefixSize:], true)
 	if reply.ID != 0x22 || reply.Rcode != dns.RcodeFormatError {
 		t.Fatalf("want FORMERR for QD=0, got id=%x rcode=%d (ok=%v)", reply.ID, reply.Rcode, ok)
 	}
@@ -140,7 +145,7 @@ func TestUDPAcceptSemantics(t *testing.T) {
 	if err := badOp.Pack(); err != nil {
 		t.Fatalf("pack: %v", err)
 	}
-	reply, _ = exchange(t, client, badOp.Data, true)
+	reply, _ = exchange(t, client, badOp.Data[dns.MsgPrefixSize:], true)
 	if reply.Rcode != dns.RcodeNotImplemented {
 		t.Fatalf("want NOTIMP for opcode 15, got %d", reply.Rcode)
 	}
@@ -151,7 +156,7 @@ func TestUDPAcceptSemantics(t *testing.T) {
 	if err := rrsig.Pack(); err != nil {
 		t.Fatalf("pack: %v", err)
 	}
-	reply, _ = exchange(t, client, rrsig.Data, true)
+	reply, _ = exchange(t, client, rrsig.Data[dns.MsgPrefixSize:], true)
 	if reply.Rcode != dns.RcodeFormatError {
 		t.Fatalf("want FORMERR for RRSIG query, got %d", reply.Rcode)
 	}
@@ -161,7 +166,7 @@ func TestUDPAcceptSemantics(t *testing.T) {
 		t.Fatalf("send: %v", err)
 	}
 	_ = client.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-	if n, err := client.Read(buf); err == nil {
+	if n, err := client.Read(buf[dns.MsgPrefixSize:]); err == nil {
 		t.Fatalf("garbage must not be answered, got %d bytes", n)
 	}
 }
@@ -198,19 +203,20 @@ func TestUDPConcurrentQueries(t *testing.T) {
 					done <- err
 					return
 				}
-				if _, err := client.Write(req.Data); err != nil {
+				if _, err := client.Write(req.Data[dns.MsgPrefixSize:]); err != nil {
 					done <- err
 					return
 				}
-				buf := make([]byte, 1500)
+				buf := make([]byte, dns.MsgPrefixSize+1500)
 				_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
-				n, err := client.Read(buf)
+				n, err := client.Read(buf[dns.MsgPrefixSize:])
 				if err != nil {
 					done <- err
 					return
 				}
 				reply := new(dns.Msg)
-				reply.Data = buf[:n]
+				reply.Data = buf[:dns.MsgPrefixSize+n]
+				binary.BigEndian.PutUint16(reply.Data, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
 				if err := reply.Unpack(); err != nil {
 					done <- err
 					return

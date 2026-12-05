@@ -48,7 +48,7 @@ func addPadding(msg *dns.Msg, isSecureConnection bool, blockSize int, clientWant
 		// against incorrect data on a privacy-sensitive path.
 		return 0
 	}
-	currentSize := len(msg.Data)
+	currentSize := len(msg.Data) - dns.MsgPrefixSize
 	targetSize := ((currentSize + blockSize - 1) / blockSize) * blockSize
 	paddingDataSize := targetSize - currentSize - paddingHeaderSize
 	// An empty PADDING option (4-byte header, zero data) is exactly what is

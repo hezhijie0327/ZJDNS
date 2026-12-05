@@ -2,6 +2,7 @@ package upstream
 
 import (
 	"context"
+	"encoding/binary"
 	"net"
 	"net/netip"
 	"strings"
@@ -39,15 +40,16 @@ func startFakeEchoUDPServer(tb testing.TB, lowercase bool) (addr string, receive
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		buf := make([]byte, 2048)
+		buf := make([]byte, dns.MsgPrefixSize+2048)
 		for {
-			n, remote, err := conn.ReadFromUDP(buf)
+			n, remote, err := conn.ReadFromUDP(buf[dns.MsgPrefixSize:])
 			if err != nil {
 				return
 			}
 
 			req := new(dns.Msg)
-			req.Data = buf[:n]
+			req.Data = buf[:dns.MsgPrefixSize+n]
+			binary.BigEndian.PutUint16(req.Data, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
 			if err := req.Unpack(); err != nil {
 				continue
 			}
@@ -74,7 +76,7 @@ func startFakeEchoUDPServer(tb testing.TB, lowercase bool) (addr string, receive
 			if err := resp.Pack(); err != nil {
 				continue
 			}
-			if _, err := conn.WriteToUDP(resp.Data, remote); err != nil {
+			if _, err := conn.WriteToUDP(resp.Data[dns.MsgPrefixSize:], remote); err != nil {
 				return
 			}
 		}

@@ -2,7 +2,6 @@ package plain
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -117,14 +116,12 @@ func (c *Client) exchangeSegmented(ctx context.Context, msg *dns.Msg, addr strin
 		_ = tcpConn.SetNoDelay(true) // disable Nagle for splitguard small-segment writes
 	}
 
-	// Pack and write with optional TCP segmentation.
+	// Pack and write with optional TCP segmentation.  The fork-style packed
+	// Msg.Data already carries the 2-byte length prefix — it IS the frame.
 	if err := msg.Pack(); err != nil {
 		return nil, err
 	}
-	writeBuf := make([]byte, 2+len(msg.Data))
-	binary.BigEndian.PutUint16(writeBuf[:2], uint16(len(msg.Data))) //nolint:gosec // G115: DNS length prefix
-	copy(writeBuf[2:], msg.Data)
-	if _, err := zdnsutil.WriteTCPMsgSegmented(conn, writeBuf, segSize); err != nil {
+	if _, err := zdnsutil.WriteTCPMsgSegmented(conn, msg.Data, segSize); err != nil {
 		return nil, err
 	}
 

@@ -30,26 +30,26 @@ func TestTruncateWire(t *testing.T) {
 	truncated := truncateWire(msg.Data)
 
 	// TC bit set (flags byte 2, bit 0x02).
-	if truncated[2]&0x02 == 0 {
+	if truncated[dns.MsgPrefixSize+2]&0x02 == 0 {
 		t.Error("TC bit not set")
 	}
 	// QR/opcode/flags otherwise preserved.
-	if truncated[2]&0x80 == 0 {
+	if truncated[dns.MsgPrefixSize+2]&0x80 == 0 {
 		t.Error("QR bit lost")
 	}
 	// RR counts zeroed.
-	if an, ns, ar := binary.BigEndian.Uint16(truncated[6:8]), binary.BigEndian.Uint16(truncated[8:10]), binary.BigEndian.Uint16(truncated[10:12]); an != 0 || ns != 0 || ar != 0 {
+	if an, ns, ar := binary.BigEndian.Uint16(truncated[dns.MsgPrefixSize+6:dns.MsgPrefixSize+8]), binary.BigEndian.Uint16(truncated[dns.MsgPrefixSize+8:dns.MsgPrefixSize+10]), binary.BigEndian.Uint16(truncated[dns.MsgPrefixSize+10:dns.MsgPrefixSize+12]); an != 0 || ns != 0 || ar != 0 {
 		t.Errorf("RR counts = %d/%d/%d, want 0/0/0", an, ns, ar)
 	}
 	// Question preserved.
-	if qd := binary.BigEndian.Uint16(truncated[4:6]); qd != 1 {
+	if qd := binary.BigEndian.Uint16(truncated[dns.MsgPrefixSize+4 : dns.MsgPrefixSize+6]); qd != 1 {
 		t.Errorf("QDCOUNT = %d, want 1", qd)
 	}
-	if len(truncated) < dns.MsgHeaderSize+len("example.com.")+4 {
+	if len(truncated) < dns.MsgPrefixSize+dns.MsgHeaderSize+len("example.com.")+4 {
 		t.Error("question section missing from truncated wire")
 	}
 	// RD flag preserved (echoed from the request).
-	if truncated[2]&0x01 == 0 {
+	if truncated[dns.MsgPrefixSize+2]&0x01 == 0 {
 		t.Error("RD bit lost")
 	}
 }
@@ -76,27 +76,29 @@ func TestTruncateWire_KeepsOPT(t *testing.T) {
 
 	truncated := truncateWire(msg.Data)
 
-	if ar := binary.BigEndian.Uint16(truncated[10:12]); ar != 1 {
+	if ar := binary.BigEndian.Uint16(truncated[dns.MsgPrefixSize+10 : dns.MsgPrefixSize+12]); ar != 1 {
 		t.Errorf("ARCOUNT = %d, want 1 (OPT preserved)", ar)
 	}
-	// Walk the additional section: must contain exactly one OPT.
-	pos := 12
-	questions := int(binary.BigEndian.Uint16(truncated[4:6]))
+	// Walk the additional section: must contain exactly one OPT.  The walk
+	// runs on the bare message behind Msg.Data's 2-byte length prefix.
+	body := truncated[dns.MsgPrefixSize:]
+	pos := dns.MsgHeaderSize
+	questions := int(binary.BigEndian.Uint16(body[4:6]))
 	for range questions {
-		off, ok := zdnsutil.SkipWireName(truncated, pos)
+		off, ok := zdnsutil.SkipWireName(body, pos)
 		if !ok {
 			t.Fatal("malformed question in truncated wire")
 		}
 		pos = off + 4
 	}
 	foundOPT := false
-	for pos+10 <= len(truncated) {
-		off, ok := zdnsutil.SkipWireName(truncated, pos)
+	for pos+10 <= len(body) {
+		off, ok := zdnsutil.SkipWireName(body, pos)
 		if !ok {
 			break
 		}
-		typ := binary.BigEndian.Uint16(truncated[off:])
-		rrEnd := off + 10 + int(binary.BigEndian.Uint16(truncated[off+8:]))
+		typ := binary.BigEndian.Uint16(body[off:])
+		rrEnd := off + 10 + int(binary.BigEndian.Uint16(body[off+8:]))
 		if typ == dns.TypeOPT {
 			foundOPT = true
 		}

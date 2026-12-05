@@ -124,29 +124,21 @@ func (c *Conn) Exchange(ctx context.Context, msg *dns.Msg) (response *dns.Msg, e
 	msg.ID = trackingID
 
 	err = msg.Pack()
+	// The fork-style packed Msg.Data — 2-byte length prefix + body — is the
+	// TCP frame itself; no separate framing buffer is needed.
 	msgData := msg.Data
 	msg.ID = originalID
 	if err != nil {
 		return nil, fmt.Errorf("client: pack: %w", err)
 	}
 
-	poolBuf := zpool.DefaultBuffer.Get()
-	defer zpool.DefaultBuffer.Put(poolBuf)
-	writeBuf := poolBuf
-	if len(poolBuf) < zdnsutil.DNSFramePrefixLen+len(msgData) {
-		writeBuf = make([]byte, zdnsutil.DNSFramePrefixLen+len(msgData))
-	}
-	writeBuf = writeBuf[:zdnsutil.DNSFramePrefixLen+len(msgData)]
-	binary.BigEndian.PutUint16(writeBuf[:zdnsutil.DNSFramePrefixLen], uint16(len(msgData))) //nolint:gosec // G115: DNS length prefix — max 65535 fits uint16
-	copy(writeBuf[zdnsutil.DNSFramePrefixLen:], msgData)
-
-	// Safety assertion checked before taking the lock: writeBuf was sized as
-	// DNSFramePrefixLen+len(msgData) and any valid DNS message after Pack()
-	// has at least 12 bytes (the DNS header), so this is never reached in
-	// practice. It must not return while holding c.mu — that would deadlock
-	// every subsequent Exchange on this connection.
-	if len(writeBuf) < zdnsutil.DNSFramePrefixLen+2 {
-		return nil, fmt.Errorf("client: writeBuf too small for trackingID update: %d bytes", len(writeBuf))
+	// Safety assertion checked before taking the lock: any valid DNS message
+	// after Pack() has at least 12 bytes (the DNS header) behind the length
+	// prefix, so this is never reached in practice. It must not return while
+	// holding c.mu — that would deadlock every subsequent Exchange on this
+	// connection.
+	if len(msgData) < dns.MsgPrefixSize+2 {
+		return nil, fmt.Errorf("client: msgData too small for trackingID update: %d bytes", len(msgData))
 	}
 
 	resultCh := make(chan *dns.Msg, 1)
@@ -164,7 +156,8 @@ func (c *Conn) Exchange(ctx context.Context, msg *dns.Msg) (response *dns.Msg, e
 		trackingID = uint16(c.nextID.Add(1) & dnsIDMask)
 	}
 	if trackingID != origTrackingID {
-		binary.BigEndian.PutUint16(writeBuf[zdnsutil.DNSFramePrefixLen:zdnsutil.DNSFramePrefixLen+2], trackingID)
+		// The ID lives in the frame body behind Msg.Data's length prefix.
+		binary.BigEndian.PutUint16(msgData[dns.MsgPrefixSize:], trackingID)
 	}
 	c.inflight[trackingID] = &pending{resultCh: resultCh}
 	// RFC 7766 §7: store question to verify response matches.
@@ -203,7 +196,7 @@ func (c *Conn) Exchange(ctx context.Context, msg *dns.Msg) (response *dns.Msg, e
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = c.conn.SetWriteDeadline(deadline)
 	}
-	_, writeErr := zdnsutil.WriteTCPMsgSegmented(c.conn, writeBuf, c.segmentSize)
+	_, writeErr := zdnsutil.WriteTCPMsgSegmented(c.conn, msgData, c.segmentSize)
 	_ = c.conn.SetWriteDeadline(time.Time{})
 	c.writeMu.Unlock()
 	if writeErr != nil {
@@ -247,28 +240,31 @@ func (c *Conn) readLoop() {
 			return
 		}
 
-		bodyBuf := zpool.DefaultBuffer.Get()
-		var body []byte
-		pooled := int(msgLen) <= len(bodyBuf)
+		// The frame (length prefix + body) is read into one buffer so the
+		// delivered resp.Data is fork-style: what Unpack expects.
+		frameBuf := zpool.DefaultBuffer.Get()
+		var frame []byte
+		pooled := zdnsutil.DNSFramePrefixLen+int(msgLen) <= len(frameBuf)
 		if pooled {
-			body = bodyBuf[:msgLen]
+			frame = frameBuf[:zdnsutil.DNSFramePrefixLen+int(msgLen)]
 		} else {
-			zpool.DefaultBuffer.Put(bodyBuf)
-			body = make([]byte, msgLen)
+			zpool.DefaultBuffer.Put(frameBuf)
+			frame = make([]byte, zdnsutil.DNSFramePrefixLen+int(msgLen))
 		}
-		if _, err := io.ReadFull(c.conn, body); err != nil {
+		copy(frame, lengthBuf[:])
+		if _, err := io.ReadFull(c.conn, frame[zdnsutil.DNSFramePrefixLen:]); err != nil {
 			if pooled {
-				zpool.DefaultBuffer.Put(bodyBuf)
+				zpool.DefaultBuffer.Put(frameBuf)
 			}
 			log.Debugf("TCPPOOL: read body error from %s: %v", c.addr, err)
 			return
 		}
 
 		resp := zpool.DefaultMessage.Get()
-		resp.Data = body
+		resp.Data = frame
 		if err := resp.Unpack(); err != nil {
 			if pooled {
-				zpool.DefaultBuffer.Put(bodyBuf)
+				zpool.DefaultBuffer.Put(frameBuf)
 			}
 			log.Debugf("TCPPOOL: unpack error from %s: %v", c.addr, err)
 			resp.Data = nil
@@ -281,7 +277,7 @@ func (c *Conn) readLoop() {
 		// Unpack. A future zero-copy parser would corrupt pooled responses.
 		resp.Data = nil
 		if pooled {
-			zpool.DefaultBuffer.Put(bodyBuf)
+			zpool.DefaultBuffer.Put(frameBuf)
 		}
 
 		c.mu.RLock()

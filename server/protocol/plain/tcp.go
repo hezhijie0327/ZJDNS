@@ -235,13 +235,17 @@ func (s *Server) handleTCPConnection(ctx context.Context, conn net.Conn, handler
 
 		var pooledBuf []byte // non-nil when using a pool buffer, for later Put
 		var msgBuf []byte
-		if int(msgLength) <= pool.SecureBufferSize {
+		// The frame (length prefix + body) is read into one buffer so the
+		// delivered req.Data is fork-style: prefix + message, what Unpack wants.
+		frameLen := zdnsutil.DNSFramePrefixLen + int(msgLength)
+		if frameLen <= pool.SecureBufferSize {
 			pooledBuf = pool.DefaultBuffer.Get()
-			msgBuf = pooledBuf[:msgLength]
+			msgBuf = pooledBuf[:frameLen]
 		} else {
-			msgBuf = make([]byte, msgLength)
+			msgBuf = make([]byte, frameLen)
 		}
-		_, err = io.ReadFull(reader, msgBuf)
+		copy(msgBuf, lengthBuf)
+		_, err = io.ReadFull(reader, msgBuf[zdnsutil.DNSFramePrefixLen:])
 		if err != nil {
 			if pooledBuf != nil {
 				pool.DefaultBuffer.Put(pooledBuf)

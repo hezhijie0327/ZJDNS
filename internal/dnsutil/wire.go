@@ -2,8 +2,10 @@ package dnsutil
 
 import (
 	_ "embed"
+	"encoding/binary"
 	"fmt"
 
+	"codeberg.org/miekg/dns"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -83,9 +85,21 @@ func Decompress(data, dst []byte) ([]byte, error) {
 	return zstdDecoder.DecodeAll(data, dst[:0])
 }
 
+// WithWirePrefix wraps a raw DNS message into fork-style Msg.Data: a fresh
+// buffer holding the 2-byte length prefix + the message.  For decryptors and
+// parsers that produce bare wire bytes (DNSCrypt, compression-point walks)
+// feeding an Unpack or a frame writer.
+func WithWirePrefix(msg []byte) []byte {
+	out := make([]byte, dns.MsgPrefixSize+len(msg))
+	binary.BigEndian.PutUint16(out, uint16(len(msg))) //nolint:gosec // G115: DNS message — protocol-bounded uint16
+	copy(out[dns.MsgPrefixSize:], msg)
+	return out
+}
+
 // SkipWireName returns the offset after the domain name at pos in a packed
-// DNS message.  Handles both label sequences and compression pointers
-// (RFC 1035 §4.1.4).  Returns ok=false when the walk runs past the wire end.
+// DNS message body (bare wire — no Msg.Data length prefix).  Handles both
+// label sequences and compression pointers (RFC 1035 §4.1.4).  Returns
+// ok=false when the walk runs past the wire end.
 // The single shared implementation for bridge.go truncation and the cache's
 // TTL-offset scans — the walk semantics must not diverge between them.
 func SkipWireName(wire []byte, pos int) (int, bool) {

@@ -2,6 +2,7 @@ package pool
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"math/rand/v2"
 	"net"
@@ -9,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"codeberg.org/miekg/dns"
 )
 
 // fakeUDPServer echoes a response whose first two bytes are the request's
@@ -19,6 +22,18 @@ type fakeUDPServer struct {
 	jitter   time.Duration
 	injected atomic.Int64
 }
+
+// envWire wraps a payload into the fork-style envelope the pool exchanges:
+// 2-byte big-endian length prefix + payload.
+func envWire(payload []byte) []byte {
+	out := make([]byte, dns.MsgPrefixSize+len(payload))
+	binary.BigEndian.PutUint16(out, uint16(len(payload))) //nolint:gosec // G115: test payload — bounded
+	copy(out[dns.MsgPrefixSize:], payload)
+	return out
+}
+
+// body returns the datagram behind the envelope prefix.
+func body(resp []byte) []byte { return resp[dns.MsgPrefixSize:] }
 
 func startFakeUDPServer(t *testing.T, jitter time.Duration) (srv *fakeUDPServer, addr string) {
 	t.Helper()
@@ -92,12 +107,12 @@ func TestUDPConn_Multiplex(t *testing.T) {
 	for i := range 8 {
 		key := fmt.Sprintf("%02d", i)
 		wg.Go(func() {
-			resp, _, err := c.Exchange(context.Background(), []byte(key+"query"), key)
+			resp, _, err := c.Exchange(context.Background(), envWire([]byte(key+"query")), key)
 			if err != nil {
 				errs <- err
 				return
 			}
-			if string(resp[:2]) != key || resp[2] != 'R' {
+			if b := body(resp); string(b[:2]) != key || b[2] != 'R' {
 				errs <- fmt.Errorf("query %s got response %q", key, resp)
 			}
 		})
@@ -119,11 +134,11 @@ func TestUDPConn_UnknownDatagramDropped(t *testing.T) {
 	_, _ = s.conn.WriteTo([]byte("99orphan"), c.conn.LocalAddr())
 	s.injected.Add(1)
 
-	resp, _, err := c.Exchange(context.Background(), []byte("01query"), "01")
+	resp, _, err := c.Exchange(context.Background(), envWire([]byte("01query")), "01")
 	if err != nil {
 		t.Fatalf("exchange: %v", err)
 	}
-	if string(resp[:2]) != "01" || resp[2] != 'R' {
+	if b := body(resp); string(b[:2]) != "01" || b[2] != 'R' {
 		t.Fatalf("got response %q, want routed response for key 01", resp)
 	}
 }
@@ -136,7 +151,7 @@ func TestUDPConn_CtxCancelLeavesSocketUsable(t *testing.T) {
 	c := newTestUDPConn(t, addr)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Millisecond)
-	if _, _, err := c.Exchange(ctx, []byte("01query"), "01"); err == nil {
+	if _, _, err := c.Exchange(ctx, envWire([]byte("01query")), "01"); err == nil {
 		t.Fatal("short-ctx exchange should time out")
 	}
 	cancel()
@@ -144,11 +159,11 @@ func TestUDPConn_CtxCancelLeavesSocketUsable(t *testing.T) {
 	// The same key is reusable after cancellation; the late response must not
 	// leak into the new query (it is drained by the deferred cleanup).
 	time.Sleep(30 * time.Millisecond) // let the late response arrive
-	resp, _, err := c.Exchange(context.Background(), []byte("01query"), "01")
+	resp, _, err := c.Exchange(context.Background(), envWire([]byte("01query")), "01")
 	if err != nil {
 		t.Fatalf("re-exchange: %v", err)
 	}
-	if string(resp[:2]) != "01" || resp[2] != 'R' {
+	if b := body(resp); string(b[:2]) != "01" || b[2] != 'R' {
 		t.Fatalf("got response %q, want response for key 01", resp)
 	}
 }
@@ -161,11 +176,11 @@ func TestUDPConn_SocketReuse(t *testing.T) {
 
 	for i := range 5 {
 		key := fmt.Sprintf("%02d", i)
-		resp, _, err := c.Exchange(context.Background(), []byte(key+"query"), key)
+		resp, _, err := c.Exchange(context.Background(), envWire([]byte(key+"query")), key)
 		if err != nil {
 			t.Fatalf("exchange %d: %v", i, err)
 		}
-		if string(resp[:2]) != key {
+		if string(body(resp)[:2]) != key {
 			t.Fatalf("exchange %d: got response for %q", i, resp)
 		}
 	}
@@ -194,7 +209,7 @@ func TestUDPPool_AcquireReuses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire 1: %v", err)
 	}
-	if _, _, err := c1.Exchange(context.Background(), []byte("01query"), "01"); err != nil {
+	if _, _, err := c1.Exchange(context.Background(), envWire([]byte("01query")), "01"); err != nil {
 		t.Fatalf("exchange: %v", err)
 	}
 	c2, err := p.Acquire(context.Background(), addr, addr, false, dialFunc)
@@ -352,7 +367,7 @@ func TestUDPPool_GlobalCapEvictsLRU(t *testing.T) {
 	}
 
 	// The new socket is fully usable.
-	if _, _, err := c3.Exchange(context.Background(), []byte("01query"), "01"); err != nil {
+	if _, _, err := c3.Exchange(context.Background(), envWire([]byte("01query")), "01"); err != nil {
 		t.Fatalf("exchange on new socket: %v", err)
 	}
 }

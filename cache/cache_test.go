@@ -1397,7 +1397,7 @@ func TestSet_Get_NXDOMAINRcode(t *testing.T) {
 	}
 	// The pre-packed wire header carries the rcode in bits 0-3 of byte 3.
 	// (ID=0-1, flags=2-3; RCODE is the low nibble of the second flags byte.)
-	if got := entry.ResponseWire[3] & 0x0F; got != dns.RcodeNameError {
+	if got := entry.ResponseWire[dns.MsgPrefixSize+3] & 0x0F; got != dns.RcodeNameError {
 		t.Errorf("wire rcode = %d, want NXDOMAIN(3)", got)
 	}
 }
@@ -1414,7 +1414,7 @@ func TestSet_Get_NOERRORRcode(t *testing.T) {
 	if !found {
 		t.Fatal("entry not found")
 	}
-	if got := entry.ResponseWire[3] & 0x0F; got != dns.RcodeSuccess {
+	if got := entry.ResponseWire[dns.MsgPrefixSize+3] & 0x0F; got != dns.RcodeSuccess {
 		t.Errorf("wire rcode = %d, want NOERROR(0)", got)
 	}
 }

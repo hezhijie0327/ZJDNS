@@ -259,37 +259,38 @@ func exchangeUDP(forward string, query []byte) ([]byte, error) {
 	if err := conn.SetDeadline(time.Now().Add(exchangeTimeout)); err != nil {
 		return nil, err
 	}
-	if _, err := conn.Write(query); err != nil {
+	// UDP datagrams carry the bare message — strip Msg.Data's prefix.
+	if _, err := conn.Write(query[dns.MsgPrefixSize:]); err != nil {
 		return nil, err
 	}
-	buf := make([]byte, dns.MaxMsgSize)
-	n, err := conn.Read(buf)
+	buf := make([]byte, dns.MsgPrefixSize+dns.MaxMsgSize)
+	n, err := conn.Read(buf[dns.MsgPrefixSize:])
 	if err != nil {
 		return nil, err
 	}
-	return buf[:n], nil
+	return buf[:dns.MsgPrefixSize+n], nil
 }
 
-// writeFramed / readFramed implement the RFC 1035 2-byte length prefix used
-// by DoT over stream transports.
-func writeFramed(conn net.Conn, payload []byte) error {
-	frame := make([]byte, 2+len(payload))
-	binary.BigEndian.PutUint16(frame, uint16(len(payload))) //nolint:gosec // G115: DNS data length fits in uint16
-	copy(frame[2:], payload)
+// writeFramed writes a complete RFC 1035 frame (2-byte length prefix +
+// message — i.e. fork-style Msg.Data) over a stream transport.
+func writeFramed(conn net.Conn, frame []byte) error {
 	_, err := conn.Write(frame)
 	return err
 }
 
+// readFramed reads one RFC 1035 frame and returns it whole — the fork-style
+// form Unpack expects.
 func readFramed(conn net.Conn) ([]byte, error) {
 	head := make([]byte, 2)
 	if _, err := io.ReadFull(conn, head); err != nil {
 		return nil, err
 	}
-	payload := make([]byte, binary.BigEndian.Uint16(head))
-	if _, err := io.ReadFull(conn, payload); err != nil {
+	frame := make([]byte, dns.MsgPrefixSize+int(binary.BigEndian.Uint16(head)))
+	copy(frame, head)
+	if _, err := io.ReadFull(conn, frame[dns.MsgPrefixSize:]); err != nil {
 		return nil, err
 	}
-	return payload, nil
+	return frame, nil
 }
 
 // selfSignedCert mints a throwaway ECDSA P-256 certificate for server mode.

@@ -325,6 +325,8 @@ func (s *Server) respondQUIC(stream *quic.Stream, response *dns.Msg) error {
 		return errors.New("response is nil")
 	}
 
+	// The fork-style Msg.Data — 2-byte length prefix + message — is exactly
+	// the RFC 9250 frame; write the packed bytes as-is.
 	respBuf := response.Data
 	if len(respBuf) == 0 {
 		// Pre-packed cache-hit wires are served verbatim — Pack would
@@ -336,32 +338,22 @@ func (s *Server) respondQUIC(stream *quic.Stream, response *dns.Msg) error {
 		respBuf = response.Data
 	}
 
-	buf := pool.DefaultBuffer.Get()
-	defer pool.DefaultBuffer.Put(buf)
-
-	writeBuf := buf
-	if len(buf) < zdnsutil.DNSFramePrefixLen+len(respBuf) {
-		writeBuf = make([]byte, zdnsutil.DNSFramePrefixLen+len(respBuf))
-	}
-
 	// RFC 9250 §4.3.2: oversized response → DOQ_INTERNAL_ERROR
-	if len(respBuf) > 65535 {
-		return fmt.Errorf("response too large for DoQ: %d bytes (max 65535)", len(respBuf))
+	if len(respBuf)-dns.MsgPrefixSize > 65535 {
+		return fmt.Errorf("response too large for DoQ: %d bytes (max 65535)", len(respBuf)-dns.MsgPrefixSize)
 	}
-	binary.BigEndian.PutUint16(writeBuf[:zdnsutil.DNSFramePrefixLen], uint16(len(respBuf))) //nolint:gosec // G115: bounds checked above
-	copy(writeBuf[zdnsutil.DNSFramePrefixLen:], respBuf)
 
 	// Bound the write: a client that stops reading would otherwise pin this
 	// stream handler (and its RequireStreamCreditRelease slot) indefinitely
 	// on a keep-alive connection.
 	_ = stream.SetWriteDeadline(time.Now().Add(config.DefaultDNSQueryTimeout)) // _ = error: best-effort bound; a failed set only lengthens the write
-	n, err := stream.Write(writeBuf[:zdnsutil.DNSFramePrefixLen+len(respBuf)])
+	n, err := stream.Write(respBuf)
 	_ = stream.SetWriteDeadline(time.Time{}) // _ = error: clear best-effort — the stream closes right after
 	if err != nil {
 		return fmt.Errorf("stream write: %w", err)
 	}
-	if n != len(writeBuf[:zdnsutil.DNSFramePrefixLen+len(respBuf)]) {
-		return fmt.Errorf("write length mismatch: %d != %d", n, len(writeBuf[:zdnsutil.DNSFramePrefixLen+len(respBuf)]))
+	if n != len(respBuf) {
+		return fmt.Errorf("write length mismatch: %d != %d", n, len(respBuf))
 	}
 
 	return nil

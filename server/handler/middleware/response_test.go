@@ -65,7 +65,7 @@ func TestResponseMiddleware_PrePackedFastPath(t *testing.T) {
 	if len(qctx.Res.Data) == 0 {
 		t.Fatal("fast path must keep pre-packed Data for direct serve")
 	}
-	if got := binary.BigEndian.Uint16(qctx.Res.Data[0:2]); got != req.ID {
+	if got := binary.BigEndian.Uint16(qctx.Res.Data[dns.MsgPrefixSize : dns.MsgPrefixSize+2]); got != req.ID {
 		t.Fatalf("wire ID = %#x, want client ID %#x", got, req.ID)
 	}
 	if len(qctx.Res.Pseudo) != 0 {
@@ -152,7 +152,7 @@ func TestResponseMiddleware_PrePackedUnpackFailure(t *testing.T) {
 	if err := qctx.Res.Pack(); err != nil {
 		t.Fatalf("re-pack SERVFAIL: %v", err)
 	}
-	if got := qctx.Res.Data[3] & 0x0F; got != dns.RcodeServerFailure {
+	if got := qctx.Res.Data[dns.MsgPrefixSize+3] & 0x0F; got != dns.RcodeServerFailure {
 		t.Fatalf("re-packed wire rcode = %d, want SERVFAIL", got)
 	}
 	if len(qctx.Res.Data) == origLen-4 {

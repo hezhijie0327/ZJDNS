@@ -6,6 +6,7 @@ package pool
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"sync"
@@ -15,6 +16,8 @@ import (
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/ipttl"
 	"zjdns/internal/log"
+
+	"codeberg.org/miekg/dns"
 )
 
 // collectPacket is one datagram delivered to a collect-mode caller, carrying
@@ -219,8 +222,10 @@ func (c *UDPConn) Exchange(ctx context.Context, payload []byte, matchKey string)
 	// Serialise writes: UDP datagrams are atomic, but concurrent Write calls
 	// on one socket must not interleave (kernel treats each Write as one
 	// datagram, yet the Go netpoll path is only safe under serialisation).
+	// payload is fork-style Msg.Data (2-byte length prefix) — the datagram
+	// itself starts at MsgPrefixSize.
 	c.writeMu.Lock()
-	_, err = c.conn.Write(payload)
+	_, err = c.conn.Write(payload[dns.MsgPrefixSize:])
 	c.writeMu.Unlock()
 	if err != nil {
 		c.close()
@@ -265,7 +270,7 @@ func (c *UDPConn) Exchange(ctx context.Context, payload []byte, matchKey string)
 			}
 			retransmits++
 			c.writeMu.Lock()
-			_, err = c.conn.Write(payload)
+			_, err = c.conn.Write(payload[dns.MsgPrefixSize:])
 			c.writeMu.Unlock()
 			if err != nil {
 				c.close()
@@ -315,7 +320,7 @@ func (c *UDPConn) ExchangeCollect(ctx context.Context, payload []byte, matchKey 
 
 	// Serialise writes.
 	c.writeMu.Lock()
-	_, err := c.conn.Write(payload)
+	_, err := c.conn.Write(payload[dns.MsgPrefixSize:])
 	c.writeMu.Unlock()
 	if err != nil {
 		c.close()
@@ -338,7 +343,7 @@ func (c *UDPConn) WriteQuery(payload []byte) error {
 		return ErrConnClosed
 	}
 	c.writeMu.Lock()
-	_, err := c.conn.Write(payload)
+	_, err := c.conn.Write(payload[dns.MsgPrefixSize:])
 	c.writeMu.Unlock()
 	return err
 }
@@ -380,15 +385,17 @@ func (c *UDPConn) readLoop() {
 		var n int
 		var ttl uint8
 		var err error
+		// Read into buf[MsgPrefixSize:] — the delivered packet is fork-style
+		// Msg.Data: 2-byte length prefix + datagram (see packet assembly below).
 		if c.capture != nil {
-			n, ttl, err = c.capture.ReadFrom(buf)
+			n, ttl, err = c.capture.ReadFrom(buf[dns.MsgPrefixSize:])
 			if errors.Is(err, ipttl.ErrNoControlMessage) {
 				// Datagram received without TTL metadata — keep the packet,
 				// TTL stays 0 (callers treat it as not confident).
 				err = nil
 			}
 		} else {
-			n, err = c.conn.Read(buf)
+			n, err = c.conn.Read(buf[dns.MsgPrefixSize:])
 		}
 		if err != nil {
 			var netErr net.Error
@@ -404,7 +411,9 @@ func (c *UDPConn) readLoop() {
 			return
 		}
 
-		key, ok := c.extractKey(buf[:n])
+		// Match-key extraction works on the raw datagram (the extractKey
+		// implementations read the DNS header at fixed offsets).
+		key, ok := c.extractKey(buf[dns.MsgPrefixSize : dns.MsgPrefixSize+n])
 		if !ok {
 			continue // not a response for any of our queries — drop
 		}
@@ -420,9 +429,11 @@ func (c *UDPConn) readLoop() {
 		// Copy the payload out of the read buffer — the waiter decrypts/
 		// unpacks asynchronously and owns the returned slice.  The release
 		// func travels with the data; result-channel consumers call
-		// releasePacketBuf by capacity class.
-		packet, release := acquirePacketBuf(n)
-		copy(packet, buf[:n])
+		// releasePacketBuf by capacity class.  The packet is delivered in
+		// fork-style Msg.Data form: length prefix filled, datagram at [2:].
+		packet, release := acquirePacketBuf(dns.MsgPrefixSize + n)
+		binary.BigEndian.PutUint16(packet, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
+		copy(packet[dns.MsgPrefixSize:], buf[dns.MsgPrefixSize:dns.MsgPrefixSize+n])
 
 		// Collect mode: deliver every matching packet; the caller runs a
 		// multi-read loop (spoofguard) and calls ReleaseCollect to clean up.

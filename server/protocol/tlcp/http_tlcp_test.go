@@ -41,7 +41,7 @@ func TestServeDOHTrustedProxyClientIP(t *testing.T) {
 	wire := query.Data
 	newRequest := func(remote, cfIP string) *http.Request {
 		r := httptest.NewRequest(http.MethodGet,
-			config.DefaultQueryPath+"?dns="+base64.RawURLEncoding.EncodeToString(wire), http.NoBody)
+			config.DefaultQueryPath+"?dns="+base64.RawURLEncoding.EncodeToString(wire[dns.MsgPrefixSize:]), http.NoBody)
 		r.RemoteAddr = remote
 		if cfIP != "" {
 			r.Header.Set(zdnsutil.HeaderCFConnectingIP, cfIP)
@@ -121,7 +121,7 @@ func TestServeDOHGETSizeGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = httptest.NewRequest(http.MethodGet,
-		config.DefaultQueryPath+"?dns="+base64.RawURLEncoding.EncodeToString(query.Data), http.NoBody)
+		config.DefaultQueryPath+"?dns="+base64.RawURLEncoding.EncodeToString(query.Data[dns.MsgPrefixSize:]), http.NoBody)
 	r.RemoteAddr = "192.0.2.1:443"
 	rec = httptest.NewRecorder()
 	s.ServeDOH(rec, r)

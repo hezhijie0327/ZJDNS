@@ -389,12 +389,12 @@ func (s *Cache) Set(qname string, qtype, qclass uint16, ecs *config.ECSOption,
 	// header plus the question section.  queryMsg.Data = query_header(12)
 	// + question_wire, so len(queryMsg.Data) = response_header(12) +
 	// question_wire — the exact offset where the answer section begins.
-	ttlOffsets := scanTTLOffsets(msg.Data, len(queryMsg.Data))
+	ttlOffsets := scanTTLOffsets(msg.Data[dns.MsgPrefixSize:], len(queryMsg.Data)-dns.MsgPrefixSize)
 
 	// hasDNSSEC must be computed BEFORE the Put below — Message.Put zeroes
 	// the struct (*msg = dns.Msg{}), so msg.Data reads as nil afterwards
 	// and the flag would never be set.
-	hasDNSSEC := WireHasDNSSEC(msg.Data)
+	hasDNSSEC := WireHasDNSSEC(msg.Data[dns.MsgPrefixSize:])
 
 	// Build the pre-packed BLOB:
 	//   [0x02] [2:num_offsets] [2 each:offset] [wire]

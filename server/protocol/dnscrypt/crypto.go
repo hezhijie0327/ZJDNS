@@ -8,6 +8,7 @@ import (
 	"time"
 	"zjdns/config"
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	"zjdns/internal/lrumap"
 	"zjdns/internal/pool"
@@ -42,15 +43,15 @@ func (s *Server) encrypt(m *dns.Msg, q *dnscryptcrypto.EncryptedQuery, isUDP boo
 	// with empty RR sections.  m.Pack() would rebuild from those empty
 	// fields (m.Data = m.Data[:Len()] then re-serialize) — truncating the
 	// full response to header+question.  Serve the existing wire directly;
-	// when Data is empty the fields path packs as usual.
-	packet := m.Data
-	if len(packet) == 0 {
+	// when Data is empty the fields path packs as usual.  The crypto layer
+	// consumes the bare DNS message — strip Msg.Data's 2-byte length prefix.
+	if len(m.Data) == 0 {
 		err = m.Pack()
 		if err != nil {
 			return nil, fmt.Errorf("packing dns message: %w", err)
 		}
-		packet = m.Data
 	}
+	packet := m.Data[dns.MsgPrefixSize:]
 
 	maxWireLen := 0
 	if isUDP {
@@ -89,7 +90,7 @@ func (s *Server) encrypt(m *dns.Msg, q *dnscryptcrypto.EncryptedQuery, isUDP boo
 			if packErr := m.Pack(); packErr != nil {
 				return nil, fmt.Errorf("packing truncated dns message: %w", packErr)
 			}
-			packet = m.Data
+			packet = m.Data[dns.MsgPrefixSize:]
 		}
 	}
 
@@ -218,7 +219,7 @@ func (s *Server) decrypt(b []byte) (msg *dns.Msg, query *dnscryptcrypto.Encrypte
 			decrypted, decErr := query.Decrypt(b, resolverSk)
 			if decErr == nil {
 				msg = pool.DefaultMessage.Get()
-				msg.Data = decrypted
+				msg.Data = zdnsutil.WithWirePrefix(decrypted) // bare wire from the crypto layer
 				if unpackErr := msg.Unpack(); unpackErr != nil {
 					pool.DefaultMessage.Put(msg)
 					return nil, nil, fmt.Errorf("unpacking dns message: %w", unpackErr)
@@ -258,7 +259,7 @@ func (s *Server) decrypt(b []byte) (msg *dns.Msg, query *dnscryptcrypto.Encrypte
 			}
 			if decErr == nil {
 				msg = pool.DefaultMessage.Get()
-				msg.Data = decrypted
+				msg.Data = zdnsutil.WithWirePrefix(decrypted) // bare wire from the crypto layer
 				if unpackErr := msg.Unpack(); unpackErr != nil {
 					pool.DefaultMessage.Put(msg)
 					return nil, nil, fmt.Errorf("unpacking dns message: %w", unpackErr)
@@ -349,7 +350,7 @@ func (s *Server) decryptPQResumed(b []byte) (msg *dns.Msg, query *dnscryptcrypto
 		return nil, nil, fmt.Errorf("decrypting resumed payload: %w", err)
 	}
 	msg = pool.DefaultMessage.Get()
-	msg.Data = decrypted
+	msg.Data = zdnsutil.WithWirePrefix(decrypted) // bare wire from the crypto layer
 	err = msg.Unpack()
 	if err != nil {
 		pool.DefaultMessage.Put(msg)

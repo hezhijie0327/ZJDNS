@@ -2,11 +2,13 @@ package dnscrypt
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
 	"time"
 	"zjdns/config"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	"zjdns/internal/resolv"
 	zpool "zjdns/server/upstream/pool"
@@ -78,10 +80,13 @@ func (c *Client) fetchCertUDP(ctx context.Context, addr string, query []byte, se
 			return resolv.Default.DialContext(dialCtx, "udp", a, &d)
 		})
 		if err == nil {
-			respPayload, _, err := uc.Exchange(ctx, query, string(query[:2])) // _ = ttl: certificate fetch carries no defense gating
+			// The UDP pool exchanges fork-style Msg.Data — the packed query
+			// goes in as-is; the match key reads the ID behind the prefix.
+			// (_ = ttl: certificate fetch carries no defense gating)
+			respPayload, _, err := uc.Exchange(ctx, query, string(query[dns.MsgPrefixSize:dns.MsgPrefixSize+2])) //nolint:gosec // G115: fixed 2-byte ID slice
 			if err == nil {
 				resp := &dns.Msg{}
-				resp.Data = respPayload
+				resp.Data = respPayload // fork-style — readLoop assembles prefix + datagram
 				unpackErr := resp.Unpack()
 				resp.Data = nil
 				// Return the tiered-pool payload buffer — the response
@@ -122,7 +127,9 @@ func (c *Client) fetchCertTCP(ctx context.Context, addr string, query []byte, se
 			return resolv.Default.DialContext(dialCtx, "tcp", a, &d)
 		})
 		if err == nil {
-			respPayload, err := rc.Exchange(ctx, query, string(query[:2]))
+			// RawConn exchanges bare frames — strip Msg.Data's prefix; the
+			// match key reads the ID behind it.
+			respPayload, err := rc.Exchange(ctx, query[dns.MsgPrefixSize:], string(query[dns.MsgPrefixSize:dns.MsgPrefixSize+2])) //nolint:gosec // G115: fixed 2-byte ID slice
 			if err == nil {
 				resp, unpackErr := unpackCertResponse(respPayload)
 				// Return the tiered-pool payload buffer — Unpack copied
@@ -143,10 +150,11 @@ func (c *Client) fetchCertTCP(ctx context.Context, addr string, query []byte, se
 	return fetchCertOverTCP(ctx, addr, query)
 }
 
-// unpackCertResponse unpacks a raw cert-fetch response payload.
+// unpackCertResponse unpacks a bare cert-fetch response body (RawConn strips
+// the frame prefix).
 func unpackCertResponse(payload []byte) (*dns.Msg, error) {
 	resp := &dns.Msg{}
-	resp.Data = payload
+	resp.Data = zdnsutil.WithWirePrefix(payload)
 	if err := resp.Unpack(); err != nil {
 		return nil, fmt.Errorf("unpack: %w", err)
 	}
@@ -171,18 +179,20 @@ func fetchCertOverUDP(ctx context.Context, addr string, query []byte) (*dns.Msg,
 	}
 	_ = conn.SetDeadline(deadline)
 
-	if _, err := conn.Write(query); err != nil {
+	// UDP datagrams carry the bare message — strip Msg.Data's prefix.
+	if _, err := conn.Write(query[dns.MsgPrefixSize:]); err != nil {
 		return nil, fmt.Errorf("write: %w", err)
 	}
 
-	buf := make([]byte, config.DefaultDNSCryptResponseBuffer)
-	n, err := conn.Read(buf)
+	buf := make([]byte, dns.MsgPrefixSize+config.DefaultDNSCryptResponseBuffer)
+	n, err := conn.Read(buf[dns.MsgPrefixSize:])
 	if err != nil {
 		return nil, fmt.Errorf("read: %w", err)
 	}
 
 	resp := &dns.Msg{}
-	resp.Data = buf[:n]
+	resp.Data = buf[:dns.MsgPrefixSize+n]
+	binary.BigEndian.PutUint16(resp.Data, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
 	if err := resp.Unpack(); err != nil {
 		return nil, fmt.Errorf("unpack: %w", err)
 	}
@@ -208,11 +218,8 @@ func fetchCertOverTCP(ctx context.Context, addr string, query []byte) (*dns.Msg,
 	}
 	_ = conn.SetDeadline(deadline)
 
-	frame := make([]byte, 2+len(query))
-	frame[0] = byte(len(query) >> 8) //nolint:gosec // G115: DNS query bounded by MaxMsgSize (65535)
-	frame[1] = byte(len(query))      //nolint:gosec // G115: DNS query bounded by MaxMsgSize (65535)
-	copy(frame[2:], query)
-	if _, err := conn.Write(frame); err != nil {
+	// The fork-style packed query IS the TCP frame — write it as-is.
+	if _, err := conn.Write(query); err != nil {
 		return nil, fmt.Errorf("write: %w", err)
 	}
 
@@ -224,8 +231,10 @@ func fetchCertOverTCP(ctx context.Context, addr string, query []byte) (*dns.Msg,
 	if packetLen > dns.MaxMsgSize {
 		return nil, fmt.Errorf("response too large: %d", packetLen)
 	}
-	buf := make([]byte, packetLen)
-	if _, err := io.ReadFull(conn, buf); err != nil {
+	// Keep prefix + body together — the fork-style frame is what Unpack wants.
+	buf := make([]byte, dns.MsgPrefixSize+packetLen)
+	copy(buf, respLen)
+	if _, err := io.ReadFull(conn, buf[dns.MsgPrefixSize:]); err != nil {
 		return nil, fmt.Errorf("read body: %w", err)
 	}
 

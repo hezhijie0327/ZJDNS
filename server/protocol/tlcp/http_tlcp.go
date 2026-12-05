@@ -17,6 +17,8 @@ import (
 
 	"codeberg.org/miekg/dns/dnshttp"
 	"gitee.com/Trisia/gotlcp/tlcp"
+
+	"codeberg.org/miekg/dns"
 )
 
 // connCtxKey is the request-context key under which StashConn parks the
@@ -184,5 +186,6 @@ func (s *Server) serveDOH(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", zdnsutil.DOHCacheControl(resp))
 	// Write error is intentionally ignored — partial response cannot be
 	// recovered. Client will detect truncation via connection close.
-	_, _ = w.Write(resp.Data) //nolint:gosec // G705: DNS wire format bytes, not HTML
+	// RFC 8484 body = bare DNS message — strip Msg.Data's length prefix.
+	_, _ = w.Write(resp.Data[dns.MsgPrefixSize:]) //nolint:gosec // G705: DNS wire format bytes, not HTML
 }

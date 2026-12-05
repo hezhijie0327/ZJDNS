@@ -29,6 +29,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"flag"
 	"fmt"
 	"math/rand/v2"
@@ -234,7 +235,8 @@ func realCollect(server, qname string) []simResp {
 	if err := msg.Pack(); err != nil {
 		return nil
 	}
-	if _, err := conn.Write(msg.Data); err != nil {
+	// UDP datagrams carry the bare message — strip Msg.Data's prefix.
+	if _, err := conn.Write(msg.Data[dns.MsgPrefixSize:]); err != nil {
 		return nil
 	}
 	// Adaptive silence window: single-candidate 150ms, multi 500ms — the
@@ -244,9 +246,9 @@ func realCollect(server, qname string) []simResp {
 	_ = conn.SetReadDeadline(time.Now().Add(singleWindow))
 
 	var out []simResp
-	buf := make([]byte, 4096)
+	buf := make([]byte, dns.MsgPrefixSize+4096)
 	for {
-		n, err := conn.Read(buf)
+		n, err := conn.Read(buf[dns.MsgPrefixSize:])
 		if err != nil {
 			return out // deadline — window closed
 		}
@@ -254,7 +256,8 @@ func realCollect(server, qname string) []simResp {
 		// extend to the full multi-candidate window from now on.
 		_ = conn.SetReadDeadline(time.Now().Add(multiWindow))
 		resp := new(dns.Msg)
-		resp.Data = buf[:n]
+		resp.Data = buf[:dns.MsgPrefixSize+n]
+		binary.BigEndian.PutUint16(resp.Data, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
 		if err := resp.Unpack(); err != nil {
 			continue
 		}

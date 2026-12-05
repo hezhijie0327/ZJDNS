@@ -75,7 +75,8 @@ func TestExecuteDoHRequestAgeTTL(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/dns-message")
 		w.Header().Set("Age", "60")
-		_, _ = w.Write(wire)
+		// RFC 8484 body = bare DNS message — strip Msg.Data's length prefix.
+		_, _ = w.Write(wire[dns.MsgPrefixSize:])
 	}))
 	defer srv.Close()
 

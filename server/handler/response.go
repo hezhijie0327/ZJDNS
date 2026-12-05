@@ -109,7 +109,7 @@ func buildFromPrePacked(req *dns.Msg, entry *cache.Entry, isExpired bool) *dns.M
 	// so code reading msg.Rcode — the stats journal groups by it — sees the
 	// cached entry's real rcode (negative-cache NXDOMAIN → 3) instead of 0.
 	// Extended EDNS rcodes (>= 16) do not occur in cached responses.
-	msg.Rcode = uint16(wire[3] & 0x0F) //nolint:gosec // G115: rcode < 16, wire format bounded
+	msg.Rcode = uint16(wire[dns.MsgPrefixSize+3] & 0x0F) //nolint:gosec // G115: rcode < 16, wire format bounded
 
 	if entry.Validated && ClientUnderstandsAD(req) {
 		msg.AuthenticatedData = true
@@ -174,10 +174,12 @@ func UnpackPrePackedForModify(qctx *QueryContext) bool {
 // 0 B/op.  Any inconsistency (nil request, missing question, unparseable
 // wire, name mismatch) aborts the patch and the canonical name is served.
 func patchQuestionCase(wire []byte, req *dns.Msg) {
-	if req == nil || len(req.Question) == 0 || len(wire) < 12 {
+	if req == nil || len(req.Question) == 0 || len(wire) < dns.MsgPrefixSize+12 {
 		return
 	}
-	nameEnd, ok := zdnsutil.SkipWireName(wire, 12)
+	// Walk the bare message behind Msg.Data's 2-byte length prefix.
+	body := wire[dns.MsgPrefixSize:]
+	nameEnd, ok := zdnsutil.SkipWireName(body, 12)
 	if !ok {
 		return
 	}
@@ -193,10 +195,10 @@ func patchQuestionCase(wire []byte, req *dns.Msg) {
 	var backup [255]byte
 	qlen := nameEnd - 12
 	if qlen <= len(backup) {
-		copy(backup[:], wire[12:nameEnd])
+		copy(backup[:], body[12:nameEnd])
 	}
-	if !walkQuestionCase(wire, name, nameEnd) && qlen <= len(backup) {
-		copy(wire[12:nameEnd], backup[:qlen])
+	if !walkQuestionCase(body, name, nameEnd) && qlen <= len(backup) {
+		copy(body[12:nameEnd], backup[:qlen])
 	}
 }
 

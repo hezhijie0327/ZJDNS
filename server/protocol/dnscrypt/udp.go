@@ -215,11 +215,12 @@ func (s *Server) processUDPPacket(ctx context.Context, b []byte, src net.Addr, p
 		if len(reply) > len(b) {
 			origLen := len(reply)
 			truncated := &dns.Msg{}
-			truncated.Data = reply
+			// reply is a bare datagram; wrap for Unpack, strip again after.
+			truncated.Data = zdnsutil.WithWirePrefix(reply)
 			if unpackErr := truncated.Unpack(); unpackErr == nil {
 				dnsutil.Truncate(truncated)
-				if packErr := truncated.Pack(); packErr == nil && len(truncated.Data) <= len(b) {
-					reply = truncated.Data
+				if packErr := truncated.Pack(); packErr == nil && len(truncated.Data)-dns.MsgPrefixSize <= len(b) {
+					reply = truncated.Data[dns.MsgPrefixSize:]
 				} else {
 					// Truncation cannot shrink the response to fit the
 					// request — send nothing rather than violate the §10.3

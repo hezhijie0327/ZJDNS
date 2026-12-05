@@ -2,6 +2,7 @@ package latency
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -191,10 +192,11 @@ func probeDNSQuery(ctx context.Context, ip net.IP, port int, tcp bool) error {
 		return nil
 	}
 
-	if _, err := conn.Write(query.Data); err != nil {
+	// UDP datagrams carry the bare message — strip Msg.Data's prefix.
+	if _, err := conn.Write(query.Data[dns.MsgPrefixSize:]); err != nil {
 		return err
 	}
-	buffer := make([]byte, probeUDPReadBufSize)
+	buffer := make([]byte, dns.MsgPrefixSize+probeUDPReadBufSize)
 	for {
 		// Check context cancellation on each iteration.
 		select {
@@ -202,12 +204,13 @@ func probeDNSQuery(ctx context.Context, ip net.IP, port int, tcp bool) error {
 			return ctx.Err()
 		default:
 		}
-		n, err := conn.Read(buffer)
+		n, err := conn.Read(buffer[dns.MsgPrefixSize:])
 		if err != nil {
 			return err
 		}
 		resp := new(dns.Msg)
-		resp.Data = buffer[:n]
+		resp.Data = buffer[:dns.MsgPrefixSize+n]
+		binary.BigEndian.PutUint16(resp.Data, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
 		if err := resp.Unpack(); err != nil {
 			continue // garbage datagram — keep reading
 		}

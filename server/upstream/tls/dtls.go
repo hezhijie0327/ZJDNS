@@ -97,14 +97,9 @@ func (c *Client) ExecuteDTLS(ctx context.Context, msg *dns.Msg, server *config.U
 		return nil, fmt.Errorf("dtls: pack query: %w", err)
 	}
 
-	queryLen := len(msg.Data)
-	if queryLen > 65535 {
-		return nil, fmt.Errorf("dtls: query too large (%d bytes)", queryLen)
-	}
-	req := make([]byte, 2+queryLen)
-	binary.BigEndian.PutUint16(req[:2], uint16(queryLen))
-	copy(req[2:], msg.Data)
-	if _, err := conn.Write(req); err != nil {
+	// The ZJDNS DTLS framing (2-byte length prefix + message) is exactly the
+	// fork-style Msg.Data — write the packed bytes as-is.
+	if _, err := conn.Write(msg.Data); err != nil {
 		return nil, fmt.Errorf("dtls: write query: %w", err)
 	}
 
@@ -114,17 +109,17 @@ func (c *Client) ExecuteDTLS(ctx context.Context, msg *dns.Msg, server *config.U
 	if err != nil {
 		return nil, fmt.Errorf("dtls: read response: %w", err)
 	}
-	if n < 2 {
+	if n < dns.MsgPrefixSize {
 		return nil, fmt.Errorf("dtls: response too short (%d bytes)", n)
 	}
 	respLen := binary.BigEndian.Uint16(respBuf[:2])
-	if int(respLen)+2 > n {
+	if int(respLen)+dns.MsgPrefixSize > n {
 		return nil, fmt.Errorf("dtls: short read: want %d + 2, got %d", respLen, n)
 	}
-	msgBuf := respBuf[2 : 2+respLen]
 
 	response := pool.DefaultMessage.Get()
-	response.Data = msgBuf
+	// Keep prefix + body together — the fork-style frame is what Unpack wants.
+	response.Data = respBuf[:dns.MsgPrefixSize+int(respLen)]
 	if err := response.Unpack(); err != nil {
 		response.Data = nil
 		pool.DefaultMessage.Put(response)

@@ -7,6 +7,7 @@ import (
 	"time"
 	"zjdns/config"
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/lrumap"
 
 	"codeberg.org/miekg/dns"
@@ -174,13 +175,13 @@ func TestHandshakeTTL(t *testing.T) {
 
 	// Case 1: single fresh window → 2 certs (Classical + PQ), static TTL = 8h
 	// (the renewal interval, matching encrypted-dns-server).
-	res, err := srv.handleHandshake(query, false)
+	res, err := srv.handleHandshake(query[dns.MsgPrefixSize:], false)
 	if err != nil {
 		t.Fatalf("handleHandshake: %v", err)
 	}
 
 	reply := new(dns.Msg)
-	reply.Data = res
+	reply.Data = zdnsutil.WithWirePrefix(res) // bare datagram
 	if err := reply.Unpack(); err != nil {
 		t.Fatalf("unpack reply: %v", err)
 	}
@@ -202,13 +203,13 @@ func TestHandshakeTTL(t *testing.T) {
 		t.Fatalf("multi-window setup: want >= 2 keys, got %d", len(srv.keys))
 	}
 
-	res, err = srv.handleHandshake(query, false)
+	res, err = srv.handleHandshake(query[dns.MsgPrefixSize:], false)
 	if err != nil {
 		t.Fatalf("handleHandshake multi-window: %v", err)
 	}
 
 	reply = new(dns.Msg)
-	reply.Data = res
+	reply.Data = zdnsutil.WithWirePrefix(res) // bare datagram
 	if err := reply.Unpack(); err != nil {
 		t.Fatalf("unpack reply multi-window: %v", err)
 	}
@@ -263,14 +264,14 @@ func TestHandshakeRefusesNonProvider(t *testing.T) {
 		if err := m.Pack(); err != nil {
 			t.Fatalf("pack query: %v", err)
 		}
-		return m.Data
+		return m.Data[dns.MsgPrefixSize:] // bare datagram for handleHandshake
 	}
 
-	// unpackReply decodes a handshake response.
+	// unpackReply decodes a handshake response (a bare datagram).
 	unpackReply := func(res []byte) *dns.Msg {
 		t.Helper()
 		reply := new(dns.Msg)
-		reply.Data = res
+		reply.Data = zdnsutil.WithWirePrefix(res)
 		if err := reply.Unpack(); err != nil {
 			t.Fatalf("unpack reply: %v", err)
 		}
@@ -419,13 +420,13 @@ func TestHandshakeTC_ClassicalPreserved(t *testing.T) {
 	query := m.Data
 	t.Logf("cert query size: %d bytes", len(query))
 
-	res, err := srv.handleHandshake(query, true) // isUDP=true
+	res, err := srv.handleHandshake(query[dns.MsgPrefixSize:], true) // isUDP=true
 	if err != nil {
 		t.Fatalf("handleHandshake: %v", err)
 	}
 
 	reply := new(dns.Msg)
-	reply.Data = res
+	reply.Data = zdnsutil.WithWirePrefix(res) // bare datagram
 	if err := reply.Unpack(); err != nil {
 		t.Fatalf("unpack reply: %v", err)
 	}
@@ -463,13 +464,13 @@ func TestHandshakeTC_AllFit_NoTC(t *testing.T) {
 	}
 
 	// TCP → no anti-amplification budget → both certs always included.
-	res, err := srv.handleHandshake(m.Data, false) // isUDP=false
+	res, err := srv.handleHandshake(m.Data[dns.MsgPrefixSize:], false) // isUDP=false
 	if err != nil {
 		t.Fatalf("handleHandshake: %v", err)
 	}
 
 	reply := new(dns.Msg)
-	reply.Data = res
+	reply.Data = zdnsutil.WithWirePrefix(res) // bare datagram
 	if err := reply.Unpack(); err != nil {
 		t.Fatalf("unpack reply: %v", err)
 	}

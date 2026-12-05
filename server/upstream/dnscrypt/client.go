@@ -166,7 +166,9 @@ func (c *Client) executeOnce(
 	}
 	state.mu.Lock()
 	q.MinQueryLen = int(state.minQueryLen.Load())
-	encrypted, clientNonce, sharedKey, err := prepareQuery(state, q, msgData)
+	// prepareQuery encrypts the bare DNS message — strip Msg.Data's 2-byte
+	// length prefix before handing the wire to the crypto layer.
+	encrypted, clientNonce, sharedKey, err := prepareQuery(state, q, msgData[dns.MsgPrefixSize:])
 	state.mu.Unlock()
 	pool.ReleasePackBuf(msgData) // class-capacity check inside; grown buffers are dropped
 	if err != nil {
@@ -246,25 +248,33 @@ func (c *Client) executeOnce(
 	}
 
 	var respPayload []byte
-	// pooledPayload marks respPayload as originating from the shared UDP
-	// payload pool — only those buffers go back via ReleaseUDPPayload; the
-	// per-query fallbacks below use private buffers (respBufPool or fresh
-	// allocations) that would corrupt the shared pool if released into it.
+	// pooledWire holds the undecoded pool buffer (fork-style: 2-byte length
+	// prefix + datagram) for ReleaseUDPPayload, whose capacity-class routing
+	// needs the original slice.  pooledPayload marks it as pool-owned — only
+	// those buffers go back via ReleaseUDPPayload; the per-query fallbacks
+	// below use private buffers (respBufPool or fresh allocations) that
+	// would corrupt the shared pool if released into it.
+	var pooledWire []byte
 	pooledPayload := false
 	switch {
 	case pooledUDP != nil:
 		// Pooled UDP socket: route by the client-nonce prefix echoed in the
 		// response header.  Decrypt below re-checks the nonce half and the
-		// message ID — a misrouted datagram can never be served.
+		// message ID — a misrouted datagram can never be served.  The pool
+		// speaks fork-style Msg.Data (strips the 2-byte prefix on write,
+		// prepends it on read) — the encrypted frame rides inside that
+		// envelope.
 		pooledPayload = true
-		respPayload, _, err = pooledUDP.Exchange(ctx, encrypted, string(clientNonce[:dnscryptcrypto.NonceSize/2])) // _ = ttl: datagram identity is the nonce, hopguard does not key DNSCrypt conns
-		if err != nil {
+		wire, _, exErr := pooledUDP.Exchange(ctx, zdnsutil.WithWirePrefix(encrypted), string(clientNonce[:dnscryptcrypto.NonceSize/2])) // _ = ttl: datagram identity is the nonce, hopguard does not key DNSCrypt conns
+		if exErr != nil {
 			if pooledUDP.IsDead() {
 				c.udpPool.Remove(pooledUDP)
 			}
 			// Same as TCP: a read error is not a certificate problem.
-			return nil, false, errors.Join(errReadResponse, err)
+			return nil, false, errors.Join(errReadResponse, exErr)
 		}
+		pooledWire = wire
+		respPayload = wire[dns.MsgPrefixSize:]
 	case pooledTCP != nil:
 		// Pooled TCP: the raw pool frames the encrypted query and routes the
 		// response by the client-nonce prefix — same header shape as UDP.
@@ -320,7 +330,7 @@ func (c *Client) executeOnce(
 	respLen := len(respPayload)
 	decrypted, err := resp.Decrypt(respPayload, sharedKey, clientNonce)
 	if pooledPayload {
-		zpool.ReleaseUDPPayload(respPayload)
+		zpool.ReleaseUDPPayload(pooledWire)
 	}
 	if err != nil {
 		c.deleteState(stampAddr, providerName)
@@ -359,7 +369,9 @@ func (c *Client) executeOnce(
 
 	log.Debugf("UPSTREAM: DNSCrypt decrypted response from %s (%d bytes)", state.serverAddress, len(decrypted))
 	response := pool.DefaultMessage.Get()
-	response.Data = decrypted
+	// The crypto layer yields bare wire — wrap it into fork-style Msg.Data
+	// for Unpack.
+	response.Data = zdnsutil.WithWirePrefix(decrypted)
 	err = response.Unpack()
 	if err != nil {
 		pool.DefaultMessage.Put(response)

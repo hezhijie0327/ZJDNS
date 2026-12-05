@@ -28,6 +28,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -198,16 +199,18 @@ func exchange(server, name string) (string, error) {
 	if err := msg.Pack(); err != nil {
 		return "", err
 	}
-	if _, err := conn.Write(msg.Data); err != nil {
+	// UDP datagrams carry the bare message — strip Msg.Data's prefix.
+	if _, err := conn.Write(msg.Data[dns.MsgPrefixSize:]); err != nil {
 		return "", err
 	}
-	buf := make([]byte, 4096)
-	n, err := conn.Read(buf)
+	buf := make([]byte, dns.MsgPrefixSize+4096)
+	n, err := conn.Read(buf[dns.MsgPrefixSize:])
 	if err != nil {
 		return "", err
 	}
 	resp := new(dns.Msg)
-	resp.Data = buf[:n]
+	resp.Data = buf[:dns.MsgPrefixSize+n]
+	binary.BigEndian.PutUint16(resp.Data, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
 	if err := resp.Unpack(); err != nil {
 		return "", err
 	}

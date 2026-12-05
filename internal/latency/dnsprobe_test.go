@@ -2,6 +2,7 @@ package latency
 
 import (
 	"context"
+	"encoding/binary"
 	"net"
 	"runtime"
 	"testing"
@@ -45,15 +46,16 @@ func TestProbeDNSQuery_UDPIgnoresGarbage(t *testing.T) {
 	port := pc.LocalAddr().(*net.UDPAddr).Port
 
 	go func() {
-		buf := make([]byte, probeUDPReadBufSize)
-		n, addr, err := pc.ReadFrom(buf)
+		buf := make([]byte, dns.MsgPrefixSize+probeUDPReadBufSize)
+		n, addr, err := pc.ReadFrom(buf[dns.MsgPrefixSize:])
 		if err != nil {
 			return
 		}
 		_, _ = pc.WriteTo([]byte{0xde, 0xad, 0xbe, 0xef}, addr)
 
 		req := new(dns.Msg)
-		req.Data = buf[:n]
+		req.Data = buf[:dns.MsgPrefixSize+n]
+		binary.BigEndian.PutUint16(req.Data, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
 		if err := req.Unpack(); err != nil {
 			return
 		}
@@ -63,7 +65,7 @@ func TestProbeDNSQuery_UDPIgnoresGarbage(t *testing.T) {
 		if err := m.Pack(); err != nil {
 			return
 		}
-		_, _ = pc.WriteTo(m.Data, addr)
+		_, _ = pc.WriteTo(m.Data[dns.MsgPrefixSize:], addr) // bare datagram — strip Msg.Data's prefix
 	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -84,15 +86,16 @@ func TestProbeDNSQuery_UDPIgnoresQueryEcho(t *testing.T) {
 	port := pc.LocalAddr().(*net.UDPAddr).Port
 
 	go func() {
-		buf := make([]byte, probeUDPReadBufSize)
-		n, addr, err := pc.ReadFrom(buf)
+		buf := make([]byte, dns.MsgPrefixSize+probeUDPReadBufSize)
+		n, addr, err := pc.ReadFrom(buf[dns.MsgPrefixSize:])
 		if err != nil {
 			return
 		}
 		_, _ = pc.WriteTo(buf[:n], addr) // echo the query verbatim (QR=0, same ID)
 
 		req := new(dns.Msg)
-		req.Data = buf[:n]
+		req.Data = buf[:dns.MsgPrefixSize+n]
+		binary.BigEndian.PutUint16(req.Data, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
 		if err := req.Unpack(); err != nil {
 			return
 		}
@@ -102,7 +105,7 @@ func TestProbeDNSQuery_UDPIgnoresQueryEcho(t *testing.T) {
 		if err := m.Pack(); err != nil {
 			return
 		}
-		_, _ = pc.WriteTo(m.Data, addr)
+		_, _ = pc.WriteTo(m.Data[dns.MsgPrefixSize:], addr) // bare datagram — strip Msg.Data's prefix
 	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)

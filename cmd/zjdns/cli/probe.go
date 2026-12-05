@@ -136,16 +136,16 @@ func writeDNSMsg(conn net.Conn, msg *dns.Msg) error {
 	if err := msg.Pack(); err != nil {
 		return fmt.Errorf("pack: %w", err)
 	}
+	// The fork-style packed Msg.Data IS the TCP frame; UDP datagrams carry
+	// the bare message behind the prefix.
 	data := msg.Data
 	if _, ok := conn.(*net.UDPConn); ok {
-		if _, err := conn.Write(data); err != nil {
+		if _, err := conn.Write(data[dns.MsgPrefixSize:]); err != nil {
 			return fmt.Errorf("write: %w", err)
 		}
 		return nil
 	}
-	var prefix [2]byte
-	binary.BigEndian.PutUint16(prefix[:], uint16(len(data))) //nolint:gosec // G115: DNS data length fits in uint16
-	if _, err := conn.Write(append(prefix[:], data...)); err != nil {
+	if _, err := conn.Write(data); err != nil {
 		return fmt.Errorf("write: %w", err)
 	}
 	return nil
@@ -159,13 +159,16 @@ func readDNSMsg(conn net.Conn) (*dns.Msg, error) {
 	if _, ok := conn.(*net.UDPConn); ok {
 		// One Read = one datagram; UDP responses are bounded by the
 		// advertised EDNS size (1232), but read conservatively larger.
-		buf = make([]byte, dns.MaxMsgSize)
-		n, err := conn.Read(buf)
+		// Read at MsgPrefixSize so the delivered Msg.Data is fork-style.
+		buf = make([]byte, dns.MsgPrefixSize+dns.MaxMsgSize)
+		n, err := conn.Read(buf[dns.MsgPrefixSize:])
 		if err != nil {
 			return nil, fmt.Errorf("read datagram: %w", err)
 		}
-		buf = buf[:n]
+		buf = buf[:dns.MsgPrefixSize+n]
+		binary.BigEndian.PutUint16(buf, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
 	} else {
+		// Stream transports: the frame (prefix + body) is read whole.
 		var prefix [2]byte
 		if _, err := io.ReadFull(conn, prefix[:]); err != nil {
 			return nil, fmt.Errorf("read prefix: %w", err)
@@ -174,8 +177,9 @@ func readDNSMsg(conn net.Conn) (*dns.Msg, error) {
 		if length == 0 || length > dns.MaxMsgSize {
 			return nil, fmt.Errorf("invalid message length: %d", length)
 		}
-		buf = make([]byte, length)
-		if _, err := io.ReadFull(conn, buf); err != nil {
+		buf = make([]byte, dns.MsgPrefixSize+int(length))
+		copy(buf, prefix[:])
+		if _, err := io.ReadFull(conn, buf[dns.MsgPrefixSize:]); err != nil {
 			return nil, fmt.Errorf("read body: %w", err)
 		}
 	}

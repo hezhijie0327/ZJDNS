@@ -3,34 +3,34 @@ package dnsutil
 import (
 	"encoding/binary"
 	"net"
-	"sync"
 	"zjdns/internal/log"
 
 	"codeberg.org/miekg/dns"
 )
-
-// dtlsFrameBufPool holds 4 KiB frame buffers — DTLS datagrams are capped
-// by the PMTU budget far below this; oversized frames allocate directly.
-var dtlsFrameBufPool = sync.Pool{New: func() any { b := make([]byte, 4096); return &b }}
 
 // TruncateWire shrinks a packed DNS response wire to its header + question
 // section, setting the TC bit — the RFC 1035 §6.2 truncation used when a
 // datagram response exceeds the transport budget.  A trailing OPT record is
 // preserved (RFC 6891 §6.2.5): nil-ing the RR sections at the message level
 // would destroy the OPT and leave EDNS clients without their option echo
-// (including EDE diagnostics carried inside it).  Zero allocations on the
+// (including EDE diagnostics carried inside it).  wire is fork-style
+// Msg.Data (2-byte length prefix + message).  Zero allocations on the
 // typical wire (no OPT — the truncated slice shares the input's backing).
-func TruncateWire(wire []byte) []byte {
-	if len(wire) < dns.MsgHeaderSize {
-		return wire
+func TruncateWire(data []byte) []byte {
+	if len(data) < dns.MsgPrefixSize+dns.MsgHeaderSize {
+		return data
 	}
+	// Walk the bare message behind the prefix — SkipWireName consumes bare
+	// wire.  Every truncated view below is re-sliced from data so the
+	// returned wire keeps the fork-style prefix.
+	wire := data[dns.MsgPrefixSize:]
 	pos := dns.MsgHeaderSize
 	questions := int(binary.BigEndian.Uint16(wire[4:6]))
 	for range questions {
 		off, ok := SkipWireName(wire, pos)
 		if !ok || off+4 > len(wire) {
 			// Malformed (or incomplete) question — keep only the header.
-			return wire[:dns.MsgHeaderSize]
+			return data[:dns.MsgPrefixSize+dns.MsgHeaderSize]
 		}
 		pos = off + 4 // QTYPE(2) + QCLASS(2)
 	}
@@ -56,7 +56,7 @@ func TruncateWire(wire []byte) []byte {
 	if questionEnd > len(wire) {
 		// Unreachable with a well-formed question loop, but a malformed
 		// wire must never panic the serve path.
-		return wire[:dns.MsgHeaderSize]
+		return data[:dns.MsgPrefixSize+dns.MsgHeaderSize]
 	}
 	truncated := wire[:questionEnd]
 	truncated[2] |= 0x02
@@ -71,17 +71,17 @@ func TruncateWire(wire []byte) []byte {
 		truncated = append(truncated, opt...)
 		binary.BigEndian.PutUint16(truncated[10:12], 1) // ARCOUNT = the OPT
 	}
-	return truncated
+	return data[:dns.MsgPrefixSize+len(truncated)]
 }
 
-// WriteDTLSFrame packs resp and writes it with a 2-byte length prefix
-// (RFC 1035 §4.2.2) over a datagram-oriented secure transport (DTLS /
-// DTLCP).  safeMax is the transport payload budget (PMTU minus overhead,
-// computed by the caller from config); a response beyond it is truncated at
-// the wire level via TruncateWire.  maxLen caps the 16-bit frame length.
-// The frame buffer comes from the shared pool.  Returns false only on a
-// write error (the connection is unusable); dropped responses return true
-// so the connection keeps serving.
+// WriteDTLSFrame packs resp and writes it over a datagram-oriented secure
+// transport (DTLS / DTLCP).  The fork-style Msg.Data — 2-byte length prefix
+// + message — is exactly the DNS frame this transport speaks, so the packed
+// bytes are written as-is.  safeMax is the transport payload budget (PMTU
+// minus overhead, computed by the caller from config); a response beyond it
+// is truncated at the wire level via TruncateWire.  maxLen caps the 16-bit
+// frame length.  Returns false only on a write error (the connection is
+// unusable); dropped responses return true so the connection keeps serving.
 func WriteDTLSFrame(conn net.Conn, resp *dns.Msg, safeMax, maxLen int, label string) bool {
 	if resp == nil {
 		return true
@@ -94,35 +94,15 @@ func WriteDTLSFrame(conn net.Conn, resp *dns.Msg, safeMax, maxLen int, label str
 		}
 		wire = resp.Data
 	}
-	if len(wire) > safeMax {
+	if len(wire)-dns.MsgPrefixSize > safeMax {
 		wire = TruncateWire(wire)
 	}
-	if len(wire) > maxLen {
-		log.Debugf("%s response too large (%d bytes)", label, len(wire))
+	if len(wire)-dns.MsgPrefixSize > maxLen {
+		log.Debugf("%s response too large (%d bytes)", label, len(wire)-dns.MsgPrefixSize)
 		return true
 	}
 
-	// Local buffer pool: importing internal/pool from dnsutil shifted the
-	// hot binary's code layout and cost ~13% on the query pipeline
-	// (measured ServerProcessQuery 353→398ns; removing the import edge
-	// restored it) — keep this package import-light.
-	frameBufPtr := dtlsFrameBufPool.Get().(*[]byte)
-	frameBuf := *frameBufPtr
-	frameOK := len(frameBuf) >= DNSFramePrefixLen+len(wire)
-	var frame []byte
-	if frameOK {
-		frame = frameBuf[:DNSFramePrefixLen+len(wire)]
-	} else {
-		frame = make([]byte, DNSFramePrefixLen+len(wire))
-		dtlsFrameBufPool.Put(frameBufPtr)
-	}
-	binary.BigEndian.PutUint16(frame[:DNSFramePrefixLen], uint16(len(wire))) //nolint:gosec // G115: bounded by maxLen
-	copy(frame[DNSFramePrefixLen:], wire)
-	_, err := conn.Write(frame)
-	if frameOK {
-		dtlsFrameBufPool.Put(frameBufPtr)
-	}
-	if err != nil {
+	if _, err := conn.Write(wire); err != nil {
 		log.Debugf("%s write error: %v", label, err)
 		return false
 	}

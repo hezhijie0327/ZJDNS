@@ -66,7 +66,7 @@ func TestTruncateWire_WithOPT(t *testing.T) {
 	if un.UDPSize == 0 {
 		t.Fatal("preserved OPT was not parsed — UDPSize still zero")
 	}
-	if got := binary.BigEndian.Uint16(truncated[10:12]); got != 1 {
+	if got := binary.BigEndian.Uint16(truncated[dns.MsgPrefixSize+10 : dns.MsgPrefixSize+12]); got != 1 {
 		t.Fatalf("ARCOUNT = %d, want 1 (the OPT)", got)
 	}
 }

@@ -22,6 +22,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"flag"
 	"fmt"
 	"math/rand/v2"
@@ -295,13 +296,14 @@ func realQuery(server, qname string, recvTTL bool) ([]realPkt, error) {
 	if err := msg.Pack(); err != nil {
 		return nil, err
 	}
-	if _, err := uc.Write(msg.Data); err != nil {
+	// UDP datagrams carry the bare message — strip Msg.Data's prefix.
+	if _, err := uc.Write(msg.Data[dns.MsgPrefixSize:]); err != nil {
 		return nil, err
 	}
 	_ = uc.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
 
 	var out []realPkt
-	buf := make([]byte, 4096)
+	buf := make([]byte, dns.MsgPrefixSize+4096)
 	first := time.Now()
 	for {
 		var n int
@@ -315,7 +317,8 @@ func realQuery(server, qname string, recvTTL bool) ([]realPkt, error) {
 			return out, nil // deadline — window closed
 		}
 		resp := new(dns.Msg)
-		resp.Data = buf[:n]
+		resp.Data = buf[:dns.MsgPrefixSize+n]
+		binary.BigEndian.PutUint16(resp.Data, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
 		if err := resp.Unpack(); err != nil {
 			continue
 		}

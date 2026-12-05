@@ -344,7 +344,8 @@ func (s *Server) handleDTLCPConnection(conn net.Conn) {
 		}
 
 		query := pool.DefaultMessage.Get()
-		query.Data = buf[zdnsutil.DNSFramePrefixLen : zdnsutil.DNSFramePrefixLen+msgLen]
+		// Keep prefix + body together — the fork-style frame is what Unpack wants.
+		query.Data = buf[:zdnsutil.DNSFramePrefixLen+msgLen]
 		if err := query.Unpack(); err != nil {
 			log.Debugf("TLCP: DTLCP unpack error: %v", err)
 			pool.DefaultMessage.Put(query)

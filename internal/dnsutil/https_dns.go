@@ -38,11 +38,13 @@ func ExecuteDoHRequest(ctx context.Context, msg *dns.Msg, u *url.URL, httpClient
 	// but ZJDNS URLs already include the full path; it also only supports
 	// GET/POST, not GET0RTT (HTTP/3). NOTE: the caller's own RawQuery (e.g.
 	// "?param=value" on the upstream URL) is replaced, not merged — the dns
-	// parameter is the DoH query.  The wire is encoded straight from
-	// msg.Data: the base64 string owns its bytes, and nothing mutates
-	// msg.Data between Pack and encoding, so no defensive copy is needed.
+	// parameter is the DoH query.  The RFC 8484 payload is the bare DNS
+	// message — Msg.Data's 2-byte length prefix (a TCP-ism) is stripped.  The
+	// wire is encoded straight from msg.Data: the base64 string owns its
+	// bytes, and nothing mutates msg.Data between Pack and encoding, so no
+	// defensive copy is needed.
 	q := *u // shallow copy — caller's URL must not be mutated
-	q.RawQuery = "dns=" + base64.RawURLEncoding.EncodeToString(msg.Data)
+	q.RawQuery = "dns=" + base64.RawURLEncoding.EncodeToString(msg.Data[dns.MsgPrefixSize:])
 
 	// The request is built literally instead of via http.NewRequestWithContext,
 	// which would re-parse q.String() (a url.Parse + several allocations per

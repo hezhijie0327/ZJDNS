@@ -229,13 +229,17 @@ func (s *Server) handleDOTConn(conn net.Conn) {
 		// inside processing.
 		var pooledBuf []byte
 		var msgBuf []byte
-		if int(msgLength) <= pool.SecureBufferSize {
+		// The frame (length prefix + body) is read into one buffer so the
+		// delivered req.Data is fork-style: prefix + message, what Unpack wants.
+		frameLen := zdnsutil.DNSFramePrefixLen + int(msgLength)
+		if frameLen <= pool.SecureBufferSize {
 			pooledBuf = pool.DefaultBuffer.Get()
-			msgBuf = pooledBuf[:msgLength]
+			msgBuf = pooledBuf[:frameLen]
 		} else {
-			msgBuf = make([]byte, msgLength)
+			msgBuf = make([]byte, frameLen)
 		}
-		if _, err := io.ReadFull(reader, msgBuf); err != nil {
+		copy(msgBuf, lengthBuf[:])
+		if _, err := io.ReadFull(reader, msgBuf[zdnsutil.DNSFramePrefixLen:]); err != nil {
 			if pooledBuf != nil {
 				pool.DefaultBuffer.Put(pooledBuf)
 			}

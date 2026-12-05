@@ -2,6 +2,7 @@ package plain
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"net"
 	"sync"
@@ -145,7 +146,9 @@ func (l *udpListener) readLoop(conn *net.UDPConn) {
 		default:
 		}
 		pb := shared.PacketBufPool.Get().(*[]byte)
-		n, src, err := conn.ReadFromUDP(*pb)
+		// Read at MsgPrefixSize so the delivered buffer is fork-style
+		// Msg.Data: process fills the length prefix before Unpack.
+		n, src, err := conn.ReadFromUDP((*pb)[dns.MsgPrefixSize:])
 		if err != nil {
 			shared.PacketBufPool.Put(pb)
 			select {
@@ -185,7 +188,10 @@ func (l *udpListener) process(d udpDatagram, w *udpResponseWriter, sess *dns.Ses
 	defer shared.PacketBufPool.Put(d.buf)
 	w.conn, w.sess = d.conn, sess
 	sess.Addr, sess.OOB = d.src, nil
-	l.serveDatagram(w, (*d.buf)[:d.n])
+	// Assemble the fork-style Msg.Data: length prefix + datagram.
+	data := (*d.buf)[:dns.MsgPrefixSize+d.n]
+	binary.BigEndian.PutUint16(*d.buf, uint16(d.n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
+	l.serveDatagram(w, data)
 }
 
 // serveDatagram runs the accept/reject semantics of the fork's serveDNS on a

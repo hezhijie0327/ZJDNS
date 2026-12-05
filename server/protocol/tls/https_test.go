@@ -60,7 +60,7 @@ func TestServeHTTPTrustedProxyClientIP(t *testing.T) {
 	wire := query.Data
 	newRequest := func(remote, cfIP string) *http.Request {
 		r := httptest.NewRequest(http.MethodGet,
-			config.DefaultQueryPath+"?dns="+base64.RawURLEncoding.EncodeToString(wire), http.NoBody)
+			config.DefaultQueryPath+"?dns="+base64.RawURLEncoding.EncodeToString(wire[dns.MsgPrefixSize:]), http.NoBody)
 		r.RemoteAddr = remote
 		if cfIP != "" {
 			r.Header.Set(zdnsutil.HeaderCFConnectingIP, cfIP)
@@ -149,7 +149,7 @@ func TestParseDOHRequestGETSizeGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = httptest.NewRequest(http.MethodGet,
-		config.DefaultQueryPath+"?dns="+base64.RawURLEncoding.EncodeToString(query.Data), http.NoBody)
+		config.DefaultQueryPath+"?dns="+base64.RawURLEncoding.EncodeToString(query.Data[dns.MsgPrefixSize:]), http.NoBody)
 	msg, code := s.parseDOHRequest(r, httptest.NewRecorder())
 	if msg == nil || code != http.StatusOK {
 		t.Errorf("normal GET: got (%v, %d), want (msg, 200)", msg, code)

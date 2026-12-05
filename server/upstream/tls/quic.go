@@ -236,24 +236,15 @@ func (c *Client) doQUICQuery(ctx context.Context, conn *quic.Conn, msg *dns.Msg,
 	msg.ID = 0
 
 	err = msg.Pack()
+	// The RFC 9250 wire format (2-byte length prefix + message, ID=0) is
+	// exactly the fork-style packed Msg.Data — write it as-is.
 	msgData := msg.Data
 	if err != nil {
 		msg.ID = originalID
 		return nil, fmt.Errorf("pack: %w", err)
 	}
 
-	buf := pool.DefaultBuffer.Get()
-	defer pool.DefaultBuffer.Put(buf)
-
-	writeBuf := buf
-	if len(buf) < zdnsutil.DNSFramePrefixLen+len(msgData) {
-		writeBuf = make([]byte, zdnsutil.DNSFramePrefixLen+len(msgData))
-	}
-
-	binary.BigEndian.PutUint16(writeBuf[:zdnsutil.DNSFramePrefixLen], uint16(len(msgData))) //nolint:gosec // G115: DNS length prefix — max 65535 fits uint16
-	copy(writeBuf[zdnsutil.DNSFramePrefixLen:], msgData)
-
-	if _, err := stream.Write(writeBuf[:zdnsutil.DNSFramePrefixLen+len(msgData)]); err != nil {
+	if _, err := stream.Write(msgData); err != nil {
 		msg.ID = originalID
 		return nil, fmt.Errorf("write: %w", err)
 	}
@@ -271,20 +262,23 @@ func (c *Client) doQUICQuery(ctx context.Context, conn *quic.Conn, msg *dns.Msg,
 		return nil, errors.New("invalid response length: 0")
 	}
 
-	var body []byte
-	if int(msgLen) <= len(respBuf)-zdnsutil.DNSFramePrefixLen {
-		body = respBuf[zdnsutil.DNSFramePrefixLen : zdnsutil.DNSFramePrefixLen+msgLen]
+	// Read the body behind the already-read prefix so the frame can be
+	// delivered as fork-style Msg.Data.
+	var frame []byte
+	if int(msgLen)+zdnsutil.DNSFramePrefixLen <= len(respBuf) {
+		frame = respBuf[:zdnsutil.DNSFramePrefixLen+int(msgLen)]
 	} else {
-		body = make([]byte, msgLen)
+		frame = make([]byte, zdnsutil.DNSFramePrefixLen+int(msgLen))
+		copy(frame, respBuf[:zdnsutil.DNSFramePrefixLen])
 	}
 
-	if _, err := io.ReadFull(stream, body); err != nil {
+	if _, err := io.ReadFull(stream, frame[zdnsutil.DNSFramePrefixLen:]); err != nil {
 		msg.ID = originalID
 		return nil, fmt.Errorf("read message body: %w", err)
 	}
 
 	response := pool.DefaultMessage.Get()
-	response.Data = body
+	response.Data = frame
 	if err := response.Unpack(); err != nil {
 		msg.ID = originalID
 		response.Data = nil

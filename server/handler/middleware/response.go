@@ -52,21 +52,22 @@ func (m *Response) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			// unpack+filter path below runs.
 			if !st.shouldAddEDNS && !log.IsDebug() &&
 				!qctx.ResHasDNSSEC {
-				binary.BigEndian.PutUint16(qctx.Res.Data[0:2], qctx.Req.ID)
+				// Header bytes sit behind Msg.Data's 2-byte length prefix.
+				binary.BigEndian.PutUint16(qctx.Res.Data[dns.MsgPrefixSize:dns.MsgPrefixSize+2], qctx.Req.ID)
 				// RFC 1035 §4.1.1: RD is copied from the query — the cached
 				// wire carries RD from cache Set() time.
 				if qctx.Req.RecursionDesired {
-					qctx.Res.Data[2] |= 0x01
+					qctx.Res.Data[dns.MsgPrefixSize+2] |= 0x01
 				} else {
-					qctx.Res.Data[2] &^= 0x01
+					qctx.Res.Data[dns.MsgPrefixSize+2] &^= 0x01
 				}
 				// RFC 6840 §5.8: the stored wire never carries AD — apply the
 				// gated AD decision (buildFromPrePacked's) here, on the wire,
 				// or DO=0/AD-flagging clients would never see AD on cache hits.
 				if qctx.Res.AuthenticatedData {
-					qctx.Res.Data[3] |= 0x20
+					qctx.Res.Data[dns.MsgPrefixSize+3] |= 0x20
 				} else {
-					qctx.Res.Data[3] &^= 0x20
+					qctx.Res.Data[dns.MsgPrefixSize+3] &^= 0x20
 				}
 				return err
 			}

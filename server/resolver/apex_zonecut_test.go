@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"encoding/binary"
 	"net"
 	"net/netip"
 	"strings"
@@ -229,14 +230,15 @@ func startMockDNS(t *testing.T, handler dns.HandlerFunc) string {
 		t.Fatalf("listen: %v", err)
 	}
 	go func() {
-		buf := make([]byte, 4096)
+		buf := make([]byte, dns.MsgPrefixSize+4096)
 		for {
-			n, remote, err := conn.ReadFromUDP(buf)
+			n, remote, err := conn.ReadFromUDP(buf[dns.MsgPrefixSize:])
 			if err != nil {
 				return // conn closed by cleanup
 			}
 			req := new(dns.Msg)
-			req.Data = buf[:n]
+			req.Data = buf[:dns.MsgPrefixSize+n]
+			binary.BigEndian.PutUint16(req.Data, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
 			if err := req.Unpack(); err != nil {
 				continue
 			}

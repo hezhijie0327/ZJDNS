@@ -100,8 +100,8 @@ func TestEncrypt_PrePackedResponse(t *testing.T) {
 			t.Errorf("pre-packed plaintext (%d bytes) != fields plaintext (%d bytes) — pre-packed response truncated (C2)",
 				len(prePackedPacket), len(controlPacket))
 		}
-		if len(prePackedPacket) < len(wire) {
-			t.Errorf("pre-packed plaintext %d bytes < full wire %d bytes", len(prePackedPacket), len(wire))
+		if len(prePackedPacket) < len(wire)-dns.MsgPrefixSize {
+			t.Errorf("pre-packed plaintext %d bytes < full wire %d bytes", len(prePackedPacket), len(wire)-dns.MsgPrefixSize)
 		}
 	})
 
@@ -126,8 +126,8 @@ func TestEncrypt_PrePackedResponse(t *testing.T) {
 			t.Errorf("UDP pre-packed plaintext (%d bytes) != fields plaintext (%d bytes) — pre-packed response truncated (C2)",
 				len(prePackedPacket), len(controlPacket))
 		}
-		if len(prePackedPacket) < len(wire) {
-			t.Errorf("UDP pre-packed plaintext %d bytes < full wire %d bytes", len(prePackedPacket), len(wire))
+		if len(prePackedPacket) < len(wire)-dns.MsgPrefixSize {
+			t.Errorf("UDP pre-packed plaintext %d bytes < full wire %d bytes", len(prePackedPacket), len(wire)-dns.MsgPrefixSize)
 		}
 	})
 }

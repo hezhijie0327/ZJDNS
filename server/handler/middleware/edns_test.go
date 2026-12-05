@@ -82,10 +82,11 @@ func TestEDNSMiddleware_BadVers(t *testing.T) {
 
 	req := queryMsg(t, &dns.PADDING{})
 	// Manually raise the EDNS version in the packed OPT. Layout after the
-	// 12-byte header and the 17-byte question ("\x07example\x03com\x00" +
-	// qtype/qclass): OPT name "." (1) + type (2) + class (2) + TTL (4).
-	// The TTL's second octet carries the version per RFC 6891 §6.1.3.
-	const versionOctet = 12 + 17 + 1 + 2 + 2 + 1
+	// 2-byte Msg.Data length prefix, the 12-byte header and the 17-byte
+	// question ("\x07example\x03com\x00" + qtype/qclass): OPT name "." (1)
+	// + type (2) + class (2) + TTL (4).  The TTL's second octet carries the
+	// version per RFC 6891 §6.1.3.
+	const versionOctet = dns.MsgPrefixSize + 12 + 17 + 1 + 2 + 2 + 1
 	if len(req.Data) < versionOctet+1 {
 		t.Fatalf("packed message too short (%d bytes)", len(req.Data))
 	}

@@ -79,8 +79,10 @@ func TestAddPadding_Secure_AddsPadding(t *testing.T) {
 	}
 
 	_ = msg.Pack()
-	if len(msg.Data)%128 != 0 {
-		t.Errorf("repacked wire length %d not aligned to 128-byte block", len(msg.Data))
+	// Alignment applies to the bare message — Msg.Data's 2-byte length
+	// prefix is a transport artifact, not part of the padded size.
+	if (len(msg.Data)-dns.MsgPrefixSize)%128 != 0 {
+		t.Errorf("repacked wire length %d not aligned to 128-byte block", len(msg.Data)-dns.MsgPrefixSize)
 	}
 }
 
@@ -91,8 +93,8 @@ func TestAddPadding_BlockAlignment(t *testing.T) {
 		addPadding(msg, true, blockSize, true)
 		_ = msg.Pack()
 
-		if len(msg.Data)%blockSize != 0 {
-			t.Errorf("block=%d: repacked wire length %d not aligned", blockSize, len(msg.Data))
+		if (len(msg.Data)-dns.MsgPrefixSize)%blockSize != 0 {
+			t.Errorf("block=%d: repacked wire length %d not aligned", blockSize, len(msg.Data)-dns.MsgPrefixSize)
 		}
 	}
 }
