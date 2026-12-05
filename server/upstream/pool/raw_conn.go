@@ -39,12 +39,12 @@ type RawConn struct {
 	closed    atomic.Bool
 	closeOnce sync.Once
 
-	extractKey  func(payload []byte) (string, bool) // response → match key
+	extractKey  keyExtractor // response → match key
 	idleTimeout time.Duration
 }
 
 // newRawConn wraps a connected socket in a RawConn and starts its read loop.
-func newRawConn(addr string, conn net.Conn, maxPipe int, extractKey func(payload []byte) (string, bool)) *RawConn {
+func newRawConn(addr string, conn net.Conn, maxPipe int, extractKey keyExtractor) *RawConn {
 	if maxPipe <= 0 {
 		maxPipe = config.DefaultMaxPipe
 	}
@@ -238,3 +238,12 @@ func (c *RawConn) IsDead() bool { return c.closed.Load() }
 
 // IsFull reports whether the connection has reached its in-flight cap.
 func (c *RawConn) IsFull() bool { return c.inFlight.Load() >= c.maxPipe }
+
+// inFlightCount is the pool's eviction "busy" signal.
+func (c *RawConn) inFlightCount() int32 { return c.inFlight.Load() }
+
+// lastUsedAt is the pool's LRU eviction key.
+func (c *RawConn) lastUsedAt() int64 { return c.lastUsed.Load() }
+
+// poolKey is the key the connection is filed under in its pool.
+func (c *RawConn) poolKey() string { return c.addr }

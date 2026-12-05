@@ -191,3 +191,73 @@ func BenchmarkPoolExchange(b *testing.B) {
 		}
 	}
 }
+
+// ---------------------------------------------------------------------------
+// UDP / Raw pool Acquire benchmarks — the shared core's warm path for the two
+// pools BenchmarkPoolAcquire does not cover
+// ---------------------------------------------------------------------------
+
+// udpDialer returns a dialFunc toward a UDP peer that never answers: the warm
+// path only needs a live socket.
+func udpDialer(addr string) dialFunc {
+	return func(ctx context.Context, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "udp", addr)
+	}
+}
+
+func BenchmarkUDPPoolAcquire(b *testing.B) {
+	const key = "udp"
+
+	listener, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		b.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+
+	dialFn := udpDialer(listener.LocalAddr().String())
+	pool := NewUDPPool(4, 16, 0, testKeyExtractor)
+	defer pool.Shutdown()
+
+	// Pre-warm.
+	conn, err := pool.Acquire(context.Background(), key, key, false, dialFn)
+	if err != nil {
+		b.Fatalf("warm acquire: %v", err)
+	}
+
+	b.ResetTimer()
+	for b.Loop() {
+		c, err := pool.Acquire(context.Background(), key, key, false, dialFn)
+		if err != nil {
+			b.Fatalf("acquire: %v", err)
+		}
+		if c != conn {
+			b.Fatal("expected same socket")
+		}
+	}
+}
+
+func BenchmarkRawPoolAcquire(b *testing.B) {
+	const key = "raw"
+
+	dialFn := fakeDialer()
+	pool := NewRawPool(4, 16, 0, rawTestExtractor)
+	defer pool.Shutdown()
+
+	// Pre-warm.
+	conn, err := pool.Acquire(context.Background(), key, key, dialFn)
+	if err != nil {
+		b.Fatalf("warm acquire: %v", err)
+	}
+
+	b.ResetTimer()
+	for b.Loop() {
+		c, err := pool.Acquire(context.Background(), key, key, dialFn)
+		if err != nil {
+			b.Fatalf("acquire: %v", err)
+		}
+		if c != conn {
+			b.Fatal("expected same connection")
+		}
+	}
+}

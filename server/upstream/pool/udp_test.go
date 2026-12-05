@@ -283,8 +283,7 @@ func TestUDPPool_ReapDeadKeepsLive(t *testing.T) {
 		t.Fatalf("acquire: %v", err)
 	}
 	// Second socket for the same key: cap 4 > 2, so both stay.
-	old := p.replaceDead(addr)
-	if old != nil {
+	if _, found := p.replaceDead(addr); found {
 		t.Fatal("unexpected dead socket before any close")
 	}
 	dead := c1

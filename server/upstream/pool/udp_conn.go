@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"math/rand/v2"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -62,7 +63,7 @@ type UDPConn struct {
 	closed    atomic.Bool
 	closeOnce sync.Once
 
-	extractKey  func(payload []byte) (string, bool) // response → match key
+	extractKey  keyExtractor // response → match key
 	idleTimeout time.Duration
 }
 
@@ -86,6 +87,38 @@ var retransmitTimerPool = sync.Pool{
 		t.Stop()
 		return t
 	},
+}
+
+// newUDPConn wraps a connected UDP socket in a UDPConn and starts its read
+// loop.  wantTTL enables IP TTL/HopLimit capture for the read loop:
+// ipttl.New is a one-time socket setup with a per-read control-message cost,
+// so sockets for upstreams that never consume TTL skip it entirely.  The
+// capture stays nil on platforms without control-message support (e.g.
+// Windows) or on non-UDP sockets.
+func newUDPConn(addr string, conn net.Conn, maxPipe int, wantTTL bool, extractKey keyExtractor) *UDPConn {
+	var capture *ipttl.Capture
+	if wantTTL {
+		if udpConn, ok := conn.(*net.UDPConn); ok {
+			capture = ipttl.New(udpConn)
+		}
+	}
+	c := &UDPConn{
+		conn:        conn,
+		capture:     capture,
+		addr:        addr,
+		inflight:    make(map[string]*udpPending),
+		capacity:    make(chan struct{}, maxPipe),
+		maxPipe:     int32(maxPipe), //nolint:gosec // G115: bounded by DefaultMaxPipe (16)
+		extractKey:  extractKey,
+		idleTimeout: config.DefaultUDPPoolIdleTimeout,
+	}
+	// Random ID-space offset per socket (mirrors tcp_conn): a fresh socket
+	// starting at ID 1 makes the first 65k queries predictable to an
+	// off-path spoofer that learns the socket's creation time.
+	c.nextID.Store(rand.Uint32()) //nolint:gosec // G404: DNS message ID — not cryptographic
+	c.lastUsed.Store(log.NowUnix())
+	go c.readLoop()
+	return c
 }
 
 func acquireRetransmitTimer() *time.Timer {
@@ -491,3 +524,12 @@ func (c *UDPConn) Capture() *ipttl.Capture { return c.capture }
 
 // IsFull reports whether the connection has reached its in-flight cap.
 func (c *UDPConn) IsFull() bool { return c.inFlight.Load() >= c.maxPipe }
+
+// inFlightCount is the pool's eviction "busy" signal.
+func (c *UDPConn) inFlightCount() int32 { return c.inFlight.Load() }
+
+// lastUsedAt is the pool's LRU eviction key.
+func (c *UDPConn) lastUsedAt() int64 { return c.lastUsed.Load() }
+
+// poolKey is the key the connection is filed under in its pool.
+func (c *UDPConn) poolKey() string { return c.addr }

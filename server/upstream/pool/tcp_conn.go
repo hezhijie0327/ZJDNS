@@ -50,6 +50,10 @@ type Conn struct {
 	segmentSize int // 0 = no segmentation
 }
 
+// dnsIDMask bounds the per-connection tracking ID to the 16-bit DNS message
+// ID space.
+const dnsIDMask = 0xFFFF
+
 func newConn(addr string, conn net.Conn, maxPipe int) *Conn {
 	if maxPipe <= 0 {
 		maxPipe = config.DefaultMaxPipe
@@ -349,3 +353,12 @@ func (c *Conn) IsFull() bool {
 func (c *Conn) IsDead() bool {
 	return c.closed.Load()
 }
+
+// inFlightCount is the pool's eviction "busy" signal.
+func (c *Conn) inFlightCount() int32 { return c.inFlight.Load() }
+
+// lastUsedAt is the pool's LRU eviction key.
+func (c *Conn) lastUsedAt() int64 { return c.lastUsed.Load() }
+
+// poolKey is the key the connection is filed under in its pool.
+func (c *Conn) poolKey() string { return c.addr }
