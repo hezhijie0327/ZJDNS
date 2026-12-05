@@ -141,7 +141,17 @@ func (r *Recursive) resolveNextNameservers(
 		if usable := filterByFamily(result.addrs, r.addressFamily); len(usable) > 0 {
 			go func() {
 				defer zdnsutil.HandlePanic("Background NS refinement")
-				bgCtx, bgCancel := context.WithTimeout(context.WithoutCancel(ctx), config.DefaultRecursiveQueryTimeout)
+				// The refinement warms the NS-address cache, so it must not
+				// die with the request — but it is parented on the resolver's
+				// lifecycle ctx, not detached outright: a client disconnect
+				// must not let the walk run its full timeout budget.
+				// Without a lifecycle ctx (tests) the request-detached
+				// fallback keeps the warm-cache behaviour.
+				bgParent := r.ctx
+				if bgParent == nil {
+					bgParent = context.WithoutCancel(ctx)
+				}
+				bgCtx, bgCancel := context.WithTimeout(bgParent, config.DefaultRecursiveQueryTimeout)
 				defer bgCancel()
 				r.resolveNSAddressesConcurrent(bgCtx, uncovered, qname, depth, forceTCP)
 			}()

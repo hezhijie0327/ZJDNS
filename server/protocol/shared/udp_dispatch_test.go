@@ -79,15 +79,22 @@ func TestUDPDispatchClassification(t *testing.T) {
 		recvNone(t, dcRecv, "DNSCrypt")
 	})
 
-	t.Run("quic short header is not quic", func(t *testing.T) {
-		// First byte 0x40 (short header form) must not classify as QUIC;
-		// with DNSCrypt configured it takes the fallback route.
+	t.Run("quic short header from unknown source routes to quic", func(t *testing.T) {
+		// RFC 9000 §16: first byte 0x40-0x7F is a 1-RTT packet for an
+		// established connection.  NAT rebinding surfaces as a short-header
+		// datagram from a never-seen source address — it must reach the QUIC
+		// stack (which matches the destination connection ID) instead of the
+		// DNSCrypt fallback, whose per-packet parse failures blackhole the
+		// migrated connection.
 		c := dialUDP(t, srvAddr)
 		if _, err := c.Write([]byte{0x40, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19}); err != nil {
 			t.Fatalf("write: %v", err)
 		}
-		recvOne(t, dcRecv, "DNSCrypt fallback")
-		recvNone(t, quicRecv, "QUIC")
+		p := recvOne(t, quicRecv, "QUIC")
+		if p.data[0] != 0x40 {
+			t.Fatalf("first byte %#x, want 0x40", p.data[0])
+		}
+		recvNone(t, dcRecv, "DNSCrypt fallback")
 	})
 
 	t.Run("plain dns padded to quic size stays out of quic", func(t *testing.T) {

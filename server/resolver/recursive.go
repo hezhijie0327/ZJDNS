@@ -38,6 +38,10 @@ type pendingChainUpdate struct {
 	nsNames  []*dns.NS
 	addrs    []string
 	verdict  defense.Verdict
+	// uncertain marks the referral answer that produced this delegation as
+	// defense-uncertain (no positive UDP verification) — its join must not
+	// seed the delegation cache, same gate as the MQ warm.
+	uncertain bool
 }
 
 // Recursive performs iterative DNS resolution by walking the root, TLD, and
@@ -303,7 +307,9 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		// level's query instead of serializing before the walk continued.
 		if pendingChain != nil {
 			<-pendingChain.done
-			if len(pendingChain.addrs) > 0 {
+			// A defense-uncertain referral (no positive UDP verification)
+			// must not seed the delegation cache — same gate as the MQ warm.
+			if len(pendingChain.addrs) > 0 && !pendingChain.uncertain {
 				r.storeDelegation(pendingChain.zone, pendingChain.parent, pendingChain.nsNames, pendingChain.addrs, chain, pendingChain.verdict)
 			}
 			pool.DefaultMessage.Put(pendingChain.response)
@@ -507,13 +513,14 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 			}()
 			<-nsDone
 			pendingChain = &pendingChainUpdate{
-				done:     chainDone,
-				response: response, // still read by the background update — Put after the join
-				zone:     currentDomain,
-				parent:   parentDomain,
-				nsNames:  bestNSRecords,
-				addrs:    nsResult.addrs,
-				verdict:  verdict,
+				done:      chainDone,
+				response:  response, // still read by the background update — Put after the join
+				zone:      currentDomain,
+				parent:    parentDomain,
+				nsNames:   bestNSRecords,
+				addrs:     nsResult.addrs,
+				verdict:   verdict,
+				uncertain: hopUncertain,
 			}
 		} else {
 			var wg sync.WaitGroup
@@ -541,7 +548,11 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 			// moves to pendingChain (Put after the join).  The empty-address
 			// failure is reported by the next iteration's query attempt after
 			// the join, so the walk fails instead of stalling here.
-			r.cacheGlueRecords(nsResult.glue)
+			// Defense-uncertain referral glue is not cached — same gate as
+			// the MQ warm.
+			if !hopUncertain {
+				r.cacheGlueRecords(nsResult.glue)
+			}
 			nameservers = nsResult.addrs
 			if dnsutil.Labels(dnsutil.Fqdn(currentDomain)) == 1 {
 				tldServers = nameservers
@@ -554,8 +565,16 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 			return QueryResult{Cacheable: true, Poisoned: poisonSeen, Err: fmt.Errorf("could not resolve nameservers for %s", bestMatch)}
 		}
 
-		r.cacheGlueRecords(nsResult.glue)
-		r.storeDelegation(currentDomain, parentDomain, bestNSRecords, nsResult.addrs, chain, verdict)
+		// A defense-uncertain referral (no positive UDP verification) must
+		// not seed the glue or delegation caches — same gate as the MQ warm
+		// above.
+		// A defense-uncertain referral (no positive UDP verification) must
+		// not seed the glue or delegation caches — same gate as the MQ warm
+		// above.
+		if !hopUncertain {
+			r.cacheGlueRecords(nsResult.glue)
+			r.storeDelegation(currentDomain, parentDomain, bestNSRecords, nsResult.addrs, chain, verdict)
+		}
 
 		pool.DefaultMessage.Put(response)
 		nameservers = nsResult.addrs

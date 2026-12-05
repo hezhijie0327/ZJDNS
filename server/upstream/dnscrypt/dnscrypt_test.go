@@ -3,6 +3,7 @@ package dnscrypt
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
 	zdnsutil "zjdns/internal/dnsutil"
 	serverdnscrypt "zjdns/server/protocol/dnscrypt"
+	zpool "zjdns/server/upstream/pool"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -595,5 +597,28 @@ func TestDNSCryptExtractKey(t *testing.T) {
 	}
 	if _, ok := dnscryptExtractKey(nil); ok {
 		t.Error("empty payload must not match")
+	}
+}
+
+// TestDNSCryptPoolShutdownFailsQuery locks the pool-cap discipline: a
+// saturated or shut-down pool must fail the query instead of falling back to
+// a per-query dial — the fallback would bypass the global connection caps the
+// pool exists to enforce (same rule as plain/udp.go).
+func TestDNSCryptPoolShutdownFailsQuery(t *testing.T) {
+	_, stamp := startTestDNSCryptServer(t)
+	c := New(nil)
+	server := &config.UpstreamServer{Address: stamp, Protocol: config.ProtoDNSCrypt}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Warm the certificate cache so the second query reaches executeOnce
+	// without a cert fetch (which would need the pool too).
+	if _, err := c.Execute(ctx, newQuery("example.com."), server, false); err != nil {
+		t.Fatalf("warm-up query: %v", err)
+	}
+
+	c.udpPool.Shutdown()
+	if _, err := c.Execute(ctx, newQuery("example.com."), server, false); !errors.Is(err, zpool.ErrPoolShutdown) {
+		t.Fatalf("query after pool shutdown must fail with ErrPoolShutdown, got %v", err)
 	}
 }

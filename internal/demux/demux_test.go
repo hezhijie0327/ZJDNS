@@ -176,6 +176,38 @@ func TestDetectUDPProtocol(t *testing.T) {
 			want: "",
 		},
 		{
+			// RFC 9000 §16: a 1-RTT packet's first byte is 0x40-0x7F.  A NAT
+			// rebound client surfaces as a short-header datagram from a
+			// never-seen source address — it must classify as QUIC so the
+			// dispatch routes it to the QUIC stack (which matches the
+			// destination connection ID) instead of the DNSCrypt fallback
+			// (whose per-packet parse failures blackhole the connection).
+			name: "QUIC short header",
+			data: []byte{0x40, 0x0A, 0x9B, 0x4E, 0x11, 0x00, 0x00, 0x2A, 0x01},
+			want: ProtoQUIC,
+		},
+		{
+			name: "QUIC short header upper bound 0x7F",
+			data: []byte{0x7F, 0x01, 0x02, 0x03, 0x04, 0x05},
+			want: ProtoQUIC,
+		},
+		{
+			// A structurally valid plain DNS query whose ID high byte (0x5A)
+			// sits inside the short-header range must keep the DNSCrypt
+			// fallback — the structural negative check outranks the first
+			// byte range.
+			name: "short-header-range plain DNS query stays out of quic",
+			data: []byte{
+				0x5A, 0x42, // ID — high byte 0x40-0x7F on purpose
+				0x01, 0x00, // flags: RD
+				0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // counts
+				0x01, 'a', 0x01, 'b', 0x00,
+				0x00, 0x01, // QTYPE A
+				0x00, 0x01, // QCLASS IN
+			},
+			want: "",
+		},
+		{
 			name: "DTLS 1.2 handshake",
 			data: []byte{0x16, 0xFE, 0xFD, 0x00, 0x00},
 			want: ProtoDTLS,

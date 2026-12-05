@@ -145,6 +145,13 @@ func (s *Server) ServeDNS(req *dns.Msg, meta edns.RequestMeta) *dns.Msg {
 func (s *Server) Start() error {
 	log.Infof("SERVER: Starting DNS server")
 	if s.handler.IsClosed() {
+		// Same cleanup path as the runtime error branch below: New() already
+		// started the background tasks, and skipping shutdownServer loses the
+		// cache flush and leaves the query client's pools open while main
+		// exits.  Safe before any listener start — every field shutdownServer
+		// touches is either non-nil by construction (plain, handler, groups)
+		// or nil-guarded.
+		s.shutdownServer()
 		return errors.New("server is closed")
 	}
 
@@ -164,6 +171,10 @@ func (s *Server) Start() error {
 		dns.HandlerFunc(func(_ context.Context, w dns.ResponseWriter, r *dns.Msg) { s.handleDNSRequest(w, r) }),
 		s.handler,
 	); err != nil {
+		// A partial plain start may have launched goroutines on g — they exit
+		// via the context cancel shutdownServer performs.  Returning without
+		// it would leave the background groups and pooled connections open.
+		s.shutdownServer()
 		return err
 	}
 
@@ -205,6 +216,10 @@ func (s *Server) Start() error {
 
 	if s.sharedManager != nil {
 		if err := s.sharedManager.Start(); err != nil {
+			// plain is already listening at this point — returning without
+			// the cleanup path would leave its listeners, the background
+			// groups and the shared-port state running while main exits.
+			s.shutdownServer()
 			return fmt.Errorf("shared port startup: %w", err)
 		}
 	}

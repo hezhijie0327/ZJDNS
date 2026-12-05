@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+	"zjdns/cache"
+	"zjdns/config"
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/server/upstream"
@@ -39,6 +41,81 @@ func TestApplyDefenseUncertainty(t *testing.T) {
 	applyDefenseUncertainty(withEDE, true)
 	if withEDE.UpstreamEDE.InfoCode != edns.EDEZJDNSDefenseUncertain {
 		t.Fatal("existing no-cache EDE must not be overwritten")
+	}
+}
+
+// TestResolveDefenseUncertainNoDelegationCache walks root→TLD→child where the
+// TLD referral (zone cut for example.test.) carries Result.Uncertain: the
+// referral must still drive the walk forward (the answer is served) but must
+// NOT seed the delegation cache or the glue cache — a poisoned referral would
+// otherwise pin the poisoned zone cut for the entry TTL.  The clean root
+// referral (zone test.) is the control: it must still be stored.
+func TestResolveDefenseUncertainNoDelegationCache(t *testing.T) {
+	rootHintsOnce.Do(func() {})
+	oldHints := rootHints
+	rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
+	t.Cleanup(func() { rootHints = oldHints })
+
+	rootHandler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		if len(msg.Question) > 0 && dns.RRToType(msg.Question[0]) == dns.TypeDNSKEY {
+			return nsReply(msg, dns.RcodeSuccess)
+		}
+		resp := zdnsutil.SetReply(new(dns.Msg), msg)
+		resp.Ns = append(resp.Ns, &dns.NS{
+			Hdr: dns.Header{Name: "test.", Class: dns.ClassINET, TTL: 300},
+			Ns:  "ns.test.",
+		})
+		resp.Extra = append(resp.Extra, aRec("ns.test.", "10.9.0.2"))
+		return &upstream.Result{Response: resp}
+	}
+	// Uncertain referral: the defense layer could not positively verify this
+	// UDP response — the zone cut it names must not be cached.
+	tldHandler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		resp := zdnsutil.SetReply(new(dns.Msg), msg)
+		resp.Ns = append(resp.Ns, &dns.NS{
+			Hdr: dns.Header{Name: "example.test.", Class: dns.ClassINET, TTL: 300},
+			Ns:  "ns1.example.test.",
+		})
+		resp.Extra = append(resp.Extra, aRec("ns1.example.test.", "10.9.0.3"))
+		return &upstream.Result{Response: resp, Uncertain: true}
+	}
+	childHandler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		resp := zdnsutil.SetReply(new(dns.Msg), msg)
+		resp.Answer = append(resp.Answer, aRec("example.test.", "192.0.2.1"))
+		return &upstream.Result{Response: resp}
+	}
+
+	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
+		"10.9.0.1:53": rootHandler,
+		"10.9.0.2:53": tldHandler,
+		"10.9.0.3:53": childHandler,
+	}}
+	r := newPrefetchTestRecursive(client)
+	r.resolver.recursive = r
+	r.cache = cache.New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	qr := r.resolve(ctx, Question{Name: "example.test.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil, 0, false, false)
+
+	if qr.Err != nil {
+		t.Fatalf("resolve failed: %v", qr.Err)
+	}
+	if len(qr.Answer) != 1 {
+		t.Fatalf("answer = %d records, want 1", len(qr.Answer))
+	}
+
+	// Control: the clean root referral still seeds the delegation cache.
+	if _, ok := r.delegations.Get("test."); !ok {
+		t.Fatal("clean referral must store the delegation for test.")
+	}
+	// The uncertain TLD referral must not seed the delegation cache.
+	if _, ok := r.delegations.Get("example.test."); ok {
+		t.Fatal("defense-uncertain referral must not store a delegation")
+	}
+	// Its glue must not reach the response cache either.
+	if _, found, _ := r.cache.Get("ns1.example.test.", dns.TypeA, dns.ClassINET, nil); found {
+		t.Fatal("defense-uncertain referral glue must not be cached")
 	}
 }
 

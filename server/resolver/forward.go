@@ -200,8 +200,14 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 				// CN public resolvers returning SERVFAIL for the unknown
 				// EDNS option — answers the optionless retry.  "operation
 				// was canceled" is a normal first-success race, not a
-				// failure.  The retry carries its own fresh timeout so an
-				// exhausted execCtx cannot block it.
+				// failure.  The retry is parented on the request ctx with a
+				// fresh budget: neither an exhausted execCtx nor the fan-out
+				// cancel (first win / adoption return) can block or abort
+				// it, while a client disconnect on the request still
+				// propagates and stops the re-query (previously
+				// WithoutCancel(ctx) cut every cancel chain, so each
+				// in-flight MQQUERY worker re-queried its upstream for the
+				// full budget after the client hung up).
 				if hasMQQUERY(msg.Pseudo) &&
 					!errors.Is(queryResult.Error, context.Canceled) &&
 					(queryResult.Error != nil || mqResponseInvalid(queryResult.Response) || (queryResult.Response != nil &&
@@ -210,7 +216,7 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 						pool.DefaultMessage.Put(queryResult.Response)
 					}
 					msg.Pseudo = removeMQQUERY(msg.Pseudo)
-					retryCtx, retryCancel := context.WithTimeout(context.WithoutCancel(ctx), config.DefaultMQTypeResolveTimeout)
+					retryCtx, retryCancel := context.WithTimeout(ctx, config.DefaultMQTypeResolveTimeout)
 					queryResult = r.queryClient.ExecuteQuery(retryCtx, msg, server)
 					retryCancel()
 				}

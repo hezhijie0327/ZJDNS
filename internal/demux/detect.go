@@ -152,6 +152,12 @@ func sniffHeaderRead(conn net.Conn) ([]byte, net.Conn, error) {
 //	                                9000 §14 requires to be >= 1200 bytes —
 //	                                a plain DNS query's random ID high byte
 //	                                lands >= 0xC0 with p≈25%)
+//	first byte 0x40–0x7F   → "quic"  (short header — a 1-RTT packet for an
+//	                                established connection; NAT rebinding
+//	                                surfaces as a short-header datagram from
+//	                                a never-seen source address, and the
+//	                                plain-DNS check above already excluded
+//	                                the cert-fetch shape)
 //	first byte 0x14–0x18 AND
 //	  version ∈ {0xFEFF, 0xFEFD, 0xFEFC}
 //	                       → "dtls"  (DTLS 1.0/1.2/1.3 record version)
@@ -180,6 +186,29 @@ func DetectUDPProtocol(data []byte) string {
 	if first >= 0xC0 && len(data) >= quicMinInitialSize {
 		return ProtoQUIC
 	}
+
+	// QUIC short header (RFC 9000 §16: Form=0, Fixed=1 → first byte
+	// 0x40-0x7F): a 1-RTT packet for an established connection.  NAT
+	// rebinding surfaces as a short-header datagram from a never-seen source
+	// address; falling through to the caller's DNSCrypt fallback made the
+	// dispatch register the source as "dnscrypt" and per-packet drop
+	// everything — a connection blackhole.  The QUIC stack matches the
+	// destination connection ID instead: it processes a migrated path or
+	// silently drops an unknown connection.  Plain-DNS-shaped datagrams (the
+	// cert fetch, whose ID high byte is random) never reach here.
+	if first >= 0x40 && first <= 0x7F {
+		return ProtoQUIC
+	}
+
+	// QUIC short header (RFC 9000 §16: Form=0, Fixed=1 → first byte
+	// 0x40-0x7F): a 1-RTT packet for an established connection.  NAT
+	// rebinding surfaces as a short-header datagram from a never-seen source
+	// address; falling through to the caller's DNSCrypt fallback made the
+	// dispatch register the source as "dnscrypt" and per-packet drop
+	// everything — a connection blackhole.  The QUIC stack matches the
+	// destination connection ID instead: it processes a migrated path or
+	// silently drops an unknown connection.  Plain-DNS-shaped datagrams (the
+	// cert fetch, whose ID high byte is random) never reach here.
 
 	// TLS-family record types: change_cipher_spec(0x14), alert(0x15),
 	// handshake(0x16), application_data(0x17), header(0x18).  The version

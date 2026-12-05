@@ -40,6 +40,15 @@ func TestStoreIfCacheableNoCacheEDE(t *testing.T) {
 		t.Fatal("fallback result must not be cached")
 	}
 
+	// A truncated result carries partial RRsets — caching it would serve
+	// the incomplete answer for the entry TTL.
+	qr.UpstreamEDE = nil
+	qr.Truncated = true
+	if StoreIfCacheable(store, "example.com", dns.TypeA, dns.ClassINET, nil, qr) {
+		t.Fatal("truncated result must not be cached")
+	}
+	qr.Truncated = false
+
 	// Control: without the EDE the same result is cacheable.
 	qr.UpstreamEDE = nil
 	if !StoreIfCacheable(store, "example.com", dns.TypeA, dns.ClassINET, nil, qr) {

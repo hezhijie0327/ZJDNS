@@ -138,20 +138,28 @@ func (c *refreshCoordinator) refreshCtx() context.Context {
 func (c *refreshCoordinator) serveExpiredWithRefresh(qctx *handler.QueryContext, qname string, qtype, qclass uint16, ecsOpt *edns.ECSOption, _ *cache.Entry) error {
 	done := make(chan struct{})
 	var qr *resolver.QueryResult
-	var refreshFinished atomic.Bool
+	// gateHeld is the release token for the ONE in-flight gate startThrottled
+	// acquired above: the saturated-foreground branch consumes it when it
+	// releases on the spot, and the foreground goroutine consumes it on exit.
+	// Exactly one release per acquire — pending.Group.Done deletes the key
+	// unconditionally, so a second finish would drop a LATER acquirer's
+	// refresh lock for this key.
+	var gateHeld atomic.Bool
+	gateHeld.Store(true)
 
 	// TryGo, not Go: this call sits on the per-query path, and Go blocks
 	// when the refresh concurrency limit is saturated — the client would
 	// wait for a refresh slot instead of getting the stale response. On
-	// saturation the done channel is closed below so the timer path serves
-	// stale immediately and the background closure (if it later acquires a
-	// slot) does not block on <-done forever.
+	// saturation the release token is consumed here (the foreground never
+	// launches) and the done channel is closed below so the timer path
+	// serves stale immediately and the background closure (if it later
+	// acquires a slot) does not block on <-done forever.
 	if c.group != nil {
 		if !c.group.TryGo(func() error {
 			defer zdnsutil.HandlePanic("Cache refresh: foreground refresh")
 			defer close(done)
 			defer func() {
-				if refreshFinished.CompareAndSwap(false, true) {
+				if gateHeld.CompareAndSwap(true, false) {
 					c.finish(qname, qtype, qclass, ecsOpt)
 				}
 			}()
@@ -163,8 +171,10 @@ func (c *refreshCoordinator) serveExpiredWithRefresh(qctx *handler.QueryContext,
 			qr = c.resolver.Query(refreshCtx, handler.Question{Name: qname, Qtype: qtype, Qclass: qclass}, ecsOpt)
 			return nil
 		}) {
-			c.finish(qname, qtype, qclass, ecsOpt) // slot saturated
-			close(done)                            // never closed otherwise — the timer-path closure would block until process exit
+			if gateHeld.CompareAndSwap(true, false) {
+				c.finish(qname, qtype, qclass, ecsOpt) // slot saturated
+			}
+			close(done) // never closed otherwise — the timer-path closure would block until process exit
 		}
 	}
 
@@ -216,18 +226,16 @@ func (c *refreshCoordinator) serveExpiredWithRefresh(qctx *handler.QueryContext,
 		// Stale response stays in qctx.Res.  Background refresh continues.
 		qctx.Result = "stale"
 		// TryGo, not Go: this call sits on the per-query path and Go blocks
-		// while the refresh limit is saturated. The foreground refresh
-		// (started above) already released its gate via refreshFinished, so
-		// a failed TryGo only drops the opportunistic cache write — the next
-		// query re-refreshes.
+		// while the refresh limit is saturated.  The background closure holds
+		// NO release token — the gate belongs to the foreground goroutine (or
+		// was already consumed by the saturated-foreground branch above), so
+		// a background exit must never finish it: an extra finish deletes a
+		// lock the foreground still holds, letting a later refresh acquire
+		// while one is still running.  A failed TryGo only drops the
+		// opportunistic cache write — the next query re-refreshes.
 		if c.group != nil {
 			if !c.group.TryGo(func() error {
 				defer zdnsutil.HandlePanic("Cache refresh: background update")
-				defer func() {
-					if refreshFinished.CompareAndSwap(false, true) {
-						c.finish(qname, qtype, qclass, ecsOpt)
-					}
-				}()
 				select {
 				case <-done:
 					if qr != nil && qr.Err == nil {

@@ -84,6 +84,13 @@ func (m *CacheStore) buildSuccess(qctx *handler.QueryContext) *dns.Msg {
 		msg.Rcode = qr.Rcode
 	}
 
+	// Propagate TC: a truncated upstream answer carries partial RRsets —
+	// the client must see the TC bit to know the answer is incomplete (and
+	// retry over TCP); serving it with TC=0 presents a partial RRset as the
+	// complete answer.  The result is refused from the cache by
+	// StoreIfCacheable below.
+	msg.Truncated = qr.Truncated
+
 	// DNSSEC EDE for the response (the journal status is derived by the
 	// Stats middleware from the resolution result).
 	var dnssecEDECode uint16

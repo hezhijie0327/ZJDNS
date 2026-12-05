@@ -3,6 +3,7 @@ package dnscrypt
 import (
 	"bytes"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"zjdns/config"
@@ -489,7 +490,7 @@ func TestHandshakeTC_AllFit_NoTC(t *testing.T) {
 // occurrences, further repetitions inside the window are dropped, and a
 // fresh nonce always passes.
 func TestCheckReplayAllowance(t *testing.T) {
-	s := &Server{replayCache: lrumap.New[replayKey, replayEntry](16)}
+	s := &Server{replayCache: lrumap.New[replayKey, *replayEntry](16)}
 	q := &dnscryptcrypto.EncryptedQuery{ClientPk: [dnscryptcrypto.KeySize]byte{1, 2, 3}}
 	copy(q.ClientMagic[:], "12345678")
 	copy(q.Nonce[:dnscryptcrypto.NonceSize/2], "nonce-half!")
@@ -507,5 +508,38 @@ func TestCheckReplayAllowance(t *testing.T) {
 	copy(q2.Nonce[:dnscryptcrypto.NonceSize/2], "nonce-othe")
 	if err := s.checkReplay(&q2); err != nil {
 		t.Fatalf("fresh nonce rejected: %v", err)
+	}
+}
+
+// TestCheckReplayConcurrentNonce races DefaultDNSCryptReplayBurst goroutines
+// replaying the SAME nonce: the atomic per-entry counter must cap the
+// admitted occurrences at DefaultDNSCryptReplayAllow — the former
+// Get→count++→Set value-copy discipline let every racing goroutine read the
+// same count and pass, multiplying the allowance by the burst size.
+func TestCheckReplayConcurrentNonce(t *testing.T) {
+	s := &Server{replayCache: lrumap.New[replayKey, *replayEntry](16)}
+	q := &dnscryptcrypto.EncryptedQuery{ClientPk: [dnscryptcrypto.KeySize]byte{1, 2, 3}}
+	copy(q.ClientMagic[:], "12345678")
+	copy(q.Nonce[:dnscryptcrypto.NonceSize/2], "race-half!")
+
+	const burst = 64
+	var wg sync.WaitGroup
+	passed := make(chan struct{}, burst)
+	for range burst {
+		wg.Go(func() {
+			if err := s.checkReplay(q); err == nil {
+				passed <- struct{}{}
+			}
+		})
+	}
+	wg.Wait()
+	close(passed)
+
+	n := len(passed)
+	if n > config.DefaultDNSCryptReplayAllow {
+		t.Fatalf("%d concurrent replays passed, want at most %d", n, config.DefaultDNSCryptReplayAllow)
+	}
+	if n < 1 {
+		t.Fatal("the first occurrence must pass")
 	}
 }

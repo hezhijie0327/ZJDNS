@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 	"zjdns/config"
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
@@ -23,10 +24,13 @@ import (
 type replayKey [dnscryptcrypto.ClientMagicSize + dnscryptcrypto.NonceSize/2 + 8]byte
 
 // replayEntry counts occurrences of one (client magic, client nonce half,
-// client key prefix) inside the replay window.
+// client key prefix) inside the replay window.  Stored by pointer with an
+// atomic count: the former value-type Get→count++→Set let N concurrent
+// replays of one nonce all read the same count and all pass — multiplying
+// the allowance by the replay burst size.
 type replayEntry struct {
 	ts    int64 // log.NowUnix() of the first occurrence in the window
-	count int
+	count atomic.Int64
 }
 
 // tcpMaxPaddingBudget is the worst-case TCP padding overhead of PadResponse:
@@ -381,14 +385,24 @@ func (s *Server) checkReplay(q *dnscryptcrypto.EncryptedQuery) error {
 
 	now := log.NowUnix()
 	window := int64(config.DefaultDNSCryptReplayWindow / time.Second)
-	if e, ok := s.replayCache.Get(key); ok && now-e.ts <= window {
-		if e.count >= config.DefaultDNSCryptReplayAllow {
-			return fmt.Errorf("dnscrypt: replayed query dropped (%d occurrences in %s)", e.count, config.DefaultDNSCryptReplayWindow)
-		}
-		e.count++
-		s.replayCache.Set(key, e)
+	e, loaded := s.replayCache.LoadOrStore(key, &replayEntry{ts: now})
+	if !loaded {
+		// First occurrence in the window — count it on the freshly
+		// installed entry.
+		e.count.Add(1)
 		return nil
 	}
-	s.replayCache.Set(key, replayEntry{ts: now, count: 1})
+	if now-e.ts > window {
+		// Window expired — restart with a fresh counter.  A Set-overwrite
+		// racing a concurrent restart resets the count once at the expiry
+		// boundary; the drift is bounded by that single instant.
+		fresh := &replayEntry{ts: now}
+		fresh.count.Store(1)
+		s.replayCache.Set(key, fresh)
+		return nil
+	}
+	if n := e.count.Add(1); n > config.DefaultDNSCryptReplayAllow {
+		return fmt.Errorf("dnscrypt: replayed query dropped (%d occurrences in %s)", n, config.DefaultDNSCryptReplayWindow)
+	}
 	return nil
 }

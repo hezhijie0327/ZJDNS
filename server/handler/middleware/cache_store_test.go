@@ -260,6 +260,38 @@ func TestCacheStore_UnvalidatedBogusEDENotCached(t *testing.T) {
 	}
 }
 
+// TestCacheStore_TruncatedPassthroughNotCached verifies the forwarding TC
+// path: a truncated first-win result is served with the TC bit set (the
+// client knows the answer is incomplete and can retry over TCP) and is
+// never written to the cache — a TC answer carries partial RRsets.
+func TestCacheStore_TruncatedPassthroughNotCached(t *testing.T) {
+	store := testStore(t)
+	defer func() { _ = store.Close() }()
+
+	qctx := (&handler.QueryContext{
+		Req:       testQuery(t),
+		Qname:     "example.com.",
+		Qtype:     dns.TypeA,
+		StartTime: time.Now().Unix(),
+		Protocol:  "udp",
+		ResolutionResult: &resolver.QueryResult{
+			Answer:    []dns.RR{testARecord("192.0.2.1")}, // partial RRset — the rest never made it into the UDP datagram
+			Rcode:     dns.RcodeSuccess,
+			Cacheable: true,
+			Truncated: true,
+		},
+	}).InitQuestion()
+	m := &CacheStore{store: store}
+	res := m.buildSuccess(qctx)
+
+	if !res.Truncated {
+		t.Fatal("truncated resolution must be served with the TC bit set")
+	}
+	if _, found, _ := store.Get("example.com.", dns.TypeA, dns.ClassINET, nil); found {
+		t.Fatal("truncated result must not be cached")
+	}
+}
+
 // TestCacheStore_MissRecordsRealRcode verifies the miss path records the real
 // resolution rcode into the in-memory stats journal: an NXDOMAIN must land in
 // the top-rcode3 group, not top-rcode0 (the pre-fix behaviour hardcoded

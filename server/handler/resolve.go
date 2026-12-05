@@ -73,16 +73,17 @@ func (s *Secondary) Lookup(ctx context.Context, qname string, qtype, qclass uint
 
 // StoreIfCacheable writes a resolution result to the cache under the single
 // cacheability gate: bogus DNSSEC results are never cached (an enforce
-// instance sharing the DB must not serve them from cache), and validated
-// RRsets get the RFC 4035 §5.3.3 TTL cap.  Returns true when the entry was
-// written.  This is the only path that populates the response cache from a
-// QueryResult — the miss path, background refreshes and MQTYPE additional
-// types all funnel through it.
+// instance sharing the DB must not serve them from cache), truncated results
+// are never cached (a TC answer carries partial RRsets — caching it
+// self-poisons for the entry TTL), and validated RRsets get the RFC 4035
+// §5.3.3 TTL cap.  Returns true when the entry was written.  This is the only
+// path that populates the response cache from a QueryResult — the miss path,
+// background refreshes and MQTYPE additional types all funnel through it.
 func StoreIfCacheable(store cache.Store, qname string, qtype, qclass uint16, ecsOpt *edns.ECSOption, qr *resolver.QueryResult) bool {
 	// Belt-and-suspenders beside qr.Cacheable: a response carrying a
 	// ZJDNS no-cache EDE (fallback provenance, defense uncertainty) is
 	// refused even if a producer forgot to clear Cacheable.
-	if !qr.Cacheable || edns.IsZJDNSNoCacheEDE(qr.UpstreamEDE) || !resolver.DNSSECCacheable(qr.Validated, qr.DNSSECEDE) {
+	if !qr.Cacheable || qr.Truncated || edns.IsZJDNSNoCacheEDE(qr.UpstreamEDE) || !resolver.DNSSECCacheable(qr.Validated, qr.DNSSECEDE) {
 		return false
 	}
 	// RFC 4035 §5.3.3: cap TTL of authenticated RRsets.

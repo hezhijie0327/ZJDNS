@@ -185,8 +185,11 @@ func (c *Client) executeOnce(
 	// multiplexed through the raw frame pool (routed by the client-nonce
 	// prefix).  Proxied sockets are pooled too: the pool key includes the
 	// proxy, and the dialFunc establishes the SOCKS5 ASSOCIATE/TCP relay —
-	// the handshake is paid once per socket instead of per query.  The
-	// pool-unavailable paths keep their per-query dial.
+	// the handshake is paid once per socket instead of per query.  A
+	// saturated/shut-down pool must fail the query — its caps exist precisely
+	// to bound concurrent dials, and a per-query fallback would bypass them
+	// (same discipline as plain/udp.go); only failures a fresh socket could
+	// still fix keep the per-query dial.
 	poolKey := state.serverAddress
 	if proxyDialer != nil {
 		poolKey += "|" + server.Proxy
@@ -203,8 +206,14 @@ func (c *Client) executeOnce(
 			return resolv.Default.DialContext(dialCtx, "udp", addr, &d)
 		})
 		if err != nil {
-			// Pool saturated or dial failed — fall back to a per-query dial
-			// rather than failing the query.
+			if ctx.Err() != nil ||
+				errors.Is(err, zpool.ErrNoAvailableSocket) ||
+				errors.Is(err, zpool.ErrMaxConnsReached) ||
+				errors.Is(err, zpool.ErrPoolShutdown) {
+				return nil, false, err
+			}
+			// Dial failed — fall back to a per-query dial rather than
+			// failing the query.
 			log.Debugf("UPSTREAM: DNSCrypt UDP pool acquire failed for %s: %v", state.serverAddress, err)
 		}
 	} else if useTCP && c.tcpPool != nil {
@@ -216,9 +225,15 @@ func (c *Client) executeOnce(
 			return resolv.Default.DialContext(dialCtx, "tcp", addr, &d)
 		})
 		if err != nil {
-			// Pool saturated or dial failed — fall back to a per-query dial
-			// rather than failing the query (TCP is already the fallback
-			// path; the pool must not become a new failure mode).
+			if ctx.Err() != nil ||
+				errors.Is(err, zpool.ErrNoAvailableSocket) ||
+				errors.Is(err, zpool.ErrMaxConnsReached) ||
+				errors.Is(err, zpool.ErrPoolShutdown) {
+				return nil, false, err
+			}
+			// Dial failed — fall back to a per-query dial rather than
+			// failing the query (TCP is already the fallback path; the
+			// pool must not become a new failure mode).
 			log.Debugf("UPSTREAM: DNSCrypt TCP pool acquire failed for %s: %v", state.serverAddress, err)
 		}
 	}
