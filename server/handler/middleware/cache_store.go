@@ -144,7 +144,11 @@ func (m *CacheStore) buildSuccess(qctx *handler.QueryContext) *dns.Msg {
 	msg.Extra = zdnsutil.ProcessRecords(qr.Additional, 0, false, dnssecOK)
 
 	if log.IsDebug() {
-		log.Debugf("RESULT: %s %s | rcode=NOERROR, answer=%d, validated=%t", qname, dns.TypeToString[qtype], len(qr.Answer), validated)
+		rcode := qr.Rcode
+		if rcode == 0 {
+			rcode = dns.RcodeSuccess
+		}
+		log.Debugf("RESULT: %s %s | rcode=%s, answer=%d, validated=%t", qname, dns.TypeToString[qtype], dns.RcodeToString[rcode], len(qr.Answer), validated)
 	}
 
 	// Set EDE from DNSSEC or upstream.

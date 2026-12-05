@@ -49,6 +49,24 @@ func TestTruncateWire_NoOPT(t *testing.T) {
 	}
 }
 
+// TestTruncateWire_PrefixRewritten asserts the fork-style envelope stays
+// truthful: the DTLS/DTLCP frame writer sends the 2-byte prefix on the wire,
+// so a stale prefix (the pre-truncation body length) makes the peer's frame
+// reader wait for body bytes that never arrive and stalls the pipelined
+// connection until its idle timeout closes it.  UDP never surfaced this —
+// its write path strips the prefix — which is exactly why the DTLS E2E
+// regression (docs/debug RFC 9715 scenario over a DTLS upstream) is the
+// real gate for it.
+func TestTruncateWire_PrefixRewritten(t *testing.T) {
+	wire := buildTruncatable(t, true)
+	truncated := TruncateWire(wire)
+	prefix := binary.BigEndian.Uint16(truncated[:dns.MsgPrefixSize])
+	if int(prefix) != len(truncated)-dns.MsgPrefixSize {
+		t.Fatalf("stale envelope: prefix=%d body=%d — DTLS peers would stall waiting for the missing body bytes",
+			prefix, len(truncated)-dns.MsgPrefixSize)
+	}
+}
+
 // TestTruncateWire_WithOPT asserts the trailing OPT survives with ARCOUNT=1.
 func TestTruncateWire_WithOPT(t *testing.T) {
 	wire := buildTruncatable(t, true)

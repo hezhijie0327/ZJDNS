@@ -71,6 +71,12 @@ func TruncateWire(data []byte) []byte {
 		truncated = append(truncated, opt...)
 		binary.BigEndian.PutUint16(truncated[10:12], 1) // ARCOUNT = the OPT
 	}
+	// Rewrite the fork-style envelope: the DTLS/DTLCP frame writer sends the
+	// 2-byte prefix on the wire (UDP strips it on write, which is why only
+	// the datagram transports ever surfaced this), so a stale prefix makes
+	// the peer's frame reader wait for body bytes that never arrive — the
+	// pipelined connection stalls until its idle timeout closes it.
+	binary.BigEndian.PutUint16(data[:2], uint16(len(truncated))) //nolint:gosec // G115: truncated bare-message length, protocol-bounded
 	return data[:dns.MsgPrefixSize+len(truncated)]
 }
 
