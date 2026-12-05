@@ -1,0 +1,176 @@
+// Query/response encryption flows (RFC 9230 §6.2, §7, §8): the Client side
+// (SealQuery/OpenResponse) and the Target side (OpenQuery/SealResponse).
+
+package odoh
+
+import (
+	"crypto/rand"
+	"errors"
+	"fmt"
+
+	"github.com/cloudflare/circl/hpke"
+)
+
+// QueryContext is the client-side HPKE state kept between sealing a query
+// and opening its answer (RFC 9230 §6.2 decrypt_response_body).
+type QueryContext struct {
+	kdfID          uint16
+	aeadID         uint16
+	nonceLen       int
+	exporterSecret []byte
+	queryPlaintext []byte
+}
+
+// ResponseContext is the target-side HPKE state kept between decrypting a
+// query and sealing its answer (RFC 9230 §8 steps 6-8).
+type ResponseContext struct {
+	kdfID          uint16
+	aeadID         uint16
+	nonceLen       int
+	exporterSecret []byte
+	queryPlaintext []byte
+}
+
+// SealQuery encrypts a DNS query under the Target config's public key
+// (RFC 9230 §6.2 encrypt_query_body, §7).  HPKE setup runs per query with a
+// fresh ephemeral key — queries are never reused or cacheable.  Hot-path
+// callers should Prepare once and use SealQueryPrepared.
+func SealQuery(dnsMessage []byte, cfg Config) (*Message, *QueryContext, error) {
+	p, err := cfg.Prepare()
+	if err != nil {
+		return nil, nil, err
+	}
+	return SealQueryPrepared(dnsMessage, &p)
+}
+
+// SealQueryPrepared is SealQuery against a cached PreparedConfig — the
+// suite assembly, KEM key parse, and key_id derivation run once per config
+// fetch instead of once per query.
+func SealQueryPrepared(dnsMessage []byte, p *PreparedConfig) (*Message, *QueryContext, error) {
+	sender, err := p.suite.NewSender(p.pk, []byte(infoQuery))
+	if err != nil {
+		return nil, nil, fmt.Errorf("odoh: hpke sender: %w", err)
+	}
+	enc, sealer, err := sender.Setup(nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("odoh: hpke setup: %w", err)
+	}
+	pt := (&Plaintext{DNSMessage: dnsMessage}).Marshal()
+	ct, err := sealer.Seal(pt, queryAAD(p.keyID))
+	if err != nil {
+		return nil, nil, fmt.Errorf("odoh: seal query: %w", err)
+	}
+	encrypted := make([]byte, 0, len(enc)+len(ct))
+	encrypted = append(encrypted, enc...)
+	encrypted = append(encrypted, ct...)
+	if len(encrypted) > 0xFFFF {
+		return nil, nil, errors.New("odoh: sealed query exceeds the uint16 wire limit")
+	}
+	aead := hpke.AEAD(p.Config.AEADID)
+	ctx := &QueryContext{
+		kdfID:          p.Config.KDFID,
+		aeadID:         p.Config.AEADID,
+		nonceLen:       responseNonceLen(p.Config.AEADID),
+		exporterSecret: sealer.Export([]byte(infoResponse), aead.KeySize()),
+		queryPlaintext: pt,
+	}
+	return &Message{Type: MessageTypeQuery, KeyID: p.keyID, EncryptedMessage: encrypted}, ctx, nil
+}
+
+// OpenResponse decrypts a Target answer with the context from SealQuery and
+// returns the inner DNS message (RFC 9230 §6.2 decrypt_response_body, §7).
+// The response nonce arrives in the message KeyID field; padding is
+// validated to be all zeros before the DNS message is returned.
+func (q *QueryContext) OpenResponse(m *Message) ([]byte, error) {
+	if m == nil || m.Type != MessageTypeResponse {
+		return nil, errors.New("odoh: not a response message")
+	}
+	if len(m.KeyID) != q.nonceLen {
+		return nil, fmt.Errorf("odoh: response nonce length %d, want %d", len(m.KeyID), q.nonceLen)
+	}
+	key, nonce, err := deriveSecrets(q.kdfID, q.aeadID, q.exporterSecret, q.queryPlaintext, m.KeyID)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := openAEAD(q.aeadID, key)
+	if err != nil {
+		return nil, err
+	}
+	pt, err := aead.Open(nil, nonce, m.EncryptedMessage, responseAAD(m.KeyID))
+	if err != nil {
+		return nil, fmt.Errorf("odoh: open response: %w", err)
+	}
+	p, err := ParsePlaintext(pt)
+	if err != nil {
+		return nil, err
+	}
+	return p.DNSMessage, nil
+}
+
+// OpenQuery decrypts an oblivious query under the matching target key
+// (RFC 9230 §6.2 setup_query_context + decrypt_query_body, §8).  Unknown
+// key_ids fail with ErrUnknownKeyID (the HTTP layer answers 401); every
+// other failure is a 400.  The returned ResponseContext must be used to
+// seal the answer — the query HPKE context is single-direction.
+func OpenQuery(m *Message, ring *KeyRing) (*Plaintext, *ResponseContext, error) {
+	if m == nil || m.Type != MessageTypeQuery {
+		return nil, nil, errors.New("odoh: not a query message")
+	}
+	kp := ring.Lookup(m.KeyID)
+	if kp == nil {
+		return nil, nil, ErrUnknownKeyID
+	}
+	encLen := kp.scheme.PublicKeySize()
+	// encrypted_message = enc || ct; the smallest AEAD tag (16) bounds ct.
+	if len(m.EncryptedMessage) < encLen+16 {
+		return nil, nil, errors.New("odoh: encrypted message too short")
+	}
+	receiver, err := kp.suite.NewReceiver(kp.sk, []byte(infoQuery))
+	if err != nil {
+		return nil, nil, fmt.Errorf("odoh: hpke receiver: %w", err)
+	}
+	opener, err := receiver.Setup(m.EncryptedMessage[:encLen])
+	if err != nil {
+		return nil, nil, fmt.Errorf("odoh: hpke setup: %w", err)
+	}
+	pt, err := opener.Open(m.EncryptedMessage[encLen:], queryAAD(m.KeyID))
+	if err != nil {
+		return nil, nil, fmt.Errorf("odoh: open query: %w", err)
+	}
+	plain, err := ParsePlaintext(pt)
+	if err != nil {
+		return nil, nil, err
+	}
+	rc := &ResponseContext{
+		kdfID:          kp.cfg.KDFID,
+		aeadID:         kp.cfg.AEADID,
+		nonceLen:       responseNonceLen(kp.cfg.AEADID),
+		exporterSecret: opener.Export([]byte(infoResponse), hpke.AEAD(kp.cfg.AEADID).KeySize()),
+		queryPlaintext: pt,
+	}
+	return plain, rc, nil
+}
+
+// SealResponse encrypts a DNS answer for the client that sent the query
+// (RFC 9230 §6.2 derive_secrets + encrypt_response_body, §8 steps 6-9).  A
+// fresh random nonce (max(Nn, Nk) bytes) is carried in the response KeyID.
+func (rc *ResponseContext) SealResponse(dnsMessage []byte) (*Message, error) {
+	nonce := make([]byte, rc.nonceLen)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, fmt.Errorf("odoh: response nonce: %w", err)
+	}
+	key, aeadNonce, err := deriveSecrets(rc.kdfID, rc.aeadID, rc.exporterSecret, rc.queryPlaintext, nonce)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := openAEAD(rc.aeadID, key)
+	if err != nil {
+		return nil, err
+	}
+	pt := (&Plaintext{DNSMessage: dnsMessage}).Marshal()
+	ct := aead.Seal(nil, aeadNonce, pt, responseAAD(nonce))
+	if len(ct) > 0xFFFF {
+		return nil, errors.New("odoh: sealed response exceeds the uint16 wire limit")
+	}
+	return &Message{Type: MessageTypeResponse, KeyID: nonce, EncryptedMessage: ct}, nil
+}

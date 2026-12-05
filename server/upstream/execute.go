@@ -1,6 +1,6 @@
 // Protocol dispatch and execution: routing a query to its transport
-// (UDP/TCP/TLS/QUIC/HTTPS/HTTP3/DTLS/TLCP/DNSCrypt, with SOCKS5 proxying)
-// and the secure-transport query path.
+// (UDP/TCP/TLS/QUIC/HTTPS/HTTP3/ODOH/DTLS/TLCP/DNSCrypt, with SOCKS5
+// proxying) and the secure-transport query path.
 
 package upstream
 
@@ -173,6 +173,8 @@ func (c *Client) executeSecureQuery(ctx context.Context, msg *dns.Msg, server *c
 		return c.tlsClient.ExecuteHTTPS(ctx, msg, server)
 	case config.ProtoHTTP3:
 		return c.tlsClient.ExecuteHTTP3(ctx, msg, server)
+	case config.ProtoODOH:
+		return c.tlsClient.ExecuteODoH(ctx, msg, server)
 	case config.ProtoDTLS:
 		// RFC 8094 §3.3: fall back to TLS when DTLS fails (e.g. PMTU
 		// drops large responses).  This works when DTLS and TLS share

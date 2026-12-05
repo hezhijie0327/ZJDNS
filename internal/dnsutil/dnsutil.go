@@ -51,7 +51,7 @@ var dangerousPrefixes = []string{"/etc/", "/proc/", "/sys/", "/dev/", "/run/"}
 // package.  Keep in sync with the Proto* constants in config/defaults.go.
 func IsSecureProtocol(protocol string) bool {
 	switch protocol {
-	case "tls", "quic", "https", "http3", "dtls", "tlcp", "http-tlcp", "dtlcp", "dnscrypt", "dnscrypt-tcp":
+	case "tls", "quic", "https", "http3", "odoh", "dtls", "tlcp", "http-tlcp", "dtlcp", "dnscrypt", "dnscrypt-tcp":
 		return true
 	default:
 		return false

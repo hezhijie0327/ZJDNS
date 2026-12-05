@@ -46,6 +46,13 @@ type Client struct {
 	// see dohEndpoint.
 	dohEndpoints *lrumap.Map[*config.UpstreamServer, *dohEndpoint]
 
+	// odohEndpoints caches the per-upstream oDoH target/relay pair keyed by
+	// *UpstreamServer identity — see odohEndpoint.
+	odohEndpoints *lrumap.Map[*config.UpstreamServer, *odohEndpoint]
+	// odohConfigs caches fetched target key configs (RFC 9230 §5) by target
+	// host, refreshed on expiry or a 401 rejection.
+	odohConfigs *lrumap.Map[string, *odohConfigEntry]
+
 	getProxy func(*config.UpstreamServer) *socks5.Dialer
 
 	ktlsTX  bool
@@ -78,6 +85,8 @@ func New(
 		dohTransports:    lrumap.New[string, *http.Client](config.DefaultTransportMax * 2),
 		doh3Transports:   lrumap.New[string, *http.Client](config.DefaultTransportMax),
 		dohEndpoints:     lrumap.New[*config.UpstreamServer, *dohEndpoint](config.DefaultTransportMax * 2),
+		odohEndpoints:    lrumap.New[*config.UpstreamServer, *odohEndpoint](config.DefaultTransportMax * 2),
+		odohConfigs:      lrumap.New[string, *odohConfigEntry](config.DefaultTransportMax),
 		getProxy:         getProxy,
 		timeout:          timeout,
 	}

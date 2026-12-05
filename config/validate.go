@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"fmt"
 	"net"
 	"slices"
@@ -96,8 +97,33 @@ func validateConfig(cfg *ServerConfig) error {
 		return err
 	}
 
+	if err := validateODoHEndpoint(cfg); err != nil {
+		return err
+	}
+
 	if err := validateCertDomain(cfg); err != nil {
 		return err
+	}
+	return nil
+}
+
+// validateODoHEndpoint checks the Oblivious DoH listener settings: serving
+// mode, and the optional hex key seed (stable HPKE key across restarts).
+func validateODoHEndpoint(cfg *ServerConfig) error {
+	odoh := &cfg.Server.Protocol.ODOH
+	switch odoh.Mode {
+	case "", ODoHModeTarget, ODoHModeRelay, ODoHModeDual:
+	default:
+		return fmt.Errorf("server.protocol.odoh.mode must be one of \"target\", \"relay\", \"dual\", got %q", odoh.Mode)
+	}
+	if odoh.KeySeed != "" {
+		seed, err := hex.DecodeString(odoh.KeySeed)
+		if err != nil {
+			return fmt.Errorf("server.protocol.odoh.key_seed must be hex: %w", err)
+		}
+		if len(seed) < 16 {
+			return fmt.Errorf("server.protocol.odoh.key_seed must be at least 16 bytes of hex, got %d", len(seed))
+		}
 	}
 	return nil
 }
@@ -208,6 +234,7 @@ func validatePorts(cfg *ServerConfig) error {
 		{"server.protocol.dtls", proto.DTLS},
 		{"server.protocol.dtlcp", proto.DTLCP},
 		{"server.protocol.dnscrypt", proto.DNSCrypt},
+		{"server.protocol.odoh.port", proto.ODOH.Port},
 	} {
 		if p.value != "" {
 			if err := validatePort(p.field, p.value); err != nil {
@@ -241,6 +268,7 @@ func validatePorts(cfg *ServerConfig) error {
 		{"server.protocol.dtlcp", proto.DTLCP, "udp"},
 		{"server.protocol.dnscrypt", proto.DNSCrypt, "udp"},
 		{"server.protocol.dnscrypt", proto.DNSCrypt, "tcp"}, // the DNSCrypt listener binds both
+		{"server.protocol.odoh.port", proto.ODOH.Port, "tcp"},
 		{"server.pprof", cfg.Server.Pprof, "tcp"},
 	}
 

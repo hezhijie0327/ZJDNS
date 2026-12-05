@@ -22,6 +22,8 @@ const (
 	DefaultHTTPTLCPPort = "443" // TLCP (GB/T 38636-2020) DoH
 	DefaultDTLCPPort    = "853" // DTLCP (GM/T 0128-2023) DoD
 
+	DefaultODoHPort = "443" // oDoH (RFC 9230)
+
 	DefaultPprofPort = "6060"
 
 	DefaultQueryPath = "/dns-query"
@@ -166,8 +168,33 @@ const (
 	ProtoDTLS     = "dtls"      // DNS-over-DTLS (RFC 8094, matches config protocol.dtls)
 	ProtoDTLCP    = "dtlcp"     // DNS-over-DTLCP (GM/T 0128-2023)
 
+	ProtoODOH = "odoh" // Oblivious DoH (RFC 9230, matches config protocol.odoh)
+
 	ProtoSOCKS5 = "socks5" // SOCKS5 proxy URL scheme (RFC 1928)
 )
+
+// =============================================================================
+// Oblivious DoH (RFC 9230) — listener paths, modes, and media types.
+// =============================================================================
+
+const (
+	// DefaultODoHQueryPath is the oDoH target endpoint (RFC 9230 §4.2).
+	DefaultODoHQueryPath = "/dns-query"
+	// DefaultODoHRelayPath is the oDoH relay endpoint (matches routedns).
+	DefaultODoHRelayPath = "/proxy"
+	// DefaultODoHConfigPath is the well-known key-config discovery path.
+	DefaultODoHConfigPath = "/.well-known/odohconfigs"
+	// MimeTypeODOH is the RFC 9230 §12.1 media type.
+	MimeTypeODOH = "application/oblivious-dns-message"
+	// oDoH listener modes (protocol.odoh.mode).
+	ODoHModeTarget = "target"
+	ODoHModeRelay  = "relay"
+	ODoHModeDual   = "dual"
+)
+
+// DefaultODoHConfigTTL bounds how long the upstream client caches a target's
+// ObliviousDoHConfigs before re-fetching (matches routedns's 24h cache).
+const DefaultODoHConfigTTL = 24 * time.Hour
 
 // =============================================================================
 // DNSCrypt — DNSCrypt v2 protocol defaults.

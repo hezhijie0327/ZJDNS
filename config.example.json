@@ -15,6 +15,12 @@
         "port": "443",
         "endpoint": "/dns-query"
       },
+      "odoh": {
+        "port": "443",
+        "endpoint": "/dns-query",
+        "mode": "dual",
+        "key_seed": ""
+      },
       "tlcp": "853",
       "http_tlcp": {
         "port": "443",

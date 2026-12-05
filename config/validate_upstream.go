@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -31,6 +32,7 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 		ProtoHTTPS: true,
 		ProtoHTTP3: true,
 		ProtoDTLS:  true,
+		ProtoODOH:  true,
 
 		// DNSCrypt
 		ProtoDNSCrypt:    true,
@@ -56,7 +58,7 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 			// sdns:// string is not a valid host:port or URL.
 			if !strings.HasPrefix(server.Address, "sdns://") {
 				switch protocol {
-				case ProtoHTTPS, ProtoHTTP3, ProtoHTTPTLCP:
+				case ProtoHTTPS, ProtoHTTP3, ProtoHTTPTLCP, ProtoODOH:
 					// URL-form addresses.  net.SplitHostPort is useless
 					// here (it happily splits "http://host/path" into host
 					// "http"), so parse the URL form directly: an https
@@ -123,6 +125,15 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 			}
 		}
 
+		if server.Relay != "" {
+			if protocol != ProtoODOH {
+				return fmt.Errorf("upstream server %d: relay is only valid for protocol %s", i, ProtoODOH)
+			}
+			if err := validateODoHRelayTemplate(server.Relay); err != nil {
+				return fmt.Errorf("upstream server %d: relay invalid: %w", i, err)
+			}
+		}
+
 		if err := validateMQType(server); err != nil {
 			return fmt.Errorf("upstream server %d: %w", i, err)
 		}
@@ -141,6 +152,38 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 	}
 	if hasFallback && !hasPrimary {
 		return errors.New("upstream: fallback servers require at least one non-fallback upstream")
+	}
+	return nil
+}
+
+// validateODoHRelayTemplate checks an RFC 9230 §4.1 relay URI template: an
+// https URL whose template group(s) contain exactly the targethost and
+// targetpath variables, once each, and nothing else.
+func validateODoHRelayTemplate(tmpl string) error {
+	u, err := url.Parse(tmpl)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return errors.New("must be an https URL with a host")
+	}
+	var names []string
+	rest := tmpl
+	for {
+		open := strings.Index(rest, "{")
+		if open < 0 {
+			break
+		}
+		end := strings.Index(rest[open:], "}")
+		if end < 0 {
+			return errors.New("unclosed template group")
+		}
+		for v := range strings.SplitSeq(rest[open+1:open+end], ",") {
+			names = append(names, strings.TrimPrefix(v, "?"))
+		}
+		rest = rest[open+end+1:]
+	}
+	sorted := append([]string(nil), names...)
+	slices.Sort(sorted)
+	if !slices.Equal(sorted, []string{"targethost", "targetpath"}) {
+		return errors.New(`template must contain exactly the "targethost" and "targetpath" variables`)
 	}
 	return nil
 }

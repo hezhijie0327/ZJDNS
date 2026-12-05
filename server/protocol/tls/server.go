@@ -4,11 +4,14 @@ package tls
 
 import (
 	"context"
+	"crypto/rand"
 	stdtls "crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 	"zjdns/config"
@@ -16,6 +19,7 @@ import (
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/ktls"
 	"zjdns/internal/log"
+	"zjdns/internal/odoh"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -37,13 +41,20 @@ type Config struct {
 	DTLSPort      string // DTLS (RFC 8094)
 	HTTPSPort     string // DoH
 	HTTP3Port     string // DoH3
+	ODoHPort      string // oDoH (RFC 9230)
 	HTTPSEndpoint string
 	HTTP3Endpoint string
-	SelfSigned    bool
-	CertFile      string
-	KeyFile       string
-	Domain        string
-	KTLS          *KTLSSettings
+	ODoHEndpoint  string
+	// ODoHMode is one of "target" (default), "relay", or "dual".
+	ODoHMode string
+	// ODoHKeySeed is the optional hex HPKE key seed; empty generates a
+	// random key per boot.
+	ODoHKeySeed string
+	SelfSigned  bool
+	CertFile    string
+	KeyFile     string
+	Domain      string
+	KTLS        *KTLSSettings
 	// TrustedProxies gates proxy-header client-IP extraction on the HTTP
 	// listeners (DoH, DoH3): CF-Connecting-IP / X-Forwarded-For are honoured
 	// only when the socket peer falls inside one of these networks.  Nil
@@ -101,6 +112,15 @@ type Server struct {
 	h3Listeners    []*quic.EarlyListener
 	stdCert        stdtls.Certificate // for DTLS server
 	dtlsListeners  []net.Listener
+
+	// oDoH (RFC 9230) state: serving mode, normalized query endpoint, the
+	// target key ring + published configs (target/dual), and the relay
+	// forwarding client (relay/dual).
+	odohMode        string
+	odohQueryPath   string
+	odohKeys        *odoh.KeyRing
+	odohConfigs     []byte
+	odohRelayClient *http.Client
 }
 
 // debugListener wraps a net.Listener to log every raw TCP connection before
@@ -110,6 +130,11 @@ type debugListener struct {
 	net.Listener
 	name string
 }
+
+const (
+	// odohKeySeedSize is the minimum oDoH HPKE seed length (X25519 scalar).
+	odohKeySeedSize = 32
+)
 
 func (d *debugListener) Accept() (net.Conn, error) {
 	conn, err := d.Listener.Accept()
@@ -235,9 +260,99 @@ func New(dnsHandler edns.DNSHandler, cfg *Config) (*Server, error) {
 	// demux and passes this handler to the TLS side).
 	s.dohHandler = http.HandlerFunc(s.ServeHTTP)
 
+	if err := s.initODoH(); err != nil {
+		return nil, err
+	}
+
 	s.displayCertificateInfo(&eCert)
 
 	return s, nil
+}
+
+// initODoH prepares the oDoH (RFC 9230) listener state: serving mode,
+// normalized query endpoint, the target key pair (target/dual) and the relay
+// forwarding client (relay/dual).  Failures (bad hex seed) abort startup —
+// the config validator catches most of them earlier.
+func (s *Server) initODoH() error {
+	if s.cfg.ODoHPort == "" {
+		return nil
+	}
+	switch s.cfg.ODoHMode {
+	case "", config.ODoHModeTarget, config.ODoHModeRelay, config.ODoHModeDual:
+	default:
+		return fmt.Errorf("tls: invalid odoh mode %q", s.cfg.ODoHMode)
+	}
+	s.odohMode = s.cfg.ODoHMode
+	if s.odohMode == "" {
+		s.odohMode = config.ODoHModeTarget
+	}
+	s.odohQueryPath = s.cfg.ODoHEndpoint
+	if s.odohQueryPath == "" {
+		s.odohQueryPath = config.DefaultODoHQueryPath
+	}
+	if !strings.HasPrefix(s.odohQueryPath, "/") {
+		s.odohQueryPath = "/" + s.odohQueryPath
+	}
+
+	if s.odohMode == config.ODoHModeTarget || s.odohMode == config.ODoHModeDual {
+		seed, err := odohSeed(s.cfg.ODoHKeySeed)
+		if err != nil {
+			return err
+		}
+		kp, err := odoh.NewKeyPairFromSeed(odoh.DefaultKEMID, odoh.DefaultKDFID, odoh.DefaultAEADID, seed)
+		if err != nil {
+			return fmt.Errorf("tls: generate oDoH key pair: %w", err)
+		}
+		s.odohKeys = odoh.NewKeyRing(kp)
+		s.odohConfigs = kp.Configs()
+		log.Infof("TLS: oDoH target key ready (key_id %x)", kp.KeyID())
+	}
+	if s.odohMode == config.ODoHModeRelay || s.odohMode == config.ODoHModeDual {
+		// InsecureSkipVerify on the relay→target hop: the relay only ever
+		// carries HPKE ciphertext, and target authenticity is enforced
+		// end-to-end by the key_id/HPKE key match — TLS name verification
+		// adds nothing a forged target cannot already do (it could only
+		// corrupt/deny answers, which an on-path attacker can do anyway).
+		//nolint:gosec // G402: see comment above
+		s.odohRelayClient = &http.Client{
+			Timeout: config.DefaultDNSQueryTimeout,
+			Transport: &http.Transport{
+				ForceAttemptHTTP2:      true,
+				DisableCompression:     true,
+				MaxIdleConns:           config.DefaultMaxIdleConns,
+				MaxIdleConnsPerHost:    config.DefaultMaxIdleConnsPerHost,
+				IdleConnTimeout:        config.DefaultHTTPIdleConnTimeout,
+				TLSClientConfig:        &stdtls.Config{InsecureSkipVerify: true},
+				ReadBufferSize:         32 << 10,
+				MaxResponseHeaderBytes: 1 << 16,
+			},
+			// Never follow redirects: a relay that follows would re-send the
+			// (encrypted) query to an arbitrary host.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	}
+	return nil
+}
+
+// odohSeed decodes the configured hex key seed, or generates a random one.
+func odohSeed(hexSeed string) ([]byte, error) {
+	if hexSeed == "" {
+		seed := make([]byte, odohKeySeedSize)
+		if _, err := rand.Read(seed); err != nil {
+			return nil, fmt.Errorf("tls: generate oDoH seed: %w", err)
+		}
+		return seed, nil
+	}
+	seed, err := hex.DecodeString(hexSeed)
+	if err != nil {
+		return nil, fmt.Errorf("tls: decode odoh key_seed: %w", err)
+	}
+	if len(seed) < odohKeySeedSize {
+		return nil, fmt.Errorf("tls: odoh key_seed too short: %d bytes, want at least %d", len(seed), odohKeySeedSize)
+	}
+	return seed, nil
 }
 
 // Start launches all secure DNS protocol listeners (DoT, DoQ, DoH, DoH3) and
@@ -253,6 +368,17 @@ func (s *Server) Start() error {
 			defer zdnsutil.HandlePanic("DoH server")
 			if err := s.startDOHServer(s.cfg.HTTPSPort); err != nil {
 				return fmt.Errorf("DoH startup: %w", err)
+			}
+			<-ctx.Done()
+			return nil
+		})
+	}
+
+	if s.cfg.ODoHPort != "" {
+		g.Go(func() error {
+			defer zdnsutil.HandlePanic("oDoH server")
+			if err := s.startODoHServer(s.cfg.ODoHPort); err != nil {
+				return fmt.Errorf("oDoH startup: %w", err)
 			}
 			<-ctx.Done()
 			return nil

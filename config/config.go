@@ -52,6 +52,7 @@ type ProtocolSettings struct {
 	DTLS     string        `json:"dtls,omitzero"`
 	DTLCP    string        `json:"dtlcp,omitzero"`
 	DNSCrypt string        `json:"dnscrypt,omitzero"`
+	ODOH     ODoHEndpoint  `json:"odoh,omitzero"`
 }
 
 // HTTPSEndpoint holds the port and HTTP endpoint path for HTTP-based DNS
@@ -59,6 +60,22 @@ type ProtocolSettings struct {
 type HTTPSEndpoint struct {
 	Port     string `json:"port,omitzero"`
 	Endpoint string `json:"endpoint,omitzero"`
+}
+
+// ODoHEndpoint holds the listener settings for Oblivious DoH (RFC 9230):
+// port, target endpoint path, serving mode, and the optional HPKE key seed.
+type ODoHEndpoint struct {
+	Port string `json:"port,omitzero"`
+	// Endpoint is the oDoH target query path (default /dns-query).
+	Endpoint string `json:"endpoint,omitzero"`
+	// Mode is one of "target" (default), "relay", or "dual".  A relay
+	// forwards oblivious queries to targethost/targetpath without reading
+	// them; dual serves both roles plus the key-config endpoint.
+	Mode string `json:"mode,omitzero"`
+	// KeySeed is the optional hex HPKE key seed.  Fixed seed = stable
+	// ObliviousDoHConfigs across restarts; empty generates a fresh key at
+	// boot (clients re-fetch configs automatically).
+	KeySeed string `json:"key_seed,omitzero"`
 }
 
 // CertificateSettings holds the unified TLS, TLCP, and DNSCrypt certificate and key
@@ -233,6 +250,12 @@ type UpstreamServer struct {
 	// A (1) query also asks for AAAA (28).  The primary QTYPE is excluded
 	// automatically; empty (default) disables the option.
 	MQType []uint16 `json:"mqtype,omitzero"`
+	// Relay is the optional Oblivious DoH relay URI template (RFC 9230 §4.1)
+	// for protocol "odoh" upstreams, e.g.
+	// "https://relay.example/dns-query{?targethost,targetpath}".  It must
+	// contain exactly the targethost and targetpath variables; empty sends
+	// queries directly to the target (address).
+	Relay string `json:"relay,omitzero"`
 }
 
 // ZoneRule defines a DNS zone rule for constructing synthetic responses.
