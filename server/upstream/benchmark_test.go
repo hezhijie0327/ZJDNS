@@ -207,7 +207,11 @@ func handleFakeTCPConn(conn net.Conn) {
 		}
 
 		req := new(dns.Msg)
-		req.Data = body
+		// The client writes the fork-style Msg.Data as the frame itself —
+		// the 2-byte prefix IS the frame length — so the body read here is
+		// bare and must be re-enveloped for the fork's Unpack (MsgPrefixSize
+		// contract, v4.8.33).
+		req.Data = zdnsutil.WithWirePrefix(body)
 		if err := req.Unpack(); err != nil {
 			return
 		}
@@ -235,12 +239,15 @@ func handleFakeTCPConn(conn net.Conn) {
 			return
 		}
 
+		// RFC 1035 wire frame: [2B length][bare message] — resp.Data is
+		// fork-style ([prefix + body]); strip the prefix and announce the
+		// bare length (MsgPrefixSize contract, v4.8.33).
 		respLen := make([]byte, 2)
-		binary.BigEndian.PutUint16(respLen, uint16(len(resp.Data))) //nolint:gosec // G115: DNS length prefix — max 65535 fits uint16
+		binary.BigEndian.PutUint16(respLen, uint16(len(resp.Data)-dns.MsgPrefixSize)) //nolint:gosec // G115: DNS length prefix — max 65535 fits uint16
 		if _, err := conn.Write(respLen); err != nil {
 			return
 		}
-		if _, err := conn.Write(resp.Data); err != nil {
+		if _, err := conn.Write(resp.Data[dns.MsgPrefixSize:]); err != nil {
 			return
 		}
 	}

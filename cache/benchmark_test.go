@@ -69,20 +69,26 @@ func spillBenchCache(b *testing.B, mem int) *Cache {
 // unchanged record), so every Get is a genuine disk hit.
 func BenchmarkStoreGetSpillHit(b *testing.B) {
 	log.Default.SetLevel(log.Error)
-	c := spillBenchCache(b, 1000)
+	const mem = 1000
+	c := spillBenchCache(b, mem)
 
-	// Pre-fill 1001 distinct entries: host0 overflows the mem cap and lands
-	// on disk, host1000 stays in memory.
+	// Pre-fill past the mem cap: the sharded LRU rounds capacity up per
+	// shard (mem/shards+1 each), so insert mem + a shard-slack margin to
+	// guarantee real evictions — the earliest hosts land on disk, the rest
+	// stay in memory.
 	a := &dns.A{
 		Hdr:  dns.Header{Name: "www.example.com.", Class: dns.ClassINET, TTL: 300},
 		Addr: netip.MustParseAddr("192.0.2.1"),
 	}
-	for i := range 1001 {
+	for i := range mem + 16 {
 		name := fmt.Sprintf("host%d.example.com.", i)
 		c.Set(name, dns.TypeA, dns.ClassINET, nil, []dns.RR{a}, nil, nil, false, 0)
 	}
-	if c.EntryCount() != 1000 || c.SpillStore().EntryCount() != 1 {
-		b.Fatalf("setup: mem=%d spill=%d", c.EntryCount(), c.SpillStore().EntryCount())
+	// Evictions enqueue through the async spill writer — Flush drains the
+	// writers before asserting the disk-tier premise.
+	c.Flush()
+	if c.SpillStore().EntryCount() == 0 {
+		b.Fatalf("setup: nothing spilled (mem=%d)", c.EntryCount())
 	}
 
 	name := "host0.example.com."
@@ -135,7 +141,8 @@ func BenchmarkSynthesizeNegative_NSECHit(b *testing.B) {
 		Hdr:        dns.Header{Name: "albatross.example.com.", Class: dns.ClassINET, TTL: 86400},
 		NextDomain: "elephant.example.com.", TypeBitMap: []uint16{dns.TypeA},
 	}
-	s.IndexNegative("cat.example.com.", dns.ClassINET, []dns.RR{wild, cover}, []dns.RR{soa, wild, cover})
+	s.IndexNegative("cat.example.com.", dns.ClassINET, []dns.RR{wild, cover},
+		[]dns.RR{soa, wild, cover, nsecTestRRSIG(wild.Hdr.Name, dns.TypeNSEC, 0), nsecTestRRSIG(cover.Hdr.Name, dns.TypeNSEC, 0)})
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -185,11 +192,12 @@ func BenchmarkNSECZonePick512(b *testing.B) {
 		Hdr:        dns.Header{Name: "albatross.example.com.", Class: dns.ClassINET, TTL: 86400},
 		NextDomain: "elephant.example.com.", TypeBitMap: []uint16{dns.TypeA},
 	}
-	s.IndexNegative("cat.example.com.", dns.ClassINET, []dns.RR{wild, cover}, []dns.RR{soa, wild, cover})
+	s.IndexNegative("cat.example.com.", dns.ClassINET, []dns.RR{wild, cover},
+		[]dns.RR{soa, wild, cover, nsecTestRRSIG(wild.Hdr.Name, dns.TypeNSEC, 0), nsecTestRRSIG(cover.Hdr.Name, dns.TypeNSEC, 0)})
 	for i := range 511 {
 		s.insertRanges(nsecZoneKey{apex: zdnsutil.Canonical("z" + strconv.Itoa(i) + ".example."), class: dns.ClassINET},
-			[]*nsecRange{{owner: "a." + zdnsutil.Canonical("z"+strconv.Itoa(i)+".example."), next: "z." + zdnsutil.Canonical("z"+strconv.Itoa(i)+".example."), ts: 1, ttl: 3600}},
-			nil, nsec3Params{}, 1)
+			[]*nsecRange{{owner: "a." + zdnsutil.Canonical("z"+strconv.Itoa(i)+".example."), next: "z." + zdnsutil.Canonical("z"+strconv.Itoa(i)+".example."), ts: log.NowUnix(), ttl: 3600}},
+			nil, nsec3Params{}, log.NowUnix())
 	}
 	b.ReportAllocs()
 	b.ResetTimer()

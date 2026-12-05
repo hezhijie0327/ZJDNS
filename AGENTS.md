@@ -156,7 +156,7 @@ go test -bench=. -short -benchtime=500ms ./...                 # stable numbers
 go test -bench=BenchmarkServerProcessQuery -benchtime=3s ./cmd/zjdns  # integration QPS
 ```
 
-**133 benchmarks** across 31 test files. Baseline: `docs/benchmark/benchmark-baseline.txt`.
+**145 benchmarks** across 35 test files. Baseline: `docs/benchmark/benchmark-baseline.txt`.
 
 ```bash
 # Update baseline
