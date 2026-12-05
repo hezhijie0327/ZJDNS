@@ -259,9 +259,24 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 		return
 	}
 
-	// RFC 9250 §4.3.3: non-zero Message ID is a protocol error.
+	// RFC 9250 §4.3.3 requires dropping the connection on a non-zero
+	// Message ID.  Real-world stubs (legacy embedded resolvers) do send
+	// non-zero IDs, and AdGuard's dnsproxy deliberately tolerates them for
+	// exactly that reason — a hard close turns one quirky client into a
+	// reconnect loop.  Documented deviation: serve the transaction and echo
+	// the client's ID back instead of killing the stream.
 	if req.ID != 0 {
-		_ = conn.CloseWithError(doq.QUICCodeProtocolError, "non-zero DNS message ID")
+		log.Debugf("TLS: DoQ non-zero message ID %d from %s — tolerated (RFC 9250 §4.3.3 deviation)", req.ID, conn.RemoteAddr())
+	}
+
+	// RFC 9250 §5.5.2: the edns-tcp-keepalive option is a fatal error on
+	// DoQ — QUIC idle timeouts make the option meaningless, and the RFC
+	// mandates aborting the connection (no response) when a query carries
+	// it.  Unlike the ID tolerance above, this one is cheap for clients to
+	// fix and the RFC has no deviation room.
+	if edns.QueryTCPKeepalive(req) {
+		log.Debugf("TLS: DoQ query carries edns-tcp-keepalive from %s — aborting per RFC 9250 §5.5.2", conn.RemoteAddr())
+		_ = conn.CloseWithError(doq.QUICCodeProtocolError, "edns-tcp-keepalive in DoQ query")
 		pool.DefaultMessage.Put(req)
 		return
 	}
