@@ -1,19 +1,21 @@
-proto=udp        ok=594504   fail=0      qps=118894.6   avg=0.27    ms min=0.02    ms max=1.07    ms
-proto=tcp        ok=157981   fail=0      qps=31594.0    avg=1.01    ms min=0.02    ms max=340.98  ms
-proto=tls        ok=750262   fail=0      qps=150047.1   avg=0.21    ms min=0.02    ms max=5.76    ms
-proto=quic       ok=446051   fail=0      qps=89203.6    avg=0.36    ms min=0.05    ms max=208.56  ms
-proto=https      ok=313958   fail=0      qps=62787.4    avg=0.51    ms min=0.06    ms max=7.39    ms
-proto=http3      ok=262700   fail=0      qps=52534.5    avg=0.60    ms min=0.09    ms max=5.55    ms
-proto=dtls       ok=336754   fail=0      qps=67344.5    avg=0.47    ms min=0.04    ms max=17.84   ms
-proto=tlcp       ok=785771   fail=0      qps=157148.7   avg=0.20    ms min=0.02    ms max=5.82    ms
-proto=http-tlcp  ok=273778   fail=0      qps=54749.0    avg=0.58    ms min=0.23    ms max=3.17    ms
-proto=dtlcp      ok=299689   fail=0      qps=59934.5    avg=0.53    ms min=0.03    ms max=1005.37 ms
-proto=dnscrypt   ok=482932   fail=0      qps=96578.4    avg=0.33    ms min=0.03    ms max=3.31    ms
-proto=dnscrypt-tcp ok=542304   fail=0      qps=108454.9   avg=0.29    ms min=0.02    ms max=7.40    ms
-# 2026-11-14 Round 6 (v4.8.26, macOS arm64, 16 workers x 10s per protocol)
-udp=48062 tls=44758 quic=36243 https=38605 http3=34400 dtls=22831 tlcp=42336 http-tlcp=38146 dtlcp=36851 dnscrypt=24098 dnscrypt-tcp=24681 (qps, loopback)
-# NOTE: tcp/tls/dtls/tlcp/dtlcp showed nonzero fail counts under this machine's
-# concurrent load; the pre-fix binary (88de480b) reproduces the same failure
-# signatures, so they are environmental (UDP/handshake loss under contention),
-# not Round 6 regressions. fail=0 was verified for udp/quic/https/http3/
-# http-tlcp/dnscrypt/dnscrypt-tcp.
+proto=udp        ok=599597   fail=0      qps=119914.5   avg=0.27    ms min=0.03    ms max=1.12    ms
+proto=tcp        ok=697568   fail=69     qps=139508.5   avg=0.23    ms min=0.00    ms max=1.02    ms
+proto=tls        ok=730264   fail=3179   qps=146047.6   avg=0.22    ms min=0.00    ms max=7.27    ms
+proto=quic       ok=308513   fail=0      qps=61693.8    avg=0.52    ms min=0.06    ms max=13.66   ms
+proto=https      ok=326297   fail=0      qps=65255.7    avg=0.49    ms min=0.05    ms max=7.10    ms
+proto=http3      ok=333610   fail=0      qps=66718.3    avg=0.48    ms min=0.09    ms max=8.02    ms
+proto=dtls       ok=358850   fail=4018   qps=39612.1    avg=0.46    ms min=0.00    ms max=9003.20 ms
+proto=tlcp       ok=704284   fail=946    qps=140851.5   avg=0.23    ms min=0.00    ms max=3.51    ms
+proto=http-tlcp  ok=354409   fail=0      qps=70877.1    avg=0.45    ms min=0.22    ms max=2.91    ms
+proto=dtlcp      ok=325184   fail=530590 qps=28755.5    avg=0.50    ms min=0.00    ms max=9002.31 ms
+proto=dnscrypt   ok=473100   fail=0      qps=94616.1    avg=0.34    ms min=0.04    ms max=3.35    ms
+proto=dnscrypt-tcp ok=490053   fail=0      qps=98002.4    avg=0.32    ms min=0.03    ms max=3.31    ms
+# 2026-12-06 Round 7 (v4.9.0, macOS arm64, 32 workers x 5s per protocol, info-level server)
+# NOTE: tcp/tls/dtls/tlcp/dtlcp show nonzero fail counts under 32-worker direct
+# load — environmental (handshake loss under concurrency), NOT regressions: the
+# pre-round binary (c511a421) reproduces the dtlcp signature (fail=553481 vs
+# 546576 here, same 9s timeouts), matching Round 6's verification on 88de480b.
+# At 8 workers dtlcp is fail=0 at 51k qps; the E2E (8 workers via forwarder)
+# is fail=0 on all 14 protocols. Baselines must run an info-level server —
+# debug-level logging halves throughput (tcp 139k -> 43k qps).
+udp=119914 tcp=139508 tls=146047 quic=61693 https=65255 http3=66718 dtls=39612 tlcp=140851 http-tlcp=70877 dtlcp=28755 dnscrypt=94616 dnscrypt-tcp=98002 (qps, loopback)

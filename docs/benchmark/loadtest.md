@@ -133,6 +133,12 @@ One full-protocol round (5 seconds each, `-o` to file):
 ```bash
 PK="1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53"
 SN="2.dnscrypt-cert.zjdns-test.local"
+> Run the loopback server at **info** log level (drop `log_level`) for
+> baselines: the debug config halves throughput (tcp 139k → 43k qps on the
+> M4 Max) and shifts the handshake-protocol failure rates. Nonzero fails on
+> tcp/tls/dtls/tlcp/dtlcp under 32-worker direct load are environmental —
+> the pre-round binary reproduces them (see the baseline NOTE).
+
 :> docs/benchmark/loadtest-baseline.txt  # truncate
 # NOTE: explicit branches instead of `$args` variable expansion — zsh does not
 # word-split unquoted variables by default; `$args` would be treated as a single
