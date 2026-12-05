@@ -107,7 +107,7 @@ Family-wide Markdown rules, shared verbatim across all ZJ projects:
 
 ## Project
 
-ZJDNS is a high-performance recursive DNS server. Full architecture: [docs/architecture.md](docs/architecture.md).
+ZJDNS is a high-performance recursive DNS server — this file is the architecture reference (agent-facing).
 Audit framework: [AUDIT.md](AUDIT.md) (single-file playbook at the repo root; lessons are backfilled in place, no per-round archives).
 
 - **RFC references:** Check `docs/rfc/` first — the project mirrors all referenced RFCs and drafts locally.
@@ -290,9 +290,9 @@ All layers share a mutable `QueryContext`. Any layer may short-circuit by settin
 - Disabled by default; the worker-saturation path drops relay queries (a full upstream round trip is never inline "cheap work"); live interop: dnscrypt-proxy `routes` via ZJDNS relay → Quad9 (docs/debug/dnscrypt/)
 
 ### Unified State File (`features.state_file`)
-- One spillfile-backed multi-namespace store (`internal/statestore`) for cache entries, latency samples, delegation snapshots and the DNSCrypt identity: one file handle, one async writer, one compaction pass per maintenance tick; on-disk format spillfile v2 unchanged
-- Legacy per-module `state_file` options keep working and become import sources (renamed `.imported` on success, kept for retry on failure); a corrupt unified file falls back to the legacy paths without being overwritten
-- Compatibility mode (unset) keeps the old per-module file layout and semantics; compaction keep callbacks must keep-all every namespace they don't rewrite — a dropped dnscrypt identity re-mints on restart and breaks certificate stability
+- THE disk persistence knob (v5.0.0+): one spillfile-backed multi-namespace store (`internal/statestore`) for cache entries, latency samples, delegation snapshots and the DNSCrypt identity — one file handle, one async writer, one compaction pass per maintenance tick; unset = every module memory-only (cold restart)
+- The legacy per-module `state_file` options and the one-shot import path were removed; on-disk formats are single-version — foreign/corrupt files are rejected, never migrated (open failure logs a warning and runs memory-only, leaving the file untouched)
+- Compaction keep callbacks must keep-all every namespace they don't rewrite — a dropped dnscrypt identity re-mints on restart and breaks certificate stability
 
 ### Query Routing (`server/resolver`)
 - Upstream servers raced via `errgroup` with first NOERROR wins — fallback upstreams' results are gated behind `DefaultFallbackTimeout` (500ms, or immediately when every primary has exited without a result); the recursive walk races the latency-ranked first 6 authorities and widens to all after 75ms without a winner
@@ -318,6 +318,13 @@ All layers share a mutable `QueryContext`. Any layer may short-circuit by settin
 | **Poisonguard** | Recursive | Zone-authority cross-validation on resolved answers |
 | **Splitguard** | TCP upstream | Random [1,4] payload segmentation (no time jitter) |
 | **Capsguard** | All upstream (per-upstream `capsguard`) | `defense.RandomizeCase` flips the case bit of each ASCII letter in the outbound question (draft-vixie-dnsext-dns0x20 §5.1); `ExecuteQuery` discards responses that don't echo the randomized case and retries once unrandomized (§6.4); after `DefaultCapsGuardDowngradeAfter` (8) mismatches an address skips randomisation outright for `DefaultCapsGuardRetryAfter` (10min) — no doubled query, no per-query timing signature. Upstream-echoed record case is folded to lowercase at the resolver exit (`resolver.Query` → `dnsutil.FoldCase`, §5.4); cache-hit responses patch the stored wire back to the client's case (`handler/response.go` `patchQuestionCase`) |
+
+### Protocol Implementation Notes
+- **Shared-port demux** (`internal/demux`): TCP TLS vs TLCP by record-header version byte (`0x03`/`0x01`, 10s sniff deadline per conn); UDP detection order is deliberately conservative — plain-DNS query shape first, then QUIC (first byte ≥ 0xC0 AND length ≥ 1200, RFC 9000 §14), then DTLS (`0x14–0x18` + version `0xFEFD`/`0xFEFC`/`0xFEFB`), DTLCP (`0x0101`), DNSCrypt fallback. Per-client protocol result cached (`peerProto`, 65536 cap); per-client conns reaped inline after 60s idle
+- **DTLCP gotlcp workarounds** (`gitee.com/Trisia/gotlcp`): the library's `Listen/Dial("udp",...)` routes through `net.Listen/net.Dial`, which cannot serve connected-UDP semantics — server uses `net.ListenUDP` + `acceptDTLCP()` feeding the pre-read ClientHello, client uses `net.ListenPacket` + `HandshakeContext`. Only one DTLCP connection at a time (shared `*net.UDPConn`). Listener `Close()` collects conns under the lock, unlocks, THEN closes (the conn wrapper takes the same mutex)
+- **DNSCrypt PQ wire formats**: classical query `<client-magic 8><client-pk 32><nonce/2 12><encrypted>`; PQ initial `<client-magic 8><xwing-ct 1120><nonce/2 12><encrypted>`; PQ resumed `<PQResumeMagic 8><ticket-len 2><ticket N><nonce/2 12><encrypted>`; response `<resolver-magic 8><nonce 24><encrypted>` (+ 2-byte control prefix after decryption for PQ). Classical cert 124 B, PQ cert 1320 B; PQ ClientMagic = first 8 B of SHA-256(pq_pk) flipped to avoid QUIC/PQResumeMagic collision. Tickets: XChacha20-Poly1305 under SHA-256(signing key); 86 B plaintext = resume-secret(32)+es-version(2)+client-magic(8)+serial(4)+ts-end(4)+expiry(4)+profile-ext-hash(32)
+- **Reverse proxies / client names**: `server.trusted_proxies` gates header extraction (CF-Connecting-IP > True-Client-IP > X-Real-IP > X-Forwarded-For right-to-left past trusted hops; peer outside the list = headers never trusted). Client names `[a-z0-9][a-z0-9-]{0,62}` via `{endpoint}/{name}` path or `{name}.{domain}` SNI; a non-IP ACL entry is a client name (allow-wins exemption model); self-signed certs carry a `*.{domain}` wildcard SAN
+- **Connection pools** (`server/upstream/pool`): per-key `maxConns=8`, per-conn `maxPipe=16`, global `maxTotal=512`; dial-time eviction (dead → idle-LRU → any-LRU, closes outside the lock); idle recycle UDP 30 s / stream 60 s; pool key `addr|proxy` (SOCKS5 handshakes paid once per socket). Server-side caps derive from `DefaultServerGoroutineLimit` (256)
 
 ## Conventions
 
@@ -379,7 +386,7 @@ All layers share a mutable `QueryContext`. Any layer may short-circuit by settin
 | `Message` / `Buffer` | `internal/pool` | sync.Pool allocators for DNS messages |
 | `DNSStamp` | `internal/stamp` | sdns:// stamp parser/encoder (8 protocol types) |
 
-See [docs/architecture.md](docs/architecture.md) for full type reference and design decisions.
+Protocol implementation notes (wire formats, library workarounds) live in the sections above.
 
 ## Logging
 
@@ -398,7 +405,6 @@ Prefix matches logical component, not Go package. `HIJACK:`/`DNSSEC:` → `SECUR
 | Doc | Content |
 |-----|---------|
 | [docs/README.md](docs/README.md) | **Doc index** — navigation tree, load-test doc boundaries, conventions (read this first for new files) |
-| [docs/architecture.md](docs/architecture.md) | Full architecture, storage design, type reference |
 | [docs/flowcharts.md](docs/flowcharts.md) | Mermaid flowcharts of core features/protocols |
 | [AUDIT.md](AUDIT.md) | Audit playbook — dimensions, gates, root-cause patterns (lessons from every round backfilled in place) |
 | [docs/debug/debug.md](docs/debug/debug.md) | Debug config, test domains, TLCP/DTLCP E2E tests, dual-end load-test acceptance criteria |

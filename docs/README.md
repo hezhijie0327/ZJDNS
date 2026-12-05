@@ -1,14 +1,13 @@
 # ZJDNS Documentation Index
 
 This directory holds all of the project's documentation and test assets. **Reading order**: start with
-[ARCHITECTURE](architecture.md) to understand the system, then consult the relevant doc in the table
-below as needed.
+[AGENTS.md](../AGENTS.md) (the architecture reference, agent-facing), then consult the relevant doc in
+the table below as needed.
 
 ## Navigation
 
 | Doc/Directory | Purpose | When to read |
 |-----------|------|--------|
-| [architecture.md](architecture.md) | Architecture reference: storage design, middleware chain, connection pools (4 pools × three-tier limits), defense mechanisms, type reference, protocol implementations | Understanding the system design |
 | [flowcharts.md](flowcharts.md) | Core feature/protocol mermaid flowcharts | Understanding data flow and call chains |
 | [deps-sync.md](deps-sync.md) | Dependency upstream sync inspection: weekly pin-vs-HEAD check procedure, four-tier change classification, inspection records | Before the weekly dependency inspection |
 | [debug/debug.md](debug/debug.md) | Test configs and E2E guide: loopback all-protocol, defense scenarios, DNSSEC, external tool interop | Before running any manual test |

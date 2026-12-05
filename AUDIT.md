@@ -151,5 +151,5 @@ allocs diff (sample once before and once after load, `-base` attribution in B/qu
 ## 7. Closing loop
 
 1. Fixes → full tests + lint zero warnings → bench baseline comparison (§4.1) → E2E gate (§4.2).
-2. Round C re-check with no new findings → refresh `docs/benchmark/benchmark-baseline.txt` and `loadtest-baseline.txt` → land new root-cause patterns in §5 → flowchart sync (`docs/flowcharts.md`) → AGENTS.md / architecture.md consistency check against code.
+2. Round C re-check with no new findings → refresh `docs/benchmark/benchmark-baseline.txt` and `loadtest-baseline.txt` → land new root-cause patterns in §5 → flowchart sync (`docs/flowcharts.md`) → AGENTS.md consistency check against code.
 3. Commit style: conventional granularity (`fix:`/`perf:`/`docs:`…), one commit per class of fix, docs separate from code; keep only one Co-authored-by line.

@@ -50,8 +50,10 @@
 - **DDR**：[RFC 9462](docs/rfc/rfc9462.txt)，通过 `_dns.resolver.arpa` SVCB 记录公布加密端点
 - **RESINFO**：[RFC 9606](docs/rfc/rfc9606.txt)，`resolver.arpa` 的解析器能力信息（qnamemin/exterr/infourl，随 DDR 发布）
 
-### 缓存与数据库
-纯内存存储（LRU 缓存 + 原子统计 + 快照规则，[架构参考](docs/architecture.md)），zstd 压缩存储，缓存命中走 pre-packed 直发路径（零分配、纳秒级）。A/AAAA 记录按延迟探测排序。原子计数器统计 + 可选文件快照持久化。懒惰过期 + 条数上限淘汰。
+### 缓存与持久化
+纯内存存储（LRU 缓存 + 原子统计 + 快照规则），zstd 压缩存储，缓存命中走 pre-packed 直发路径（零分配、纳秒级）。A/AAAA 记录按延迟探测排序。懒惰过期 + 条数上限淘汰。
+
+可选的统一状态文件 `features.state_file`：一个 spillfile 支撑的多命名空间存储（缓存条目、延迟样本、委派快照、DNSCrypt 身份各占一个命名空间），共享一个文件句柄、一个异步写入器、每维护周期一次压缩；缓存命中仍走内存，磁盘层承载被淘汰但未过期的记录，重启时按热度回温。不配置则全部纯内存、重启冷启动。
 
 ### 规则集
 统一的 IP + 域名标签匹配引擎，上游可按标签分流、Zone 可按标签过滤：
@@ -154,10 +156,11 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT
     "trusted_proxies": ["173.245.48.0/20", "10.0.0.0/8"],
     "acl": { "deny": ["192.0.2.0/24", "bob"], "allow": ["alice", "10.0.0.0/8", "127.0.0.1"] },
     "features": {
+      "state_file": "/var/lib/zjdns/zjdns.state",
       "ecs_subnet": { "ipv4": "1.2.3.0/24", "ipv6": "2001:db8::/56" },
       "dns64": { "prefix": "64:ff9b::/96" },
       "cache": {
-        "entries": { "limit": 10000, "prefer_stale": true, "state_file": "/var/lib/zjdns/zjdns.state.cache" }
+        "entries": { "limit": { "mem": 10000, "disk": 100000 }, "prefer_stale": true }
       },
       "ktls": { "kernel_tx": true, "kernel_rx": false }
     }
@@ -169,7 +172,7 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT
 - **DNS64**：纯 IPv6/NAT64 网络必备，AAAA 无记录时从 A 合成
 - **ECS**：CIDR 格式指定子网（如 `"1.2.3.0/24"`），[RFC 7871](docs/rfc/rfc7871.txt) 建议 `/24`（IPv4）、`/56`（IPv6）。设为 `"auto"` 自动检测公网 IP
 - **prefer_stale**：上游不可达时优先返回过期缓存（[RFC 8767](docs/rfc/rfc8767.txt)）
-- **state_file**：默认**为空 = 不持久化**（纯内存，重启冷启动）；设置路径后启用快照持久化 —— 缓存/延迟/委派三个 store 各自独立开关，配置示例见上（`./zjdns.cache` 等）。DNSCrypt 的 `certificate.dnscrypt.state_file` 同理，默认空则每次重启更换证书窗口
+- **state_file**：统一状态文件，默认**为空 = 全部纯内存**（重启冷启动）；配置路径后持久化缓存条目、延迟样本、委派快照与 DNSCrypt 身份（重启恢复同一证书窗口）。DNSCrypt 需要证书跨重启稳定时必须配置此项
 - **self_signed**：自动生成自签名证书，跳过 `cert_file`/`key_file`
 - **trusted_proxies**：反代部署（DoH/DoH3/HTTPTLCP）时提取真实客户端 IP；条目为 CIDR 或裸 IP，仅当 socket 对端命中列表才读 header（优先级 `CF-Connecting-IP` > `True-Client-IP` > `X-Real-IP` > `X-Forwarded-For` 右往左），未配置则始终用 socket 地址
 - **acl**：条目为 CIDR/裸 IP/**客户端名**（`[a-z0-9][a-z0-9-]{0,62}`，非 IP 即名）。allow 命中（名字或 IP 任一）即放行——显式授予豁免 deny（如 alice 的名字在 allow、她所在网段在 deny，alice 仍放行）；allow 非空进入白名单模式（匿名客户端未命中即拒）；重叠条目启动时告警。拒绝响应 REFUSED + EDE 18（Prohibited），统计中以 `acl` 分类与上游 REFUSED 区分；未配置零开销
@@ -219,8 +222,8 @@ golangci-lint run && golangci-lint fmt                 # Lint
 
 | 文档 | 内容 |
 |------|------|
+| [AGENTS.md](AGENTS.md) | 工程契约与架构总览（agent-facing） |
 | [AUDIT.md](AUDIT.md) | 审计 playbook |
-| [architecture.md](docs/architecture.md) | 架构设计、设计决策 |
 | [benchmark.md](docs/benchmark/benchmark.md) | Benchmark 指南 |
 | [debug.md](docs/debug/debug.md) | 调试配置、E2E 测试 |
 | [guideline.md](docs/rfc/guideline.md) | RFC 精华指南（RFC 的关键常量/协议流程/合规状态） |
