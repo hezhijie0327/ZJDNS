@@ -444,7 +444,7 @@ go build -o /tmp/zjdns ./cmd/zjdns
 (cd docs && go build -o /tmp/benchclient ./benchmark/loadtest)
 
 # 2. Generate dual-end configs: copy from loopback and inject pprof (ports below)
-#    server:  pprof=16060, the three features.cache state_file entries
+#    server:  pprof=16060, the features.state_file entries
 #    client-*: separate pprof port each (17061-17074)
 # 3. Start server + each client, dig smoke test + load test + sampling:
 /tmp/zjdns -config /tmp/zjdns-pprof/server.json &
@@ -1147,14 +1147,15 @@ dig @127.0.0.1 -p 15353 zjdns.latency.clear CH TXT +short
 dig @127.0.0.1 -p 15353 zjdns.querylog.clear CH TXT +short
 dig @127.0.0.1 -p 15353 zjdns.dnscrypt.clear CH TXT +short
 
-# DNSCrypt cert-window persistence: written to this path once certificate.dnscrypt.state_file is set
+# DNSCrypt cert-window persistence: written into the unified state file's
+# dnscrypt namespace once features.state_file is set
 # (default empty = no persistence; a restart mints a fresh window; server/protocol/dnscrypt/persist_file.go)
 ls -la /tmp/zjdns-persist/zjdns.dnscrypt
 ```
 
 ## Query Stats & Debug
 
-Query statistics (`query_stats`) and the query log (`query_log`) are pure in-memory implementations (`internal/stats/journal.go`, recorded centrally by the Stats middleware): atomic counters + a per-RCODE top-N domain journal, reset to zero on restart. The entire server has no SQLite — cache/latency/delegations (lrumap) and rules (snapshots) are all in memory; there are two kinds of persistence: the spill second tier (enabled by configuring `features.cache.*.state_file`; `internal/spillfile` append-log: spill on eviction, promotion on miss, flush on shutdown, periodic compaction) and the DNSCrypt state file (`zjdns.dnscrypt`).
+Query statistics (`query_stats`) and the query log (`query_log`) are pure in-memory implementations (`internal/stats/journal.go`, recorded centrally by the Stats middleware): atomic counters + a per-RCODE top-N domain journal, reset to zero on restart. The entire server has no SQLite — cache/latency/delegations (lrumap) and rules (snapshots) are all in memory; there is one kind of persistence: the unified multi-namespace state file (enabled by configuring `features.state_file`; `internal/statestore` over the `internal/spillfile` append-log: spill on eviction, promotion on miss, flush on shutdown, periodic single-pass compaction; one namespace each for cache entries, latency, delegation snapshots and the DNSCrypt identity).
 
 ```bash
 # Real-time stats (aggregate counters)
@@ -1174,7 +1175,7 @@ dig @127.0.0.1 -p 15353 zjdns.stats.clear CH TXT +short
 dig @127.0.0.1 -p 15353 zjdns.querylog.clear CH TXT +short
 ```
 
-The entire server has **no database and no SQL tooling** — hot data lives in memory (`lrumap` cache/latency/delegations + `statsjournal` statistics + snapshot rules); when `state_file` is configured, cache/latency/delegations each get a disk spill second tier (`internal/spillfile`). All routine troubleshooting is done through `zjdns.stats`.
+The entire server has **no database and no SQL tooling** — hot data lives in memory (`lrumap` cache/latency/delegations + `statsjournal` statistics + snapshot rules); when `features.state_file` is configured, cache/latency/delegations get disk spill tiers as namespaces of the one unified state file (`internal/statestore`). All routine troubleshooting is done through `zjdns.stats`.
 
 ### Troubleshooting SERVFAIL Domains
 

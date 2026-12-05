@@ -1,21 +1,25 @@
-proto=udp        ok=599597   fail=0      qps=119914.5   avg=0.27    ms min=0.03    ms max=1.12    ms
-proto=tcp        ok=697568   fail=69     qps=139508.5   avg=0.23    ms min=0.00    ms max=1.02    ms
-proto=tls        ok=730264   fail=3179   qps=146047.6   avg=0.22    ms min=0.00    ms max=7.27    ms
-proto=quic       ok=308513   fail=0      qps=61693.8    avg=0.52    ms min=0.06    ms max=13.66   ms
-proto=https      ok=326297   fail=0      qps=65255.7    avg=0.49    ms min=0.05    ms max=7.10    ms
-proto=http3      ok=333610   fail=0      qps=66718.3    avg=0.48    ms min=0.09    ms max=8.02    ms
-proto=dtls       ok=358850   fail=4018   qps=39612.1    avg=0.46    ms min=0.00    ms max=9003.20 ms
-proto=tlcp       ok=704284   fail=946    qps=140851.5   avg=0.23    ms min=0.00    ms max=3.51    ms
-proto=http-tlcp  ok=354409   fail=0      qps=70877.1    avg=0.45    ms min=0.22    ms max=2.91    ms
-proto=dtlcp      ok=325184   fail=530590 qps=28755.5    avg=0.50    ms min=0.00    ms max=9002.31 ms
-proto=dnscrypt   ok=473100   fail=0      qps=94616.1    avg=0.34    ms min=0.04    ms max=3.35    ms
-proto=dnscrypt-tcp ok=490053   fail=0      qps=98002.4    avg=0.32    ms min=0.03    ms max=3.31    ms
-# 2026-12-06 Round 7 (v4.9.0, macOS arm64, 32 workers x 5s per protocol, info-level server)
-# NOTE: tcp/tls/dtls/tlcp/dtlcp show nonzero fail counts under 32-worker direct
-# load — environmental (handshake loss under concurrency), NOT regressions: the
-# pre-round binary (c511a421) reproduces the dtlcp signature (fail=553481 vs
-# 546576 here, same 9s timeouts), matching Round 6's verification on 88de480b.
-# At 8 workers dtlcp is fail=0 at 51k qps; the E2E (8 workers via forwarder)
+proto=udp        ok=575267   fail=0      qps=115046.6   avg=0.28    ms min=0.02    ms max=1.95    ms
+proto=tcp        ok=596767   fail=180    qps=119346.4   avg=0.27    ms min=0.00    ms max=2.11    ms
+proto=tls        ok=705207   fail=2729   qps=141036.9   avg=0.23    ms min=0.00    ms max=6.28    ms
+proto=quic       ok=279554   fail=0      qps=55902.0    avg=0.57    ms min=0.06    ms max=9.62    ms
+proto=https      ok=268434   fail=0      qps=53683.0    avg=0.59    ms min=0.06    ms max=5.58    ms
+proto=http3      ok=279926   fail=0      qps=55978.7    avg=0.57    ms min=0.09    ms max=5.92    ms
+proto=dtls       ok=337066   fail=2096   qps=37205.1    avg=0.49    ms min=0.00    ms max=9001.39 ms
+proto=tlcp       ok=692922   fail=824    qps=138577.8   avg=0.23    ms min=0.00    ms max=2.05    ms
+proto=http-tlcp  ok=273033   fail=0      qps=54601.4    avg=0.58    ms min=0.23    ms max=4.52    ms
+proto=dtlcp      ok=444980   fail=580    qps=41712.9    avg=0.37    ms min=0.00    ms max=9001.35 ms
+proto=dnscrypt   ok=382392   fail=0      qps=76472.8    avg=0.42    ms min=0.04    ms max=4.26    ms
+proto=dnscrypt-tcp ok=472177   fail=0    qps=94429.7    avg=0.34    ms min=0.03    ms max=2.31    ms
+# 2026-12-06 Round 8 (v5.0.0, macOS arm64, 32 workers x 5s per protocol, info-level server)
+# Round 7 -> Round 8 attribution (A/B on binaries 31932940 vs 3c03f1e8, same machine state):
+#   tcp/https/dnscrypt within noise (tcp +0.5%, https -2.3%, dnscrypt +1.1%) — NO regression.
+#   dtlcp +45% (28.8k -> 41.7k qps, fail 530590 -> 580): the DTLS/DTLCP read-loop
+#   SetReadDeadline-failure spin fix (audit R2) un-wedged the shared UDP conn.
+# Absolute numbers run lower than Round 7 on a machine under sustained benchmark
+# load (thermal) — compare rounds only on equal machine state, or A/B binaries
+# back-to-back. Interleaving a bench-baseline run with a loadtest round poisons
+# both (see AUDIT.md measurement-contamination lesson).
+# At 8 workers dtlcp is fail=0 at 50k qps; the E2E (8 workers via forwarder)
 # is fail=0 on all 14 protocols. Baselines must run an info-level server —
 # debug-level logging halves throughput (tcp 139k -> 43k qps).
-udp=119914 tcp=139508 tls=146047 quic=61693 https=65255 http3=66718 dtls=39612 tlcp=140851 http-tlcp=70877 dtlcp=28755 dnscrypt=94616 dnscrypt-tcp=98002 (qps, loopback)
+udp=115046 tcp=119346 tls=141036 quic=55902 https=53683 http3=55978 dtls=37205 tlcp=138577 http-tlcp=54601 dtlcp=41712 dnscrypt=76472 dnscrypt-tcp=94429 (qps, loopback)
