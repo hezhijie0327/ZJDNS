@@ -343,3 +343,63 @@ func fileSize(t *testing.T, path string) int64 {
 	}
 	return fi.Size()
 }
+
+// TestWriterDrainKeepsWriterOpen verifies Writer.Drain lands every queued
+// write WITHOUT closing the shared writer — later Enqueues stay valid (the
+// unified-mode shutdown drains module-by-module before the owner's Close).
+func TestWriterDrainKeepsWriterOpen(t *testing.T) {
+	st := openStore(t, tmpPath(t))
+	ns := mustNamespace(t, st, "cache")
+	w := ns.AsyncWriter()
+	for i := range 10 {
+		if !w.Enqueue(strconv.Itoa(i), int64(100+i), 0, false, []byte("wire")) {
+			t.Fatal("Enqueue dropped on an empty queue")
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	w.Drain(ctx)
+	// The barrier guarantees the writes reached the store — visible via Get.
+	ts, _, _, wire, ok := ns.Get("7")
+	if !ok || ts != 107 || string(wire) != "wire" {
+		t.Fatalf("drained write missing: ok=%t ts=%d", ok, ts)
+	}
+	// The writer is still open and usable.
+	if !w.Enqueue("after-drain", 1, 0, false, []byte("x")) {
+		t.Fatal("writer closed by Drain")
+	}
+	w.Drain(ctx)
+	if _, _, _, _, ok := ns.Get("after-drain"); !ok {
+		t.Fatal("post-drain write lost")
+	}
+	closeStore(t, st)
+}
+
+// TestNamespaceClear verifies Clear removes exactly the namespace's records
+// (tombstones — other namespaces and their wires are untouched).
+func TestNamespaceClear(t *testing.T) {
+	st := openStore(t, tmpPath(t))
+	defer closeStore(t, st)
+	nsA := mustNamespace(t, st, "cache")
+	nsB := mustNamespace(t, st, "latency")
+	for _, k := range []string{"a", "b", "c"} {
+		if err := nsA.Put(k, 1, 0, false, []byte("wireA")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := nsB.Put("10.0.0.1", 1, 0, false, []byte("wireB")); err != nil {
+		t.Fatal(err)
+	}
+	if err := nsA.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(nsA.Entries()); got != 0 {
+		t.Fatalf("cache namespace after clear = %d records, want 0", got)
+	}
+	if _, _, _, wire, ok := nsB.Get("10.0.0.1"); !ok || string(wire) != "wireB" {
+		t.Fatal("latency namespace record lost by cache Clear")
+	}
+	if _, _, _, _, ok := nsA.Get("a"); ok {
+		t.Fatal("cleared record still served")
+	}
+}

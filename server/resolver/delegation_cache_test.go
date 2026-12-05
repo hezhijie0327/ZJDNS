@@ -1,12 +1,14 @@
 package resolver
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 	"zjdns/config"
 	"zjdns/internal/lrumap"
+	"zjdns/internal/statestore"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -294,12 +296,12 @@ func TestDelegationSpillRoundTrip(t *testing.T) {
 	chain := &dnssecChain{childDS: dsRecords}
 	r1.storeDelegation("baidu.com.", "com.", nsRecords, []string{"1.2.3.4:53"}, chain, 0)
 	r1.loadDelegationSpill(path, 0, 100) // enables the spill tier
-	t.Cleanup(func() { _ = r1.spill.Close() })
+	t.Cleanup(func() { _ = r1.spillFile.Close() })
 	r1.flushDelegationSpill() // memory → spill
 
 	r2 := &Recursive{resolver: &Resolver{}, delegations: lrumap.New[string, *delegationEntry](100)}
 	r2.loadDelegationSpill(path, 0, 100)
-	t.Cleanup(func() { _ = r2.spill.Close() })
+	t.Cleanup(func() { _ = r2.spillFile.Close() })
 	rec, ok := r2.lookupDelegation("www.baidu.com.", dns.TypeA)
 	if !ok {
 		t.Fatal("delegation not restored")
@@ -321,8 +323,8 @@ func TestDelegationSpillEvictPromote(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "delegation.snap")
 	r := &Recursive{resolver: &Resolver{}, delegations: lrumap.New[string, *delegationEntry](2)}
 	r.loadDelegationSpill(path, 0, 2)
-	t.Cleanup(func() { _ = r.spill.Close() })
-	if r.spill == nil {
+	t.Cleanup(func() { _ = r.spillFile.Close() })
+	if r.spillFile == nil {
 		t.Fatal("spill tier not enabled")
 	}
 
@@ -336,10 +338,10 @@ func TestDelegationSpillEvictPromote(t *testing.T) {
 
 	// Eviction writes drain asynchronously — poll for the spill record.
 	deadline := time.Now().Add(2 * time.Second)
-	for r.spill.EntryCount() != 1 && time.Now().Before(deadline) {
+	for r.spillFile.EntryCount() != 1 && time.Now().Before(deadline) {
 		time.Sleep(2 * time.Millisecond)
 	}
-	if got := r.spill.EntryCount(); got != 1 {
+	if got := r.spillFile.EntryCount(); got != 1 {
 		t.Fatalf("spill EntryCount = %d, want 1", got)
 	}
 	rec, ok := r.lookupDelegation("www.baidu.com.", dns.TypeA)
@@ -353,6 +355,55 @@ func TestDelegationSpillEvictPromote(t *testing.T) {
 	// the other two spilled in turn).
 	if r.delegations.Len() != 2 {
 		t.Fatalf("delegations after promote = %d, want 2", r.delegations.Len())
+	}
+}
+
+// TestDelegationNSRoundTrip verifies the delegation cache persists through a
+// namespace view of the unified state file (features.state_file mode) with
+// the same fidelity as the legacy per-module spill file.
+func TestDelegationNSRoundTrip(t *testing.T) {
+	store, err := statestore.Open(filepath.Join(t.TempDir(), "zjdns.state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(func() { _ = store.Close(closeCtx); cancel() })
+	ns, err := store.Namespace(statestore.NamespaceDelegation)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nsRecords := []*dns.NS{
+		{Hdr: dns.Header{Name: "baidu.com.", Class: dns.ClassINET, TTL: 3600}, Ns: "ns1.baidu.com."},
+	}
+	dsRecords := []*dns.DS{
+		{Hdr: dns.Header{Name: "baidu.com.", Class: dns.ClassINET, TTL: 1800}, KeyTag: 11111, Algorithm: dns.ECDSAP256SHA256, DigestType: dns.SHA256, Digest: "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"},
+	}
+	chain := &dnssecChain{childDS: dsRecords}
+	r1 := &Recursive{resolver: &Resolver{}, delegations: lrumap.New[string, *delegationEntry](100)}
+	r1.storeDelegation("baidu.com.", "com.", nsRecords, []string{"1.2.3.4:53"}, chain, 0)
+	r1.loadDelegationNS(ns, 0, 100) // enables the disk tier on the namespace
+	r1.flushDelegationSpill()       // memory → namespace
+
+	r2 := &Recursive{resolver: &Resolver{}, delegations: lrumap.New[string, *delegationEntry](100)}
+	r2.loadDelegationNS(ns, 0, 100)
+	rec, ok := r2.lookupDelegation("www.baidu.com.", dns.TypeA)
+	if !ok {
+		t.Fatal("delegation not restored from the unified namespace")
+	}
+	if len(rec.nsNames) != 1 || rec.nsNames[0] != "ns1.baidu.com." {
+		t.Errorf("nsNames = %v, want [ns1.baidu.com.]", rec.nsNames)
+	}
+	if len(rec.addrs) != 1 || rec.addrs[0] != "1.2.3.4:53" {
+		t.Errorf("addrs = %v, want [1.2.3.4:53]", rec.addrs)
+	}
+	if len(rec.ds) != 1 || rec.ds[0].KeyTag != 11111 {
+		t.Errorf("ds = %v, want keytag 11111", rec.ds)
+	}
+	// The unified store stays owned by the caller — an accepted enqueue
+	// proves the shared writer was not closed by the resolver's flush.
+	if !r1.spillW.Enqueue("probe", 1, 0, false, []byte{0}) {
+		t.Fatal("shared writer closed by flushDelegationSpill")
 	}
 }
 

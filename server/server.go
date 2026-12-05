@@ -17,6 +17,7 @@ import (
 	"zjdns/config"
 	"zjdns/edns"
 	"zjdns/internal/log"
+	"zjdns/internal/statestore"
 	"zjdns/server/handler"
 	"zjdns/server/protocol/shared"
 	"zjdns/server/protocol/tls"
@@ -50,6 +51,13 @@ type Server struct {
 	prober            handler.LatencyProber
 	prefetchCooldown  *handler.PrefetchCooldown
 	cacheRefreshGroup *errgroup.Group
+
+	// stateStore is the unified multi-namespace state file
+	// (features.state_file) with the per-module namespace views in stateNS;
+	// nil/zero in legacy per-module state-file mode.  Owned here — the
+	// state maintenance compacts it and the shutdown drains and closes it.
+	stateStore *statestore.Store
+	stateNS    unifiedNS
 
 	tls             *tls.Server
 	tlcpServer      *servertlcp.Server
@@ -86,12 +94,27 @@ func New(cfg *config.ServerConfig) (*Server, error) {
 		backgroundCtx:   backgroundCtx,
 	}
 
+	// Unified multi-namespace state (features.state_file): opened before the
+	// module constructions so the legacy import lands before the disk tiers
+	// warm from the namespaces.
+	s.initUnifiedState(cfg)
+
 	// Two-tier cache: the spill files ARE the persistence — opened (and
 	// warmed with the hottest entries) inside New, no separate snapshot load.
-	cacheStore := cache.New(
-		cfg.Server.Features.Cache.Entries.Limit, cfg.Server.Features.Cache.Latency.Limit,
-		cfg.Server.Features.CacheStateFile(), cfg.Server.Features.LatencyStateFile(),
-	)
+	// The unified state file hands the cache its namespace views; the legacy
+	// per-module state files stay active when it is unset.
+	var cacheStore cache.Store
+	if s.stateStore != nil {
+		cacheStore = cache.NewUnified(
+			cfg.Server.Features.Cache.Entries.Limit, cfg.Server.Features.Cache.Latency.Limit,
+			s.stateNS.cache, s.stateNS.latency,
+		)
+	} else {
+		cacheStore = cache.New(
+			cfg.Server.Features.Cache.Entries.Limit, cfg.Server.Features.Cache.Latency.Limit,
+			cfg.Server.Features.CacheStateFile(), cfg.Server.Features.LatencyStateFile(),
+		)
+	}
 	zoneEvaluator := zone.New()
 
 	ednsH, err := s.initEDNS(cfg)

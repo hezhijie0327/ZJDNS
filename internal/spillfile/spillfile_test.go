@@ -2,12 +2,14 @@ package spillfile
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 func tmpPath(t *testing.T) string {
@@ -798,5 +800,40 @@ func TestGetDuringCompact(t *testing.T) {
 	readers.Wait()
 	if err := <-compactDone; err != nil {
 		t.Fatalf("Compact: %v", err)
+	}
+}
+
+// TestAsyncWriterDrain verifies the barrier: Drain returns only after every
+// write enqueued before it reached the store, and the writer keeps accepting
+// enqueues afterwards (unlike Close).
+func TestAsyncWriterDrain(t *testing.T) {
+	st, err := Create(filepath.Join(t.TempDir(), "spill.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	w := NewAsyncWriter(st)
+	for i := range 10 {
+		if !w.Enqueue(fmt.Sprintf("k%02d", i), int64(i), 0, false, []byte("wire")) {
+			t.Fatal("Enqueue dropped on an empty queue")
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	w.Drain(ctx)
+	// Every pre-drain write is visible synchronously after the barrier.
+	for i := range 10 {
+		ts, _, _, _, ok := st.Get(fmt.Sprintf("k%02d", i))
+		if !ok || ts != int64(i) {
+			t.Fatalf("drained write k%02d missing (ok=%t ts=%d)", i, ok, ts)
+		}
+	}
+	// The writer is still open.
+	if !w.Enqueue("post", 1, 0, false, []byte("wire")) {
+		t.Fatal("writer closed by Drain")
+	}
+	w.Drain(ctx)
+	if _, _, _, _, ok := st.Get("post"); !ok {
+		t.Fatal("post-drain write lost")
 	}
 }

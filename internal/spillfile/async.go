@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+	"time"
 	"zjdns/internal/log"
 
 	zdnsutil "zjdns/internal/dnsutil"
@@ -31,18 +32,24 @@ type AsyncWriter struct {
 	failed atomic.Int64
 }
 
-// putRequest is one queued Store.Put.
+// putRequest is one queued Store.Put (barrier == nil) or a drain barrier
+// (key/ts/... ignored): the single drain goroutine processes requests in
+// channel order, so a completed barrier proves every earlier write landed.
 type putRequest struct {
 	key       string
 	ts        int64
 	ttl       int
 	validated bool
 	wire      []byte
+	barrier   chan struct{}
 }
 
 // DefaultAsyncQueueLen bounds the enqueue buffer.  At the ~500 B average
 // record this is ~2 MB of in-flight wire data per tier.
 const DefaultAsyncQueueLen = 4096
+
+// drainRetryInterval paces the queue-full retry loop in Drain.
+const drainRetryInterval = time.Millisecond
 
 // NewAsyncWriter starts the writer goroutine for store.  The goroutine owns
 // done; Close joins it.
@@ -78,6 +85,10 @@ func (w *AsyncWriter) loop() {
 	defer zdnsutil.HandlePanic("spill async writer")
 	defer close(w.done)
 	for req := range w.ch {
+		if req.barrier != nil {
+			close(req.barrier)
+			continue
+		}
 		if err := w.store.Put(req.key, req.ts, req.ttl, req.validated, req.wire); err != nil {
 			// Sampled Warn: persistence loss must be visible at the default
 			// level, but disk-full fires at full eviction rate — first and
@@ -91,6 +102,43 @@ func (w *AsyncWriter) loop() {
 
 // Dropped reports how many writes overflowed the queue so far.
 func (w *AsyncWriter) Dropped() int64 { return w.dropped.Load() }
+
+// Drain waits until every write enqueued before the call has been handed to
+// the store, WITHOUT closing the writer — later Enqueues stay valid.  Bounded
+// by ctx.  Implemented as an in-band barrier: the single drain goroutine
+// processes requests in order, so a completed barrier proves the queue is
+// empty.  A writer already closed by Close returns immediately (Close drains
+// as part of joining the goroutine).
+func (w *AsyncWriter) Drain(ctx context.Context) {
+	barrier := make(chan struct{})
+	for {
+		// The enqueue attempt holds the read lock like Enqueue's send — a
+		// concurrent Close (write lock) can only close the channel after the
+		// barrier is in the queue, where the goroutine still completes it.
+		w.mu.RLock()
+		if w.closed {
+			w.mu.RUnlock()
+			return
+		}
+		select {
+		case w.ch <- putRequest{barrier: barrier}:
+			w.mu.RUnlock()
+			select {
+			case <-barrier:
+			case <-ctx.Done():
+			}
+			return
+		default:
+			w.mu.RUnlock()
+		}
+		// Queue full — let the goroutine catch up, then retry.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(drainRetryInterval):
+		}
+	}
+}
 
 // Close drains the queue and joins the writer.  Idempotent; bounded by ctx
 // (pass a timeout — a stalled disk must not hang shutdown indefinitely).

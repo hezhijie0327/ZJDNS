@@ -154,8 +154,14 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 	// callbacks can be wired into the shared config.
 	if cfg.Server.Protocol.DNSCrypt != "" {
 		providerName := cfg.Server.Certificate.DNSCrypt.ProviderName(cfg.Server.Certificate.Domain)
-		stateStore := serverdnscrypt.NewFileStore(cfg.Server.Certificate.DNSCrypt.StateFile)
-		dnscryptSrv, err := serverdnscrypt.New(&cfg.Server.Certificate.DNSCrypt, cfg.Server.Protocol.DNSCrypt, providerName, stateStore)
+		// The unified state file keeps the identity + cert windows in its
+		// dnscrypt namespace (legacy file imported at startup); the legacy
+		// per-module file stays active otherwise.
+		var dnscryptState serverdnscrypt.StateStore = serverdnscrypt.NewFileStore(cfg.Server.Certificate.DNSCrypt.StateFile)
+		if s.stateNS.dnscrypt != nil {
+			dnscryptState = serverdnscrypt.NewNamespaceStore(s.stateNS.dnscrypt)
+		}
+		dnscryptSrv, err := serverdnscrypt.New(&cfg.Server.Certificate.DNSCrypt, cfg.Server.Protocol.DNSCrypt, providerName, dnscryptState)
 		if err != nil {
 			return fmt.Errorf("DNSCrypt server init: %w", err)
 		}

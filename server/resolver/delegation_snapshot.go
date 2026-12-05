@@ -8,8 +8,29 @@ import (
 	"zjdns/config"
 	"zjdns/internal/log"
 	"zjdns/internal/spillfile"
+	"zjdns/internal/statestore"
 	"zjdns/internal/ttl"
 )
+
+// delegSpill is the delegation disk-tier record interface shared by
+// *spillfile.Store (legacy per-module state file) and *statestore.Namespace
+// (view of the unified multi-namespace state file).  Signatures follow
+// spillfile.Store.
+type delegSpill interface {
+	Get(key string) (ts int64, ttl int, validated bool, wire []byte, ok bool)
+	Put(key string, ts int64, ttl int, validated bool, wire []byte) error
+	Delete(key string)
+	Indexed(key string, ts int64) bool
+	Warm(topN int, keep func(ts int64, ttl int) bool) (entries []spillfile.WarmEntry, live int)
+}
+
+// delegWriter is the async eviction-write queue shared by
+// spillfile.AsyncWriter (legacy per-module file) and statestore.Writer (the
+// unified store's shared writer view).
+type delegWriter interface {
+	Enqueue(key string, ts int64, ttl int, validated bool, wire []byte) bool
+	Drain(ctx context.Context)
+}
 
 // Delegation spill record wire layout:
 // [2B zone_len][zone][2B parent_len][parent][8B ts][4B ttl]
@@ -141,9 +162,9 @@ func unpackDelegationEntry(wire []byte) (*delegationEntry, bool) {
 	return e, true
 }
 
-// loadDelegationSpill opens the delegation spill store and warms memory with
-// its freshest entries (spill ts == store time — freshness is TTL-based).
-// On failure (foreign/corrupt file) the disk tier is disabled.
+// loadDelegationSpill opens the legacy delegation spill store and warms
+// memory with its freshest entries (spill ts == store time — freshness is
+// TTL-based).  On failure (foreign/corrupt file) the disk tier is disabled.
 func (r *Recursive) loadDelegationSpill(path string, diskCap, delegationMax int) {
 	if path == "" {
 		return
@@ -153,20 +174,37 @@ func (r *Recursive) loadDelegationSpill(path string, diskCap, delegationMax int)
 		log.Warnf("RESOLVER: delegation spill store open failed (disk tier disabled): %v", err)
 		return
 	}
-	r.spill = spill
+	r.spillFile = spill
+	r.initDelegationDisk(spill, spillfile.NewAsyncWriter(spill), diskCap, delegationMax)
+}
+
+// loadDelegationNS enables the delegation disk tier on a namespace view of
+// the unified state file (nil view = memory-only).
+func (r *Recursive) loadDelegationNS(ns *statestore.Namespace, diskCap, delegationMax int) {
+	if ns == nil {
+		return
+	}
+	r.initDelegationDisk(ns, ns.AsyncWriter(), diskCap, delegationMax)
+}
+
+// initDelegationDisk warms memory with the disk tier's freshest entries and
+// registers spill-on-evict — shared by the legacy per-module file and the
+// unified namespace mode.
+func (r *Recursive) initDelegationDisk(store delegSpill, queue delegWriter, diskCap, delegationMax int) {
+	r.spill = store
 	r.spillCap = diskCap
 
 	// Single-pass warm-up (see Store.Warm): spill ts == store time —
 	// freshness is TTL-based, and corrupt wires are tombstoned so they
 	// stop resurfacing on promotion.
-	warmed, onDisk := spill.Warm(delegationMax, func(ts int64, entryTTL int) bool {
+	warmed, onDisk := store.Warm(delegationMax, func(ts int64, entryTTL int) bool {
 		return !ttl.IsExpired(ts, entryTTL)
 	})
 	n := 0
 	for _, w := range warmed {
 		de, ok := unpackDelegationEntry(w.Wire)
 		if !ok {
-			spill.Delete(w.Key)
+			store.Delete(w.Key)
 			continue
 		}
 		// Coldest first so the freshest entry ends up at the LRU front.
@@ -176,7 +214,7 @@ func (r *Recursive) loadDelegationSpill(path string, diskCap, delegationMax int)
 	// Spill-on-evict registered AFTER the warm-up load; the write runs on
 	// the async writer (lock-free enqueue; a synchronous Put would freeze
 	// every concurrent delegation lookup behind the disk).
-	r.spillW = spillfile.NewAsyncWriter(spill)
+	r.spillW = queue
 	r.delegations.SetOnEvict(func(zone string, de *delegationEntry) {
 		if de.ts > 0 && !ttl.IsExpired(de.ts, de.ttl) {
 			r.spillW.Enqueue(zone, de.ts, de.ttl, false, packDelegationEntry(de))
@@ -205,27 +243,36 @@ func (r *Recursive) getDelegationFromSpill(zone string) (*delegationEntry, bool)
 	return de, true
 }
 
+// closeDelegationSpill closes the legacy delegation spill store at shutdown,
+// joining its writer goroutine.  The unified state file's shared store and
+// writer are closed by their owner (the server's shutdown), so the namespace
+// view is left untouched.
+func (r *Recursive) closeDelegationSpill() {
+	if r.spillFile == nil {
+		return
+	}
+	if w, ok := r.spillW.(*spillfile.AsyncWriter); ok {
+		drainCtx, drainCancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
+		w.Close(drainCtx)
+		drainCancel()
+	}
+	if err := r.spillFile.Close(); err != nil {
+		log.Warnf("RECURSION: delegation spill close: %v", err)
+	}
+}
+
 // flushDelegationSpill pushes the in-memory delegation cache to the spill
 // store (shutdown hook).  The queued async writes are drained first (so the
 // Indexed check sees them) and the remaining IO runs OUTSIDE the
 // delegations lock — a synchronous Range+Put would hold the lock that every
 // recursive walk needs for the whole flush.
-// closeDelegationSpill closes the delegation spill store at shutdown.
-func (r *Recursive) closeDelegationSpill() {
-	if r.spill != nil {
-		if err := r.spill.Close(); err != nil {
-			log.Warnf("RECURSION: delegation spill close: %v", err)
-		}
-	}
-}
-
 func (r *Recursive) flushDelegationSpill() {
 	if r.spill == nil {
 		return
 	}
 	if r.spillW != nil {
 		drainCtx, drainCancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
-		r.spillW.Close(drainCtx)
+		r.spillW.Drain(drainCtx)
 		drainCancel()
 	}
 	type row struct {
@@ -246,15 +293,18 @@ func (r *Recursive) flushDelegationSpill() {
 			}
 		}
 	}
-	_ = r.spill.Flush() // _ = error: best-effort fsync, Close reports hard errors
+	if r.spillFile != nil {
+		_ = r.spillFile.Flush() // _ = error: best-effort fsync, Close reports hard errors
+	}
 }
 
 // compactDelegationSpill rewrites the delegation spill store keeping only
 // fresh records, newest first within the disk cap (cap <= 0 = unbounded).
 // Runs when expired records dominate the index (> 50%) or the index exceeds
-// the cap.
+// the cap.  Unified-state mode compacts via the server's single-pass state
+// maintenance instead.
 func (r *Recursive) compactDelegationSpill() {
-	spill := r.spill
+	spill := r.spillFile
 	if spill == nil {
 		return
 	}

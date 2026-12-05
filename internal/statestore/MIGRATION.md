@@ -2,8 +2,11 @@
 
 `internal/statestore` unifies the four per-module state files into one
 spillfile-backed store with namespace-scoped views.  This note is the wiring
-manual for the migration (the package itself is complete and tested; no
-production code has been touched yet).
+manual for the migration (the package itself is complete and tested; the
+wiring described below has landed: `features.state_file` + `UnifiedStateFile`,
+`cache.NewUnified`, `resolver.Config.StateStore`, `dnscrypt.NamespaceStore`,
+and `server/state_store.go` — the legacy per-module paths stay active when
+the unified path is unset).
 
 ## Design
 

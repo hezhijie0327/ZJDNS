@@ -16,7 +16,12 @@ flushes the in-memory tiers, and a 5-min ticker compacts the file (dropping
 expired and over-cap records, temp+rename atomic rewrite). The disk cap is
 `limit.disk` (in entries; ≤0 = unbounded); `limit.mem` bounds the hot tier
 (≤0 applies the store default). On startup the hottest `limit.mem` records
-are loaded into memory, the rest stay on disk. The DNSCrypt state file
+are loaded into memory, the rest stay on disk. Alternatively,
+`features.state_file` points at one **unified multi-namespace store**
+(`internal/statestore`: one spillfile-backed file, one record namespace per
+module — cache/latency/delegation/dnscrypt), replacing the per-module files;
+a first unified startup imports the legacy `state_file` contents and renames
+each source `.imported`. The DNSCrypt state file
 (`dnscryptstate`) is a separate ~300-byte blob holding the provider identity
 
 - cert windows so restarts resume the same certificates. All `state_file`
@@ -33,7 +38,7 @@ are loaded into memory, the rest stay on disk. The DNSCrypt state file
 | Ruleset rules                   | `ruleTable` atomic.Pointer snapshot (IP trie + domain suffix map)                                                                                                                                                                                                          | Rebuilt from config at startup                                                                                                       |
 | IP latency                      | `lrumap.Map[string, latEntry]`                                                                                                                                                                                                                                             | LRU-bounded, lazy expiry + periodic cleanup                                                                                          |
 | Delegations                     | `lrumap.Map[string, *delegationEntry]`                                                                                                                                                                                                                                     | LRU-bounded, lazy TTL expiry + periodic cleanup                                                                                      |
-| DNSCrypt state                  | `dnscryptstate.FileStore` — ~300B blob: identity (96B) + cert windows                                                                                                                                                                                                      | Persisted across restarts                                                                                                            |
+| DNSCrypt state                  | `dnscrypt.FileStore` (legacy file) or `dnscrypt.NamespaceStore` (unified state file record) — ~300B blob: identity (96B) + cert windows                                                                                                                                                                                                      | Persisted across restarts                                                                                                            |
 
 The cache entry value is the pre-packed response (format 0x02: [0x02][2:num TTL offsets][2 each:offset][wire], zstd-compressed above the threshold). The
 wire carries the full response header — including the RCODE (e.g. NXDOMAIN) —
@@ -243,7 +248,7 @@ Full implementation with PQC support. Two crypto constructions: XWingPQ (default
 - `keys []keyEntry` holds current + previous certs for rotation overlap
 - `updateKeys()` mints fresh resolver keys every 8h (cert TTL is 24h — the 8h interval creates the current+previous overlap window), signed with fixed Ed25519 identity; ticket keys are derived once from the signing key and **never rotate** (rotating would invalidate client-cached tickets)
 - `decrypt()` tries keys newest-first; `decryptPQResumed()` validates tickets against all active certs
-- Persistence: identity + cert windows stored in the `certificate.dnscrypt.state_file` state file (`server/protocol/dnscrypt/persist_file.go`) — a restart resumes the exact same windows (client-cached certs stay valid); config key change drops the persisted state and mints fresh windows
+- Persistence: identity + cert windows stored in the `certificate.dnscrypt.state_file` state file, or as one record of the unified `features.state_file` store (`server/protocol/dnscrypt/persist_file.go`) — a restart resumes the exact same windows (client-cached certs stay valid); config key change drops the persisted state and mints fresh windows
 - CHAOS `zjdns.dnscrypt.clear` (loopback-only) regenerates all windows immediately (ResetKeys)
 - Config generator: `GenerateDNSCryptConfig()` in `dnscert/generate.go` → called from `cmd/zjdns/cli/generate.go`
 

@@ -10,9 +10,30 @@ import (
 	"zjdns/internal/log"
 	"zjdns/internal/lrumap"
 	"zjdns/internal/spillfile"
+	"zjdns/internal/statestore"
 	"zjdns/internal/stats"
 	"zjdns/internal/ttl"
 )
+
+// diskStore is the disk-tier record interface shared by *spillfile.Store
+// (legacy per-module state files) and *statestore.Namespace (views of the
+// unified multi-namespace state file).  Signatures follow spillfile.Store.
+type diskStore interface {
+	Get(key string) (ts int64, ttl int, validated bool, wire []byte, ok bool)
+	Put(key string, ts int64, ttl int, validated bool, wire []byte) error
+	Delete(key string)
+	Indexed(key string, ts int64) bool
+	Clear() error
+	Warm(topN int, keep func(ts int64, ttl int) bool) (entries []spillfile.WarmEntry, live int)
+}
+
+// diskWriter is the async eviction-write queue shared by
+// spillfile.AsyncWriter (legacy per-module files) and statestore.Writer
+// (the unified store's shared writer view).
+type diskWriter interface {
+	Enqueue(key string, ts int64, ttl int, validated bool, wire []byte) bool
+	Drain(ctx context.Context)
+}
 
 // Cache is an in-memory DNS response cache backed by an LRU map, with an
 // optional disk spill tier.  It implements the Store interface.
@@ -24,14 +45,14 @@ type Cache struct {
 
 	// spill is the second-tier disk store: evicted-but-fresh entries land
 	// here and are promoted back on a memory miss.  nil when no state_file
-	// is configured (single-tier mode).
-	spill    *spillfile.Store
+	// (or unified state file) is configured (single-tier mode).
+	spill    diskStore
 	spillCap int // spill file record cap (≤0 = unbounded)
 
 	// spillW drains eviction writes off the entries-mutex: OnEvict runs
 	// under the lrumap lock, where a synchronous WriteAt froze every
 	// concurrent Get/Set for the IO duration.
-	spillW *spillfile.AsyncWriter
+	spillW diskWriter
 
 	// hasLatencyData gates sortAnswerByLatency: when false (no latency data has
 	// ever been written), the per-hit latency lookup is skipped entirely.
@@ -51,11 +72,11 @@ type Cache struct {
 	latencyMax int
 
 	// spillLat is the latency-table spill tier (same role as spill).
-	spillLat    *spillfile.Store
+	spillLat    diskStore
 	spillLatCap int
 
 	// spillLatW drains latency-tier eviction writes (same reason as spillW).
-	spillLatW *spillfile.AsyncWriter
+	spillLatW diskWriter
 
 	// nsecZones is the RFC 8198 aggressive-negative index: per-zone tables of
 	// RRSIG-verified NSEC/NSEC3 denial intervals (nsec.go).  Memory-only — a
@@ -113,6 +134,26 @@ const (
 // entries (by store timestamp) are loaded into memory, up to the mem cap;
 // the rest stay on disk and are promoted back on a memory miss.
 func New(entriesLimit, latencyLimit config.LimitSettings, spillPath, latencySpillPath string) *Cache {
+	c := newCache(entriesLimit, latencyLimit)
+	c.loadSpill(spillPath, entriesLimit.Disk, c.maxEntries)
+	c.loadLatencySpill(latencySpillPath, latencyLimit.Disk, c.latencyMax)
+	return c
+}
+
+// NewUnified creates the two-tier cache over namespaces of the unified
+// multi-namespace state file (features.state_file): entriesNS backs the
+// entries tier and latencyNS the latency tier (nil view = memory-only
+// tier).  The shared store file is owned by the caller — Close drains the
+// in-flight writes but never closes it.
+func NewUnified(entriesLimit, latencyLimit config.LimitSettings, entriesNS, latencyNS *statestore.Namespace) *Cache {
+	c := newCache(entriesLimit, latencyLimit)
+	c.loadEntriesNS(entriesNS, entriesLimit.Disk, c.maxEntries)
+	c.loadLatencyNS(latencyNS, latencyLimit.Disk, c.latencyMax)
+	return c
+}
+
+// newCache builds the memory tiers shared by New and NewUnified.
+func newCache(entriesLimit, latencyLimit config.LimitSettings) *Cache {
 	maxEntries := entriesLimit.Mem
 	if maxEntries <= 0 {
 		maxEntries = config.DefaultMaxCacheEntries
@@ -131,8 +172,6 @@ func New(entriesLimit, latencyLimit config.LimitSettings, spillPath, latencySpil
 		latencyMax: latencyMax,
 	}
 	c.initNXDOMAINNames()
-	c.loadSpill(spillPath, entriesLimit.Disk, maxEntries)
-	c.loadLatencySpill(latencySpillPath, latencyLimit.Disk, latencyMax)
 	return c
 }
 
@@ -142,30 +181,45 @@ func New(entriesLimit, latencyLimit config.LimitSettings, spillPath, latencySpil
 func (s *Cache) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
-		// Join the async writers first (bounded): in-flight eviction
-		// writes must land before the stores close, and a Close without
-		// a preceding Flush would otherwise park the two writer
-		// goroutines on their channels forever.  AsyncWriter.Close is
-		// idempotent, so Flush→Close still works.
+		// Let in-flight eviction writes land first (bounded): writes still
+		// queued must reach the store before it closes.  Drain keeps the
+		// writers usable — the unified mode's shared writer is closed by
+		// its owner, and Flush→Close stays idempotent.
 		drainCtx, drainCancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
 		defer drainCancel()
 		if s.spillW != nil {
-			s.spillW.Close(drainCtx)
+			s.spillW.Drain(drainCtx)
 		}
 		if s.spillLatW != nil {
-			s.spillLatW.Close(drainCtx)
+			s.spillLatW.Drain(drainCtx)
 		}
-		if s.spill != nil {
-			if e := s.spill.Close(); e != nil && err == nil {
-				err = e
-			}
-		}
-		if s.spillLat != nil {
-			if e := s.spillLat.Close(); e != nil && err == nil {
-				err = e
-			}
-		}
+		err = s.closeSpillFiles(drainCtx)
 	})
+	return err
+}
+
+// closeSpillFiles closes the legacy per-module spill files and joins their
+// writer goroutines.  The unified store's shared file and writer are closed
+// by their owner (the server's shutdown), so the namespace views are left
+// untouched.
+func (s *Cache) closeSpillFiles(drainCtx context.Context) error {
+	if w, ok := s.spillW.(*spillfile.AsyncWriter); ok {
+		w.Close(drainCtx)
+	}
+	if w, ok := s.spillLatW.(*spillfile.AsyncWriter); ok {
+		w.Close(drainCtx)
+	}
+	var err error
+	if f, ok := s.spill.(*spillfile.Store); ok {
+		if e := f.Close(); e != nil && err == nil {
+			err = e
+		}
+	}
+	if f, ok := s.spillLat.(*spillfile.Store); ok {
+		if e := f.Close(); e != nil && err == nil {
+			err = e
+		}
+	}
 	return err
 }
 
@@ -179,10 +233,10 @@ func (s *Cache) Flush() {
 	drainCtx, drainCancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
 	defer drainCancel()
 	if s.spillW != nil {
-		s.spillW.Close(drainCtx)
+		s.spillW.Drain(drainCtx)
 	}
 	if s.spillLatW != nil {
-		s.spillLatW.Close(drainCtx)
+		s.spillLatW.Drain(drainCtx)
 	}
 	// Snapshot the maps under their locks, run the disk IO outside them —
 	// Flush overlaps the drain window where in-flight queries still look
@@ -233,11 +287,14 @@ func (s *Cache) Flush() {
 			}
 		}
 	}
-	if s.spill != nil {
-		_ = s.spill.Flush() // _ = error: best-effort fsync, Close reports hard errors
+	// Best-effort fsync of the legacy per-module files (the unified store's
+	// file fsyncs at its owner's Close).  _ = error: Close reports hard
+	// errors.
+	if f, ok := s.spill.(*spillfile.Store); ok {
+		_ = f.Flush()
 	}
-	if s.spillLat != nil {
-		_ = s.spillLat.Flush() // _ = error: best-effort fsync, Close reports hard errors
+	if f, ok := s.spillLat.(*spillfile.Store); ok {
+		_ = f.Flush()
 	}
 }
 

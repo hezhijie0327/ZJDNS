@@ -130,6 +130,17 @@ func (n *Namespace) Delete(key string) {
 	n.store.inner.Delete(n.prefix + key)
 }
 
+// Clear removes every record in the namespace.  Unlike spillfile.Store.Clear
+// the file is not truncated (other namespaces share it) — records become
+// tombstones that the next Compact reclaims.  A record Put concurrently with
+// Clear may survive (the snapshot it raced against predates the Put).
+func (n *Namespace) Clear() error {
+	for _, e := range n.Entries() {
+		n.Delete(e.Key)
+	}
+	return nil
+}
+
 // Indexed reports whether the namespace holds a record for key with exactly
 // the given timestamp.
 func (n *Namespace) Indexed(key string, ts int64) bool {
@@ -201,6 +212,14 @@ func (n *Namespace) AsyncWriter() *Writer {
 // writer is closed.  Never blocks.
 func (w *Writer) Enqueue(key string, ts int64, ttl int, validated bool, wire []byte) bool {
 	return w.inner.Enqueue(w.prefix+key, ts, ttl, validated, wire)
+}
+
+// Drain waits until every write enqueued across all namespaces has been
+// handed to the store, WITHOUT closing the shared writer (bounded by ctx —
+// pass a timeout, a stalled disk must not hang shutdown).  Later Enqueues
+// stay valid; the owner's Close drains once more before closing the store.
+func (w *Writer) Drain(ctx context.Context) {
+	w.inner.Drain(ctx)
 }
 
 // Dropped reports how many writes across all namespaces overflowed the

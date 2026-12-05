@@ -123,7 +123,7 @@ func (s *Server) initDNSResolver(cfg *config.ServerConfig, queryClient *upstream
 	r, err := initResolver(cfg, queryClient, cryptoValidator, poisonDetector, ednsH, cidrMatcher, cacheStore,
 		func(q resolver.Question, ecs *edns.ECSOption, rd, secure bool) *dns.Msg {
 			return handler.BuildQueryMsg(ednsH, q, ecs, rd, secure)
-		}, s.backgroundCtx)
+		}, s.stateNS.delegation, s.backgroundCtx)
 	if err != nil {
 		return nil, err
 	}

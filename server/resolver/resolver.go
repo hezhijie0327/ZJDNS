@@ -15,6 +15,7 @@ import (
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/lrumap"
+	"zjdns/internal/statestore"
 	"zjdns/server/defense"
 	"zjdns/server/resolver/dnssec"
 	"zjdns/server/upstream"
@@ -132,11 +133,15 @@ type Config struct {
 	// DelegationMaxEntries bounds the in-memory zone-cut delegation cache
 	// (<= 0 applies the config default).
 	DelegationMaxEntries int
-	// DelegationSpillPath enables the delegation disk spill tier ("" =
-	// single-tier).  DelegationSpillLimit bounds the spill records (<= 0 =
-	// unbounded).
+	// DelegationSpillPath enables the delegation disk spill tier on a
+	// legacy per-module state file ("" = single-tier).
+	// DelegationSpillLimit bounds the spill records (<= 0 = unbounded).
+	// StateStore takes precedence: a namespace view of the unified
+	// multi-namespace state file (features.state_file) replaces the
+	// per-module file.
 	DelegationSpillPath  string
 	DelegationSpillLimit int
+	StateStore           *statestore.Namespace
 	Ctx                  context.Context // lifecycle context propagated to Recursive for probes
 }
 
@@ -206,7 +211,11 @@ func New(cfg *Config) (*Resolver, error) {
 		ctx:           cfg.Ctx,
 		addressFamily: cfg.AddressFamily,
 	}
-	r.recursive.loadDelegationSpill(cfg.DelegationSpillPath, cfg.DelegationSpillLimit, delegationMax)
+	if cfg.StateStore != nil {
+		r.recursive.loadDelegationNS(cfg.StateStore, cfg.DelegationSpillLimit, delegationMax)
+	} else {
+		r.recursive.loadDelegationSpill(cfg.DelegationSpillPath, cfg.DelegationSpillLimit, delegationMax)
+	}
 	r.cname = &CNAME{resolver: r}
 	r.validator = &Validator{Crypto: cfg.Crypto, Poisonguard: cfg.PoisonDetector}
 	return r, nil
@@ -221,18 +230,24 @@ func (r *Resolver) CleanupDelegations() {
 }
 
 // FlushDelegationSpill pushes the in-memory delegation cache to the spill
-// store and closes the store (shutdown hook — the fd is otherwise released
-// only by process exit).
+// store and closes the legacy per-module store (shutdown hook — the fd is
+// otherwise released only by process exit).  On the unified state file the
+// shared store is closed by the server.
 func (r *Resolver) FlushDelegationSpill() {
 	r.recursive.flushDelegationSpill()
 	r.recursive.closeDelegationSpill()
 }
 
 // CompactDelegationSpill rewrites the delegation spill store when expired
-// records dominate or the disk cap is exceeded.
+// records dominate or the disk cap is exceeded (legacy per-module state
+// file only — the unified state file compacts in a single shared pass).
 func (r *Resolver) CompactDelegationSpill() {
 	r.recursive.compactDelegationSpill()
 }
+
+// DelegationSpillCap returns the delegation spill record cap
+// (≤0 = unbounded) for the unified state maintenance.
+func (r *Resolver) DelegationSpillCap() int { return r.recursive.spillCap }
 
 // ConfigureServers initializes the upstream server list.
 func (r *Resolver) ConfigureServers(servers []config.UpstreamServer) {

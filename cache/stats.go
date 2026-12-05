@@ -6,7 +6,6 @@ import (
 	"net"
 	"zjdns/config"
 	"zjdns/internal/log"
-	"zjdns/internal/spillfile"
 	"zjdns/internal/stats"
 	"zjdns/internal/ttl"
 )
@@ -45,26 +44,25 @@ func (s *Cache) FlushDB(target string) (int64, error) {
 		s.entries.SetOnEvict(nil)
 		s.entries.Clear()
 		if s.spill != nil {
-			// Drain the async writer BEFORE truncating: writes enqueued
+			// Drain the async writer BEFORE clearing: writes enqueued
 			// before the detach must land before the Clear, not resurrect
 			// wiped entries after it.  Bounded — a stalled disk must not
-			// hang the admin endpoint.
+			// hang the admin endpoint.  Drain (unlike Close) keeps the
+			// writer registered — the unified mode's shared writer must
+			// stay usable, and the legacy writer is reused as-is.
 			if s.spillW != nil {
 				drainCtx, cancel := context.WithTimeout(context.Background(), config.DefaultBackgroundTimeout)
-				s.spillW.Close(drainCtx)
+				s.spillW.Drain(drainCtx)
 				cancel()
 			}
 			if err := s.spill.Clear(); err != nil {
 				log.Warnf("CACHE: spill clear failed: %v", err)
 			}
-			if s.spillW != nil {
-				s.spillW = spillfile.NewAsyncWriter(s.spill)
-				s.entries.SetOnEvict(func(key cacheKey, ce *cacheEntry) {
-					if ce.ts > 0 && ttl.CanServeExpired(ce.ts, ce.ttl, config.DefaultStaleMaxAge) {
-						s.spillW.Enqueue(key.encode(), ce.ts, ce.ttl, ce.validated, ce.msgWire)
-					}
-				})
-			}
+			s.entries.SetOnEvict(func(key cacheKey, ce *cacheEntry) {
+				if ce.ts > 0 && ttl.CanServeExpired(ce.ts, ce.ttl, config.DefaultStaleMaxAge) {
+					s.spillW.Enqueue(key.encode(), ce.ts, ce.ttl, ce.validated, ce.msgWire)
+				}
+			})
 		}
 	case "latency":
 		// Clear in place (lrumap is internally locked) — replacing the map
@@ -75,24 +73,21 @@ func (s *Cache) FlushDB(target string) (int64, error) {
 		s.latencies.Clear()
 		s.hasLatencyData.Store(false)
 		if s.spillLat != nil {
-			// Drain before truncating — same resurrect window as the cache
-			// tier above.
+			// Drain before clearing — same resurrect window as the cache
+			// tier above; Drain keeps the writer registered (see there).
 			if s.spillLatW != nil {
 				drainCtx, cancel := context.WithTimeout(context.Background(), config.DefaultBackgroundTimeout)
-				s.spillLatW.Close(drainCtx)
+				s.spillLatW.Drain(drainCtx)
 				cancel()
 			}
 			if err := s.spillLat.Clear(); err != nil {
 				log.Warnf("CACHE: latency spill clear failed: %v", err)
 			}
-			if s.spillLatW != nil {
-				s.spillLatW = spillfile.NewAsyncWriter(s.spillLat)
-				s.latencies.SetOnEvict(func(key string, e latEntry) {
-					if e.lastProbe > 0 {
-						s.spillLatW.Enqueue(key, e.lastProbe, 0, false, marshalLatency(e))
-					}
-				})
-			}
+			s.latencies.SetOnEvict(func(key string, e latEntry) {
+				if e.lastProbe > 0 {
+					s.spillLatW.Enqueue(key, e.lastProbe, 0, false, marshalLatency(e))
+				}
+			})
 		}
 	case "delegation", "zone":
 		// Not owned by the cache store — no-op (kept for interface parity).

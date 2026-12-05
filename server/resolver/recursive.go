@@ -61,14 +61,19 @@ type Recursive struct {
 
 	// spill is the delegation disk tier: evicted-but-fresh delegations land
 	// here and are promoted back on a lookup miss.  nil when no state_file
-	// is configured.
-	spill    *spillfile.Store
+	// (or unified state file) is configured.
+	spill    delegSpill
 	spillCap int // spill record cap (≤0 = unbounded)
 
 	// spillW drains delegation eviction writes off the delegations mutex —
 	// a synchronous WriteAt under that lock would block every
 	// lookupDelegation on the recursive hot path.
-	spillW *spillfile.AsyncWriter
+	spillW delegWriter
+
+	// spillFile is the legacy per-module delegation spill file (nil on the
+	// unified state file, whose shared store is owned by the server) — it
+	// owns Close, fsync and compaction.
+	spillFile *spillfile.Store
 
 	spoofguard  bool     // from protocol=recursive upstream
 	splitguard  bool     // from protocol=recursive upstream

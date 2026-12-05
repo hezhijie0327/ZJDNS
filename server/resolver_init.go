@@ -9,6 +9,7 @@ import (
 	"zjdns/cache"
 	"zjdns/config"
 	"zjdns/edns"
+	"zjdns/internal/statestore"
 	"zjdns/server/defense"
 	"zjdns/server/resolver"
 	"zjdns/server/resolver/dnssec"
@@ -30,8 +31,15 @@ func initResolver(
 	cidrMatcher resolver.CIDRMatcher,
 	cacheStore cache.Store,
 	buildMsg func(q resolver.Question, ecs *edns.ECSOption, rd, secure bool) *dns.Msg,
+	delegationNS *statestore.Namespace,
 	backgroundCtx context.Context,
 ) (*resolver.Resolver, error) {
+	// The unified state file's delegation namespace takes precedence over
+	// the legacy per-module state file.
+	delegationPath := cfg.Server.Features.DelegationStateFile()
+	if delegationNS != nil {
+		delegationPath = ""
+	}
 	r, err := resolver.New(&resolver.Config{
 		QueryClient:          queryClient,
 		Crypto:               cryptoValidator,
@@ -43,8 +51,9 @@ func initResolver(
 		DNSSECEnforce:        cfg.Server.Features.DNSSECEnforce,
 		AddressFamily:        cfg.Server.Features.AddressFamily,
 		DelegationMaxEntries: cfg.Server.Features.Cache.Delegation.Limit.Mem,
-		DelegationSpillPath:  cfg.Server.Features.DelegationStateFile(),
+		DelegationSpillPath:  delegationPath,
 		DelegationSpillLimit: cfg.Server.Features.Cache.Delegation.Limit.Disk,
+		StateStore:           delegationNS,
 		Ctx:                  backgroundCtx,
 	})
 	if err != nil {

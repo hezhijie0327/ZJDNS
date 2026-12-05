@@ -34,6 +34,20 @@ func (s *Server) startBackgroundTasks() {
 // written continuously on eviction, so no periodic save is needed — only
 // compaction and expiry cleanup.
 func (s *Server) startStateMaintenance() {
+	if s.stateStore != nil {
+		// Unified state file: entries, latency and delegations share one
+		// store, compacted in a single pass per tick.
+		s.runBackgroundTicker("state maintenance", config.DefaultCacheSnapshotInterval, func() {
+			cc, ok := s.cacheStore.(*cache.Cache)
+			if !ok {
+				return
+			}
+			compactUnifiedState(s.stateStore, s.stateNS, cc.SpillCap(), cc.LatencySpillCap(), s.dnsResolver.DelegationSpillCap())
+			cc.CleanupLatency()
+			s.dnsResolver.CleanupDelegations()
+		})
+		return
+	}
 	feats := s.config.Server.Features
 	cachePath, latencyPath, delegationPath := feats.CacheStateFile(), feats.LatencyStateFile(), feats.DelegationStateFile()
 	if cachePath == "" && latencyPath == "" && delegationPath == "" {
@@ -354,7 +368,9 @@ func (s *Server) shutdownServer() {
 		// Push the in-memory tiers to their spill stores before closing
 		// (entries + latency; the delegation spill flushes in the resolver's
 		// own shutdown hook).  Bounded by DefaultShutdownTimeout: a stalled
-		// disk must not hang shutdown forever.
+		// disk must not hang shutdown forever.  The unified state file's
+		// shared store drains and closes here as the last step — every
+		// module's flush has landed by then.
 		saveDone := make(chan struct{})
 		go func() {
 			defer zdnsutil.HandlePanic("Shutdown state save")
@@ -365,6 +381,9 @@ func (s *Server) shutdownServer() {
 			}
 			cc.Flush()
 			s.dnsResolver.FlushDelegationSpill()
+			if s.stateStore != nil {
+				s.closeUnifiedState()
+			}
 		}()
 		select {
 		case <-saveDone:

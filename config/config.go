@@ -135,12 +135,20 @@ type FeatureFlags struct {
 	// "dual" (default, empty) keeps both, "ipv4" drops IPv6 addresses,
 	// "ipv6" drops IPv4 addresses.  Explicit operator choice — no runtime
 	// reachability probing.
-	AddressFamily string             `json:"address_family,omitzero"`
-	DDR           DDRSettings        `json:"ddr,omitzero"`
-	ECS           ECSConfig          `json:"ecs_subnet,omitzero"`
-	Cache         CacheSettings      `json:"cache,omitzero"`
-	LatencyProbe  []LatencyProbeStep `json:"latency_probe,omitzero"`
-	DNS64         *DNS64Config       `json:"dns64,omitzero"`
+	AddressFamily string        `json:"address_family,omitzero"`
+	DDR           DDRSettings   `json:"ddr,omitzero"`
+	ECS           ECSConfig     `json:"ecs_subnet,omitzero"`
+	Cache         CacheSettings `json:"cache,omitzero"`
+	// StateFile is the unified multi-namespace persistence file for the
+	// cache entries, latency samples, delegation snapshots and DNSCrypt
+	// state (one spillfile-backed store, one record namespace per module).
+	// When set it replaces the per-module state_file options, which keep
+	// their meaning as legacy import sources: on the first unified startup
+	// their content is imported and each file is renamed with a ".imported"
+	// suffix.  Empty (default) keeps the legacy per-module state files.
+	StateFile    string             `json:"state_file,omitzero"`
+	LatencyProbe []LatencyProbeStep `json:"latency_probe,omitzero"`
+	DNS64        *DNS64Config       `json:"dns64,omitzero"`
 }
 
 // KTLSSettings configures kernel TLS offload for DoT/DoH server listeners.
@@ -289,8 +297,12 @@ func (c *CacheSettings) AggressiveNSECEnabled() bool {
 }
 
 // CacheStateFile returns the entries store persistence path ("" = pure
-// memory).
+// memory).  Ignored when UnifiedStateFile is set (legacy import source only).
 func (f *FeatureFlags) CacheStateFile() string { return f.Cache.Entries.StateFile }
+
+// UnifiedStateFile returns the unified multi-namespace state file path
+// ("" = legacy per-module state files).
+func (f *FeatureFlags) UnifiedStateFile() string { return f.StateFile }
 
 // ParsedTrustedProxies parses ServerSettings.TrustedProxies into networks.
 // Returns nil for an empty list.
@@ -303,11 +315,12 @@ func (s *ServerSettings) ParsedTrustedProxies() ([]*net.IPNet, error) {
 }
 
 // LatencyStateFile returns the latency store persistence path ("" = pure
-// memory).
+// memory).  Ignored when UnifiedStateFile is set (legacy import source only).
 func (f *FeatureFlags) LatencyStateFile() string { return f.Cache.Latency.StateFile }
 
 // DelegationStateFile returns the delegation store persistence path
-// ("" = pure memory).
+// ("" = pure memory).  Ignored when UnifiedStateFile is set (legacy import
+// source only).
 func (f *FeatureFlags) DelegationStateFile() string { return f.Cache.Delegation.StateFile }
 
 // ProviderName returns the DNSCrypt v2 provider name derived from the DDR
