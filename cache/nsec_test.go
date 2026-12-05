@@ -485,16 +485,36 @@ func TestSynthesizeWildcard_NSEC_NODATA(t *testing.T) {
 	soa := nsecTestSOA("example.org.", 3600, 900)
 	wildNSEC := nsecTestNSEC("*.example.org.", "avocado.example.org.", dns.TypeA, dns.TypeRRSIG)
 	cover := nsecTestNSEC("avocado.example.org.", "zucchini.example.org.", dns.TypeA, dns.TypeRRSIG)
+	wildSig := nsecTestRRSIG("*.example.org.", dns.TypeNSEC, 0)
+	coverSig := nsecTestRRSIG("avocado.example.org.", dns.TypeNSEC, 0)
 	indexProof(t, s, "leek.example.org.", []dns.RR{wildNSEC, cover},
-		[]dns.RR{soa, wildNSEC, cover})
+		[]dns.RR{soa, wildNSEC, cover, wildSig, coverSig})
 
 	// AAAA absent from the wildcard's bitmap → NODATA.
 	answer, authority, ok := s.SynthesizeWildcard("banana.example.org.", dns.TypeAAAA, dns.ClassINET)
 	if !ok || answer != nil {
 		t.Fatalf("wildcard NODATA: ok=%v answer=%d, want NODATA", ok, len(answer))
 	}
-	if len(authority) < 2 {
-		t.Fatalf("authority = %d records, want covering + wildcard NSECs", len(authority))
+	// The wildcard NODATA synthesis must ship the denial record itself next
+	// to its signatures (RFC 4035 §5.4 — a validator rejects signatures
+	// whose signed RRset is missing): the wildcard's NSEC + its RRSIG must
+	// both appear, owner rewritten to the wildcard name.
+	var haveNSEC, haveRRSIG bool
+	for _, rr := range authority {
+		switch v := rr.(type) {
+		case *dns.NSEC:
+			if v.Hdr.Name == "*.example.org." {
+				haveNSEC = true
+			}
+		case *dns.RRSIG:
+			if v.TypeCovered == dns.TypeNSEC && v.Hdr.Name == "*.example.org." {
+				haveRRSIG = true
+			}
+		}
+	}
+	if !haveNSEC || !haveRRSIG {
+		t.Fatalf("wildcard NODATA authority missing the denial RRset itself: NSEC=%v RRSIG=%v in %d records — a downstream validator would reject this as bogus",
+			haveNSEC, haveRRSIG, len(authority))
 	}
 	// A present in the wildcard's bitmap → no NODATA (the positive expansion
 	// is not cached, so fall back to resolution).

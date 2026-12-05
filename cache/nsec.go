@@ -259,7 +259,11 @@ func (s *Cache) synthesizeWildcardNSEC(qclass uint16, zone *nsecZone, qname stri
 			remaining := r.ttl - int(now-r.ts)
 			if remaining > 0 && r.soa != nil {
 				auth := buildSynthesizedAuthority(covering, remaining)
-				auth = append(auth, rewriteOwnerSet(r.rrset[1:], wildcard, remaining)...)
+				// The full RRset goes out — rrset[0] is the denial record the
+				// RRSIGs sign; appending only the signatures (rrset[1:]) would
+				// make a downstream validator reject the answer as bogus
+				// (RFC 4035 §5.4 — signatures without their signed RRset).
+				auth = append(auth, rewriteOwnerSet(r.rrset, wildcard, remaining)...)
 				return nil, auth, true
 			}
 		}
@@ -319,7 +323,8 @@ func (s *Cache) synthesizeWildcardNSEC3(qclass uint16, zone *nsecZone, qname str
 				remaining := r.ttl - int(now-r.ts)
 				if remaining > 0 && r.soa != nil {
 					auth := buildSynthesizedAuthority(cover, remaining)
-					auth = append(auth, rewriteOwnerSet(r.rrset[1:], nsec3.Hdr.Name, remaining)...)
+					// Full RRset, signatures included (see synthesizeWildcardNSEC).
+					auth = append(auth, rewriteOwnerSet(r.rrset, nsec3.Hdr.Name, remaining)...)
 					return nil, auth, true
 				}
 			}

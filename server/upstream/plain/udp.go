@@ -535,6 +535,7 @@ func (c *Client) executeUDPCollect(ctx context.Context, msg *dns.Msg, server *co
 							prevRoundSigs = nil
 							if previous != nil {
 								pool.DefaultMessage.Put(previous)
+								previous = nil // loop continues — a later exit must not Put the same pointer twice
 							}
 							if !roundsLeft {
 								uc.ReleaseCollect(matchKey)
@@ -556,6 +557,7 @@ func (c *Client) executeUDPCollect(ctx context.Context, msg *dns.Msg, server *co
 						prevRoundSigs = sigs // ownership moves
 						if previous != nil {
 							pool.DefaultMessage.Put(previous)
+							previous = nil // loop continues — a later exit must not Put the same pointer twice
 						}
 						// The next round registers under a fresh matchKey —
 						// this round's registration must not outlive it.

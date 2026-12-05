@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"zjdns/edns"
 	"zjdns/internal/dns64"
 	"zjdns/internal/log"
 	"zjdns/server/handler"
@@ -80,6 +81,14 @@ func (m *DNS64) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			// response's AD assertion must not carry over to synthesized
 			// records (RFC 6147: synthesized data is not validated as-is).
 			qr.Validated = qr.Validated && aqr.Validated
+			// Defense marks must propagate like the resolver's CNAME
+			// aggregation (AND semantics): an A answer served under a
+			// defense-uncertain mark (EDE 65281, no-cache) must mark the
+			// synthesized AAAA too — without this a poisoned A record
+			// gains a full-TTL cache life through DNS64 synthesis.
+			if qr.UpstreamEDE == nil && edns.IsZJDNSNoCacheEDE(aqr.UpstreamEDE) {
+				qr.UpstreamEDE = aqr.UpstreamEDE
+			}
 			if log.IsDebug() {
 				log.Debugf("DNS64: synthesized %d AAAA records for %s", len(qr.Answer), qname)
 			}
