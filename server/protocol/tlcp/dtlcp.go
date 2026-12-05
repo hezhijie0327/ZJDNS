@@ -309,8 +309,10 @@ func (s *Server) handleDTLCPConnection(conn net.Conn) {
 
 	for {
 		if err := conn.SetReadDeadline(time.Now().Add(idleTimeout)); err != nil {
+			// A closed/underlying-dead conn fails every deadline set — retrying
+			// would spin the loop at 100% CPU forever; the conn is done.
 			log.Debugf("TLCP: DTLCP SetReadDeadline error: %v", err)
-			continue
+			return
 		}
 
 		// Fresh pooled buffer per datagram — ownership transfers to the

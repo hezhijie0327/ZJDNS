@@ -365,9 +365,13 @@ func (r *Recursive) verifyDelegationDSRRSIG(response *dns.Msg, childZone string,
 		rrset[i] = ds
 	}
 
+	// Key tags are memoised once per validation — miekg's KeyTag() computes
+	// the RFC 4034 App. B digest on every call (same rationale as the
+	// keyTagIdx map in crypto.go's RRset loop).
+	parentKeyTags := dnssec.KeyTags(parentKeys)
 	for _, rrsig := range dsRRSIGs {
-		for _, key := range parentKeys {
-			if key.KeyTag() != rrsig.KeyTag {
+		for i, key := range parentKeys {
+			if parentKeyTags[i] != rrsig.KeyTag {
 				continue
 			}
 			if err := crypto.VerifyRRset(rrset, rrsig, key); err == nil {

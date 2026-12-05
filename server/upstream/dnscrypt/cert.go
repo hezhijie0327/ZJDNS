@@ -22,7 +22,9 @@ import (
 // on ctx.Deadline() alone leaves conn.Read unbounded and leaks a goroutine
 // per promoted follower when the upstream never answers (blackholed UDP).
 // Every socket read therefore applies its own deadline: the earlier of this
-// budget and the caller's deadline when one exists.
+// budget and the caller's deadline when one exists.  Package-level var, not
+// const: the package's own timeout tests override it — no production code
+// may write it.
 var certFetchTimeout = config.DefaultDNSQueryTimeout
 
 // fetchCert sends a plain DNS query to addr and returns the unpacked response.

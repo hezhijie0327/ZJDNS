@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 	"zjdns/config"
 	"zjdns/internal/demux"
@@ -240,7 +241,7 @@ func (m *Mux) startTCPGroup(g *TCPGroup) error {
 		parts = append(parts, "DNSCrypt")
 	}
 	if len(parts) > 0 {
-		label += ": " + joinStrings(parts, ", ")
+		label += ": " + strings.Join(parts, ", ")
 	}
 	log.Infof("%s server started on %v", label, addrs)
 	return nil

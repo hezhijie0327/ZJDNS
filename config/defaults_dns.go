@@ -396,3 +396,7 @@ const (
 	DefaultProbePortHTTP  = 80
 	DefaultProbePortHTTPS = 443
 )
+
+// DefaultNSProbeStepTimeoutMS is the per-step timeout (milliseconds) for
+// NS-address latency probes.
+const DefaultNSProbeStepTimeoutMS = 100

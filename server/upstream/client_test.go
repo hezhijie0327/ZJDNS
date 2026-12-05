@@ -53,7 +53,7 @@ func TestNeedsTCPFallback_Truncated(t *testing.T) {
 	}
 	r.Response.Response = true
 	r.Response.Truncated = true
-	if !c.needsTCPFallback(r, config.ProtoUDP) {
+	if !needsTCPFallback(r, config.ProtoUDP) {
 		t.Error("truncated UDP response should trigger TCP fallback")
 	}
 }
@@ -65,7 +65,7 @@ func TestNeedsTCPFallback_Error(t *testing.T) {
 		Protocol: config.ProtoUDP,
 		Error:    errors.New("udp timeout"),
 	}
-	if !c.needsTCPFallback(r, config.ProtoUDP) {
+	if !needsTCPFallback(r, config.ProtoUDP) {
 		t.Error("UDP error should trigger TCP fallback")
 	}
 }
@@ -79,7 +79,7 @@ func TestNeedsTCPFallback_NoFallbackForTCP(t *testing.T) {
 	}
 	r.Response.Response = true
 	r.Response.Truncated = true
-	if c.needsTCPFallback(r, config.ProtoTCP) {
+	if needsTCPFallback(r, config.ProtoTCP) {
 		t.Error("truncated TCP response should NOT trigger another fallback")
 	}
 }
@@ -92,7 +92,7 @@ func TestNeedsTCPFallback_Success(t *testing.T) {
 		Protocol: config.ProtoUDP,
 	}
 	r.Response.Response = true
-	if c.needsTCPFallback(r, config.ProtoUDP) {
+	if needsTCPFallback(r, config.ProtoUDP) {
 		t.Error("clean UDP response should NOT trigger fallback")
 	}
 }

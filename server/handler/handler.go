@@ -79,12 +79,9 @@ func (h *Handler) ServeDNS(req *dns.Msg, meta edns.RequestMeta) *dns.Msg {
 	}
 
 	if req == nil || len(req.Question) == 0 {
-		msg := pool.DefaultMessage.Get()
-		if req != nil {
-			zdnsutil.SetReply(msg, req)
-		} else {
-			msg.Response = true
-		}
+		// BuildResponseMsg covers all three shapes (question / question-less /
+		// nil) and sets RA — the previous hand-rolled form dropped it.
+		msg := BuildResponseMsg(req)
 		msg.Rcode = dns.RcodeFormatError
 		return msg
 	}

@@ -15,6 +15,7 @@ import (
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
 	"zjdns/internal/resolv"
+	zpool "zjdns/server/upstream/pool"
 
 	"codeberg.org/miekg/dns"
 	"github.com/quic-go/quic-go"
@@ -117,6 +118,14 @@ func (c *Client) ExecuteQUIC(ctx context.Context, msg *dns.Msg, server *config.U
 
 	if c.quicPool != nil {
 		pc, err := c.quicPool.Acquire(ctx, poolKey, dialQUIC)
+		if err != nil && (errors.Is(err, zpool.ErrNoAvailableSocket) ||
+			errors.Is(err, zpool.ErrMaxConnsReached) ||
+			errors.Is(err, zpool.ErrPoolShutdown)) {
+			// The pool's saturation errors exist precisely to bound concurrent
+			// dials — falling through to a per-query dial bypasses the caps
+			// (same gate as the DoT path).
+			return nil, err
+		}
 		if err == nil {
 			response, err := c.doQUICQuery(ctx, pc.Conn, msg, c.timeout)
 			if err == nil {

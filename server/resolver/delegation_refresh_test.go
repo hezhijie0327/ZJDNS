@@ -22,7 +22,7 @@ func newRefreshTestRecursive(t *testing.T) *Recursive {
 		"10.0.0.99:53": nsReplyAfter(5*time.Millisecond, dns.RcodeSuccess),
 	}})
 	r.ctx = context.Background()
-	// Pre-filled root cache + real store: getRootServers runs before the
+	// Pre-filled root cache + real store: lookupRootServers runs before the
 	// delegation branch on every walk — without these it falls to
 	// allRootAddrs/loadHints, which may resolve named.root over the network.
 	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)

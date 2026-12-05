@@ -117,6 +117,13 @@ func unpackDelegationEntry(wire []byte) (*delegationEntry, bool) {
 		return nil, false
 	}
 	e.ttl = int(binary.BigEndian.Uint32(ttlb))
+	// Clamp the stored window: a corrupt ttl must not keep a poisoned record
+	// fresh forever (a uint32 ttl is ~136 years).  minDelegationTTL caps
+	// TTLs at DefaultMaxCacheableTTL on write; anything above that on read
+	// is corrupt.
+	if e.ts <= 0 || e.ttl <= 0 || e.ttl > config.DefaultMaxCacheableTTL {
+		return nil, false
+	}
 	if e.nsNames, ok = readStrs(); !ok {
 		return nil, false
 	}
@@ -140,8 +147,10 @@ func unpackDelegationEntry(wire []byte) (*delegationEntry, bool) {
 }
 
 // loadDelegationNS enables the delegation disk tier on a namespace view of
-// the unified state file (nil view = memory-only).
-func (r *Recursive) loadDelegationNS(ns *statestore.Namespace, diskCap, delegationMax int) {
+// the unified state file (nil view = memory-only).  The warm-up load is
+// bounded by the memory cap; the disk cap governs compaction, which reads
+// the config in the server's unified state maintenance.
+func (r *Recursive) loadDelegationNS(ns *statestore.Namespace, delegationMax int) {
 	if ns == nil {
 		return
 	}
@@ -176,9 +185,9 @@ func (r *Recursive) loadDelegationNS(ns *statestore.Namespace, diskCap, delegati
 	log.Infof("RESOLVER: delegation spill store ready: %d records on disk, %d loaded to memory", onDisk, n)
 }
 
-// getDelegationFromSpill reads a delegation record by zone and promotes it
+// delegationFromSpill reads a delegation record by zone and promotes it
 // to memory.  An expired record is dropped from the index.
-func (r *Recursive) getDelegationFromSpill(zone string) (*delegationEntry, bool) {
+func (r *Recursive) delegationFromSpill(zone string) (*delegationEntry, bool) {
 	ts, entryTTL, _, wire, ok := r.spill.Get(zone)
 	if !ok {
 		return nil, false

@@ -134,7 +134,7 @@ func rrsetKey(name string, typ uint16) string {
 	return name + "/" + strconv.Itoa(int(typ))
 }
 
-func (r *Recursive) getZoneCutSigner(response *dns.Msg, currentDomain string) string {
+func (r *Recursive) zoneCutSigner(response *dns.Msg, currentDomain string) string {
 	if response == nil || len(response.Answer) == 0 {
 		return ""
 	}
@@ -167,7 +167,7 @@ func (r *Recursive) getZoneCutSigner(response *dns.Msg, currentDomain string) st
 func (r *Recursive) resolveZoneCut(ctx context.Context, response *dns.Msg, nameservers []string, question Question, currentDomain string, ecs *edns.ECSOption, forceTCP bool, chain *dnssecChain, depth int) (bool, error) {
 	crypto := r.resolver.validator.Crypto
 
-	childZone := r.getZoneCutSigner(response, currentDomain)
+	childZone := r.zoneCutSigner(response, currentDomain)
 	if childZone == "" {
 		return false, errors.New("could not determine child zone name from RRSIG signer")
 	}
@@ -362,5 +362,5 @@ func extractChildNS(childZone string, resp *dns.Msg) []*dns.NS {
 }
 
 func (r *Recursive) isZoneCut(response *dns.Msg, currentDomain string) bool {
-	return r.getZoneCutSigner(response, currentDomain) != ""
+	return r.zoneCutSigner(response, currentDomain) != ""
 }

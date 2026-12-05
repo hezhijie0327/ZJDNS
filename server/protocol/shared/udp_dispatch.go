@@ -161,24 +161,10 @@ func (m *Mux) startUDPGroup(g *UDPGroup) error {
 		parts = append(parts, "DNSCrypt")
 	}
 	if len(parts) > 0 {
-		label += ": " + joinStrings(parts, ", ")
+		label += ": " + strings.Join(parts, ", ")
 	}
 	log.Infof("%s server started on %v", label, addrs)
 	return nil
-}
-
-// joinStrings joins strings with a separator (avoids importing strings
-// for a single Join call in the log label builder).
-func joinStrings(elems []string, sep string) string {
-	if len(elems) == 0 {
-		return ""
-	}
-	var result strings.Builder
-	result.WriteString(elems[0])
-	for _, e := range elems[1:] {
-		result.WriteString(sep + e)
-	}
-	return result.String()
 }
 
 // udpDispatchLoop reads datagrams from the shared UDP socket,

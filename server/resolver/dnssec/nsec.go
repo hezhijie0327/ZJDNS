@@ -195,31 +195,28 @@ func HasCompactNXNAME(response *dns.Msg) bool {
 
 // matchesNSECDenial checks whether an NSEC record proves the requested denial.
 func matchesNSECDenial(nsec *dns.NSEC, normalizedQname string, qtype uint16, denialType string) bool {
-	switch denialType {
-	case "NXDOMAIN":
-		// DNS names from wire are already canonical; normalisedQname is
-		// pre-canonicalised by the caller.
-		return isDomainInRange(normalizedQname, nsec.Header().Name, nsec.NextDomain)
-	case "NODATA":
-		owner := nsec.Header().Name
-		if dns.EqualName(owner, normalizedQname) {
-			// RFC 6840 §4.3: CNAME bit set means a CNAME exists
-			// at this name — NODATA is false.
-			if slices.Contains(nsec.TypeBitMap, dns.TypeCNAME) {
-				return false
-			}
-			return !slices.Contains(nsec.TypeBitMap, qtype)
-		}
-		// RFC 4035 §5.4 / §3.1.3.4: wildcard-expanded NODATA (QNAME does not
-		// exist, *.zone exists without QTYPE) is proven by the NSEC at the
-		// wildcard owner *.ancestor whose bitmap lacks QTYPE and CNAME.
-		if strings.HasPrefix(owner, "*.") && dnsutil.IsBelow(owner[2:], normalizedQname) {
-			if slices.Contains(nsec.TypeBitMap, dns.TypeCNAME) {
-				return false
-			}
-			return !slices.Contains(nsec.TypeBitMap, qtype)
-		}
+	// Only "NODATA" reaches here: verifyNSEC routes NXDOMAIN proofs through
+	// nsecProvesNXDOMAIN before this helper runs (harvest passes "").
+	if denialType != "NODATA" {
 		return false
+	}
+	owner := nsec.Header().Name
+	if dns.EqualName(owner, normalizedQname) {
+		// RFC 6840 §4.3: CNAME bit set means a CNAME exists
+		// at this name — NODATA is false.
+		if slices.Contains(nsec.TypeBitMap, dns.TypeCNAME) {
+			return false
+		}
+		return !slices.Contains(nsec.TypeBitMap, qtype)
+	}
+	// RFC 4035 §5.4 / §3.1.3.4: wildcard-expanded NODATA (QNAME does not
+	// exist, *.zone exists without QTYPE) is proven by the NSEC at the
+	// wildcard owner *.ancestor whose bitmap lacks QTYPE and CNAME.
+	if strings.HasPrefix(owner, "*.") && dnsutil.IsBelow(owner[2:], normalizedQname) {
+		if slices.Contains(nsec.TypeBitMap, dns.TypeCNAME) {
+			return false
+		}
+		return !slices.Contains(nsec.TypeBitMap, qtype)
 	}
 	return false
 }

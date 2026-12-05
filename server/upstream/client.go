@@ -372,7 +372,7 @@ func (c *Client) Close() {
 // needsTCPFallback checks whether a UDP result should be retried over TCP.
 // Caller-side cancellation (resolver first-wins fan-out) is not a transport
 // failure — falling back on it wastes a TCP attempt that fails immediately.
-func (c *Client) needsTCPFallback(result *Result, protocol string) bool {
+func needsTCPFallback(result *Result, protocol string) bool {
 	if protocol == config.ProtoTCP || errors.Is(result.Error, context.Canceled) {
 		return false
 	}

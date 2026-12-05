@@ -137,8 +137,10 @@ func (s *Server) handleDTLSConnection(conn net.Conn) {
 		// deadline fires, Read returns a timeout error and the connection
 		// is closed.  pion/dtls sends a fatal alert on close.
 		if err := conn.SetReadDeadline(time.Now().Add(idleTimeout)); err != nil {
+			// A closed/underlying-dead conn fails every deadline set — retrying
+			// would spin the loop at 100% CPU forever; the conn is done.
 			log.Debugf("TLS: DTLS SetReadDeadline error: %v", err)
-			continue
+			return
 		}
 
 		// Fresh pooled buffer per datagram — ownership transfers to the

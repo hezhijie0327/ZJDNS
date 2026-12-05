@@ -200,16 +200,6 @@ func DetectUDPProtocol(data []byte) string {
 		return ProtoQUIC
 	}
 
-	// QUIC short header (RFC 9000 §16: Form=0, Fixed=1 → first byte
-	// 0x40-0x7F): a 1-RTT packet for an established connection.  NAT
-	// rebinding surfaces as a short-header datagram from a never-seen source
-	// address; falling through to the caller's DNSCrypt fallback made the
-	// dispatch register the source as "dnscrypt" and per-packet drop
-	// everything — a connection blackhole.  The QUIC stack matches the
-	// destination connection ID instead: it processes a migrated path or
-	// silently drops an unknown connection.  Plain-DNS-shaped datagrams (the
-	// cert fetch, whose ID high byte is random) never reach here.
-
 	// TLS-family record types: change_cipher_spec(0x14), alert(0x15),
 	// handshake(0x16), application_data(0x17), header(0x18).  The version
 	// must be an exact known record version.

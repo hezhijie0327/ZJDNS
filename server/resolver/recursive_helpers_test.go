@@ -209,7 +209,7 @@ func TestResolveNextNameservers_CoveredGlueProceedsInBackground(t *testing.T) {
 	}}
 	r := newTestRecursive()
 	r.resolver.queryClient = client
-	// A real (empty) cache is required: with cache nil, getRootServers
+	// A real (empty) cache is required: with cache nil, lookupRootServers
 	// bypasses rootCache and returns the real root hints — the fake would
 	// reject them instantly instead of hanging.
 	r.cache = cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)

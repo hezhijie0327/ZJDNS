@@ -12,6 +12,6 @@ func BenchmarkShuffleSlice(b *testing.B) {
 	}
 	b.ResetTimer()
 	for b.Loop() {
-		ShuffleSlice(s)
+		shuffleSlice(s)
 	}
 }

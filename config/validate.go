@@ -405,6 +405,10 @@ func validateLatencyProbeStep(index int, step *LatencyProbeStep) error {
 	if protocol == "" {
 		return fmt.Errorf("latency_probe step %d: protocol cannot be empty", index)
 	}
+	// Write the normalized protocol back: the probe engine switches on the
+	// stored value, so an uppercase config entry would pass validation here
+	// and then die at runtime with "unsupported probe protocol".
+	step.Protocol = protocol
 	switch protocol {
 	case ProtoPing:
 	case ProtoTCP:

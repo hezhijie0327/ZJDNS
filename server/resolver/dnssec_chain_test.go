@@ -84,7 +84,7 @@ func newTestRecursive() *Recursive {
 	return &Recursive{delegations: lrumap.New[string, *delegationEntry](10000), resolver: r}
 }
 
-// ── isZoneCut / getZoneCutSigner ──────────────────────────────────────────────
+// ── isZoneCut / zoneCutSigner ──────────────────────────────────────────────
 
 func TestIsZoneCut_NormalResponse(t *testing.T) {
 	rr := newTestRecursive()
@@ -98,8 +98,8 @@ func TestIsZoneCut_NormalResponse(t *testing.T) {
 	if rr.isZoneCut(msg, zone+".") {
 		t.Error("isZoneCut should return false when RRSIG signer matches currentDomain")
 	}
-	if s := rr.getZoneCutSigner(msg, zone+"."); s != "" {
-		t.Errorf("getZoneCutSigner should return empty, got %q", s)
+	if s := rr.zoneCutSigner(msg, zone+"."); s != "" {
+		t.Errorf("zoneCutSigner should return empty, got %q", s)
 	}
 }
 
@@ -116,9 +116,9 @@ func TestIsZoneCut_CrossZoneDelegation(t *testing.T) {
 	if !rr.isZoneCut(msg, parentZone+".") {
 		t.Error("isZoneCut should detect zone cut when RRSIG signer is subdomain of currentDomain")
 	}
-	signer := rr.getZoneCutSigner(msg, parentZone+".")
+	signer := rr.zoneCutSigner(msg, parentZone+".")
 	if signer != childZone+"." {
-		t.Errorf("getZoneCutSigner should return child zone %q, got %q", childZone, signer)
+		t.Errorf("zoneCutSigner should return child zone %q, got %q", childZone, signer)
 	}
 }
 
@@ -128,8 +128,8 @@ func TestIsZoneCut_EmptyAnswer(t *testing.T) {
 	if rr.isZoneCut(msg, "example.com.") {
 		t.Error("isZoneCut should return false for empty answer")
 	}
-	if rr.getZoneCutSigner(msg, "example.com.") != "" {
-		t.Error("getZoneCutSigner should return empty for empty answer")
+	if rr.zoneCutSigner(msg, "example.com.") != "" {
+		t.Error("zoneCutSigner should return empty for empty answer")
 	}
 }
 
@@ -187,9 +187,9 @@ func TestIsZoneCut_ConsolidatedWithGetZoneCutSigner(t *testing.T) {
 	msg := &dns.Msg{Answer: []dns.RR{a, rrsig}}
 
 	isCut := rr.isZoneCut(msg, parentZone+".")
-	signer := rr.getZoneCutSigner(msg, parentZone+".")
+	signer := rr.zoneCutSigner(msg, parentZone+".")
 	if isCut != (signer != "") {
-		t.Error("isZoneCut and getZoneCutSigner must be consistent")
+		t.Error("isZoneCut and zoneCutSigner must be consistent")
 	}
 }
 
@@ -667,7 +667,7 @@ func TestGetZoneCutSigner_NilRRSIGs(t *testing.T) {
 		Extra:  []dns.RR{nil},
 	}
 
-	signer := rr.getZoneCutSigner(msg, zone+".")
+	signer := rr.zoneCutSigner(msg, zone+".")
 	if signer != "" {
 		t.Errorf("Expected empty signer (matching zone), got %q", signer)
 	}
@@ -724,7 +724,7 @@ func BenchmarkGetZoneCutSigner(b *testing.B) {
 
 	b.ResetTimer()
 	for b.Loop() {
-		rr.getZoneCutSigner(msg, zone+".")
+		rr.zoneCutSigner(msg, zone+".")
 	}
 }
 

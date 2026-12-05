@@ -79,11 +79,11 @@ func cacheRootHint(s cache.Store, name string, addrs []string) {
 	}
 }
 
-// getRootServers returns root server addresses ordered by probe latency.
+// lookupRootServers returns root server addresses ordered by probe latency.
 // Each root name is looked up via the normal NS cache path; on cold start
 // the name is bootstrapped from rootHints inline. Once cached, root servers
 // behave identically to any other NS.
-func (r *Recursive) getRootServers() []string {
+func (r *Recursive) lookupRootServers() []string {
 	if r == nil || r.cache == nil {
 		return allRootAddrs()
 	}
@@ -117,6 +117,7 @@ func (r *Recursive) getRootServers() []string {
 
 	hints := loadHints()
 	all := make([]string, 0, len(hints)*2) // ~2 addrs per root server
+	failedNames := 0
 	for name, addrs := range hints {
 		cached := r.lookupNSAddrsFromCache(name, func() { cacheRootHint(r.cache, name, addrs) })
 		if len(cached) == 0 {
@@ -127,6 +128,9 @@ func (r *Recursive) getRootServers() []string {
 			}
 			cached = r.lookupNSAddrsFromCache(name, nil)
 		}
+		if len(cached) == 0 {
+			failedNames++
+		}
 		all = append(all, cached...)
 	}
 	if len(all) == 0 {
@@ -134,8 +138,11 @@ func (r *Recursive) getRootServers() []string {
 	}
 	// A transient failure of one root name (unparseable hint or a failed
 	// cache read) must not permanently shrink the root set: merge the
-	// remaining hints.
-	if len(all) < len(hints) {
+	// remaining hints' raw addresses.  The check counts failed NAMES, not
+	// addresses — the full set holds ~26 addresses for 13 names, so an
+	// address-count comparison would only trip after seven names failed
+	// and the shrunk set would stay memoized for the whole root-cache TTL.
+	if failedNames > 0 {
 		seen := make(map[string]bool, len(all))
 		for _, a := range all {
 			seen[a] = true

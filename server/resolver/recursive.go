@@ -79,7 +79,7 @@ type Recursive struct {
 	// from server.features.address_family — explicit operator choice).
 	addressFamily string
 
-	// rootCache memoizes getRootServers' result: the root set changes at
+	// rootCache memoizes lookupRootServers' result: the root set changes at
 	// most monthly, but the uncached path issues 13 names × 2 types = 26
 	// spill-tier lookups per recursive query.
 	rootCacheMu   sync.Mutex
@@ -136,7 +136,7 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 
 	qname := dnsutil.Fqdn(question.Name)
 	question.Name = qname
-	nameservers := r.getRootServers()
+	nameservers := r.lookupRootServers()
 	currentDomain := "."
 	normalizedQname := zdnsutil.Canonical(qname)
 
@@ -564,9 +564,6 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 			return QueryResult{Cacheable: true, Poisoned: poisonSeen, Err: fmt.Errorf("could not resolve nameservers for %s", bestMatch)}
 		}
 
-		// A defense-uncertain referral (no positive UDP verification) must
-		// not seed the glue or delegation caches — same gate as the MQ warm
-		// above.
 		// A defense-uncertain referral (no positive UDP verification) must
 		// not seed the glue or delegation caches — same gate as the MQ warm
 		// above.

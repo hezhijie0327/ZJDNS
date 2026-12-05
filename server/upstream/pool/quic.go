@@ -2,6 +2,7 @@ package pool
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -252,9 +253,13 @@ func (p *QUIC) ReapDead() {
 
 // WarmUp dials a new QUIC connection and adds it to the pool without returning
 // it.  This pre-establishes the QUIC handshake so the first real query avoids
-// the dial latency.  If the pool is full the connection is discarded.
+// the dial latency.  A saturated or shut-down pool is a no-op (same semantics
+// as ConnPool.WarmUp — warm-up must not surface as a startup error).
 func (p *QUIC) WarmUp(ctx context.Context, key string, dialFunc func(context.Context, string) (*quic.Conn, error)) error {
 	_, err := p.Acquire(ctx, key, dialFunc)
+	if errors.Is(err, ErrNoAvailableSocket) || errors.Is(err, ErrMaxConnsReached) || errors.Is(err, ErrPoolShutdown) {
+		return nil
+	}
 	return err
 }
 

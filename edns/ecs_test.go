@@ -11,38 +11,42 @@ import (
 	"codeberg.org/miekg/dns/dnsutil"
 )
 
-func TestECSConfig_ValueForQType(t *testing.T) {
-	cfg := config.ECSConfig{
-		IPv4:       "1.2.3.0/24",
-		IPv6:       "2001:db8::/32",
-		PreferIPv4: true,
+func TestECSForQType(t *testing.T) {
+	newH := func(t *testing.T, preferV4 bool) *Handler {
+		t.Helper()
+		cfg := config.ECSConfig{
+			IPv4:       "1.2.3.0/24",
+			IPv6:       "2001:db8::/32",
+			PreferIPv4: preferV4,
+		}
+		h, err := NewHandler(cfg)
+		if err != nil {
+			t.Fatalf("NewHandler: %v", err)
+		}
+		return h
+	}
+	check := func(t *testing.T, h *Handler, qtype uint16, wantAddr string, wantPrefixInt int) {
+		t.Helper()
+		ecs := h.ECSForQType(qtype)
+		if ecs == nil {
+			t.Fatalf("ECSForQType(%d) = nil, want %s/%d", qtype, wantAddr, wantPrefixInt)
+		}
+		if got := ecs.Address.String(); got != wantAddr {
+			t.Errorf("ECSForQType(%d) address = %s, want %s", qtype, got, wantAddr)
+		}
+		if got := int(ecs.SourcePrefix); got != wantPrefixInt {
+			t.Errorf("ECSForQType(%d) prefix = %d, want %d", qtype, got, wantPrefixInt)
+		}
 	}
 
-	tests := []struct {
-		name  string
-		qtype uint16
-		want  string
-	}{
-		{"A prefers IPv4", 1, "1.2.3.0/24"},
-		{"AAAA prefers IPv6", 28, "2001:db8::/32"},
-		{"other prefers IPv4", 255, "1.2.3.0/24"},
-	}
+	h := newH(t, true)
+	// A prefers IPv4; AAAA prefers IPv6; other types follow PreferIPv4.
+	check(t, h, dns.TypeA, "1.2.3.0", 24)
+	check(t, h, dns.TypeAAAA, "2001:db8::", 32)
+	check(t, h, dns.TypeTXT, "1.2.3.0", 24)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := cfg.ValueForQType(tt.qtype)
-			if got != tt.want {
-				t.Errorf("ValueForQType(%d) = %q, want %q", tt.qtype, got, tt.want)
-			}
-		})
-	}
-
-	// Test PreferIPv4=false
-	cfg.PreferIPv4 = false
-	got := cfg.ValueForQType(255)
-	if got != "2001:db8::/32" {
-		t.Errorf("PreferIPv4=false: got %q, want %q", got, "2001:db8::/32")
-	}
+	// PreferIPv4=false: other types pick IPv6.
+	check(t, newH(t, false), dns.TypeTXT, "2001:db8::", 32)
 }
 
 func TestECSConfig_Validate(t *testing.T) {

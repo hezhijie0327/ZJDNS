@@ -246,19 +246,13 @@ func (s *Server) decrypt(b []byte) (msg *dns.Msg, query *dnscryptcrypto.Encrypte
 			}
 			decrypted, decErr := query.Decrypt(b, k.pair.Classical.ResolverSk)
 			if decErr == nil {
-				// RFC §8: cache shared keys to avoid X25519 per query.
-				// ClientPk is populated by Decrypt — read after return.
+				// RFC §8 shared-key cache: Decrypt derived this query's key
+				// already — reuse it for the response and warm the cache for
+				// the client's next query (a cache miss previously re-ran the
+				// same X25519 a second time).
 				cpk := query.ClientPk
-				if query.SharedKey == [dnscryptcrypto.SharedKeySize]byte{} {
-					if cached, ok := cacheSnapshot.Get(cpk); ok {
-						query.SharedKey = cached
-					} else {
-						sk, skErr := dnscryptcrypto.ComputeSharedKey(dnscryptcrypto.XChacha20Poly1305, &k.pair.Classical.ResolverSk, &cpk)
-						if skErr == nil {
-							cacheSnapshot.Set(cpk, sk)
-							query.SharedKey = sk
-						}
-					}
+				if _, ok := cacheSnapshot.Get(cpk); !ok {
+					cacheSnapshot.Set(cpk, query.SharedKey)
 				}
 			}
 			if decErr == nil {

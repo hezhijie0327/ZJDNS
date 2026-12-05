@@ -11,7 +11,6 @@ import (
 	"zjdns/server/handler"
 
 	"codeberg.org/miekg/dns"
-	"codeberg.org/miekg/dns/dnsutil"
 )
 
 // Zone evaluates zone rules against the incoming query.
@@ -48,7 +47,8 @@ var destructiveChaosNames = func() map[string]struct{} {
 // case-insensitive too, so a case-variant query (e.g. "zjdns.cache.clear")
 // would otherwise bypass the loopback gate below.
 func isDestructiveChaosName(qname string) bool {
-	_, ok := destructiveChaosNames[strings.ToLower(dnsutil.Canonical(qname))]
+	// qctx.Qname is canonical lowercase by the pipeline contract — no re-normalization.
+	_, ok := destructiveChaosNames[qname]
 	return ok
 }
 

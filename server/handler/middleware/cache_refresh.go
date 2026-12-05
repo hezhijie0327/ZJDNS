@@ -197,7 +197,7 @@ func (c *refreshCoordinator) serveExpiredWithRefresh(qctx *handler.QueryContext,
 			// Align with the miss path: propagate the resolution rcode
 			// (NXDOMAIN from the authoritative server was served as
 			// NOERROR/NODATA) and the DNSSEC validation EDE.
-			if qr.Rcode != 0 && qr.Rcode != dns.RcodeSuccess {
+			if qr.Rcode != dns.RcodeSuccess {
 				msg.Rcode = qr.Rcode
 			}
 			if qr.DNSSECEDE != 0 {

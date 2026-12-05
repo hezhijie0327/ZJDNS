@@ -194,7 +194,7 @@ func (r *Recursive) resolveNSAddressesConcurrent(ctx context.Context, nsRecords 
 		seen[addr] = struct{}{}
 		uniq = append(uniq, addr)
 	}
-	ShuffleSlice(uniq)
+	shuffleSlice(uniq)
 	allMu.Unlock()
 	return uniq
 }

@@ -336,12 +336,15 @@ func (q *EncryptedQuery) Decrypt(
 	// Derive the classical key unconditionally: q.SharedKey may hold a stale
 	// PQ-derived key from a reused EncryptedQuery, which would authenticate
 	// under the wrong key. The classical key is always derivable from
-	// ClientPk + serverSecretKey.
+	// ClientPk + serverSecretKey.  The fresh key is published in q.SharedKey
+	// so the caller (the server's decrypt path) can reuse it for the
+	// response and its RFC §8 cache instead of re-running the same X25519.
 	var sharedKey [SharedKeySize]byte
 	sharedKey, err = ComputeSharedKey(q.ESVersion, &serverSecretKey, &q.ClientPk)
 	if err != nil {
 		return nil, fmt.Errorf("computing shared key: %w", err)
 	}
+	q.SharedKey = sharedKey
 
 	idx += KeySize
 	copy(q.Nonce[:NonceSize/2], query[idx:idx+NonceSize/2])

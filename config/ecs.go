@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"net"
 	"strings"
-
-	"codeberg.org/miekg/dns"
 )
 
 // ECSOption represents an EDNS Client Subnet option with address and prefix
@@ -75,33 +73,6 @@ func (c ECSConfig) IsEmpty() bool {
 // value.
 func (c ECSConfig) HasAuto() bool {
 	return IsAutoECSValue(c.IPv4) || IsAutoECSValue(c.IPv6)
-}
-
-// ValueForQType returns the ECS subnet string appropriate for the given query
-// type.
-func (c ECSConfig) ValueForQType(qtype uint16) string {
-	if qtype == dns.TypeA {
-		if c.IPv4 != "" {
-			return c.IPv4
-		}
-		return c.IPv6
-	}
-	if qtype == dns.TypeAAAA {
-		if c.IPv6 != "" {
-			return c.IPv6
-		}
-		return c.IPv4
-	}
-	if c.PreferIPv4 {
-		if c.IPv4 != "" {
-			return c.IPv4
-		}
-		return c.IPv6
-	}
-	if c.IPv6 != "" {
-		return c.IPv6
-	}
-	return c.IPv4
 }
 
 // Validate checks that the ECS configuration contains valid subnet values.

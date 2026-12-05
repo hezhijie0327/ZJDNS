@@ -145,7 +145,7 @@ func (c *CryptoValidator) CacheZoneKeys(zone string, keys []*dns.DNSKEY, sigs []
 			continue
 		}
 		ttl := k.Hdr.TTL
-		if t := sigValidityCap(sigs, k); t < ttl {
+		if t := sigValidityCap(sigs); t < ttl {
 			ttl = t
 		}
 		stored := *k
@@ -167,7 +167,7 @@ func (c *CryptoValidator) CacheZoneKeys(zone string, keys []*dns.DNSKEY, sigs []
 // sigValidityCap returns the largest TTL allowed for a key by the remaining
 // validity of the RRSIGs covering it (RFC 4035 §5.3.3). Unbounded when no
 // signature covers the key.
-func sigValidityCap(sigs []*dns.RRSIG, _ *dns.DNSKEY) uint32 {
+func sigValidityCap(sigs []*dns.RRSIG) uint32 {
 	now := uint32(log.NowUnix()) //nolint:gosec // G115: DNSSEC timestamp — protocol-bounded uint32
 	minRemaining := ^uint32(0)
 	for _, sig := range sigs {
@@ -231,16 +231,6 @@ func (c *CryptoValidator) ZoneKeys(zone string) []*dns.DNSKEY {
 		if remaining > 0 {
 			c.zoneKeyMemo.Set(zone, zoneKeyMemoEntry{keys: keys, expiry: log.NowUnix() + int64(remaining)})
 		}
-	}
-	return keys
-}
-
-// RootKeys returns deep copies of the root trust anchor DNSKEYs. Callers must
-// not mutate the anchors — they are security-critical validation state.
-func (c *CryptoValidator) RootKeys() []*dns.DNSKEY {
-	keys := make([]*dns.DNSKEY, len(c.rootKeys))
-	for i, k := range c.rootKeys {
-		keys[i] = k.Clone().(*dns.DNSKEY)
 	}
 	return keys
 }

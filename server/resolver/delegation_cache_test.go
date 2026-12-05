@@ -312,11 +312,11 @@ func TestDelegationSpillRoundTrip(t *testing.T) {
 	}
 	chain := &dnssecChain{childDS: dsRecords}
 	r1.storeDelegation("baidu.com.", "com.", nsRecords, []string{"1.2.3.4:53"}, chain, 0)
-	r1.loadDelegationNS(ns, 0, 100) // enables the spill tier
-	r1.flushDelegationSpill()       // memory → spill
+	r1.loadDelegationNS(ns, 100) // enables the spill tier
+	r1.flushDelegationSpill()    // memory → spill
 
 	r2 := &Recursive{resolver: &Resolver{}, delegations: lrumap.New[string, *delegationEntry](100)}
-	r2.loadDelegationNS(ns, 0, 100)
+	r2.loadDelegationNS(ns, 100)
 	rec, ok := r2.lookupDelegation("www.baidu.com.", dns.TypeA)
 	if !ok {
 		t.Fatal("delegation not restored")
@@ -337,7 +337,7 @@ func TestDelegationSpillRoundTrip(t *testing.T) {
 func TestDelegationSpillEvictPromote(t *testing.T) {
 	ns := delegationTestNS(t)
 	r := &Recursive{resolver: &Resolver{}, delegations: lrumap.New[string, *delegationEntry](2)}
-	r.loadDelegationNS(ns, 0, 2)
+	r.loadDelegationNS(ns, 2)
 	if r.spill == nil {
 		t.Fatal("spill tier not enabled")
 	}
@@ -387,11 +387,11 @@ func TestDelegationNSRoundTrip(t *testing.T) {
 	chain := &dnssecChain{childDS: dsRecords}
 	r1 := &Recursive{resolver: &Resolver{}, delegations: lrumap.New[string, *delegationEntry](100)}
 	r1.storeDelegation("baidu.com.", "com.", nsRecords, []string{"1.2.3.4:53"}, chain, 0)
-	r1.loadDelegationNS(ns, 0, 100) // enables the disk tier on the namespace
-	r1.flushDelegationSpill()       // memory → namespace
+	r1.loadDelegationNS(ns, 100) // enables the disk tier on the namespace
+	r1.flushDelegationSpill()    // memory → namespace
 
 	r2 := &Recursive{resolver: &Resolver{}, delegations: lrumap.New[string, *delegationEntry](100)}
-	r2.loadDelegationNS(ns, 0, 100)
+	r2.loadDelegationNS(ns, 100)
 	rec, ok := r2.lookupDelegation("www.baidu.com.", dns.TypeA)
 	if !ok {
 		t.Fatal("delegation not restored from the unified namespace")

@@ -179,20 +179,24 @@ func (m *CacheStore) buildError(qctx *handler.QueryContext) *dns.Msg {
 	ecsOpt := qctx.ECSOpt
 	queryErr := qr.Err
 
-	// Try cache fallback — fresh or stale.
-	if entry, found, isExpired := m.store.Get(qname, qtype, qctx.Qclass, ecsOpt); found {
-		if !isExpired || entry.CanServeExpired(config.DefaultStaleMaxAge) {
-			if log.IsDebug() {
-				log.Debugf("CACHE: serving cached result for %s, ttl_remaining=%d", qname, entry.RemainingTTL())
+	// Try cache fallback — fresh or stale.  Skipped when CacheLookup already
+	// materialized and dropped this key's entry as expired-unservable: the
+	// re-Get deterministically returns the same entry (see the flag doc).
+	if !qctx.CacheExpiredUnservable {
+		if entry, found, isExpired := m.store.Get(qname, qtype, qctx.Qclass, ecsOpt); found {
+			if !isExpired || entry.CanServeExpired(config.DefaultStaleMaxAge) {
+				if log.IsDebug() {
+					log.Debugf("CACHE: serving cached result for %s, ttl_remaining=%d", qname, entry.RemainingTTL())
+				}
+				qctx.Result = "error"
+				return buildCacheResponse(qctx, entry, isExpired)
 			}
-			qctx.Result = "error"
-			return buildCacheResponse(qctx, entry, isExpired)
+			// Entry cannot serve stale and is dropped — release the pooled
+			// TTL-offset slice and response wire (buildCacheResponse would
+			// have released both).
+			entry.ReleaseOffsets()
+			pool.ReleaseWire(entry.ResponseWire)
 		}
-		// Entry cannot serve stale and is dropped — release the pooled
-		// TTL-offset slice and response wire (buildCacheResponse would
-		// have released both).
-		entry.ReleaseOffsets()
-		pool.ReleaseWire(entry.ResponseWire)
 	}
 
 	if log.IsDebug() {

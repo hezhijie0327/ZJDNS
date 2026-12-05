@@ -48,10 +48,6 @@ type probeKey struct {
 	qtype uint16
 }
 
-// nsProbeTimeoutMS is the per-step timeout (milliseconds) for NS-address
-// latency probes.
-const nsProbeTimeoutMS = 100
-
 // nsPending deduplicates concurrent ProbeNSAddrs calls by sorted IP set.
 // It is deliberately global — NS latency probing is naturally cross-query
 // (the same authoritative nameservers serve many domains), so sharing a
@@ -300,8 +296,8 @@ func ProbeNSAddrs(ctx context.Context, cache CacheSetter, addrs []string) {
 // the DNS measurement, which is exactly the latency the resolver experiences.
 func defaultNSProbeSteps() []config.LatencyProbeStep {
 	return []config.LatencyProbeStep{
-		{Protocol: config.ProtoDNS, Port: config.DefaultProbePortDNS, Timeout: nsProbeTimeoutMS},
-		{Protocol: config.ProtoDNSTCP, Port: config.DefaultProbePortDNS, Timeout: nsProbeTimeoutMS},
+		{Protocol: config.ProtoDNS, Port: config.DefaultProbePortDNS, Timeout: config.DefaultNSProbeStepTimeoutMS},
+		{Protocol: config.ProtoDNSTCP, Port: config.DefaultProbePortDNS, Timeout: config.DefaultNSProbeStepTimeoutMS},
 	}
 }
 

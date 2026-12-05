@@ -2,9 +2,6 @@ package ttl
 
 import (
 	"testing"
-
-	"codeberg.org/miekg/dns"
-	"codeberg.org/miekg/dns/rdata"
 )
 
 func BenchmarkIsExpired(b *testing.B) {
@@ -52,16 +49,5 @@ func BenchmarkElapsed(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		_ = Elapsed(now - 60)
-	}
-}
-
-func BenchmarkDeductElapsedCyclical(b *testing.B) {
-	rrs := []dns.RR{
-		&dns.A{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, A: rdata.A{}},
-		&dns.AAAA{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 600}, AAAA: rdata.AAAA{}},
-	}
-	b.ResetTimer()
-	for b.Loop() {
-		_ = DeductElapsedCyclical(rrs, 120)
 	}
 }

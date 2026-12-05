@@ -716,7 +716,8 @@ func TestEvaluator_TTLCyclical(t *testing.T) {
 	}
 
 	elapsed := ttl.Elapsed(result.CreatedAt)
-	deducted := ttl.DeductElapsedCyclical(result.Answer, elapsed)
+	deducted := result.Answer
+	ttl.DeductInPlace(deducted, elapsed)
 	if len(deducted) != 1 {
 		t.Fatalf("deducted len = %d, want 1", len(deducted))
 	}

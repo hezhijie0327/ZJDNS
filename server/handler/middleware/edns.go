@@ -130,7 +130,7 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 					log.Debugf("EDNS: bad server cookie length %d (expected %d) from %s, returning BADCOOKIE", len(cookieOpt.ServerCookie), edns.DefaultCookieServerLen, qctx.ClientIP)
 				}
 				qctx.Result = "badcookie"
-				qctx.Res = m.buildBadCookieResponse(req, qctx.ClientIP, cookieOpt, qctx.ECSOpt, m.keepaliveFor(qctx))
+				qctx.Res = m.buildBadCookieResponse(req, qctx.ClientIP, cookieOpt, qctx.ECSOpt, qctx.ClientWantsPadding, m.keepaliveFor(qctx))
 				return nil
 			}
 		}
@@ -154,7 +154,7 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 						log.Debugf("EDNS: bad server cookie (status=%d) from %s, returning BADCOOKIE", cookieStatus, qctx.ClientIP)
 					}
 					qctx.Result = "badcookie"
-					qctx.Res = m.buildBadCookieResponse(req, qctx.ClientIP, cookieOpt, qctx.ECSOpt, m.keepaliveFor(qctx))
+					qctx.Res = m.buildBadCookieResponse(req, qctx.ClientIP, cookieOpt, qctx.ECSOpt, qctx.ClientWantsPadding, m.keepaliveFor(qctx))
 					return nil
 				}
 			}
@@ -191,7 +191,7 @@ func (m *EDNS) keepaliveFor(qctx *handler.QueryContext) uint16 {
 	return 0
 }
 
-func (m *EDNS) buildBadCookieResponse(req *dns.Msg, clientIP net.IP, cookieOpt *edns.CookieOption, ecsOpt *edns.ECSOption, keepalive uint16) *dns.Msg {
+func (m *EDNS) buildBadCookieResponse(req *dns.Msg, clientIP net.IP, cookieOpt *edns.CookieOption, ecsOpt *edns.ECSOption, wantsPadding bool, keepalive uint16) *dns.Msg {
 	msg := handler.BuildResponseMsg(req)
 	msg.Rcode = dns.RcodeBadCookie
 	if cookieOpt == nil {
@@ -216,7 +216,7 @@ func (m *EDNS) buildBadCookieResponse(req *dns.Msg, clientIP net.IP, cookieOpt *
 	serverCookie := m.edns.GenerateServerCookie(clientIP, cookieOpt.ClientCookie)
 	cookieStr := edns.BuildCookieResponse(cookieOpt.ClientCookie, serverCookie)
 
-	m.edns.ApplyToMessage(msg, ecsOpt, false, cookieStr, nil, false, edns.HasPaddingOption(req), keepalive)
+	m.edns.ApplyToMessage(msg, ecsOpt, false, cookieStr, nil, false, wantsPadding, keepalive)
 	return msg
 }
 

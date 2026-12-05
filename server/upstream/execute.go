@@ -52,10 +52,10 @@ func (c *Client) execute(ctx context.Context, msg *dns.Msg, server *config.Upstr
 		useTCP := protocol == config.ProtoDNSCryptTCP
 		result.Response, result.Error = c.dnscryptClient.Execute(queryCtx, msg, server, useTCP)
 
-		if !useTCP && result.Error == nil && result.Response != nil && result.Response.Truncated {
-			log.Debugf("UPSTREAM: DNSCrypt UDP response truncated for %s, falling back to TCP", qname)
-			useTCP = true
-		} else if !useTCP && result.Error != nil && !errors.Is(result.Error, context.Canceled) {
+		// No Truncated check here: dnscryptClient.Execute resolves TC
+		// internally (padding escalation, then a TCP retry) — a truncated
+		// response never escapes it.
+		if !useTCP && result.Error != nil && !errors.Is(result.Error, context.Canceled) {
 			// Same cancellation gate as the plain-UDP branch: a first-win
 			// cancel is not a transport failure, and a doomed TCP attempt
 			// on it only burns a slot.
@@ -104,7 +104,7 @@ func (c *Client) execute(ctx context.Context, msg *dns.Msg, server *config.Upstr
 
 		result.Protocol = server.Protocol
 
-		if c.needsTCPFallback(result, protocol) {
+		if needsTCPFallback(result, protocol) {
 			if result.Response != nil && result.Response.Truncated {
 				log.Debugf("UPSTREAM: UDP response truncated for %s, falling back to TCP for %s", qname, server.Address)
 			} else {

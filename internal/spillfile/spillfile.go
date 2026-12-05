@@ -52,11 +52,6 @@ type WarmEntry struct {
 	Wire      []byte
 }
 
-// warmHeap is a min-heap on Ts over at most topN candidates: the root is the
-// coldest of the current top-N set and is evicted whenever a newer record
-// arrives (top-K newest selection in O(n log max) instead of a full sort).
-type warmHeap []Entry
-
 // fileRef is the immutable handle snapshot taken by every reader before it
 // leaves the metadata lock: preads run against the snapshot, so a Compact
 // swapping the file handle never races an in-flight read.  internal/poll
@@ -175,16 +170,6 @@ var (
 		},
 	}
 )
-
-func (h warmHeap) Len() int { return len(h) }
-
-func (h warmHeap) Less(i, j int) bool { return h[i].Ts < h[j].Ts }
-
-func (h warmHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
-
-func (h *warmHeap) Push(x any) { *h = append(*h, x.(Entry)) }
-
-func (h *warmHeap) Pop() any { old := *h; n := len(old); e := old[n-1]; *h = old[:n-1]; return e }
 
 // Open opens the spill file at path and rebuilds the in-memory structures by
 // scanning it: the sorted region into the sparse index, the tail region into
@@ -449,27 +434,6 @@ func (s *Store) Entries() []Entry {
 }
 
 // Clear removes all records (index + file truncated back to the header).
-func (s *Store) Clear() error {
-	s.wmu.Lock()
-	defer s.wmu.Unlock()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ref := s.fref.Load()
-	if err := s.writeHeader(int64(headerLen), 0); err != nil {
-		return err
-	}
-	if err := ref.f.Truncate(int64(headerLen)); err != nil {
-		return err
-	}
-	s.tail = int64(headerLen)
-	s.sortedEnd = int64(headerLen)
-	s.gen++
-	s.sparse = nil
-	s.tailMap = make(map[string]tailEntry)
-	s.resetMisses()
-	return nil
-}
-
 // Flush fsyncs the file — called periodically and on shutdown for
 // durability (Put only reaches the page cache).  The fsync runs without mu:
 // holding it stalls every Get/Set/Put for the full disk sync.
@@ -501,12 +465,6 @@ func (s *Store) Close() error {
 }
 
 // FileSize returns the current file size in bytes (including the header).
-func (s *Store) FileSize() int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.tail
-}
-
 // sortedRecordCount returns the total number of records across all sparse
 // blocks.  Caller must hold mu.
 func (s *Store) sortedRecordCount() int {
@@ -520,34 +478,3 @@ func (s *Store) sortedRecordCount() int {
 // EntryCount returns the number of indexed records, excluding tombstoned
 // keys (a full-key scan — called only at startup and in tests).  Metadata
 // is snapshotted under mu; the block reads run outside it.
-func (s *Store) EntryCount() int {
-	s.mu.Lock()
-	n := 0
-	tail := make(map[string]struct{}, len(s.tailMap))
-	for k, te := range s.tailMap {
-		tail[k] = struct{}{}
-		if !te.deleted {
-			n++
-		}
-	}
-	blocks := append([]sparseEntry(nil), s.sparse...)
-	ref := s.fref.Load()
-	s.mu.Unlock()
-
-	for _, blk := range blocks {
-		buf := acquireBlockBuf(int(blk.blockEnd - blk.blockStart))
-		block := buf[:blk.blockEnd-blk.blockStart]
-		if _, err := ref.f.ReadAt(block, blk.blockStart); err != nil {
-			releaseBlockBuf(block)
-			continue
-		}
-		scanBlock(blk.blockStart, block, func(key string, _ int64, _ int, _ bool, _ int64, _ int) bool {
-			if _, inTail := tail[key]; !inTail {
-				n++
-			}
-			return true
-		})
-		releaseBlockBuf(block)
-	}
-	return n
-}

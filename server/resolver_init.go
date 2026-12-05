@@ -45,7 +45,6 @@ func initResolver(
 		DNSSECEnforce:        cfg.Server.Features.DNSSECEnforce,
 		AddressFamily:        cfg.Server.Features.AddressFamily,
 		DelegationMaxEntries: cfg.Server.Features.Cache.Delegation.Limit.Mem,
-		DelegationSpillLimit: cfg.Server.Features.Cache.Delegation.Limit.Disk,
 		StateStore:           delegationNS,
 		Ctx:                  backgroundCtx,
 	})

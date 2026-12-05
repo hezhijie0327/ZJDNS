@@ -47,8 +47,8 @@ func TestPutGet(t *testing.T) {
 		}
 	}
 
-	if got := st.EntryCount(); got != 3 {
-		t.Fatalf("EntryCount = %d, want 3", got)
+	if got := len(st.Entries()); got != 3 {
+		t.Fatalf("Entries = %d, want 3", got)
 	}
 	if _, _, _, _, ok := st.Get("missing"); ok {
 		t.Fatal("missing key returned ok")
@@ -76,8 +76,8 @@ func TestOpenRebuildsIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = st2.Close() }()
-	if got := st2.EntryCount(); got != 2 {
-		t.Fatalf("EntryCount = %d, want 2", got)
+	if got := len(st2.Entries()); got != 2 {
+		t.Fatalf("Entries = %d, want 2", got)
 	}
 	_, _, validated, wire, ok := st2.Get("a")
 	if !ok || !validated || string(wire) != "wire-a" {
@@ -109,8 +109,8 @@ func TestOpenDedupNewestTs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = st2.Close() }()
-	if got := st2.EntryCount(); got != 1 {
-		t.Fatalf("EntryCount = %d, want 1 (dedup)", got)
+	if got := len(st2.Entries()); got != 1 {
+		t.Fatalf("Entries = %d, want 1 (dedup)", got)
 	}
 	ts, ttl, validated, wire, ok := st2.Get("dup")
 	if !ok || ts != 200 || ttl != 20 || !validated || string(wire) != "new" {
@@ -148,8 +148,8 @@ func TestOpenTruncatedTail(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = st2.Close() }()
-	if got := st2.EntryCount(); got != 1 {
-		t.Fatalf("EntryCount = %d, want 1 (truncated record dropped)", got)
+	if got := len(st2.Entries()); got != 1 {
+		t.Fatalf("Entries = %d, want 1 (truncated record dropped)", got)
 	}
 	if _, _, _, wire, ok := st2.Get("good"); !ok || string(wire) != "wire-good" {
 		t.Fatalf("good record lost: ok=%t wire=%q", ok, wire)
@@ -190,8 +190,8 @@ func TestCompact(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got := st.EntryCount(); got != 3 {
-		t.Fatalf("EntryCount = %d, want 3", got)
+	if got := len(st.Entries()); got != 3 {
+		t.Fatalf("Entries = %d, want 3", got)
 	}
 	for i := 1; i <= 3; i++ {
 		if _, _, _, wire, ok := st.Get(fmt.Sprintf("k%d", i)); !ok || string(wire) != fmt.Sprintf("wire-%d", i) {
@@ -210,7 +210,7 @@ func TestCompact(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = st2.Close() }()
-	if got := st2.EntryCount(); got != 3 {
+	if got := len(st2.Entries()); got != 3 {
 		t.Fatalf("EntryCount after reopen = %d, want 3", got)
 	}
 	if _, _, _, wire, ok := st2.Get("k2"); !ok || string(wire) != "wire-2" {
@@ -242,43 +242,13 @@ func TestCompactKeepOldestNDrops(t *testing.T) {
 	if err := st.Compact(func(key string, _ int64, _ int) bool { return !drop[key] }); err != nil {
 		t.Fatal(err)
 	}
-	if got := st.EntryCount(); got != 2 {
-		t.Fatalf("EntryCount = %d, want 2", got)
+	if got := len(st.Entries()); got != 2 {
+		t.Fatalf("Entries = %d, want 2", got)
 	}
 	for i := 3; i <= 4; i++ {
 		if _, _, _, _, ok := st.Get(fmt.Sprintf("k%d", i)); !ok {
 			t.Fatalf("k%d missing", i)
 		}
-	}
-}
-
-func TestClear(t *testing.T) {
-	path := tmpPath(t)
-	st, err := Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = st.Close() }()
-	if err := st.Put("a", 100, 10, false, []byte("w")); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Clear(); err != nil {
-		t.Fatal(err)
-	}
-	if got := st.EntryCount(); got != 0 {
-		t.Fatalf("EntryCount = %d, want 0", got)
-	}
-	if _, _, _, _, ok := st.Get("a"); ok {
-		t.Fatal("cleared key still present")
-	}
-	if size := st.FileSize(); size != int64(headerLen) {
-		t.Fatalf("FileSize = %d, want %d", size, headerLen)
-	}
-	if err := st.Put("b", 200, 20, true, []byte("w2")); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, wire, ok := st.Get("b"); !ok || string(wire) != "w2" {
-		t.Fatal("Put after Clear failed")
 	}
 }
 
@@ -320,8 +290,8 @@ func TestCorruptMiddleRecord(t *testing.T) {
 	}
 	defer func() { _ = st2.Close() }()
 	// The corrupt record cuts the file back — "good" survives, "evil" is gone.
-	if got := st2.EntryCount(); got != 1 {
-		t.Fatalf("EntryCount = %d, want 1", got)
+	if got := len(st2.Entries()); got != 1 {
+		t.Fatalf("Entries = %d, want 1", got)
 	}
 	if _, _, _, _, ok := st2.Get("good"); !ok {
 		t.Fatal("good record lost")
@@ -354,8 +324,8 @@ func TestConcurrentPutGet(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
-	if got := st.EntryCount(); got != 4000 {
-		t.Fatalf("EntryCount = %d, want 4000", got)
+	if got := len(st.Entries()); got != 4000 {
+		t.Fatalf("Entries = %d, want 4000", got)
 	}
 }
 
@@ -391,7 +361,7 @@ func TestMergeAndSortedLookup(t *testing.T) {
 	if err := st.Compact(func(string, int64, int) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
-	if got := st.EntryCount(); got != 300 {
+	if got := len(st.Entries()); got != 300 {
 		t.Fatalf("EntryCount after merge = %d, want 300", got)
 	}
 	for i := range 300 {
@@ -413,7 +383,7 @@ func TestMergeAndSortedLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = st2.Close() }()
-	if got := st2.EntryCount(); got != 300 {
+	if got := len(st2.Entries()); got != 300 {
 		t.Fatalf("EntryCount after reopen = %d, want 300", got)
 	}
 	for i := 297; i < 300; i++ {
@@ -450,7 +420,7 @@ func TestTailSupersedesSorted(t *testing.T) {
 	if err := st.Compact(func(string, int64, int) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
-	if got := st.EntryCount(); got != 1 {
+	if got := len(st.Entries()); got != 1 {
 		t.Fatalf("EntryCount after second merge = %d, want 1", got)
 	}
 	if _, _, _, wire, ok := st.Get("a.example."); !ok || string(wire) != "v2" {
@@ -482,14 +452,14 @@ func TestDeleteTombstone(t *testing.T) {
 	if _, _, _, _, ok := st.Get("keep.example."); !ok {
 		t.Fatal("kept key lost")
 	}
-	if got := st.EntryCount(); got != 1 {
+	if got := len(st.Entries()); got != 1 {
 		t.Fatalf("EntryCount with tombstone = %d, want 1", got)
 	}
 	// The merge physically drops the tombstoned record.
 	if err := st.Compact(func(string, int64, int) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
-	if got := st.EntryCount(); got != 1 {
+	if got := len(st.Entries()); got != 1 {
 		t.Fatalf("EntryCount after merge = %d, want 1", got)
 	}
 	if _, _, _, _, ok := st.Get("drop.example."); ok {
@@ -517,8 +487,8 @@ func TestMergeDedupNewestTs(t *testing.T) {
 	if !ok || ts != 200 || ttl != 20 || !validated || string(wire) != "new" {
 		t.Fatalf("dedup picked wrong record: ok=%t ts=%d ttl=%d validated=%t wire=%q", ok, ts, ttl, validated, wire)
 	}
-	if got := st.EntryCount(); got != 1 {
-		t.Fatalf("EntryCount = %d, want 1", got)
+	if got := len(st.Entries()); got != 1 {
+		t.Fatalf("Entries = %d, want 1", got)
 	}
 }
 
@@ -619,8 +589,8 @@ func TestCorruptTailAfterMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = st2.Close() }()
-	if got := st2.EntryCount(); got != 10 {
-		t.Fatalf("EntryCount = %d, want 10 (sorted region intact)", got)
+	if got := len(st2.Entries()); got != 10 {
+		t.Fatalf("Entries = %d, want 10 (sorted region intact)", got)
 	}
 	if _, _, _, _, ok := st2.Get("k5.example."); !ok {
 		t.Fatal("sorted key lost")

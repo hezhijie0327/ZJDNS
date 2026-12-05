@@ -92,16 +92,16 @@ func (m *DNS64) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			if log.IsDebug() {
 				log.Debugf("DNS64: synthesized %d AAAA records for %s", len(qr.Answer), qname)
 			}
-		} else {
+		} else if log.IsDebug() {
+			// The whole reason build (incl. the wrapped-error string) stays
+			// inside the gate — the AAAA-miss path runs per query.
 			reason := "no A answers"
 			if aqr == nil {
 				reason = "A lookup unavailable"
 			} else if aqr.Err != nil {
 				reason = aqr.Err.Error()
 			}
-			if log.IsDebug() {
-				log.Debugf("DNS64: skipping synthesis for %s (qtype=%d): %s", qname, qctx.Qtype, reason)
-			}
+			log.Debugf("DNS64: skipping synthesis for %s (qtype=%d): %s", qname, qctx.Qtype, reason)
 		}
 
 		return err

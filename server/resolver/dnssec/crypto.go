@@ -489,10 +489,18 @@ func (c *CryptoValidator) isAnswerSectionValid(answer, extra []dns.RR, verifiedD
 	// First count signed RRsets: an unsigned RRset in an otherwise signed
 	// response fails the whole response. RRSIG records are the signatures
 	// themselves — they are never validated as an RRset.
+	// One pass: count signed groups with the same FindRRSIGs results the
+	// validation loop below reuses (a pre-count used to re-scan every group).
+	type groupKey = rrsetKey
+	sigsPerGroup := make(map[groupKey][]*dns.RRSIG, len(groups))
 	signedCount := 0
-	for _, group := range groups {
-		if len(group) > 0 && dns.RRToType(group[0]) != dns.TypeRRSIG &&
-			len(FindRRSIGs(allRRSIGs, group[0].Header().Name, dns.RRToType(group[0]))) > 0 {
+	for key, group := range groups {
+		if len(group) == 0 || dns.RRToType(group[0]) == dns.TypeRRSIG {
+			continue
+		}
+		sigs := FindRRSIGs(allRRSIGs, group[0].Header().Name, dns.RRToType(group[0]))
+		sigsPerGroup[key] = sigs
+		if len(sigs) > 0 {
 			signedCount++
 		}
 	}
@@ -511,7 +519,7 @@ func (c *CryptoValidator) isAnswerSectionValid(answer, extra []dns.RR, verifiedD
 	}
 
 	var anyValidated, crossZoneSkipped bool
-	for _, group := range groups {
+	for key, group := range groups {
 		if len(group) == 0 {
 			continue
 		}
@@ -519,7 +527,7 @@ func (c *CryptoValidator) isAnswerSectionValid(answer, extra []dns.RR, verifiedD
 		if dns.RRToType(group[0]) == dns.TypeRRSIG {
 			continue // signature records are not validated as an RRset
 		}
-		sigs := FindRRSIGs(allRRSIGs, header.Name, dns.RRToType(group[0]))
+		sigs := sigsPerGroup[key]
 		if len(sigs) == 0 {
 			log.Debugf("SECURITY: unsigned RRset %s/%s in signed response", header.Name, dns.TypeToString[dns.RRToType(group[0])])
 			return false, false, fmt.Errorf("%w: unsigned RRset %s/%s in signed response", ErrBogusSignature, header.Name, dns.TypeToString[dns.RRToType(group[0])])

@@ -73,7 +73,10 @@ func validateTLCPCertificateConfig(cfg *ServerConfig) error {
 
 	// Only require cert validation if at least one TLCP protocol is enabled.
 	proto := &cfg.Server.Protocol
-	tlcpEnabled := proto.TLCP != "" || proto.HTTPTLCP.Port != ""
+	// Mirror the runtime TLCP-server gate (server/protocols.go): DTLCP rides
+	// the same SM2 certificate pair — without the gate a DTLCP-only config
+	// would silently skip certificate validation and then silently not listen.
+	tlcpEnabled := proto.TLCP != "" || proto.HTTPTLCP.Port != "" || proto.DTLCP != ""
 	if !tlcpEnabled {
 		return nil
 	}

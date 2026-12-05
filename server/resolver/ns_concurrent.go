@@ -97,13 +97,13 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 	// varies.  The array is sized to the group actually launched — the widen group
 	// allocates its own only when it fires (the first win usually lands
 	// inside the first batch and widening never happens).
-	fillServer := func(srvs []config.UpstreamServer, i int, nsAddr string) *config.UpstreamServer {
+	fillServer := func(srvs []config.UpstreamServer, i int, addr string) *config.UpstreamServer {
 		protocol := config.ProtoUDP
 		if forceTCP {
 			protocol = config.ProtoTCP
 		}
 		server := &srvs[i]
-		server.Address = nsAddr
+		server.Address = addr
 		server.Protocol = protocol
 		server.Proxy = r.resolver.recursiveProxyURL
 		server.Spoofguard = r.spoofguard && protocol == config.ProtoUDP
@@ -299,7 +299,7 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 
 				if rcode == dns.RcodeFormatError {
 					pool.DefaultMessage.Put(result.Response)
-					r.retryWithoutEDNS(queryCtx, resultChan, cancel, server, question, server.Address, detector, currentDomain, normalizedQname, &poisonRejected)
+					r.retryWithoutEDNS(queryCtx, resultChan, cancel, server, question, detector, currentDomain, normalizedQname, &poisonRejected)
 					return nil
 				}
 
@@ -526,8 +526,8 @@ waitLoop:
 
 // retryWithoutEDNS attempts a query without EDNS options and sends the result
 // to resultChan. Used as a FORMERR fallback per RFC 6891 §6.2.2.
-func (r *Recursive) retryWithoutEDNS(ctx context.Context, resultChan chan<- nsResponse, cancel context.CancelFunc, server *config.UpstreamServer, question Question, nsAddr string, detector defense.Detector, currentDomain, normalizedQname string, poisonRejected *atomic.Bool) {
-	log.Debugf("RECURSION: ns=%s FORMERR, retrying without EDNS for %s %s", nsAddr, question.Name, dns.TypeToString[question.Qtype])
+func (r *Recursive) retryWithoutEDNS(ctx context.Context, resultChan chan<- nsResponse, cancel context.CancelFunc, server *config.UpstreamServer, question Question, detector defense.Detector, currentDomain, normalizedQname string, poisonRejected *atomic.Bool) {
+	log.Debugf("RECURSION: ns=%s FORMERR, retrying without EDNS for %s %s", server.Address, question.Name, dns.TypeToString[question.Qtype])
 
 	bareMsg := pool.DefaultMessage.Get()
 	defer pool.DefaultMessage.Put(bareMsg)
@@ -539,7 +539,7 @@ func (r *Recursive) retryWithoutEDNS(ctx context.Context, resultChan chan<- nsRe
 	retryResult := r.resolver.queryClient.ExecuteQuery(retryCtx, bareMsg, server)
 
 	if retryResult.Error != nil {
-		log.Debugf("RECURSION: ns=%s FORMERR retry error=%v for %s %s", nsAddr, retryResult.Error, question.Name, dns.TypeToString[question.Qtype])
+		log.Debugf("RECURSION: ns=%s FORMERR retry error=%v for %s %s", server.Address, retryResult.Error, question.Name, dns.TypeToString[question.Qtype])
 		return
 	}
 	if retryResult.Response == nil {
@@ -547,14 +547,14 @@ func (r *Recursive) retryWithoutEDNS(ctx context.Context, resultChan chan<- nsRe
 	}
 	// RFC 5452 §9.3: same question-echo gate as the main path.
 	if !responseEchoesQuestion(retryResult.Response, question) {
-		log.Debugf("RECURSION: ns=%s FORMERR retry question echo mismatch for %s %s", nsAddr, question.Name, dns.TypeToString[question.Qtype])
+		log.Debugf("RECURSION: ns=%s FORMERR retry question echo mismatch for %s %s", server.Address, question.Name, dns.TypeToString[question.Qtype])
 		pool.DefaultMessage.Put(retryResult.Response)
 		return
 	}
 
 	retryRcode := retryResult.Response.Rcode
 	if retryRcode != dns.RcodeSuccess && retryRcode != dns.RcodeNameError {
-		log.Debugf("RECURSION: ns=%s FORMERR retry rcode=%s for %s %s", nsAddr, dns.RcodeToString[retryRcode], question.Name, dns.TypeToString[question.Qtype])
+		log.Debugf("RECURSION: ns=%s FORMERR retry rcode=%s for %s %s", server.Address, dns.RcodeToString[retryRcode], question.Name, dns.TypeToString[question.Qtype])
 		pool.DefaultMessage.Put(retryResult.Response)
 		return
 	}
@@ -564,7 +564,7 @@ func (r *Recursive) retryWithoutEDNS(ctx context.Context, resultChan chan<- nsRe
 	if r.poisonguard && server.Protocol == config.ProtoUDP {
 		v := detector.Validate(currentDomain, normalizedQname, retryResult.Response)
 		if v == defense.VerdictPoisoned {
-			log.Debugf("RECURSION: rejecting poisoned FORMERR retry from %s", nsAddr)
+			log.Debugf("RECURSION: rejecting poisoned FORMERR retry from %s", server.Address)
 			poisonRejected.Store(true)
 			pool.DefaultMessage.Put(retryResult.Response)
 			return

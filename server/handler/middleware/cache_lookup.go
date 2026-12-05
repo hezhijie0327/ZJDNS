@@ -89,7 +89,9 @@ func (m *CacheLookup) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		// Expired and cannot serve stale — let the resolver handle it.
 		// The entry is dropped without being served: release the pooled
 		// TTL-offset slice and the pooled response wire
-		// (buildCacheResponse would have released both).
+		// (buildCacheResponse would have released both), and mark the query
+		// so CacheStore's error-path fallback skips the doomed re-Get.
+		qctx.CacheExpiredUnservable = true
 		entry.ReleaseOffsets()
 		pool.ReleaseWire(entry.ResponseWire)
 		return next.ServeDNS(ctx, qctx)

@@ -181,8 +181,10 @@ func (r *Recursive) lookupDelegation(qname string, qtype uint16) (*delegationEnt
 		return nil, false
 	}
 
-	// For parent-side qtypes at the qname exactly, skip the qname zone.
-	if dns.EqualName(zones[0], zdnsutil.Canonical(dnsutil.Fqdn(qname))) && parentSideType(qtype) {
+	// For parent-side qtypes (DS) at the qname exactly, skip the qname zone:
+	// zones[0] IS the canonical qname by construction (ancestorZones), so the
+	// only gate is the qtype.
+	if parentSideType(qtype) {
 		zones = zones[1:]
 		if len(zones) == 0 {
 			return nil, false
@@ -196,7 +198,11 @@ func (r *Recursive) lookupDelegation(qname string, qtype uint16) (*delegationEnt
 			return e, true
 		}
 		if r.spill != nil {
-			if e, ok := r.getDelegationFromSpill(z); ok && e.fresh() {
+			if e, ok := r.delegationFromSpill(z); ok && e.fresh() {
+				// Promoted entries get the same refresh-ahead treatment as
+				// memory hits — otherwise a cold promotion walks its
+				// remaining TTL to the expiry cliff with no pre-warm.
+				r.maybeRefreshDelegation(e)
 				return e, true
 			}
 		}

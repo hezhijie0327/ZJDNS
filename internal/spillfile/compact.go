@@ -1,99 +1,14 @@
-// Warm-up and compaction: rebuilding the spill file while preserving live
-// (stale-servable) records and loading the hottest entries into memory.
+// Compaction: rebuilding the spill file in place while preserving live
+// (stale-servable) records.
 
 package spillfile
 
 import (
-	"cmp"
-	"container/heap"
 	"encoding/binary"
 	"maps"
 	"os"
 	"slices"
 )
-
-// Warm selects the newest max records across both regions (keep filters
-// stale/unwanted ones), reads their wires, and returns them ordered
-// coldest-first — callers inserting front-to-back into an LRU end with the
-// hottest entry at the front.  The second return is the number of live
-// (non-deleted, non-superseded, keep-passing) records.
-//
-// One sequential pass over the sorted-region blocks (pooled buffers) plus
-// the tail map — cheaper than the Entries() + sort + per-key Get sequence
-// it replaced.  Metadata is snapshotted under mu and every block/wire read
-// runs OUTSIDE the lock — same protocol as Entries, so a Warm scan never
-// stalls concurrent Get/Put/Indexed behind disk latency.
-//
-// Stale records are skipped, not tombstoned — dead weight stays on disk
-// until the next Compact, which the caller already schedules.
-func (s *Store) Warm(topN int, keep func(ts int64, ttl int) bool) (entries []WarmEntry, live int) {
-	if topN < 0 {
-		topN = 0
-	}
-	h := make(warmHeap, 0, min(topN, 1024))
-	consider := func(e Entry) {
-		if !keep(e.Ts, e.Ttl) {
-			return
-		}
-		live++
-		if topN == 0 {
-			return
-		}
-		if h.Len() < topN {
-			heap.Push(&h, e)
-			return
-		}
-		if e.Ts > h[0].Ts {
-			h[0] = e
-			heap.Fix(&h, 0)
-		}
-	}
-
-	// Snapshot the metadata, then release mu for all reads — same protocol
-	// as Compact's snapshot.  The tail-map copy doubles as the supersede
-	// set for the block scan below.
-	s.mu.Lock()
-	tailSnapshot := make(map[string]tailEntry, len(s.tailMap))
-	maps.Copy(tailSnapshot, s.tailMap)
-	sparseSnapshot := s.sparse
-	ref := s.fref.Load()
-	s.mu.Unlock()
-
-	for k, te := range tailSnapshot {
-		if te.deleted {
-			continue
-		}
-		consider(Entry{Key: k, Ts: te.ts, Ttl: te.ttl, Validated: te.validated, WireOff: te.wireOff, WireLen: te.wireLen})
-	}
-	for _, blk := range sparseSnapshot {
-		buf := acquireBlockBuf(int(blk.blockEnd - blk.blockStart))
-		block := buf[:blk.blockEnd-blk.blockStart]
-		if _, err := ref.f.ReadAt(block, blk.blockStart); err != nil {
-			releaseBlockBuf(block)
-			continue
-		}
-		scanBlock(blk.blockStart, block, func(key string, ts int64, ttl int, validated bool, wireOff int64, wireLen int) bool {
-			if _, inTail := tailSnapshot[key]; inTail {
-				return true // superseded by a tail entry, or tombstoned
-			}
-			consider(Entry{Key: key, Ts: ts, Ttl: ttl, Validated: validated, WireOff: wireOff, WireLen: int32(wireLen)}) //nolint:gosec // G115: wire length bounded by maxWireLen
-			return true
-		})
-		releaseBlockBuf(block)
-	}
-
-	// Coldest-first order for LRU insertion.
-	slices.SortFunc(h, func(a, b Entry) int { return cmp.Compare(a.Ts, b.Ts) })
-	out := make([]WarmEntry, 0, len(h))
-	for _, e := range h {
-		wire := make([]byte, e.WireLen)
-		if _, err := ref.f.ReadAt(wire, e.WireOff); err != nil {
-			continue // unreadable — drop rather than hand out a zero wire
-		}
-		out = append(out, WarmEntry{Key: e.Key, Ts: e.Ts, Ttl: e.Ttl, Validated: e.Validated, Wire: wire})
-	}
-	return out, live
-}
 
 // Compact rewrites the file keeping exactly the records for which keep
 // returns true, atomically (temp + rename).  The merge folds the tail region

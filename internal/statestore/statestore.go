@@ -124,10 +124,6 @@ func (s *Store) Close(ctx context.Context) error {
 
 // Len returns the number of live records across all namespaces.  A full-key
 // scan — startup and monitoring only, not a hot-path counter.
-func (s *Store) Len() int {
-	return s.inner.EntryCount()
-}
-
 // Get returns the record for key (see spillfile.Store.Get).  The returned
 // wire is owned by the caller.
 func (n *Namespace) Get(key string) (ts int64, ttl int, validated bool, wire []byte, ok bool) {
@@ -239,10 +235,6 @@ func (w *Writer) Drain(ctx context.Context) {
 
 // Dropped reports how many writes across all namespaces overflowed the
 // shared queue so far.
-func (w *Writer) Dropped() int64 {
-	return w.inner.Dropped()
-}
-
 // splitNsKey splits a stored key back into namespace and module key: the
 // first nsSep is the boundary (namespace names never contain nsSep).  ok is
 // false for keys without a valid prefix.

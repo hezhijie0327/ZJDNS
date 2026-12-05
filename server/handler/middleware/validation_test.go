@@ -15,21 +15,6 @@ func newMsg(name string, rr dns.RR) *dns.Msg {
 	return msg
 }
 
-func TestValidation_NilRequest(t *testing.T) {
-	m := &Validation{}
-	h := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
-		return nil
-	}))
-	qctx := (&handler.QueryContext{Req: nil}).InitQuestion()
-	_ = h.ServeDNS(context.Background(), qctx)
-	if qctx.Res == nil {
-		t.Fatal("expected response for nil request")
-	}
-	if qctx.Res.Rcode != dns.RcodeFormatError {
-		t.Errorf("rcode = %d, want RcodeFormatError", qctx.Res.Rcode)
-	}
-}
-
 func TestValidation_NoQuestions(t *testing.T) {
 	m := &Validation{}
 	nextCalled := false

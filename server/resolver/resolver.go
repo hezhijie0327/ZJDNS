@@ -133,12 +133,12 @@ type Config struct {
 	// DelegationMaxEntries bounds the in-memory zone-cut delegation cache
 	// (<= 0 applies the config default).
 	DelegationMaxEntries int
-	// DelegationSpillLimit bounds the spill records (<= 0 = unbounded).
 	// StateStore is a namespace view of the unified multi-namespace state
-	// file (features.state_file); nil = memory-only delegation cache.
-	DelegationSpillLimit int
-	StateStore           *statestore.Namespace
-	Ctx                  context.Context // lifecycle context propagated to Recursive for probes
+	// file (features.state_file); nil = memory-only delegation cache.  The
+	// delegation disk cap lives in the server's unified state maintenance
+	// (features.cache.delegation.limit.disk).
+	StateStore *statestore.Namespace
+	Ctx        context.Context // lifecycle context propagated to Recursive for probes
 }
 
 // ErrCIDRFilterRefused is returned when all A/AAAA records are filtered by
@@ -208,7 +208,7 @@ func New(cfg *Config) (*Resolver, error) {
 		addressFamily: cfg.AddressFamily,
 	}
 	if cfg.StateStore != nil {
-		r.recursive.loadDelegationNS(cfg.StateStore, cfg.DelegationSpillLimit, delegationMax)
+		r.recursive.loadDelegationNS(cfg.StateStore, delegationMax)
 	}
 	r.cname = &CNAME{resolver: r}
 	r.validator = &Validator{Crypto: cfg.Crypto, Poisonguard: cfg.PoisonDetector}
@@ -311,10 +311,10 @@ func (r *Resolver) Query(ctx context.Context, question Question, ecs *edns.ECSOp
 	return &qr
 }
 
-// ShuffleSlice shuffles the input slice in-place using the Fisher-Yates
+// shuffleSlice shuffles the input slice in-place using the Fisher-Yates
 // algorithm. The caller must own the slice exclusively — the backing array is
 // mutated.
-func ShuffleSlice[T any](slice []T) {
+func shuffleSlice[T any](slice []T) {
 	if len(slice) <= 1 {
 		return
 	}

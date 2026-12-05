@@ -221,46 +221,43 @@ func TestElapsed_Future(t *testing.T) {
 	}
 }
 
-// ── DeductElapsedCyclical ─────────────────────────────────────────────────────
+// ── DeductInPlace ─────────────────────────────────────────────────────────────
 
-func TestDeductElapsedCyclical_Normal(t *testing.T) {
+func TestDeductInPlace_Normal(t *testing.T) {
 	rr := &dns.A{
 		Hdr:  dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 120},
 		Addr: netParseIP(t, "192.0.2.1"),
 	}
-	result := DeductElapsedCyclical([]dns.RR{rr}, 40)
-	if len(result) != 1 {
-		t.Fatalf("got %d records, want 1", len(result))
-	}
-	if result[0].Header().TTL != 80 {
-		t.Errorf("TTL = %d, want 80 (120 - 40%%120)", result[0].Header().TTL)
+	DeductInPlace([]dns.RR{rr}, 40)
+	if rr.Header().TTL != 80 {
+		t.Errorf("TTL = %d, want 80 (120 - 40)", rr.Header().TTL)
 	}
 }
 
-func TestDeductElapsedCyclical_ClampsAtBoundary(t *testing.T) {
+func TestDeductInPlace_ClampsAtBoundary(t *testing.T) {
 	rr := &dns.A{
 		Hdr:  dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 120},
 		Addr: netParseIP(t, "192.0.2.1"),
 	}
-	result := DeductElapsedCyclical([]dns.RR{rr}, 120)
-	if result[0].Header().TTL != 0 {
-		t.Errorf("TTL = %d, want 0 (exact expiry must not reset to a full TTL)", result[0].Header().TTL)
+	DeductInPlace([]dns.RR{rr}, 120)
+	if rr.Header().TTL != 0 {
+		t.Errorf("TTL = %d, want 0 (exact expiry must not reset to a full TTL)", rr.Header().TTL)
 	}
 }
 
-func TestDeductElapsedCyclical_ClampsPastTTL(t *testing.T) {
+func TestDeductInPlace_ClampsPastTTL(t *testing.T) {
 	rr := &dns.A{
 		Hdr:  dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 120},
 		Addr: netParseIP(t, "192.0.2.1"),
 	}
-	result := DeductElapsedCyclical([]dns.RR{rr}, 260)
+	DeductInPlace([]dns.RR{rr}, 260)
 	// Monotonic: 120 - 260 < 0 → clamped at 0.
-	if result[0].Header().TTL != 0 {
-		t.Errorf("TTL = %d, want 0 (clamped at 0)", result[0].Header().TTL)
+	if rr.Header().TTL != 0 {
+		t.Errorf("TTL = %d, want 0 (clamped at 0)", rr.Header().TTL)
 	}
 }
 
-func TestDeductElapsedCyclical_DifferentRRs(t *testing.T) {
+func TestDeductInPlace_DifferentRRs(t *testing.T) {
 	rr1 := &dns.A{
 		Hdr:  dns.Header{Name: "a.example.com.", Class: dns.ClassINET, TTL: 60},
 		Addr: netParseIP(t, "192.0.2.1"),
@@ -269,24 +266,24 @@ func TestDeductElapsedCyclical_DifferentRRs(t *testing.T) {
 		Hdr:  dns.Header{Name: "b.example.com.", Class: dns.ClassINET, TTL: 120},
 		Addr: netParseIP(t, "192.0.2.2"),
 	}
-	result := DeductElapsedCyclical([]dns.RR{rr1, rr2}, 80)
+	DeductInPlace([]dns.RR{rr1, rr2}, 80)
 	// Monotonic: rr1 60-80 → clamped 0; rr2 120-80 = 40.
-	if result[0].Header().TTL != 0 {
-		t.Errorf("rr1 TTL = %d, want 0 (clamped)", result[0].Header().TTL)
+	if rr1.Header().TTL != 0 {
+		t.Errorf("rr1 TTL = %d, want 0 (clamped)", rr1.Header().TTL)
 	}
-	if result[1].Header().TTL != 40 {
-		t.Errorf("rr2 TTL = %d, want 40", result[1].Header().TTL)
+	if rr2.Header().TTL != 40 {
+		t.Errorf("rr2 TTL = %d, want 40", rr2.Header().TTL)
 	}
 }
 
-func TestDeductElapsedCyclical_ZeroTTL(t *testing.T) {
+func TestDeductInPlace_ZeroTTL(t *testing.T) {
 	rr := &dns.A{
 		Hdr:  dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 0},
 		Addr: netParseIP(t, "192.0.2.1"),
 	}
-	result := DeductElapsedCyclical([]dns.RR{rr}, 50)
-	if result[0].Header().TTL != 0 {
-		t.Errorf("TTL = %d, want 0 (zero TTL unchanged)", result[0].Header().TTL)
+	DeductInPlace([]dns.RR{rr}, 50)
+	if rr.Header().TTL != 0 {
+		t.Errorf("TTL = %d, want 0 (zero TTL unchanged)", rr.Header().TTL)
 	}
 }
 

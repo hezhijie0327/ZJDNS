@@ -70,8 +70,8 @@ func TestNamespaceIsolation(t *testing.T) {
 	if len(entriesB) != 1 || entriesB[0].Key != "k" {
 		t.Fatalf("B.Entries = %+v, want one entry keyed %q", entriesB, "k")
 	}
-	if got := st.Len(); got != 2 {
-		t.Fatalf("Len = %d, want 2 (one record per namespace)", got)
+	if got := len(nsA.Entries()) + len(nsB.Entries()); got != 2 {
+		t.Fatalf("records across namespaces = %d, want 2 (one per namespace)", got)
 	}
 }
 
@@ -152,9 +152,6 @@ func TestAsyncWriterDrain(t *testing.T) {
 	if !w.Enqueue("10.0.0.1", 500, 0, false, []byte("latwire")) {
 		t.Fatal("Enqueue dropped on an empty queue")
 	}
-	if w.Dropped() != 0 {
-		t.Fatalf("Dropped = %d, want 0", w.Dropped())
-	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	if err := st.Close(ctx); err != nil {
@@ -195,8 +192,8 @@ func TestDeleteTombstoneAndCompact(t *testing.T) {
 	if _, _, _, _, ok := ns.Get("keep"); !ok {
 		t.Fatal("kept key lost")
 	}
-	if got := st.Len(); got != 1 {
-		t.Fatalf("Len with tombstone = %d, want 1", got)
+	if got := len(ns.Entries()); got != 1 {
+		t.Fatalf("live records with tombstone = %d, want 1", got)
 	}
 
 	sizeBefore := fileSize(t, path)
@@ -205,8 +202,8 @@ func TestDeleteTombstoneAndCompact(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got := st.Len(); got != 1 {
-		t.Fatalf("Len after compact = %d, want 1", got)
+	if got := len(ns.Entries()); got != 1 {
+		t.Fatalf("records after compact = %d, want 1", got)
 	}
 	if _, _, _, _, ok := ns.Get("drop"); ok {
 		t.Fatal("deleted key resurrected by compact")

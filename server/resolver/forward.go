@@ -235,6 +235,16 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 	go func() {
 		defer zdnsutil.HandlePanic("UPSTREAM errgroup wait")
 		_ = g.Wait() // _ = error: upstream fan-out errors surface per-query via resultChan; group errors are best-effort
+		// Sweep the primary cancel: after adoption the detached primaries are
+		// owned by the first late primary's background fill — but when every
+		// worker exited without delivering a fillable result (all-failure
+		// adoption against a dead primary), nobody else owns cancelPrimary
+		// and the context would leak per query.  All workers have exited by
+		// now, so no fill can still be in flight; CancelCauseFunc is
+		// idempotent, an already-fired cancel is a no-op.
+		if coord != nil && coord.adopted.Load() {
+			coord.cancelPrimary(errors.New("fan-out complete"))
+		}
 		// basePlain/baseSecure are read by every worker (including stragglers
 		// still winding down) — return them here, after g.Wait, so no worker
 		// reads a pooled message that was already zeroed or reused (mirrors

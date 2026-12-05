@@ -1,6 +1,5 @@
 // Package ttl provides stateless TTL calculation functions for DNS cache
-// entries and zone responses. Scalar helpers are zero-allocation;
-// DeductElapsedCyclical allocates (it deep-copies each RR).
+// entries and zone responses. All helpers are zero-allocation.
 package ttl
 
 import (
@@ -77,28 +76,6 @@ func Elapsed(timestamp int64) int64 {
 // must never be re-served with a full TTL (a modular wrap would reset it to
 // origTTL at exact multiples, keeping expired zone data valid indefinitely).
 // Each RR is deep-copied and adjusted independently.
-func DeductElapsedCyclical(rrs []dns.RR, elapsed int64) []dns.RR {
-	if len(rrs) == 0 {
-		return nil
-	}
-	result := make([]dns.RR, 0, len(rrs))
-	for _, rr := range rrs {
-		if rr == nil {
-			continue
-		}
-		copied := rr.Clone()
-		origTTL := int64(copied.Header().TTL)
-		if origTTL <= 0 {
-			result = append(result, copied)
-			continue
-		}
-		remaining := max(origTTL-elapsed, 0)
-		copied.Header().TTL = uint32(remaining) //nolint:gosec // G115: DNS TTL — protocol-bounded uint32
-		result = append(result, copied)
-	}
-	return result
-}
-
 // DeductInPlace subtracts elapsed seconds from every TTL header, mutating
 // rrs directly — for slices the caller freshly cloned (e.g. the zone
 // middleware's per-hit cloneRRs output).  DeductElapsedCyclical would clone

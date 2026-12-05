@@ -42,6 +42,14 @@ type QueryContext struct {
 	// lets the Response serve gate skip the per-hit wire scan.
 	ResHasDNSSEC bool
 
+	// CacheExpiredUnservable records that CacheLookup already materialized
+	// and dropped this query's cached entry as expired past the stale
+	// window.  CacheStore's error-path cache fallback skips its Get when
+	// set — the same Get would deterministically return the same expired
+	// entry (time is monotonic) and pay the full wire materialization a
+	// second time just to drop it again.
+	CacheExpiredUnservable bool
+
 	// ── Resolution: populated by Resolution ──
 
 	ResolutionResult *resolver.QueryResult // set after resolver.Query completes
