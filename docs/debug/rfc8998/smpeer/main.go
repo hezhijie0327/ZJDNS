@@ -166,7 +166,10 @@ func runDoH(addr, serverName, path, name, qtype string) error {
 	cs := conn.ConnectionState()
 	reportHandshake("negotiated", &cs)
 
-	dnsParam := base64.RawURLEncoding.EncodeToString(query)
+	// RFC 8484 §4.1.1: the dns parameter is the bare DNS message — strip
+	// Msg.Data's fork-style 2-byte length prefix (the prefix doubles as the
+	// TCP frame length on the DoT path, which is why client mode needs it).
+	dnsParam := base64.RawURLEncoding.EncodeToString(query[dns.MsgPrefixSize:])
 	host := serverName
 	if h, _, splitErr := net.SplitHostPort(addr); splitErr == nil {
 		host = h
@@ -189,7 +192,12 @@ func runDoH(addr, serverName, path, name, qtype string) error {
 	if !strings.Contains(statusLine, "200") {
 		return fmt.Errorf("non-200 response: %s", statusLine)
 	}
-	return printAnswer([]byte(body))
+	// The RFC 8484 response body is the bare message — re-envelope for
+	// printAnswer's fork-style Unpack.
+	framed := make([]byte, dns.MsgPrefixSize+len(body))
+	binary.BigEndian.PutUint16(framed, uint16(len(body))) //nolint:gosec // G115: DNS message length — protocol-bounded uint16
+	copy(framed[dns.MsgPrefixSize:], body)
+	return printAnswer(framed)
 }
 
 // runServer listens for DoT connections, forcing SM negotiation, and
@@ -268,6 +276,9 @@ func exchangeUDP(forward string, query []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Fill the envelope: the prefix is fork-style framing (frame length),
+	// not just padding — a zero prefix reads as a zero-length frame.
+	binary.BigEndian.PutUint16(buf[:dns.MsgPrefixSize], uint16(n)) //nolint:gosec // G115: DNS message length — protocol-bounded uint16
 	return buf[:dns.MsgPrefixSize+n], nil
 }
 
