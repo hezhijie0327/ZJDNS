@@ -43,7 +43,9 @@ docs/debug/
 │   ├── zjdns-server.json          # ZJDNS DNSCrypt server (dual-cert: classical + PQ)
 │   ├── proxy-pq.toml                     # DNSCrypt-proxy client (pqdnscrypt=true, default)
 │   ├── proxy-classic.toml                # DNSCrypt-proxy client (pqdnscrypt=false)
-│   └── proxy-classic-ephemeral.toml      # DNSCrypt-proxy client (classical + ephemeral keys)
+│   ├── proxy-classic-ephemeral.toml      # DNSCrypt-proxy client (classical + ephemeral keys)
+│   ├── relay-server.json                 # ZJDNS Anonymized DNSCrypt relay target (anonymized_dns on)
+│   └── proxy-relay.toml                  # DNSCrypt-proxy routed via the ZJDNS relay → Quad9
 ├── defense/                # Anti-pollution defense scenarios
 │   ├── spoofguard.json              # forwarding UDP + spoofguard (8.8.8.8)
 │   ├── splitguard.json              # forwarding TCP + splitguard (8.8.8.8)
@@ -98,6 +100,39 @@ cd /tmp/dnscrypt-proxy
 go build -o dnscrypt-proxy ./dnscrypt-proxy
 # Binary: /tmp/dnscrypt-proxy/dnscrypt-proxy
 ```
+
+### Anonymized DNSCrypt Relay (external)
+
+ZJDNS as an Anonymized DNSCrypt relay target (dnscrypt-proxy routes a real
+public resolver through it):
+
+```bash
+/tmp/zjdns -config docs/debug/dnscrypt/relay-server.json &   # relay on 127.0.0.1:22444
+sleep 2
+/tmp/dnscrypt-proxy -config docs/debug/dnscrypt/proxy-relay.toml &  # listen 127.0.0.1:2553
+sleep 3
+dig @127.0.0.1 -p 2553 cloudflare.com A
+```
+
+Gates (2026-12-06, dnscrypt-proxy 2.1.21):
+
+- proxy log: `Anonymized DNS: routing [quad9-relayed] via [zjdns-relay]`
+- relay log (debug): `relay forwarded 3172B query, returned 317B certificate response`
+  and `576B -> 320-448B encrypted` lines; no `i/o timeout` beyond Quad9's own
+  UDP loss retries
+- answers match a direct Quad9 query
+
+Notes:
+
+- The relay target must be a **globally routable** address (the `is_global`
+  gate rejects loopback/private targets), so single-host ZJDNS-vs-ZJDNS relay
+  tests are impossible — unit tests bypass the gate via an injected
+  `isGlobal`, live E2E uses a public dnscrypt resolver.
+- dnscrypt-proxy fetches certs through the relay padded to ~3172B; smaller
+  unpadded probes are correctly dropped by the anti-amplification bound
+  (response must not exceed the encapsulated query).
+- The worker-saturation path drops relay queries on purpose (forwarding is
+  never "cheap work" for an inline read loop).
 
 ### RouteDNS (external)
 

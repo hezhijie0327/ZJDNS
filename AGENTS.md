@@ -284,6 +284,16 @@ All layers share a mutable `QueryContext`. Any layer may short-circuit by settin
 - Server: `middleware/mqtype.go` merges per §3.4 (RCODE/AA/AD match, RR dedup, size budget that never self-triggers TC, empty-list support signal; QTx resolutions prefetched concurrently with the primary); 8 FORMERR cases §3.3
 - Never: zonecut DS+NS (RFC A.3 failure), NS-walk serialization
 
+### Anonymized DNSCrypt Relay (`certificate.dnscrypt.anonymized_dns`)
+- Clients prepend `[0xff×8 0x00 0x00][16B IP][2B port]` to an encrypted query; ZJDNS validates the target (global unicast, blacklist, port policy, not-self, inner size, QUIC-confusion, nested relay) and forwards it opaquely — never decrypted, never cached (mirrors encrypted-dns-server `anonymized_dns.rs`)
+- Responses only from the exact target source and **≤ the encapsulated query** (anti-amplification — covers PQ certificates); relayed certificate responses cached (1000 entries / 600s, tid re-stamp, TC never cached, cache-first)
+- Disabled by default; the worker-saturation path drops relay queries (a full upstream round trip is never inline "cheap work"); live interop: dnscrypt-proxy `routes` via ZJDNS relay → Quad9 (docs/debug/dnscrypt/)
+
+### Unified State File (`features.state_file`)
+- One spillfile-backed multi-namespace store (`internal/statestore`) for cache entries, latency samples, delegation snapshots and the DNSCrypt identity: one file handle, one async writer, one compaction pass per maintenance tick; on-disk format spillfile v2 unchanged
+- Legacy per-module `state_file` options keep working and become import sources (renamed `.imported` on success, kept for retry on failure); a corrupt unified file falls back to the legacy paths without being overwritten
+- Compatibility mode (unset) keeps the old per-module file layout and semantics; compaction keep callbacks must keep-all every namespace they don't rewrite — a dropped dnscrypt identity re-mints on restart and breaks certificate stability
+
 ### Query Routing (`server/resolver`)
 - Upstream servers raced via `errgroup` with first NOERROR wins — fallback upstreams' results are gated behind `DefaultFallbackTimeout` (500ms, or immediately when every primary has exited without a result); the recursive walk races the latency-ranked first 6 authorities and widens to all after 75ms without a winner
 - NXDOMAIN stored as secondary fallback within each query group
@@ -364,6 +374,7 @@ All layers share a mutable `QueryContext`. Any layer may short-circuit by settin
 | `Detector` | `server/defense` | DNS poison detection; `Verdict` type (Clean/Poisoned/Uncertain) |
 | `Engine` | `ruleset` | CIDR + domain tag matching; CIDR uses binary radix trie O(128) |
 | `Map[K, V]` | `internal/lrumap` | Generic concurrent-safe bounded LRU map — replaces all manual map+mutex+eviction patterns |
+| `Store` / `Namespace` | `internal/statestore` | Unified multi-namespace state file: one spillfile + one async writer shared by all modules; `Namespace` prefixes/strips keys, per-ns Warm/Entries/Clear |
 | `DTLSSessionStore` | `internal/lrumap` | DTLS session store backed by LRU map |
 | `Message` / `Buffer` | `internal/pool` | sync.Pool allocators for DNS messages |
 | `DNSStamp` | `internal/stamp` | sdns:// stamp parser/encoder (8 protocol types) |

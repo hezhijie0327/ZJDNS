@@ -1,0 +1,12 @@
+listen_addresses = ['127.0.0.1:2553']
+server_names = ['quad9-relayed']
+max_clients = 32
+
+[anonymized_dns]
+routes = [ { server_name = 'quad9-relayed', via = ['zjdns-relay'] } ]
+
+[static.'quad9-relayed']
+stamp = 'sdns://AQMAAAAAAAAAEzE0OS4xMTIuMTEyLjExOjg0NDMgZ8hHuMh1jNEgJFVDvnVnRt803x2EwAuMRwNo34Idhj4ZMi5kbnNjcnlwdC1jZXJ0LnF1YWQ5Lm5ldA'
+
+[static.'zjdns-relay']
+stamp = 'sdns://gQ8xMjcuMC4wLjE6MjI0NDQ'
