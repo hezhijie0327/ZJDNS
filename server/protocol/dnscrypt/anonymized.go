@@ -265,6 +265,13 @@ func (s *Server) handleAnonymizedDNS(ctx context.Context, b []byte, clientAddr n
 	if isCert {
 		response = r.cacheCertificateResponse(target, port, inner, response)
 	}
+	if log.IsDebug() {
+		kind := "encrypted"
+		if isCert {
+			kind = "certificate"
+		}
+		log.Debugf("DNSCRYPT: relay forwarded %dB query, returned %dB %s response to %s", len(inner), responseLen, kind, clientAddr)
+	}
 	if _, err := pc.WriteTo(response, clientAddr); err != nil {
 		log.Debugf("DNSCRYPT: relay response write to %s: %v", clientAddr, err)
 	}
