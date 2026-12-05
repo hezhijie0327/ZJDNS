@@ -39,7 +39,7 @@ func (l *listener) Accept() (net.Conn, error) {
 	if requested(l.config) {
 		if _, ok := tc.NetConn().(*net.TCPConn); !ok {
 			warnOffloadBlocked.Do(func() {
-				log.Warnf("KTLS: kernel offload requested but the conn under eTLS is %T (want *net.TCPConn) — offload silently disabled for this path", tc.NetConn())
+				log.Warnf("TLS: kernel offload requested but the conn under eTLS is %T (want *net.TCPConn) — offload silently disabled for this path", tc.NetConn())
 			})
 		}
 	}

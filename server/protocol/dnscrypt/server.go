@@ -435,7 +435,9 @@ func (s *Server) serveDNS(ctx context.Context, rw responseWriter, m *dns.Msg, pr
 	if m == nil || len(m.Question) != 1 || m.Response {
 		return dnscryptcrypto.ErrInvalidQuery
 	}
-	log.Debugf("DNSCRYPT: handling query for %s from %s", m.Question[0].Header().Name, rw.RemoteAddr())
+	if log.IsDebug() {
+		log.Debugf("DNSCRYPT: handling query for %s from %s", m.Question[0].Header().Name, rw.RemoteAddr())
+	}
 
 	clientIP := zdnsutil.ClientIPFromAddr(rw.RemoteAddr())
 	resp := s.handler.ServeDNS(m, edns.RequestMeta{ClientIP: clientIP, Protocol: protocol})

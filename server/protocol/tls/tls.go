@@ -126,7 +126,7 @@ func (s *Server) handleDOTConnection(conn net.Conn) {
 		_ = tcpConn.SetKeepAlivePeriod(config.DefaultTCPKeepAlivePeriod)
 	} else if s.cfg.KTLS != nil {
 		warnKTLSNotTCPConn.Do(func() {
-			log.Warnf("KTLS: kernel offload requested but the DoT conn under eTLS is %T (want *net.TCPConn) — offload silently disabled for this path", tlsConn.NetConn())
+			log.Warnf("TLS: kernel offload requested but the DoT conn under eTLS is %T (want *net.TCPConn) — offload silently disabled for this path", tlsConn.NetConn())
 		})
 	}
 
