@@ -234,21 +234,24 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 		return
 	}
 
-	var body []byte
-	if int(msgLen) <= len(buf)-zdnsutil.DNSFramePrefixLen {
-		body = buf[zdnsutil.DNSFramePrefixLen : zdnsutil.DNSFramePrefixLen+msgLen]
+	// The frame (length prefix + body) is assembled in one buffer so the
+	// delivered req.Data is fork-style: prefix + message, what Unpack wants.
+	var frame []byte
+	if int(msgLen)+zdnsutil.DNSFramePrefixLen <= len(buf) {
+		frame = buf[:zdnsutil.DNSFramePrefixLen+int(msgLen)]
 	} else {
-		body = make([]byte, msgLen)
+		frame = make([]byte, zdnsutil.DNSFramePrefixLen+int(msgLen))
+		copy(frame, buf[:zdnsutil.DNSFramePrefixLen])
 	}
 
 	_ = stream.SetReadDeadline(time.Now().Add(config.DefaultTCPPoolIdleTimeout))
-	_, err = io.ReadFull(stream, body)
+	_, err = io.ReadFull(stream, frame[zdnsutil.DNSFramePrefixLen:])
 	if err != nil {
 		return
 	}
 
 	req := pool.DefaultMessage.Get()
-	req.Data = body
+	req.Data = frame
 	if err := req.Unpack(); err != nil {
 		log.Debugf("TLS: DoQ unpack error remote=%s: %v", conn.RemoteAddr(), err)
 		_ = conn.CloseWithError(doq.QUICCodeProtocolError, "invalid DNS message")

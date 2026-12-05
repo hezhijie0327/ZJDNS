@@ -70,20 +70,23 @@ func buildFromPrePacked(req *dns.Msg, entry *cache.Entry, isExpired bool) *dns.M
 	// The entry is per-Get memory (never shared or re-read after this call) —
 	// adjust TTLs in place instead of copying the wire.
 	wire := entry.ResponseWire
+	// TTLOffsets index the bare message (they were scanned behind the
+	// 2-byte Msg.Data prefix) — apply them through the body view.
+	body := wire[dns.MsgPrefixSize:]
 
 	// Apply TTL deduction.
 	if isExpired {
 		staleTTL := entry.RemainingTTL()
 		for _, off := range entry.TTLOffsets {
-			binary.BigEndian.PutUint32(wire[off:], staleTTL)
+			binary.BigEndian.PutUint32(body[off:], staleTTL)
 		}
 	} else {
 		elapsed := ttl.Elapsed(entry.Timestamp)
 		if elapsed > 0 {
 			for _, off := range entry.TTLOffsets {
-				oldTTL := int64(binary.BigEndian.Uint32(wire[off:]))
+				oldTTL := int64(binary.BigEndian.Uint32(body[off:]))
 				newTTL := uint32(max(oldTTL-elapsed, 0)) //nolint:gosec // G115: DNS TTL subtraction, protocol-bounded uint32
-				binary.BigEndian.PutUint32(wire[off:], newTTL)
+				binary.BigEndian.PutUint32(body[off:], newTTL)
 			}
 		}
 	}
