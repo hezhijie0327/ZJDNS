@@ -195,6 +195,14 @@ const (
 	DefaultDNSCryptPQTicketLifetime    = 600 * time.Second
 	DefaultDNSCryptKeyPurgeInterval    = 30 * time.Second // server: safety-net sweep of expired key windows
 	DefaultDNSCryptMinQueryLen         = 512              // min wire query size (matches dnscrypt-proxy InitialMinQuestionSize)
+
+	// Anonymized DNSCrypt relay target (certificate.dnscrypt.anonymized_dns).
+	DefaultDNSCryptRelayCertCacheSize = 1000 // relayed certificate cache entries (matches ref RELAYED_CERT_CACHE_SIZE)
+	DefaultDNSCryptRelayCertCacheTTL  = 600 * time.Second
+	DefaultDNSCryptRelayTimeout       = 2 * time.Second
+	// DefaultDNSCryptRelayMaxPacketSize is the relay encapsulated-query and
+	// response datagram budget (matches ref DNS_MAX_PACKET_SIZE 0x1600).
+	DefaultDNSCryptRelayMaxPacketSize = 5632
 )
 
 // =============================================================================

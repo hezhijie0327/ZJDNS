@@ -1,0 +1,573 @@
+package dnscrypt
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"net"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+	"zjdns/config"
+	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
+
+	"codeberg.org/miekg/dns"
+)
+
+// relayTarget is a mock relay destination: it counts received queries and
+// answers each with the datagrams produced by respond.
+type relayTarget struct {
+	sock    *net.UDPConn
+	queries atomic.Int32
+	addr    netip.AddrPort
+}
+
+// relayTestTimeout bounds every wait on the client socket in the tests
+// below; rejections must produce no datagram within it.
+const relayTestTimeout = 200 * time.Millisecond
+
+// startRelayTarget launches the mock target on 127.0.0.1; respond is invoked
+// with each received query and returns the datagrams to send back.
+func startRelayTarget(t *testing.T, respond func(query []byte) [][]byte) *relayTarget {
+	t.Helper()
+	sock, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("mock target listen: %v", err)
+	}
+	laddr := sock.LocalAddr().(*net.UDPAddr)
+	ta := &relayTarget{
+		sock: sock,
+		addr: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(laddr.Port)), //nolint:gosec // G115: test port from the kernel
+	}
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		_ = sock.Close()
+		<-done
+	})
+	go func() {
+		defer close(done)
+		buf := make([]byte, 4096)
+		for {
+			n, from, err := sock.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			ta.queries.Add(1)
+			query := bytes.Clone(buf[:n])
+			for _, resp := range respond(query) {
+				if _, err := sock.WriteToUDP(resp, from); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	return ta
+}
+
+// relayClient opens the client-side socket used both to submit relay queries
+// (as the PacketConn the handler writes responses to) and to read them back.
+func relayClient(t *testing.T) *net.UDPConn {
+	t.Helper()
+	sock, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("client listen: %v", err)
+	}
+	t.Cleanup(func() { _ = sock.Close() })
+	return sock
+}
+
+// relayServer builds a Server with the given anonymized_dns settings.
+func relayServer(t *testing.T, cfg *config.AnonymizedDNS) *Server {
+	t.Helper()
+	certCfg := testCfg()
+	certCfg.AnonymizedDNS = *cfg
+	srv, err := New(certCfg, "0", "2.dnscrypt-cert.example.com", nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = srv.Shutdown(context.Background())
+	})
+	if cfg.Enabled && srv.relay == nil {
+		t.Fatal("relay config compiled to nil despite enabled=true")
+	}
+	return srv
+}
+
+// allowLoopbackTarget makes srv accept loopback targets: dev/CI hosts
+// rarely hold a globally routable address for the mock target to bind on.
+func allowLoopbackTarget(srv *Server) {
+	srv.relay.isGlobal = func(netip.Addr) bool { return true }
+}
+
+// sendRelayQuery submits one datagram through the UDP process path and waits
+// for the client response.  It returns the received datagram, or nil when
+// nothing arrived within relayTestTimeout (rejection cases).
+func sendRelayQuery(t *testing.T, srv *Server, client *net.UDPConn, packet []byte) []byte {
+	t.Helper()
+	srv.processUDPPacket(context.Background(), packet, client.LocalAddr(), client)
+	_ = client.SetReadDeadline(time.Now().Add(relayTestTimeout))
+	buf := make([]byte, 4096)
+	n, _, err := client.ReadFromUDP(buf)
+	if err != nil {
+		return nil
+	}
+	return buf[:n]
+}
+
+// relayPacket wraps inner in the anonymized relay header for target:port.
+func relayPacket(target netip.Addr, port uint16, inner []byte) []byte {
+	pkt := make([]byte, relayHeaderSize+len(inner))
+	copy(pkt, relayQueryMagic[:])
+	ip16 := target.As16()
+	copy(pkt[len(relayQueryMagic):relayHeaderSize-2], ip16[:])
+	binary.BigEndian.PutUint16(pkt[relayHeaderSize-2:relayHeaderSize], port)
+	copy(pkt[relayHeaderSize:], inner)
+	return pkt
+}
+
+// opaqueInner builds a plausible encrypted DNSCrypt query body: the relay is
+// not allowed to look inside it.
+func opaqueInner(n int) []byte {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = 0xa5
+	}
+	return b
+}
+
+// encryptedResp builds a datagram the relay classifies as a DNSCrypt
+// encrypted response.
+func encryptedResp(n int) []byte {
+	b := make([]byte, n)
+	copy(b, dnscryptcrypto.ResolverMagic[:])
+	return b
+}
+
+// certPacket builds a provider-certificate query or response for name.
+func certPacket(tid uint16, resp bool, name string, qtype uint16) []byte {
+	qname := wireQname(name)
+	b := make([]byte, dns.MsgHeaderSize+len(qname)+4)
+	binary.BigEndian.PutUint16(b[0:2], tid)
+	flags := uint16(0x0100) // RD
+	if resp {
+		flags |= 0x8000
+	}
+	binary.BigEndian.PutUint16(b[2:4], flags)
+	binary.BigEndian.PutUint16(b[4:6], 1) // qdcount
+	copy(b[dns.MsgHeaderSize:], qname)
+	off := dns.MsgHeaderSize + len(qname)
+	binary.BigEndian.PutUint16(b[off:], qtype)
+	binary.BigEndian.PutUint16(b[off+2:], dns.ClassINET)
+	return b
+}
+
+// wireQname encodes name into uncompressed wire-format labels + root byte.
+func wireQname(name string) []byte {
+	var b []byte
+	for label := range strings.SplitSeq(strings.TrimSuffix(name, "."), ".") {
+		b = append(b, byte(len(label))) //nolint:gosec // G115: test labels are far below 255
+		b = append(b, label...)
+	}
+	return append(b, 0)
+}
+
+// TestRelayEndToEnd covers the happy path: the relay forwards the
+// encapsulated query to the mock target unchanged and returns the target's
+// encrypted response to the client.
+func TestRelayEndToEnd(t *testing.T) {
+	target := startRelayTarget(t, func(query []byte) [][]byte {
+		return [][]byte{encryptedResp(len(query) - 16)}
+	})
+	srv := relayServer(t, &config.AnonymizedDNS{Enabled: true, AllowNonReservedPorts: true})
+	allowLoopbackTarget(srv)
+	client := relayClient(t)
+
+	inner := opaqueInner(128)
+	resp := sendRelayQuery(t, srv, client, relayPacket(target.addr.Addr(), target.addr.Port(), inner))
+	if resp == nil {
+		t.Fatal("no relayed response within deadline")
+	}
+	if got := target.queries.Load(); got != 1 {
+		t.Fatalf("target queries: want 1, got %d", got)
+	}
+	if !bytes.Equal(resp, encryptedResp(len(inner)-16)) {
+		t.Fatal("relayed response content mismatch")
+	}
+}
+
+// TestRelayAntiAmplification verifies responses larger than the encapsulated
+// query are dropped and the relay keeps waiting for a fitting one.
+func TestRelayAntiAmplification(t *testing.T) {
+	innerLen := 128
+	target := startRelayTarget(t, func(query []byte) [][]byte {
+		// First an over-amplifying answer (dropped), then a fitting one.
+		return [][]byte{encryptedResp(innerLen + 100), encryptedResp(64)}
+	})
+	srv := relayServer(t, &config.AnonymizedDNS{Enabled: true, AllowNonReservedPorts: true})
+	allowLoopbackTarget(srv)
+	client := relayClient(t)
+
+	resp := sendRelayQuery(t, srv, client, relayPacket(target.addr.Addr(), target.addr.Port(), opaqueInner(innerLen)))
+	if resp == nil {
+		t.Fatal("no fitting response relayed after dropping the oversized one")
+	}
+	if len(resp) > innerLen {
+		t.Fatalf("relayed %d bytes for a %d-byte query: amplification", len(resp), innerLen)
+	}
+	if got := target.queries.Load(); got != 1 {
+		t.Fatalf("target queries: want 1, got %d", got)
+	}
+}
+
+// TestRelayRejectsNonGlobalTargets verifies loopback and private targets are
+// refused before any forwarding happens.
+func TestRelayRejectsNonGlobalTargets(t *testing.T) {
+	srv := relayServer(t, &config.AnonymizedDNS{Enabled: true, AllowNonReservedPorts: true})
+	client := relayClient(t)
+	for _, tc := range []struct {
+		ip     string
+		reason string
+	}{
+		{"127.0.0.1", "loopback"},
+		{"10.0.0.1", "private"},
+		{"169.254.1.1", "link-local"},
+		{"224.0.0.1", "multicast"},
+		{"0.0.0.0", "unspecified"},
+		{"255.255.255.255", "broadcast"},
+	} {
+		resp := sendRelayQuery(t, srv, client,
+			relayPacket(netip.MustParseAddr(tc.ip), 20000, opaqueInner(64)))
+		if resp != nil {
+			t.Errorf("%s target (%s): rejected query got a response", tc.ip, tc.reason)
+		}
+	}
+}
+
+// TestRelayRejectsBlacklistedIP verifies the blocklist wins over the global
+// gate (documentation ranges pass is-global but stay configurable).
+func TestRelayRejectsBlacklistedIP(t *testing.T) {
+	srv := relayServer(t, &config.AnonymizedDNS{
+		Enabled:               true,
+		AllowNonReservedPorts: true,
+		BlacklistedIPs:        []string{"198.51.100.0/24", "2001:db8::/32"},
+	})
+	client := relayClient(t)
+	for _, ip := range []string{"198.51.100.7", "2001:db8::1"} {
+		resp := sendRelayQuery(t, srv, client,
+			relayPacket(netip.MustParseAddr(ip), 20000, opaqueInner(64)))
+		if resp != nil {
+			t.Errorf("blacklisted %s: rejected query got a response", ip)
+		}
+	}
+}
+
+// TestRelayPortPolicy verifies the reserved-port gate and the allowlist.
+func TestRelayPortPolicy(t *testing.T) {
+	srv := relayServer(t, &config.AnonymizedDNS{
+		Enabled:      true,
+		AllowedPorts: []uint16{20000},
+	})
+	client := relayClient(t)
+
+	// Reserved port 53 without allow_non_reserved_ports: refused.
+	resp := sendRelayQuery(t, srv, client,
+		relayPacket(netip.MustParseAddr("192.0.2.1"), 53, opaqueInner(64)))
+	if resp != nil {
+		t.Error("port 53: rejected query got a response")
+	}
+	// A port outside the allowlist: refused.
+	resp = sendRelayQuery(t, srv, client,
+		relayPacket(netip.MustParseAddr("192.0.2.1"), 20001, opaqueInner(64)))
+	if resp != nil {
+		t.Error("port 20001 (not in allowlist): rejected query got a response")
+	}
+}
+
+// TestRelayRejectsSelfForward verifies a target on our own DNSCrypt port at
+// one of the host's addresses is refused (would relay to self).  Loopback is
+// used because it is always an interface address.
+func TestRelayRejectsSelfForward(t *testing.T) {
+	srv := relayServer(t, &config.AnonymizedDNS{Enabled: true, AllowNonReservedPorts: true})
+	allowLoopbackTarget(srv) // isolate the self gate from the global gate
+	srv.relay.ownPort = 44000
+	client := relayClient(t)
+
+	resp := sendRelayQuery(t, srv, client,
+		relayPacket(netip.MustParseAddr("127.0.0.1"), 44000, opaqueInner(64)))
+	if resp != nil {
+		t.Fatal("self-forwarding query got a response")
+	}
+	// Same port, non-local IP: not self — forwarded (nothing listens there,
+	// so no response arrives either).
+	resp = sendRelayQuery(t, srv, client,
+		relayPacket(netip.MustParseAddr("192.0.2.1"), 44000, opaqueInner(64)))
+	if resp != nil {
+		t.Fatal("non-self query got a response without a real target")
+	}
+}
+
+// TestRelayRejectsQUICConfusion verifies the QUIC-v1 colliding prefix inside
+// the encapsulated query is refused.
+func TestRelayRejectsQUICConfusion(t *testing.T) {
+	srv := relayServer(t, &config.AnonymizedDNS{Enabled: true, AllowNonReservedPorts: true})
+	client := relayClient(t)
+
+	inner := opaqueInner(64)
+	copy(inner, quicV1Magic[:])
+	resp := sendRelayQuery(t, srv, client,
+		relayPacket(netip.MustParseAddr("192.0.2.1"), 20000, inner))
+	if resp != nil {
+		t.Fatal("QUIC-confused query got a response")
+	}
+}
+
+// TestRelayRejectsNestedRelay verifies a nested relay magic (forwarding
+// loop) inside the encapsulated query is refused.
+func TestRelayRejectsNestedRelay(t *testing.T) {
+	srv := relayServer(t, &config.AnonymizedDNS{Enabled: true, AllowNonReservedPorts: true})
+	client := relayClient(t)
+
+	inner := opaqueInner(64)
+	copy(inner, relayQueryMagic[:])
+	resp := sendRelayQuery(t, srv, client,
+		relayPacket(netip.MustParseAddr("192.0.2.1"), 20000, inner))
+	if resp != nil {
+		t.Fatal("nested relay query got a response")
+	}
+	// And an encapsulated query too short to carry a DNS header.
+	resp = sendRelayQuery(t, srv, client,
+		relayPacket(netip.MustParseAddr("192.0.2.1"), 20000, opaqueInner(8)))
+	if resp != nil {
+		t.Fatal("short encapsulated query got a response")
+	}
+}
+
+// TestRelayCertCache verifies the relayed certificate cache: the second
+// identical certificate query is served from the cache (the target sees one
+// request), re-stamped with the new transaction ID, and an over-bound cache
+// entry falls back to forwarding (ref regression test
+// cached_certificate_respects_the_current_query_size).
+func TestRelayCertCache(t *testing.T) {
+	certName := "2.dnscrypt-cert.example.com"
+	// The target answers with a padded certificate response sized to just
+	// under the query — a stand-in for real cert sizes the client cannot
+	// shrink at will.
+	target := startRelayTarget(t, func(query []byte) [][]byte {
+		tid := binary.BigEndian.Uint16(query[0:2])
+		resp := certPacket(tid, true, certName, dns.TypeTXT)
+		pad := len(query) - 4 - len(resp)
+		if pad > 0 {
+			resp = append(resp, make([]byte, pad)...)
+		}
+		return [][]byte{resp}
+	})
+	srv := relayServer(t, &config.AnonymizedDNS{
+		Enabled:               true,
+		AllowNonReservedPorts: true,
+	})
+	allowLoopbackTarget(srv)
+	client := relayClient(t)
+
+	paddedCertQuery := func(tid uint16, size int) []byte {
+		inner := certPacket(tid, false, certName, dns.TypeTXT)
+		if size > len(inner) {
+			inner = append(inner, make([]byte, size-len(inner))...)
+		}
+		return inner
+	}
+
+	// First query: forwarded, the large response is cached.
+	inner1 := paddedCertQuery(0x1111, 512)
+	resp1 := sendRelayQuery(t, srv, client, relayPacket(target.addr.Addr(), target.addr.Port(), inner1))
+	if resp1 == nil {
+		t.Fatal("no first cert response")
+	}
+	if got := target.queries.Load(); got != 1 {
+		t.Fatalf("target queries after first lookup: want 1, got %d", got)
+	}
+
+	// Second query, same target + qname, new tid: served from the cache.
+	inner2 := paddedCertQuery(0x2222, 512)
+	resp2 := sendRelayQuery(t, srv, client, relayPacket(target.addr.Addr(), target.addr.Port(), inner2))
+	if resp2 == nil {
+		t.Fatal("no cached cert response")
+	}
+	if got := target.queries.Load(); got != 1 {
+		t.Fatalf("target queries after cached hit: want 1, got %d", got)
+	}
+	if binary.BigEndian.Uint16(resp2[0:2]) != 0x2222 {
+		t.Fatalf("cached response tid: want 0x2222, got %#x", binary.BigEndian.Uint16(resp2[0:2]))
+	}
+
+	// Cached entry larger than the current query: the amplification bound
+	// holds, the query is forwarded afresh and a smaller fresh response is
+	// relayed (ref regression test).
+	inner3 := paddedCertQuery(0x3333, 256)
+	resp3 := sendRelayQuery(t, srv, client, relayPacket(target.addr.Addr(), target.addr.Port(), inner3))
+	if resp3 == nil {
+		t.Fatal("no fresh cert response after over-bound cache entry")
+	}
+	if got := target.queries.Load(); got != 2 {
+		t.Fatalf("target queries after over-bound hit: want 2, got %d", got)
+	}
+	if binary.BigEndian.Uint16(resp3[0:2]) != 0x3333 {
+		t.Fatalf("fresh response tid: want 0x3333, got %#x", binary.BigEndian.Uint16(resp3[0:2]))
+	}
+}
+
+// TestRelayTruncatedCertNotCached verifies a TC certificate response is
+// relayed but never populates the cache (ref
+// truncated_certificate_does_not_replace_a_complete_response).
+func TestRelayTruncatedCertNotCached(t *testing.T) {
+	certName := "2.dnscrypt-cert.example.com"
+	truncated := true
+	var mu sync.Mutex
+	target := startRelayTarget(t, func(query []byte) [][]byte {
+		tid := binary.BigEndian.Uint16(query[0:2])
+		resp := certPacket(tid, true, certName, dns.TypeTXT)
+		mu.Lock()
+		isTruncated := truncated
+		mu.Unlock()
+		if isTruncated {
+			// A real truncation drops answer records and keeps the question
+			// (classification requires it); the TC flag is what matters here.
+			resp[2] |= 0x02 // TC
+		}
+		return [][]byte{resp}
+	})
+	srv := relayServer(t, &config.AnonymizedDNS{Enabled: true, AllowNonReservedPorts: true})
+	allowLoopbackTarget(srv)
+	client := relayClient(t)
+
+	mkInner := func(tid uint16) []byte { return certPacket(tid, false, certName, dns.TypeTXT) }
+	if resp := sendRelayQuery(t, srv, client,
+		relayPacket(target.addr.Addr(), target.addr.Port(), mkInner(0x4444))); resp == nil {
+		t.Fatal("no truncated cert response relayed")
+	}
+	// TC answer was not cached: the second query reaches the target again.
+	if resp := sendRelayQuery(t, srv, client,
+		relayPacket(target.addr.Addr(), target.addr.Port(), mkInner(0x5555))); resp == nil {
+		t.Fatal("no second cert response relayed")
+	}
+	if got := target.queries.Load(); got != 2 {
+		t.Fatalf("target queries: want 2 (truncated answer must not cache), got %d", got)
+	}
+	// From now on complete answers are cached.
+	mu.Lock()
+	truncated = false
+	mu.Unlock()
+	if resp := sendRelayQuery(t, srv, client,
+		relayPacket(target.addr.Addr(), target.addr.Port(), mkInner(0x6666))); resp == nil {
+		t.Fatal("no complete cert response relayed")
+	}
+	if resp := sendRelayQuery(t, srv, client,
+		relayPacket(target.addr.Addr(), target.addr.Port(), mkInner(0x7777))); resp == nil {
+		t.Fatal("no cached cert response after a complete answer")
+	}
+	if got := target.queries.Load(); got != 3 {
+		t.Fatalf("target queries: want 3 (complete answer must cache), got %d", got)
+	}
+}
+
+// TestRelayDisabled verifies that without anonymized_dns the relay magic
+// falls through to the regular path and nothing is forwarded or answered.
+func TestRelayDisabled(t *testing.T) {
+	target := startRelayTarget(t, func(query []byte) [][]byte {
+		return [][]byte{encryptedResp(64)}
+	})
+	srv := relayServer(t, &config.AnonymizedDNS{}) // disabled (zero value)
+	if srv.relay != nil {
+		t.Fatal("relay compiled despite enabled=false")
+	}
+	client := relayClient(t)
+
+	resp := sendRelayQuery(t, srv, client,
+		relayPacket(target.addr.Addr(), target.addr.Port(), opaqueInner(128)))
+	if resp != nil {
+		t.Fatal("relay query answered while the feature is disabled")
+	}
+	if got := target.queries.Load(); got != 0 {
+		t.Fatalf("target queries with relay disabled: want 0, got %d", got)
+	}
+}
+
+// TestRelayCertResponseClassification mirrors the reference unit test
+// only_txt_in_answers_are_certificate_responses: only TXT/IN matching
+// question/answer pairs count as certificate responses.
+func TestRelayCertResponseClassification(t *testing.T) {
+	certName := "2.dnscrypt-cert.example.com"
+	txtQuery := certPacket(0x1234, false, certName, dns.TypeTXT)
+	txtResp := certPacket(0x1234, true, certName, dns.TypeTXT)
+	if !relayIsCertificateResponse(txtResp, txtQuery) {
+		t.Fatal("TXT certificate response not recognized")
+	}
+
+	aQuery := certPacket(0x1234, false, certName, dns.TypeA)
+	aResp := certPacket(0x1234, true, certName, dns.TypeA)
+	if relayIsCertificateResponse(aResp, aQuery) {
+		t.Fatal("A query classified as certificate exchange")
+	}
+	if relayIsCertificateResponse(aResp, txtQuery) {
+		t.Fatal("response/question qtype mismatch not detected")
+	}
+
+	badTid := certPacket(0x4321, true, certName, dns.TypeTXT)
+	if relayIsCertificateResponse(badTid, txtQuery) {
+		t.Fatal("tid mismatch not detected")
+	}
+	respQuery := certPacket(0x1234, true, certName, dns.TypeTXT)
+	if relayIsCertificateResponse(txtResp, respQuery) {
+		t.Fatal("query carrying QR classified as certificate query")
+	}
+
+	nonCert := certPacket(0x1234, false, "www.example.com", dns.TypeTXT)
+	if relayIsCertificateResponse(txtResp, nonCert) {
+		t.Fatal("qname without the certificate prefix classified as cert query")
+	}
+
+	nameQuery := certPacket(0x1234, false, "www.example.com", dns.TypeTXT)
+	nameResp := certPacket(0x1234, true, "www.example.com", dns.TypeTXT)
+	if relayIsCertificateResponse(nameResp, nameQuery) {
+		t.Fatal("non-certificate qname classified as cert response")
+	}
+}
+
+// TestNewRelayConfig covers the compile step: disabled → nil, invalid
+// blocklist entries are hard errors, ports and prefixes are parsed.
+func TestNewRelayConfig(t *testing.T) {
+	if r, err := newRelayConfig(&config.AnonymizedDNS{}, "443"); r != nil || err != nil {
+		t.Fatalf("disabled relay: want nil config, got (%v, %v)", r, err)
+	}
+	if _, err := newRelayConfig(&config.AnonymizedDNS{
+		Enabled:        true,
+		BlacklistedIPs: []string{"not-an-ip"},
+	}, "443"); err == nil {
+		t.Fatal("invalid blacklisted_ips entry: want error, got nil")
+	}
+	if _, err := newRelayConfig(&config.AnonymizedDNS{
+		Enabled:        true,
+		AllowedPorts:   []uint16{53, 5353},
+		BlacklistedIPs: []string{"10.0.0.0/8", "192.0.2.1"},
+	}, "443"); err != nil {
+		t.Fatalf("valid relay config: %v", err)
+	}
+
+	srv := relayServer(t, &config.AnonymizedDNS{
+		Enabled:               true,
+		AllowNonReservedPorts: true,
+	})
+	r := srv.relay
+	if !r.portAllowed(20000) {
+		t.Error("port 20000: want allowed (non-reserved)")
+	}
+	if r.portAllowed(53) {
+		t.Error("port 53: want refused (reserved)")
+	}
+	if r.blacklisted(netip.MustParseAddr("10.1.2.3")) {
+		t.Error("10.1.2.3: want not blacklisted (empty list)")
+	}
+}

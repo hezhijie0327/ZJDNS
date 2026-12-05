@@ -100,6 +100,30 @@ type DNSCryptCertificate struct {
 	// restarts.  Empty (default) disables persistence — no file is created,
 	// cert windows are re-minted on every restart.
 	StateFile string `json:"state_file,omitzero"`
+	// AnonymizedDNS configures the Anonymized DNSCrypt relay target
+	// (disabled by default).
+	AnonymizedDNS AnonymizedDNS `json:"anonymized_dns,omitzero"`
+}
+
+// AnonymizedDNS configures the Anonymized DNSCrypt relay target: clients
+// prepend [0xff×8 0x00 0x00][16B IP][2B port] to an encrypted DNSCrypt query
+// and ZJDNS forwards the encapsulated query to the target, returning only
+// responses no larger than the encapsulated query (anti-amplification).
+// The relayed payload is opaque to ZJDNS — it never decrypts it.
+type AnonymizedDNS struct {
+	// Enabled turns the relay on.  Disabled (default), relay-magic
+	// datagrams fall through to the regular DNSCrypt handshake path and are
+	// dropped there — behavior is unchanged.
+	Enabled bool `json:"enabled,omitzero"`
+	// AllowNonReservedPorts permits any target port >= 1024.  When false,
+	// only AllowedPorts entries are acceptable targets.
+	AllowNonReservedPorts bool `json:"allow_non_reserved_ports,omitzero"`
+	// AllowedPorts is the explicit target-port allowlist (used alone when
+	// AllowNonReservedPorts is false, in addition to it otherwise).
+	AllowedPorts []uint16 `json:"allowed_ports,omitzero"`
+	// BlacklistedIPs are never accepted as relay targets (CIDR prefix or
+	// bare IP).
+	BlacklistedIPs []string `json:"blacklisted_ips,omitzero"`
 }
 
 // FeatureFlags enables optional features: KTLS, DDR, ECS,

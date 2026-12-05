@@ -153,6 +153,16 @@ func (s *Server) handleSaturated(ctx context.Context, b []byte, addr net.Addr, p
 	if len(b) < dnscryptcrypto.MinDNSPacketSize {
 		return // short-datagram gate, mirrors processUDPPacket
 	}
+	if s.relay != nil && startsRelayQuery(b) {
+		// Relay forwarding is a full upstream round trip bounded by
+		// DefaultDNSCryptRelayTimeout — never "cheap work" — and this runs
+		// on the read loop: serving it inline would stall every later
+		// datagram on this socket for up to the whole relay timeout.  Drop;
+		// the payload is opaque (no instant SERVFAIL is possible), so the
+		// client retries on its own clock.
+		log.Debugf("DNSCRYPT: relay query from %s dropped — worker pool saturated", addr)
+		return
+	}
 	if !s.hasClientMagic(b[:dnscryptcrypto.ClientMagicSize]) && !bytes.Equal(b[:dnscryptcrypto.PQResumeMagicLen], dnscryptcrypto.PQResumeMagic[:]) {
 		// Certificate handshake — cheap, serve it (dropping on anti-
 		// amplification violation: the client retries over TCP).
@@ -201,6 +211,14 @@ func (s *Server) processUDPPacket(ctx context.Context, b []byte, src net.Addr, p
 	// datagrams, which a slice into b[:ClientMagicSize] must never see.
 	// Mirrors the standalone path's MinDNSPacketSize drop.
 	if len(b) < dnscryptcrypto.MinDNSPacketSize {
+		return
+	}
+	// Anonymized DNSCrypt relay target: validated and forwarded wholesale
+	// (the relayed payload is opaque — never handed to the handshake or
+	// decrypt paths).  Sits after the length gate and before the client
+	// magic checks so relay queries cannot collide with either.
+	if s.relay != nil && startsRelayQuery(b) {
+		s.handleAnonymizedDNS(ctx, b, src, pc)
 		return
 	}
 	if !s.hasClientMagic(b[:dnscryptcrypto.ClientMagicSize]) && !bytes.Equal(b[:dnscryptcrypto.PQResumeMagicLen], dnscryptcrypto.PQResumeMagic[:]) {

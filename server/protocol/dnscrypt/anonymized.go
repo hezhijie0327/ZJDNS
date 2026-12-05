@@ -1,0 +1,508 @@
+// Anonymized DNSCrypt relay target (https://dnscrypt.info — the Anonymized
+// DNSCrypt protocol extension; reference: encrypted-dns-server
+// anonymized_dns.rs).
+//
+// A client asking for anonymization prepends a relay header to an ordinary
+// encrypted DNSCrypt query and sends it to a relay instead of the resolver:
+//
+//	<relay-query> ::= 0xff×8 0x00 0x00 <target-addr (16B, IPv4 as v4-mapped)>
+//	                  <target-port (2B)> <encrypted DNSCrypt query>
+//
+// The relay validates the target (global unicast, port policy, blocklist,
+// not itself), forwards the encapsulated query over its own per-query UDP
+// socket, and returns the first upstream datagram that (a) originates from
+// the target, (b) is not larger than the encapsulated query
+// (anti-amplification: the relay never emits more bytes than it received),
+// and (c) is either a DNSCrypt-encrypted response or a provider-certificate
+// TXT response.  The relayed payload is opaque: queries and responses stay
+// encrypted end-to-end, the relay only sees the target address.
+
+package dnscrypt
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"fmt"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+	"zjdns/config"
+	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
+	"zjdns/internal/log"
+	"zjdns/internal/lrumap"
+	"zjdns/internal/pool"
+
+	"codeberg.org/miekg/dns"
+)
+
+// certCacheEntry is one cached provider-certificate response in the relayed
+// certificate cache.
+type certCacheEntry struct {
+	wire   []byte
+	expiry int64 // unix seconds (log.NowUnix clock)
+}
+
+// relayConfig is the compiled Anonymized DNSCrypt relay policy.  A nil
+// relayConfig on the Server disables the relay: relay-magic datagrams then
+// fall through to the regular handshake path and are dropped there (the
+// default — behavior is unchanged when the feature is off).
+type relayConfig struct {
+	allowNonReservedPorts bool
+	allowedPorts          map[uint16]struct{}
+	blacklist             []netip.Prefix
+	ownPort               uint16
+	certCache             *lrumap.Map[string, certCacheEntry]
+	// isGlobal is the target-address gate.  Indirection exists so tests can
+	// accept loopback targets — dev/CI hosts rarely hold a globally
+	// routable address to bind a mock target on.
+	isGlobal func(netip.Addr) bool
+}
+
+const (
+	// relayOverhead is the relay header length after the magic: 16B
+	// address + 2B port (ref ANONYMIZED_DNSCRYPT_OVERHEAD — the reference
+	// strips the 10-byte magic at its call site, main.rs handle_client_query,
+	// so its offsets are relative to the magic-stripped payload).
+	relayOverhead = 16 + 2
+	// relayHeaderSize is the full-packet relay header: the 10-byte query
+	// magic + 16B address + 2B port (dnscrypt-proxy prepareForRelay wire
+	// format: magic | ip.To16() | port | encrypted query).
+	relayHeaderSize = len(relayQueryMagic) + relayOverhead
+	// relayMinInnerQuerySize is the smallest accepted encapsulated query: a
+	// DNSCrypt header floor (10B — smaller than any real encrypted query)
+	// plus the DNS message header (ref: ANONYMIZED_DNSCRYPT_QUERY_MAGIC.len()
+	// + DNS_HEADER_SIZE).
+	relayMinInnerQuerySize = len(relayQueryMagic) + dns.MsgHeaderSize
+	// relayNonReservedPortFloor is the first non-reserved TCP/UDP port.
+	relayNonReservedPortFloor = 1024
+	// relayCertQueryMinSize is the smallest relayed certificate query or
+	// response: DNS header + provider-name prefix + qtype/qclass (ref:
+	// DNS_HEADER_SIZE + prefix.len() + 4).
+	relayCertQueryMinSize = dns.MsgHeaderSize + len(relayCertWirePrefix) + 4
+	// relayCertWirePrefix is the wire-format qname prefix "2.dnscrypt-cert."
+	// of a relayed certificate query/response: label "2" then label
+	// "dnscrypt-cert" (ref: the ASCII prefix b"2.dnscrypt-cert." compared
+	// against the presentation-format qname).
+	relayCertWirePrefix = "\x01" + "2" + "\x0d" + "dnscrypt-cert"
+)
+
+// relayQueryMagic opens every anonymized relay query (ref
+// ANONYMIZED_DNSCRYPT_QUERY_MAGIC).  A var: Go arrays cannot be constants.
+var relayQueryMagic = [10]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00}
+
+// quicV1Magic is the QUIC-colliding client-magic prefix the DNSCrypt spec
+// §5.5 forbids; an encapsulated "query" carrying it is QUIC tunneling, not
+// DNSCrypt (ref: "Protocol confusion with QUIC").
+var quicV1Magic = [8]byte{0, 0, 0, 0, 0, 0, 0, 1}
+
+// relayMinResponseSize is the smallest DNSCrypt-encrypted response: DNS
+// header + the classical response framing (magic + nonce + tag + padding
+// delimiter).  Computed once — the runtime check is a size+prefix test.
+var relayMinResponseSize = dnscryptcrypto.MinResponseOverhead(dnscryptcrypto.XChacha20Poly1305) + dns.MsgHeaderSize
+
+// newRelayConfig compiles the certificate.dnscrypt.anonymized_dns settings
+// into the runtime relay policy.  Returns nil when the relay is disabled.
+func newRelayConfig(cfg *config.AnonymizedDNS, port string) (*relayConfig, error) {
+	if cfg == nil || !cfg.Enabled {
+		return nil, nil //nolint:nilnil // a disabled relay is valid configuration, not an error
+	}
+	ownPort, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		return nil, fmt.Errorf("parsing dnscrypt port for anonymized_dns: %w", err)
+	}
+	r := &relayConfig{
+		allowNonReservedPorts: cfg.AllowNonReservedPorts,
+		allowedPorts:          make(map[uint16]struct{}, len(cfg.AllowedPorts)),
+		ownPort:               uint16(ownPort), //nolint:gosec // G115: ParseUint(_, 10, 16) bounds the value
+		certCache:             lrumap.New[string, certCacheEntry](config.DefaultDNSCryptRelayCertCacheSize),
+		isGlobal:              isGlobalTarget,
+	}
+	for _, p := range cfg.AllowedPorts {
+		r.allowedPorts[p] = struct{}{}
+	}
+	for _, raw := range cfg.BlacklistedIPs {
+		pfx, err := parseRelayCIDR(raw)
+		if err != nil {
+			return nil, fmt.Errorf("parsing anonymized_dns blacklisted_ips entry %q: %w", raw, err)
+		}
+		r.blacklist = append(r.blacklist, pfx)
+	}
+	return r, nil
+}
+
+// startsRelayQuery reports whether b begins with the anonymized relay magic
+// (ref starts_with_relay_magic).
+func startsRelayQuery(b []byte) bool {
+	return len(b) >= len(relayQueryMagic) && bytes.Equal(b[:len(relayQueryMagic)], relayQueryMagic[:])
+}
+
+// handleAnonymizedDNS serves an anonymized relay query: validate the target,
+// forward the encapsulated encrypted query over a fresh UDP socket, and
+// relay the first acceptable response back to the client (ref
+// handle_anonymized_dns).  The caller gates on s.relay != nil.
+func (s *Server) handleAnonymizedDNS(ctx context.Context, b []byte, clientAddr net.Addr, pc net.PacketConn) {
+	r := s.relay
+	// Strip the 10-byte relay magic: the checks below mirror the reference
+	// handler, whose caller hands it the magic-stripped payload
+	// (ref "Short packet": the payload must exceed the IP+port header).
+	if len(b) <= relayHeaderSize {
+		log.Debugf("DNSCRYPT: relay query from %s too short", clientAddr)
+		return
+	}
+	payload := b[len(relayQueryMagic):]
+	target := relayAddrFromBytes(payload[:16])
+	if !r.isGlobal(target) {
+		log.Debugf("DNSCRYPT: relay query from %s: target %s is not a global address", clientAddr, target)
+		return
+	}
+	if r.blacklisted(target) {
+		log.Debugf("DNSCRYPT: relay query from %s: target %s blacklisted", clientAddr, target)
+		return
+	}
+	port := binary.BigEndian.Uint16(payload[16:relayOverhead])
+	if !r.portAllowed(port) {
+		log.Debugf("DNSCRYPT: relay query from %s: target port %d forbidden", clientAddr, port)
+		return
+	}
+	if r.isSelf(target, port) {
+		log.Debugf("DNSCRYPT: relay query from %s: target %s:%d is this server (would relay to self)", clientAddr, target, port)
+		return
+	}
+	inner := payload[relayOverhead:]
+	if len(inner) < relayMinInnerQuerySize || len(inner) > config.DefaultDNSCryptRelayMaxPacketSize {
+		log.Debugf("DNSCRYPT: relay query from %s: unexpected encapsulated query length %d", clientAddr, len(inner))
+		return
+	}
+	if len(inner) > len(quicV1Magic) && bytes.Equal(inner[:len(quicV1Magic)], quicV1Magic[:]) {
+		log.Debugf("DNSCRYPT: relay query from %s: QUIC protocol confusion", clientAddr)
+		return
+	}
+	if startsRelayQuery(inner) {
+		log.Debugf("DNSCRYPT: relay query from %s: nested relay query (loop)", clientAddr)
+		return
+	}
+
+	// Certificate-response cache: an unexpired entry for the same target +
+	// question is served directly, re-stamped with the current tid and
+	// bounded by the same anti-amplification rule.  Deviation from the
+	// reference (documented): encrypted-dns-server always forwards and
+	// substitutes the cached certificate post-hoc — identical from the
+	// client's point of view (the fresh answer is discarded on a hit), but
+	// cache-first also skips the upstream round trip and keeps serving a
+	// warm certificate while the target is unreachable.
+	if response := r.cachedCertResponse(target, port, inner); response != nil {
+		if _, err := pc.WriteTo(response, clientAddr); err != nil {
+			log.Debugf("DNSCRYPT: relay cached-cert write to %s: %v", clientAddr, err)
+		}
+		return
+	}
+
+	// Per-query wildcard socket: responses are accepted only from the exact
+	// target below (ref upstream_udp_socket + response_addr filter).
+	sock, err := net.ListenUDP("udp", nil)
+	if err != nil {
+		log.Debugf("DNSCRYPT: relay socket setup failed: %v", err)
+		return
+	}
+	defer func() { _ = sock.Close() }()
+
+	upAddr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(target, port))
+	if _, err := sock.WriteToUDP(inner, upAddr); err != nil {
+		log.Debugf("DNSCRYPT: relay forward to %s failed: %v", upAddr, err)
+		return
+	}
+
+	// Wait (bounded) for the first acceptable response datagram.  The
+	// reference waits indefinitely; here the wait is capped by
+	// DefaultDNSCryptRelayTimeout so a silent target cannot pin a handler
+	// goroutine forever.
+	buf := pool.DefaultBuffer.Get()
+	defer pool.DefaultBuffer.Put(buf)
+	deadline := time.Now().Add(config.DefaultDNSCryptRelayTimeout)
+	responseLen := 0
+	isCert := false
+	for ctx.Err() == nil {
+		if err := sock.SetReadDeadline(deadline); err != nil {
+			log.Debugf("DNSCRYPT: relay SetReadDeadline error: %v", err)
+			return
+		}
+		n, from, err := sock.ReadFromUDP(buf)
+		if err != nil {
+			log.Debugf("DNSCRYPT: relay read from %s: %v", upAddr, err)
+			return
+		}
+		if from == nil || !relayFromIsTarget(from, target, port) {
+			continue
+		}
+		// Anti-amplification: the relay must never return more bytes to the
+		// client than the client sent, so an upstream response larger than
+		// the encapsulated query is dropped (this covers post-quantum
+		// certificates too — a client wanting a large PQ certificate pads
+		// its query to at least the response size).
+		if n > len(inner) {
+			continue
+		}
+		if isRelayEncryptedResponse(buf[:n]) {
+			responseLen = n
+			break
+		}
+		if relayIsCertificateResponse(buf[:n], inner) {
+			responseLen, isCert = n, true
+			break
+		}
+		// Unrecognized datagram — keep waiting until the deadline (the
+		// reference loops until a legal response arrives).
+	}
+	if responseLen == 0 {
+		log.Debugf("DNSCRYPT: relay target %s:%d produced no acceptable response", target, port)
+		return
+	}
+
+	response := buf[:responseLen]
+	if isCert {
+		response = r.cacheCertificateResponse(target, port, inner, response)
+	}
+	if _, err := pc.WriteTo(response, clientAddr); err != nil {
+		log.Debugf("DNSCRYPT: relay response write to %s: %v", clientAddr, err)
+	}
+}
+
+// cacheCertificateResponse stores a freshly received certificate response,
+// keyed by target and question.  Only complete (non-truncated) answers
+// populate the cache (ref: the None-if-truncated match arm).  The query is
+// known well-formed — relayIsCertificateResponse matched before this call.
+func (r *relayConfig) cacheCertificateResponse(target netip.Addr, port uint16, query, response []byte) []byte {
+	qname, ok := relayQname(query)
+	if !ok || relayIsTruncated(response) {
+		return response
+	}
+	r.certCache.Set(relayCertCacheKey(target, port, qname), certCacheEntry{
+		wire:   bytes.Clone(response),
+		expiry: log.NowUnix() + int64(config.DefaultDNSCryptRelayCertCacheTTL/time.Second), //nolint:gosec // G115: TTL is a small constant
+	})
+	return response
+}
+
+// cachedCertResponse returns the cached certificate for a certificate query,
+// re-stamped with the current transaction ID and re-checked against the
+// amplification bound; nil when nothing usable is cached (ref: the same
+// constraints the reference applies to its post-hoc substitute).
+func (r *relayConfig) cachedCertResponse(target netip.Addr, port uint16, query []byte) []byte {
+	if !relayIsCertQuery(query) {
+		return nil
+	}
+	qname, ok := relayQname(query)
+	if !ok {
+		return nil
+	}
+	entry, ok := r.certCache.Get(relayCertCacheKey(target, port, qname))
+	if !ok || entry.expiry <= log.NowUnix() {
+		return nil
+	}
+	cached := bytes.Clone(entry.wire)
+	cached[0], cached[1] = query[0], query[1] // re-stamp the current tid
+	if len(cached) > len(query) {
+		return nil
+	}
+	return cached
+}
+
+// relayCertCacheKey identifies a relayed certificate by target and queried
+// provider name (the reference hashes header+target+qname with SipHash; a
+// plain string key is equivalent).
+func relayCertCacheKey(target netip.Addr, port uint16, qname []byte) string {
+	var b strings.Builder
+	b.WriteString(target.String())
+	b.WriteByte(':')
+	b.WriteString(strconv.FormatUint(uint64(port), 10))
+	b.WriteByte(':')
+	b.Write(qname)
+	return b.String()
+}
+
+// isRelayEncryptedResponse reports whether b is a DNSCrypt-encrypted
+// response (resolver-magic prefix within the UDP size bounds, ref
+// is_encrypted_response).
+func isRelayEncryptedResponse(b []byte) bool {
+	return len(b) >= relayMinResponseSize &&
+		len(b) <= config.DefaultDNSCryptRelayMaxPacketSize &&
+		bytes.Equal(b[:dnscryptcrypto.ResolverMagicSize], dnscryptcrypto.ResolverMagic[:])
+}
+
+// relayIsCertQuery reports whether the encapsulated query is a provider
+// certificate TXT query ("2.dnscrypt-cert.*" qname, TXT/IN, QR clear) — the
+// only relayed query class eligible for the certificate cache.
+func relayIsCertQuery(query []byte) bool {
+	if len(query) < relayCertQueryMinSize || len(query) > config.DefaultDNSCryptRelayMaxPacketSize ||
+		query[2]&0x80 != 0 {
+		return false
+	}
+	qtype, qclass, ok := relayQtypeQclass(query)
+	if !ok || qtype != dns.TypeTXT || qclass != dns.ClassINET {
+		return false
+	}
+	qname, ok := relayQname(query)
+	return ok && len(qname) > len(relayCertWirePrefix) &&
+		string(qname[:len(relayCertWirePrefix)]) == relayCertWirePrefix
+}
+
+// relayIsCertificateResponse reports whether resp is the TXT certificate
+// answer for the relayed certificate query: matching transaction ID, QR bit
+// set, TXT/IN question, identical qname with the standard prefix (ref
+// is_certificate_response).
+func relayIsCertificateResponse(resp, query []byte) bool {
+	if !relayIsCertQuery(query) {
+		return false
+	}
+	if len(resp) < relayCertQueryMinSize || len(resp) > config.DefaultDNSCryptRelayMaxPacketSize ||
+		binary.BigEndian.Uint16(resp[0:2]) != binary.BigEndian.Uint16(query[0:2]) ||
+		resp[2]&0x80 == 0 {
+		return false
+	}
+	respQtype, respQclass, ok := relayQtypeQclass(resp)
+	if !ok || respQtype != dns.TypeTXT || respQclass != dns.ClassINET {
+		return false
+	}
+	respQname, ok := relayQname(resp)
+	queryQname, okQ := relayQname(query)
+	return ok && okQ && bytes.Equal(respQname, queryQname)
+}
+
+// relayQname extracts the uncompressed wire-format question name from a
+// one-question DNS message (ref dns::qname — compression indirections are
+// rejected).
+func relayQname(packet []byte) ([]byte, bool) {
+	if len(packet) <= dns.MsgHeaderSize || binary.BigEndian.Uint16(packet[4:6]) != 1 {
+		return nil, false
+	}
+	end, ok := relaySkipName(packet, dns.MsgHeaderSize)
+	if !ok {
+		return nil, false
+	}
+	return packet[dns.MsgHeaderSize:end], true
+}
+
+// relayQtypeQclass returns the question type/class of a one-question DNS
+// message (ref dns::qtype_qclass).
+func relayQtypeQclass(packet []byte) (qtype, qclass uint16, ok bool) {
+	if len(packet) < dns.MsgHeaderSize || binary.BigEndian.Uint16(packet[4:6]) != 1 {
+		return 0, 0, false
+	}
+	off, ok := relaySkipName(packet, dns.MsgHeaderSize)
+	if !ok || len(packet)-off < 4 {
+		return 0, 0, false
+	}
+	return binary.BigEndian.Uint16(packet[off:]), binary.BigEndian.Uint16(packet[off+2:]), true
+}
+
+// relaySkipName advances past the uncompressed question name starting at
+// off; compression pointers are rejected.
+func relaySkipName(packet []byte, off int) (int, bool) {
+	for {
+		if off >= len(packet) {
+			return 0, false
+		}
+		l := int(packet[off])
+		if l&0xc0 == 0xc0 {
+			return 0, false
+		}
+		if l == 0 {
+			return off + 1, true
+		}
+		off += 1 + l
+	}
+}
+
+// relayIsTruncated reports whether the DNS message carries the TC flag (ref
+// dns::is_truncated) — a truncated response never populates the cache.
+func relayIsTruncated(packet []byte) bool {
+	return len(packet) >= 4 && binary.BigEndian.Uint16(packet[2:4])&0x0200 != 0
+}
+
+// relayAddrFromBytes parses the 16-byte relay-header address, collapsing
+// v4-mapped IPv6 to plain IPv4 (ref Ipv6Addr::to_ipv4).
+func relayAddrFromBytes(b []byte) netip.Addr {
+	var ip16 [16]byte
+	copy(ip16[:], b)
+	return netip.AddrFrom16(ip16).Unmap()
+}
+
+// isGlobalTarget mirrors the reference IpExt::is_global relay gate: only
+// global unicast destinations are relayable — never loopback, private
+// (RFC 1918 / IPv6 ULA), link-local unicast, unspecified, multicast, or the
+// IPv4 limited-broadcast address.  (The Rust registry-based check
+// additionally refuses documentation/benchmark/reserved ranges; those are
+// unroutable as real destinations, so the narrower core set is kept — see
+// the HANDOVER relay design.)
+func isGlobalTarget(ip netip.Addr) bool {
+	return ip.IsValid() && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast()
+}
+
+// relayFromIsTarget reports whether the datagram's source address equals the
+// relay target exactly (ref response_addr != upstream_address filter).
+func relayFromIsTarget(from *net.UDPAddr, target netip.Addr, port uint16) bool {
+	fromAddr, ok := netip.AddrFromSlice(from.IP)
+	return ok && fromAddr.Unmap() == target.Unmap() && from.Port == int(port)
+}
+
+// blacklisted reports whether ip falls inside any configured blacklisted
+// prefix (ref anonymized_dns_blacklisted_ips).
+func (r *relayConfig) blacklisted(ip netip.Addr) bool {
+	for _, pfx := range r.blacklist {
+		if pfx.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// portAllowed applies the target-port policy: any non-reserved port when
+// allow_non_reserved_ports is set, else the explicit allowed_ports list
+// (ref: the same two-term expression).  With neither configured, no target
+// port qualifies — the relay then rejects everything at the port gate.
+func (r *relayConfig) portAllowed(port uint16) bool {
+	if _, ok := r.allowedPorts[port]; ok {
+		return true
+	}
+	return r.allowNonReservedPorts && port >= relayNonReservedPortFloor
+}
+
+// isSelf reports whether the target is this machine's own DNSCrypt listener
+// (ref "Would be relaying to self" — listen_addrs + external_addr; ZJDNS
+// uses the simpler rule: target port == our DNSCrypt UDP port and the
+// target IP is one of the host's interface addresses).
+func (r *relayConfig) isSelf(target netip.Addr, port uint16) bool {
+	if port != r.ownPort {
+		return false
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		ipnet, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		own, ok := netip.AddrFromSlice(ipnet.IP)
+		if ok && own.Unmap() == target.Unmap() {
+			return true
+		}
+	}
+	return false
+}
+
+// parseRelayCIDR accepts a CIDR prefix or a bare IP (a single-host prefix).
+func parseRelayCIDR(raw string) (netip.Prefix, error) {
+	if pfx, err := netip.ParsePrefix(raw); err == nil {
+		return pfx.Masked(), nil
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("not an IP or CIDR prefix: %w", err)
+	}
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
+}

@@ -77,6 +77,12 @@ type Server struct {
 	// is not — occurrences beyond DefaultDNSCryptReplayAllow inside the
 	// window are dropped.
 	replayCache *lrumap.Map[replayKey, *replayEntry]
+
+	// relay serves Anonymized DNSCrypt relay queries
+	// (certificate.dnscrypt.anonymized_dns).  Nil when the relay is
+	// disabled (default): relay-magic datagrams then fall through to the
+	// regular handshake path and are dropped there.
+	relay *relayConfig
 }
 
 // New creates a new DNSCrypt Server from the given configuration.
@@ -202,6 +208,10 @@ func New(certificateCfg *config.DNSCryptCertificate, port, providerName string, 
 	if port == "" {
 		port = config.DefaultDNSCryptPort
 	}
+	relay, err := newRelayConfig(&certificateCfg.AnonymizedDNS, port)
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 
 	s := &Server{
@@ -220,6 +230,7 @@ func New(certificateCfg *config.DNSCryptCertificate, port, providerName string, 
 		workerCap:      make(chan struct{}, config.DefaultServerGoroutineLimit),
 		sharedKeyCache: lrumap.New[[32]byte, [32]byte](config.DefaultDNSCryptSharedKeyCacheSize),
 		replayCache:    lrumap.New[replayKey, *replayEntry](config.DefaultDNSCryptReplayCacheSize),
+		relay:          relay,
 		store:          store,
 	}
 	s.publishKeys()
