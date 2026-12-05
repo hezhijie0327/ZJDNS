@@ -14,7 +14,7 @@ import (
 	"zjdns/internal/lrumap"
 	"zjdns/internal/pending"
 	"zjdns/internal/pool"
-	"zjdns/internal/spillfile"
+	"zjdns/internal/statestore"
 	"zjdns/server/defense"
 	"zjdns/server/resolver/dnssec"
 
@@ -60,20 +60,14 @@ type Recursive struct {
 	delegations *lrumap.Map[string, *delegationEntry] // zone-cut delegation cache (zone → NS names + DS)
 
 	// spill is the delegation disk tier: evicted-but-fresh delegations land
-	// here and are promoted back on a lookup miss.  nil when no state_file
-	// (or unified state file) is configured.
-	spill    delegSpill
-	spillCap int // spill record cap (≤0 = unbounded)
+	// here and are promoted back on a lookup miss.  nil when no unified
+	// state file is configured.
+	spill *statestore.Namespace
 
 	// spillW drains delegation eviction writes off the delegations mutex —
 	// a synchronous WriteAt under that lock would block every
 	// lookupDelegation on the recursive hot path.
-	spillW delegWriter
-
-	// spillFile is the legacy per-module delegation spill file (nil on the
-	// unified state file, whose shared store is owned by the server) — it
-	// owns Close, fsync and compaction.
-	spillFile *spillfile.Store
+	spillW *statestore.Writer
 
 	spoofguard  bool     // from protocol=recursive upstream
 	splitguard  bool     // from protocol=recursive upstream

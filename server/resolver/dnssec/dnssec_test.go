@@ -666,7 +666,7 @@ func TestNSECProvesNXDOMAIN(t *testing.T) {
 // ── Full chain: DS → DNSKEY → answer ────────────────────────────────────────
 
 func testCache() cache.Store {
-	return cache.New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	return cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 }
 
 func TestFullDNSSECChain(t *testing.T) {
@@ -1428,7 +1428,7 @@ func TestCompactNODATA_ValidatesAsDenial(t *testing.T) {
 // cache entry (pointer identity proves the memo path), and the memo is
 // invalidated once the TTL elapses.
 func TestZoneKeysMemoHit(t *testing.T) {
-	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	defer func() { _ = store.Close() }()
 	cv := NewCryptoValidator(store)
 

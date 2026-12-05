@@ -2,6 +2,7 @@ package dnscrypt
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"path/filepath"
 	"testing"
@@ -9,14 +10,10 @@ import (
 	"zjdns/config"
 	"zjdns/dnscert"
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
+	"zjdns/internal/statestore"
 
 	"github.com/cloudflare/circl/sign/ed25519"
 )
-
-// fakeStore implements StateStore in memory.
-type fakeStore struct {
-	identity, windows []byte
-}
 
 // testPub/testPriv is a generated test Ed25519 identity.
 var testPub, testPriv = func() (pub, priv []byte) {
@@ -27,13 +24,30 @@ var testPub, testPriv = func() (pub, priv []byte) {
 	return pub, priv
 }()
 
-func (f *fakeStore) LoadDNSCryptState() (identity, windows []byte, err error) {
-	return f.identity, f.windows, nil
-}
-
-func (f *fakeStore) SaveDNSCryptState(identity, windows []byte) error {
-	f.identity, f.windows = identity, windows
-	return nil
+// testNS opens a unified state store in a temp dir and returns its dnscrypt
+// namespace plus a loaded-state reader (nil blobs = nothing persisted yet).
+func testNS(t *testing.T) (ns *statestore.Namespace, load func() (identity, windows []byte)) {
+	t.Helper()
+	store, err := statestore.Open(filepath.Join(t.TempDir(), "zjdns.state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
+		defer cancel()
+		_ = store.Close(ctx)
+	})
+	ns, err = store.Namespace(statestore.NamespaceDNSCrypt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ns, func() (identity, windows []byte) {
+		id, win, err := loadDNSCryptState(ns)
+		if err != nil {
+			t.Fatalf("loadDNSCryptState: %v", err)
+		}
+		return id, win
+	}
 }
 
 func testCfg() *config.DNSCryptCertificate {
@@ -54,14 +68,15 @@ func TestPersistRequiresKeys(t *testing.T) {
 // TestPersistRoundTrip verifies that a restart with the same StateStore
 // resumes the exact same cert windows and identity.
 func TestPersistRoundTrip(t *testing.T) {
-	store := &fakeStore{}
+	ns, load := testNS(t)
 	cfg := testCfg()
 
-	srv1, err := New(cfg, "0", "2.dnscrypt-cert.example.com", store)
+	srv1, err := New(cfg, "0", "2.dnscrypt-cert.example.com", ns)
 	if err != nil {
 		t.Fatalf("New (first start): %v", err)
 	}
-	if store.identity == nil || store.windows == nil {
+	identity, _ := load()
+	if identity == nil {
 		t.Fatal("New did not persist initial state")
 	}
 	// Identity comes from config — the persisted identity must equal it.
@@ -69,14 +84,14 @@ func TestPersistRoundTrip(t *testing.T) {
 	if !ok {
 		t.Fatal("signing key is not Ed25519")
 	}
-	if !bytes.Equal(store.identity[64:96], expectedPK) {
+	if !bytes.Equal(identity[64:96], expectedPK) {
 		t.Error("persisted identity does not match the config key")
 	}
 	serial1 := srv1.current().Classical.Serial
 	sk1 := srv1.current().Classical.ResolverSk
 
-	// "Restart" with the same store.
-	srv2, err := New(cfg, "0", "2.dnscrypt-cert.example.com", store)
+	// "Restart" with the same namespace.
+	srv2, err := New(cfg, "0", "2.dnscrypt-cert.example.com", ns)
 	if err != nil {
 		t.Fatalf("New (restart): %v", err)
 	}
@@ -112,10 +127,10 @@ func TestPersistRoundTrip(t *testing.T) {
 // TestPersistRotation verifies renewal persists the new window set and the
 // restored server serves both windows.
 func TestPersistRotation(t *testing.T) {
-	store := &fakeStore{}
+	ns, _ := testNS(t)
 	cfg := testCfg()
 
-	srv, err := New(cfg, "0", "2.dnscrypt-cert.example.com", store)
+	srv, err := New(cfg, "0", "2.dnscrypt-cert.example.com", ns)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -125,7 +140,7 @@ func TestPersistRotation(t *testing.T) {
 		t.Fatalf("after renewal: want 2 windows, got %d", len(srv.keys))
 	}
 
-	srv2, err := New(cfg, "0", "2.dnscrypt-cert.example.com", store)
+	srv2, err := New(cfg, "0", "2.dnscrypt-cert.example.com", ns)
 	if err != nil {
 		t.Fatalf("New (restart): %v", err)
 	}
@@ -146,10 +161,10 @@ func TestPersistRotation(t *testing.T) {
 // TestPersistConfigIdentityChange verifies that changing the config keys
 // drops the persisted state and serves a fresh window under the new identity.
 func TestPersistConfigIdentityChange(t *testing.T) {
-	store := &fakeStore{}
+	ns, load := testNS(t)
 	cfg := testCfg()
 
-	srv1, err := New(cfg, "0", "2.dnscrypt-cert.example.com", store)
+	srv1, err := New(cfg, "0", "2.dnscrypt-cert.example.com", ns)
 	if err != nil {
 		t.Fatalf("New (first start): %v", err)
 	}
@@ -165,7 +180,7 @@ func TestPersistConfigIdentityChange(t *testing.T) {
 		PrivateKey: dnscryptcrypto.HexEncodeKey(priv),
 	}
 
-	srv2, err := New(cfg2, "0", "2.dnscrypt-cert.example.com", store)
+	srv2, err := New(cfg2, "0", "2.dnscrypt-cert.example.com", ns)
 	if err != nil {
 		t.Fatalf("New (identity change): %v", err)
 	}
@@ -179,29 +194,8 @@ func TestPersistConfigIdentityChange(t *testing.T) {
 		t.Error("config identity change did not mint a fresh window")
 	}
 	// Persisted state now reflects the new identity.
-	if !bytes.Equal(store.identity[64:96], newPK) {
+	if identity, _ := load(); !bytes.Equal(identity[64:96], newPK) {
 		t.Error("persisted identity not updated to the new config key")
-	}
-}
-
-// TestPersistFileStore verifies the file-backed state round-trip: a restart
-// through the same state file resumes the same cert windows.
-func TestPersistFileStore(t *testing.T) {
-	store := NewFileStore(filepath.Join(t.TempDir(), "state.bin"))
-
-	cfg := testCfg()
-	srv1, err := New(cfg, "0", "2.dnscrypt-cert.example.com", store)
-	if err != nil {
-		t.Fatalf("New (first start): %v", err)
-	}
-	serial1 := srv1.current().Classical.Serial
-
-	srv2, err := New(cfg, "0", "2.dnscrypt-cert.example.com", store)
-	if err != nil {
-		t.Fatalf("New (restart): %v", err)
-	}
-	if srv2.current().Classical.Serial != serial1 {
-		t.Errorf("file restart: serial changed (%d → %d)", serial1, srv2.current().Classical.Serial)
 	}
 }
 

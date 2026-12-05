@@ -79,7 +79,8 @@ func (s *Server) ResetKeys() error {
 	return nil
 }
 
-// Save persists the current identity + windows via the StateStore.
+// Save persists the current identity + windows to the unified state file's
+// dnscrypt namespace.
 // No-op when no store is configured.  Safe to call concurrently with queries.
 func (s *Server) Save() error {
 	if s.store == nil {
@@ -92,7 +93,7 @@ func (s *Server) Save() error {
 	s.mu.RLock()
 	windows := encodeWindows(stateWindows(s.keys))
 	s.mu.RUnlock()
-	return s.store.SaveDNSCryptState(identity, windows)
+	return saveDNSCryptState(s.store, identity, windows)
 }
 
 // renewalLoop renews the resolver short-term keys on a fixed renewal

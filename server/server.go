@@ -95,26 +95,15 @@ func New(cfg *config.ServerConfig) (*Server, error) {
 	}
 
 	// Unified multi-namespace state (features.state_file): opened before the
-	// module constructions so the legacy import lands before the disk tiers
-	// warm from the namespaces.
+	// module constructions so the disk tiers warm from the namespaces.
 	s.initUnifiedState(cfg)
 
-	// Two-tier cache: the spill files ARE the persistence — opened (and
-	// warmed with the hottest entries) inside New, no separate snapshot load.
-	// The unified state file hands the cache its namespace views; the legacy
-	// per-module state files stay active when it is unset.
-	var cacheStore cache.Store
-	if s.stateStore != nil {
-		cacheStore = cache.NewUnified(
-			cfg.Server.Features.Cache.Entries.Limit, cfg.Server.Features.Cache.Latency.Limit,
-			s.stateNS.cache, s.stateNS.latency,
-		)
-	} else {
-		cacheStore = cache.New(
-			cfg.Server.Features.Cache.Entries.Limit, cfg.Server.Features.Cache.Latency.Limit,
-			cfg.Server.Features.CacheStateFile(), cfg.Server.Features.LatencyStateFile(),
-		)
-	}
+	// Two-tier cache: the state file IS the persistence — its namespace
+	// views are warmed inside cache.New (nil views = memory-only).
+	cacheStore := cache.New(
+		cfg.Server.Features.Cache.Entries.Limit, cfg.Server.Features.Cache.Latency.Limit,
+		s.stateNS.cache, s.stateNS.latency,
+	)
 	zoneEvaluator := zone.New()
 
 	ednsH, err := s.initEDNS(cfg)

@@ -76,7 +76,7 @@ func (f *fakeMQResolver) UpstreamServers() []*config.UpstreamServer {
 
 func mqTestStore(t *testing.T) cache.Store {
 	t.Helper()
-	return cache.New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	return cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 }
 
 func mqQuery(t *testing.T, types ...uint16) *dns.Msg {

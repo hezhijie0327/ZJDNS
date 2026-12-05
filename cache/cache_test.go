@@ -20,7 +20,7 @@ import (
 // newTestCache returns a single-tier cache with default capacities (no
 // spill files).
 func newTestCache() *Cache {
-	return New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	return New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 }
 
 func testStore() *Cache {

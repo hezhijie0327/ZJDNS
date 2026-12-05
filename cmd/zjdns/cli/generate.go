@@ -43,10 +43,12 @@ func generateExampleConfig() (string, error) {
 	cfg.Server.Certificate.DNSCrypt = config.DNSCryptCertificate{
 		PublicKey:  "1A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074",
 		PrivateKey: "34E2546B6F4C1FCE695E0C62DD3D74D39CEA52C70A283E7615EF4B67F82178D51A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074",
-		StateFile:  "./zjdns.dnscrypt",
 	}
 
 	cfg.Server.Features.KTLS = &config.KTLSSettings{KernelTX: true}
+	// One unified state file persists cache entries, latency samples,
+	// delegation snapshots and the DNSCrypt identity ("" = memory-only).
+	cfg.Server.Features.StateFile = "./zjdns.state"
 	cfg.Server.Features.Cache = config.CacheSettings{
 		Entries: config.CacheStoreSettings{
 			Limit: config.LimitSettings{
@@ -54,21 +56,18 @@ func generateExampleConfig() (string, error) {
 				Disk: config.DefaultSpillCacheEntries,
 			},
 			PreferStale: true,
-			StateFile:   "./zjdns.cache",
 		},
 		Latency: config.CacheStoreSettings{
 			Limit: config.LimitSettings{
 				Mem:  config.DefaultMaxLatencyEntries,
 				Disk: config.DefaultSpillLatencyEntries,
 			},
-			StateFile: "./zjdns.latency",
 		},
 		Delegation: config.CacheStoreSettings{
 			Limit: config.LimitSettings{
 				Mem:  config.DefaultMaxDelegationEntries,
 				Disk: config.DefaultSpillDelegationEntries,
 			},
-			StateFile: "./zjdns.delegation",
 		},
 	}
 	cfg.Server.Features.DDR = config.DDRSettings{IPv4: "127.0.0.1", IPv6: "::1"}

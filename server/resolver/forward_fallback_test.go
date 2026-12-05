@@ -44,7 +44,7 @@ func (c *invocationCounter) get(addr string) int {
 func newFallbackTestResolver(t *testing.T, client UpstreamClient) (*Resolver, cache.Store) {
 	t.Helper()
 	r := newTestResolver(client)
-	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	t.Cleanup(func() { _ = store.Close() })
 	r.cache = store
 	r.fallbackTimeout = 40 * time.Millisecond
@@ -459,7 +459,7 @@ func TestQueryUpstream_MQTypeServfailRetry(t *testing.T) {
 		},
 	}}
 	r := newTestResolver(client)
-	r.cache = cache.New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	r.cache = cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	t.Cleanup(func() { _ = r.cache.Close() })
 	r.ConfigureServers([]config.UpstreamServer{
 		{Address: "10.0.0.1:53", Protocol: config.ProtoUDP, MQType: []uint16{dns.TypeA, dns.TypeAAAA}},

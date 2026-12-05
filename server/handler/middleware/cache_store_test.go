@@ -16,7 +16,7 @@ import (
 
 func testStore(t *testing.T) cache.Store {
 	t.Helper()
-	return cache.New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	return cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 }
 
 func testQuery(t *testing.T) *dns.Msg {

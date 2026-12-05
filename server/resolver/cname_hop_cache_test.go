@@ -15,7 +15,7 @@ import (
 func newHopCacheTest(t *testing.T) (*CNAME, cache.Store) {
 	t.Helper()
 	r := newTestResolver(&fakeNSClient{handlers: map[string]nsScriptHandler{}})
-	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	t.Cleanup(func() { _ = store.Close() })
 	r.cache = store
 	return &CNAME{resolver: r}, store

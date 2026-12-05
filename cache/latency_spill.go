@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"zjdns/config"
 	"zjdns/internal/log"
-	"zjdns/internal/spillfile"
 	"zjdns/internal/statestore"
 )
 
@@ -32,48 +31,25 @@ func unmarshalLatency(wire []byte) (latEntry, bool) {
 	}, true
 }
 
-// loadLatencySpill opens the legacy latency spill store and warms memory
-// with its freshest entries.  On failure (foreign/corrupt file) the disk
-// tier is disabled — the latency table still works, just in memory.
-func (s *Cache) loadLatencySpill(path string, diskCap, latencyMax int) {
-	if path == "" {
-		return
-	}
-	spill, err := spillfile.Open(path)
-	if err != nil {
-		log.Warnf("CACHE: latency spill store open failed (disk tier disabled): %v", err)
-		return
-	}
-	s.initLatencyDisk(spill, spillfile.NewAsyncWriter(spill), diskCap, latencyMax)
-}
-
 // loadLatencyNS enables the latency disk tier on a namespace view of the
 // unified state file (nil view = memory-only).
-func (s *Cache) loadLatencyNS(ns *statestore.Namespace, diskCap, latencyMax int) {
+func (s *Cache) loadLatencyNS(ns *statestore.Namespace, latencyMax int) {
 	if ns == nil {
 		return
 	}
-	s.initLatencyDisk(ns, ns.AsyncWriter(), diskCap, latencyMax)
-}
-
-// initLatencyDisk warms memory with the latency tier's freshest entries and
-// registers spill-on-evict — shared by the legacy per-module file and the
-// unified namespace mode.
-func (s *Cache) initLatencyDisk(store diskStore, queue diskWriter, diskCap, latencyMax int) {
-	s.spillLat = store
-	s.spillLatCap = diskCap
+	s.spillLat = ns
 
 	// Single-pass warm-up (see Store.Warm): spill ts == lastProbe, so the
 	// keep filter is the stale window itself.
 	now := log.NowUnix()
-	warmed, onDisk := store.Warm(latencyMax, func(ts int64, _ int) bool {
+	warmed, onDisk := ns.Warm(latencyMax, func(ts int64, _ int) bool {
 		return ts > 0 && ts >= now-config.DefaultStaleMaxAge
 	})
 	n := 0
 	for _, w := range warmed {
 		lat, ok := unmarshalLatency(w.Wire)
 		if !ok {
-			store.Delete(w.Key)
+			ns.Delete(w.Key)
 			continue
 		}
 		// Coldest first so the freshest entry ends up at the LRU front.
@@ -82,7 +58,7 @@ func (s *Cache) initLatencyDisk(store diskStore, queue diskWriter, diskCap, late
 		n++
 	}
 	// Async drain — OnEvict runs under the latencies mutex.
-	s.spillLatW = queue
+	s.spillLatW = ns.AsyncWriter()
 	s.latencies.SetOnEvict(func(key string, e latEntry) {
 		if e.lastProbe > 0 {
 			s.spillLatW.Enqueue(key, e.lastProbe, 0, false, marshalLatency(e))

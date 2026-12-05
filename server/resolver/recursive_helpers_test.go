@@ -212,7 +212,7 @@ func TestResolveNextNameservers_CoveredGlueProceedsInBackground(t *testing.T) {
 	// A real (empty) cache is required: with cache nil, getRootServers
 	// bypasses rootCache and returns the real root hints — the fake would
 	// reject them instantly instead of hanging.
-	r.cache = cache.New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	r.cache = cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	// The fake is the sole root server — every NS-address walk hangs on it.
 	r.rootCache = []string{"10.0.0.1:53"}
 	r.rootCacheTime = log.NowUnix()

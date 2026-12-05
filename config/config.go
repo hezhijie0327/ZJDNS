@@ -96,10 +96,6 @@ type TLCPCertificate struct {
 type DNSCryptCertificate struct {
 	PrivateKey string `json:"private_key,omitzero"` // Ed25519 private key (hex, optional — auto-generated if empty)
 	PublicKey  string `json:"public_key,omitzero"`  // Ed25519 public key (hex, optional — auto-generated if empty)
-	// StateFile persists the DNSCrypt identity + cert windows across
-	// restarts.  Empty (default) disables persistence — no file is created,
-	// cert windows are re-minted on every restart.
-	StateFile string `json:"state_file,omitzero"`
 	// AnonymizedDNS configures the Anonymized DNSCrypt relay target
 	// (disabled by default).
 	AnonymizedDNS AnonymizedDNS `json:"anonymized_dns,omitzero"`
@@ -142,10 +138,8 @@ type FeatureFlags struct {
 	// StateFile is the unified multi-namespace persistence file for the
 	// cache entries, latency samples, delegation snapshots and DNSCrypt
 	// state (one spillfile-backed store, one record namespace per module).
-	// When set it replaces the per-module state_file options, which keep
-	// their meaning as legacy import sources: on the first unified startup
-	// their content is imported and each file is renamed with a ".imported"
-	// suffix.  Empty (default) keeps the legacy per-module state files.
+	// Empty (default) disables all disk persistence — every store runs
+	// memory-only.
 	StateFile    string             `json:"state_file,omitzero"`
 	LatencyProbe []LatencyProbeStep `json:"latency_probe,omitzero"`
 	DNS64        *DNS64Config       `json:"dns64,omitzero"`
@@ -187,13 +181,12 @@ type CacheSettings struct {
 	AggressiveNSEC *bool `json:"aggressive_nsec,omitzero"`
 }
 
-// CacheStoreSettings bounds and persists one cache-store: a two-tier limit
-// (in-memory + disk spill) and state_file (empty = not persisted, no spill
-// tier).  PreferStale is entries-only — it is ignored by latency/delegation.
+// CacheStoreSettings bounds one cache store: a two-tier limit (in-memory +
+// disk spill; the disk tier follows features.state_file).  PreferStale is
+// entries-only — it is ignored by latency/delegation.
 type CacheStoreSettings struct {
 	Limit       LimitSettings `json:"limit,omitzero"`
 	PreferStale bool          `json:"prefer_stale,omitzero"`
-	StateFile   string        `json:"state_file,omitzero"`
 }
 
 // LimitSettings defines the two-tier capacity in entries.  Mem bounds the
@@ -296,14 +289,6 @@ func (c *CacheSettings) AggressiveNSECEnabled() bool {
 	return c.AggressiveNSEC == nil || *c.AggressiveNSEC
 }
 
-// CacheStateFile returns the entries store persistence path ("" = pure
-// memory).  Ignored when UnifiedStateFile is set (legacy import source only).
-func (f *FeatureFlags) CacheStateFile() string { return f.Cache.Entries.StateFile }
-
-// UnifiedStateFile returns the unified multi-namespace state file path
-// ("" = legacy per-module state files).
-func (f *FeatureFlags) UnifiedStateFile() string { return f.StateFile }
-
 // ParsedTrustedProxies parses ServerSettings.TrustedProxies into networks.
 // Returns nil for an empty list.
 func (s *ServerSettings) ParsedTrustedProxies() ([]*net.IPNet, error) {
@@ -313,15 +298,6 @@ func (s *ServerSettings) ParsedTrustedProxies() ([]*net.IPNet, error) {
 	}
 	return nets, nil
 }
-
-// LatencyStateFile returns the latency store persistence path ("" = pure
-// memory).  Ignored when UnifiedStateFile is set (legacy import source only).
-func (f *FeatureFlags) LatencyStateFile() string { return f.Cache.Latency.StateFile }
-
-// DelegationStateFile returns the delegation store persistence path
-// ("" = pure memory).  Ignored when UnifiedStateFile is set (legacy import
-// source only).
-func (f *FeatureFlags) DelegationStateFile() string { return f.Cache.Delegation.StateFile }
 
 // ProviderName returns the DNSCrypt v2 provider name derived from the DDR
 // domain (e.g. "2.dnscrypt-cert.example.com").

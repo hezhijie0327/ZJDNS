@@ -78,7 +78,7 @@ func indexProof(t *testing.T, s *Cache, qname string, proof, authority []dns.RR)
 // RFC 8198 §3 intro scenario: cat.example.com resolves NXDOMAIN; the covering
 // NSEC then answers ball/dog.example.com without an upstream round trip.
 func TestSynthesizeNegative_NSEC_Covering(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.com.", 3600, 900)
 	cover := nsecTestNSEC("albatross.example.com.", "elephant.example.com.", dns.TypeA, dns.TypeRRSIG)
 	wildcardProof := nsecTestNSEC("example.com.", "albatross.example.com.", dns.TypeSOA, dns.TypeNS, dns.TypeRRSIG)
@@ -103,7 +103,7 @@ func TestSynthesizeNegative_NSEC_Covering(t *testing.T) {
 // Without a cached NSEC covering *.closest-encloser the wildcard might exist
 // — no NXDOMAIN may be synthesized (RFC 4035 §5.4 step 6).
 func TestSynthesizeNegative_NSEC_NoWildcardProof(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.com.", 3600, 900)
 	cover := nsecTestNSEC("albatross.example.com.", "elephant.example.com.", dns.TypeA, dns.TypeRRSIG)
 	indexProof(t, s, "cat.example.com.", []dns.RR{cover},
@@ -115,7 +115,7 @@ func TestSynthesizeNegative_NSEC_NoWildcardProof(t *testing.T) {
 }
 
 func TestSynthesizeNegative_NSEC_ExactNODATA(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.com.", 3600, 900)
 	exact := nsecTestNSEC("cat.example.com.", "elephant.example.com.", dns.TypeA, dns.TypeRRSIG)
 	cname := nsecTestNSEC("alias.example.com.", "zebra.example.com.", dns.TypeCNAME, dns.TypeRRSIG)
@@ -139,7 +139,7 @@ func TestSynthesizeNegative_NSEC_ExactNODATA(t *testing.T) {
 
 // RFC 8198 App. B: next below qname proves an empty non-terminal — NODATA.
 func TestSynthesizeNegative_NSEC_Ent(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.com.", 3600, 900)
 	cover := nsecTestNSEC("0.example.com.", "b.a.example.com.", dns.TypeA, dns.TypeRRSIG)
 	indexProof(t, s, "a.example.com.", []dns.RR{cover},
@@ -154,7 +154,7 @@ func TestSynthesizeNegative_NSEC_Ent(t *testing.T) {
 // RFC 8198 App. B: a delegation-shaped NSEC (NS set, SOA absent) below whose
 // owner the qname sits must not prove anything — it is from the parent zone.
 func TestSynthesizeNegative_NSEC_ParentZoneDelegation(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.com.", 3600, 900)
 	deleg := nsecTestNSEC("example.com.", "mail.example.com.", dns.TypeNS, dns.TypeRRSIG)
 	indexProof(t, s, "www.example.com.", []dns.RR{deleg},
@@ -168,7 +168,7 @@ func TestSynthesizeNegative_NSEC_ParentZoneDelegation(t *testing.T) {
 // Wrap-around interval (the .com-style last-NSEC shape: owner sorts last,
 // next is the zone apex): only names the interval actually covers synthesize.
 func TestSynthesizeNegative_NSEC_WrapAround(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.com.", 3600, 900)
 	wrap := nsecTestNSEC("zebra.example.com.", "example.com.", dns.TypeA, dns.TypeRRSIG)
 	wild := nsecTestNSEC("example.com.", "albatross.example.com.", dns.TypeSOA, dns.TypeNS, dns.TypeRRSIG)
@@ -228,7 +228,7 @@ func nsec3TestRecord(t *testing.T, ownerHash, nextHash string, optOut bool, bitm
 }
 
 func TestSynthesizeNegative_NSEC3_NXDOMAIN(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.com.", 3600, 900)
 
 	hApex := nsec3Hash(t, "example.com.")
@@ -274,7 +274,7 @@ func TestSynthesizeNegative_NSEC3_NXDOMAIN(t *testing.T) {
 // The Opt-Out flag voids the proof everywhere: no exact-match NODATA and no
 // NXDOMAIN from Opt-Out-covered next-closer or wildcard space (RFC 8198 §5.2).
 func TestSynthesizeNegative_NSEC3_OptOut(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.com.", 3600, 900)
 
 	hApex := nsec3Hash(t, "example.com.")
@@ -301,7 +301,7 @@ func TestSynthesizeNegative_NSEC3_OptOut(t *testing.T) {
 
 // NSEC3 exact match without the qtype → NODATA; with the qtype → no denial.
 func TestSynthesizeNegative_NSEC3_ExactNODATA(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.com.", 3600, 900)
 	hCat := nsec3Hash(t, "cat.example.com.")
 	rec := nsec3TestRecord(t, hCat, nsec3TestMaxHash, false, dns.TypeA, dns.TypeRRSIG)
@@ -319,7 +319,7 @@ func TestSynthesizeNegative_NSEC3_ExactNODATA(t *testing.T) {
 // ── TTL and lifecycle ────────────────────────────────────────────────────────
 
 func TestSynthesizeNegative_TTLAndSignatureCap(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	// Negative TTL = min(SOA.TTL, MINIMUM) = 900, capped at the RFC 8198 §5.4
 	// 3-hour suggestion; the paired RRSIG expires in 100s — the strictest cap.
 	soa := nsecTestSOA("example.com.", 86400, 3600)
@@ -339,7 +339,7 @@ func TestSynthesizeNegative_TTLAndSignatureCap(t *testing.T) {
 }
 
 func TestSynthesizeNegative_ExpiryAndZoneScoping(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.com.", 3600, 900)
 	cover := nsecTestNSEC("albatross.example.com.", "elephant.example.com.", dns.TypeA, dns.TypeRRSIG)
 	wildcardProof := nsecTestNSEC("example.com.", "albatross.example.com.", dns.TypeSOA, dns.TypeNS, dns.TypeRRSIG)
@@ -372,7 +372,7 @@ func TestSynthesizeNegative_ExpiryAndZoneScoping(t *testing.T) {
 // IndexNegative is inert without an SOA (no zone identity — RFC 2308 §6.1)
 // and for unsupported NSEC3 parameters.
 func TestIndexNegative_Gates(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 
 	cover := nsecTestNSEC("albatross.example.com.", "elephant.example.com.", dns.TypeA, dns.TypeRRSIG)
 	s.IndexNegative("cat.example.com.", dns.ClassINET, []dns.RR{cover}, nil)
@@ -396,7 +396,7 @@ func TestIndexNegative_Gates(t *testing.T) {
 // Zone tables pick the most specific apex: a name under a signed sub-zone
 // must not be answered from the parent's delegation-level table.
 func TestSynthesizeNegative_DeepZonePick(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	parentSOA := nsecTestSOA("example.com.", 3600, 900)
 	parentCover := nsecTestNSEC("albatross.example.com.", "elephant.example.com.", dns.TypeA, dns.TypeRRSIG)
 	parentWild := nsecTestNSEC("example.com.", "albatross.example.com.", dns.TypeSOA, dns.TypeNS, dns.TypeRRSIG)
@@ -426,7 +426,7 @@ func TestSynthesizeNegative_DeepZonePick(t *testing.T) {
 // (e.g. cloudflare.com's compact NXDOMAIN form) proves the name itself does
 // not exist — synthesized as NXDOMAIN, not NODATA.
 func TestSynthesizeNegative_NSEC_CompactNXNAME(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.com.", 3600, 900)
 	compact := nsecTestNSEC("cat.example.com.", "\\000.cat.example.com.", dns.TypeRRSIG, dns.TypeNSEC, 128)
 	indexProof(t, s, "cat.example.com.", []dns.RR{compact},
@@ -444,7 +444,7 @@ func TestSynthesizeNegative_NSEC_CompactNXNAME(t *testing.T) {
 // answered from the wildcard (indexing both the expansion and the covering
 // NSECs); banana.example.org is then synthesized without an upstream trip.
 func TestSynthesizeWildcard_NSEC_Positive(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.org.", 3600, 900)
 	wildNSEC := nsecTestNSEC("*.example.org.", "avocado.example.org.", dns.TypeSOA, dns.TypeNS, dns.TypeRRSIG)
 	cover := nsecTestNSEC("avocado.example.org.", "zucchini.example.org.", dns.TypeA, dns.TypeRRSIG)
@@ -481,7 +481,7 @@ func TestSynthesizeWildcard_NSEC_Positive(t *testing.T) {
 
 // Wildcard NODATA: the exact NSEC at the wildcard owner lacks qtype.
 func TestSynthesizeWildcard_NSEC_NODATA(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.org.", 3600, 900)
 	wildNSEC := nsecTestNSEC("*.example.org.", "avocado.example.org.", dns.TypeA, dns.TypeRRSIG)
 	cover := nsecTestNSEC("avocado.example.org.", "zucchini.example.org.", dns.TypeA, dns.TypeRRSIG)
@@ -527,7 +527,7 @@ func TestSynthesizeWildcard_NSEC_NODATA(t *testing.T) {
 // record, e.g. indexed from a DS negative) must never prove NODATA for the
 // child zone's types at that name.
 func TestSynthesizeWildcard_DelegationGuard(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.com.", 3600, 900)
 	deleg := nsecTestNSEC("sub.example.com.", "t.sub.example.com.", dns.TypeNS, dns.TypeRRSIG)
 	s.IndexNegative("sub.example.com.", dns.ClassINET, []dns.RR{deleg},
@@ -541,7 +541,7 @@ func TestSynthesizeWildcard_DelegationGuard(t *testing.T) {
 // NSEC3 wildcard synthesis: positive from the cached expansion, NODATA from
 // the exact NSEC3 at H(*.CE) — both requiring the §8.8 next-closer cover.
 func TestSynthesizeWildcard_NSEC3(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.org.", 3600, 900)
 	hApex := nsec3Hash(t, "example.org.")
 	hW := nsec3Hash(t, "*.example.org.")
@@ -586,7 +586,7 @@ func TestSynthesizeWildcard_NSEC3(t *testing.T) {
 
 // An Opt-Out wildcard record proves nothing (RFC 8198 §5.2) — no synthesis.
 func TestSynthesizeWildcard_NSEC3_OptOutWildcard(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.org.", 3600, 900)
 	hApex := nsec3Hash(t, "example.org.")
 	hW := nsec3Hash(t, "*.example.org.")
@@ -633,7 +633,7 @@ func TestSynthesizeWildcard_NSEC3_OptOutWildcard(t *testing.T) {
 // DS queries synthesize NODATA from it (RFC 8198 §2 covers DS negatives).
 // Other types at the delegation stay unsynthesizable (the child serves them).
 func TestSynthesizeNegative_NSEC_DelegationDS(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.com.", 3600, 900)
 	deleg := nsecTestNSEC("sub.example.com.", "zebra.example.com.", dns.TypeNS, dns.TypeRRSIG)
 	indexProof(t, s, "sub.example.com.", []dns.RR{deleg},
@@ -659,7 +659,7 @@ func TestSynthesizeNegative_NSEC_DelegationDS(t *testing.T) {
 // NSEC3 variant: the exact NSEC3 at a delegation owner (NS, no SOA, no DS)
 // proves no DS (RFC 5155 §8.6); Opt-Out still voids everything (RFC 8198 §5.2).
 func TestSynthesizeNegative_NSEC3_DelegationDS(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.com.", 3600, 900)
 	hSub := nsec3Hash(t, "sub.example.com.")
 	rec := nsec3TestRecord(t, hSub, nsec3TestMaxHash, false, dns.TypeNS, dns.TypeRRSIG)
@@ -685,7 +685,7 @@ func TestSynthesizeNegative_NSEC3_DelegationDS(t *testing.T) {
 // expansion alone must not synthesize on top of the expired proof
 // (RFC 8198 §5.3 serves from cached proofs only while they are valid).
 func TestSynthesizeWildcard_ExpiredCoveringNoSynthesis(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.com.", 3600, 900)
 	cover := nsecTestNSEC("albatross.example.com.", "elephant.example.com.", dns.TypeA, dns.TypeRRSIG)
 	wildcardProof := nsecTestNSEC("example.com.", "albatross.example.com.", dns.TypeSOA, dns.TypeNS, dns.TypeRRSIG)

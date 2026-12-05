@@ -16,7 +16,7 @@ import (
 // result carrying a ZJDNS no-cache EDE (fallback provenance or defense
 // uncertainty) is refused even if Cacheable was left set.
 func TestStoreIfCacheableNoCacheEDE(t *testing.T) {
-	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 
 	q := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
 	_ = q

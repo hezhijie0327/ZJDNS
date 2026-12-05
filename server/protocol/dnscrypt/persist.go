@@ -7,18 +7,12 @@ import (
 	"zjdns/dnscert"
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
 	"zjdns/internal/log"
+	"zjdns/internal/statestore"
 
 	"github.com/cloudflare/circl/sign/ed25519"
 )
 
 // ── Types ─────────────────────────────────────────────────────────────────────
-
-// StateStore persists the DNSCrypt identity + cert windows across restarts.
-// Implemented by *FileStore (persist_file.go); a nil store disables persistence.
-type StateStore interface {
-	LoadDNSCryptState() (identity, windows []byte, err error)
-	SaveDNSCryptState(identity, windows []byte) error
-}
 
 // windowRecord is the decoded form of a single cert window.  Persisting the
 // full window (rather than a seed) makes the cert exactly reproducible after
@@ -35,6 +29,10 @@ type windowRecord struct {
 
 // stateLayoutVersion gates the persisted window blob layout.
 const stateLayoutVersion = 1
+
+// dnscryptIdentityLen is the persisted identity size: [0:64] Ed25519 sk,
+// [64:96] pk (see encodeIdentity).
+const dnscryptIdentityLen = 96
 
 // errCorruptState is returned when the persisted state fails to decode.
 var errCorruptState = errors.New("dnscrypt: corrupted persisted state")
@@ -80,6 +78,49 @@ func decodeWindows(b []byte) ([]windowRecord, error) {
 		})
 	}
 	return windows, nil
+}
+
+// ── State store ───────────────────────────────────────────────────────────────
+//
+// The identity + cert windows persist as one record of the unified state
+// file's dnscrypt namespace (statestore.NamespaceDNSCrypt / statestore.DNSCryptStateKey).
+// A nil namespace disables persistence — the identity re-mints per run.
+//
+// The record wire keeps the two blobs contiguous — identity (96 B) followed
+// by the windows blob; the ts is the write time and the ttl carries no
+// expiry semantics (windows self-expire via NotAfter).  Written once per
+// cert rotation — a synchronous Put is fine.
+
+// loadDNSCryptState returns the persisted identity and windows blobs.
+// Returns (nil, nil, nil) when persistence is disabled or no state record
+// exists yet.
+func loadDNSCryptState(ns *statestore.Namespace) (identity, windows []byte, err error) {
+	if ns == nil {
+		return nil, nil, nil // persistence disabled — start fresh
+	}
+	_, _, _, wire, ok := ns.Get(statestore.DNSCryptStateKey)
+	if !ok {
+		return nil, nil, nil
+	}
+	if len(wire) < dnscryptIdentityLen {
+		return nil, nil, errors.New("dnscryptstate: corrupt state record")
+	}
+	return wire[:dnscryptIdentityLen], wire[dnscryptIdentityLen:], nil
+}
+
+// saveDNSCryptState stores the identity and windows blobs as one record.
+// No-op when persistence is disabled.
+func saveDNSCryptState(ns *statestore.Namespace, identity, windows []byte) error {
+	if ns == nil {
+		return nil // persistence disabled
+	}
+	if len(identity) != dnscryptIdentityLen {
+		return errors.New("dnscryptstate: identity must be 96 bytes")
+	}
+	wire := make([]byte, 0, dnscryptIdentityLen+len(windows))
+	wire = append(wire, identity...)
+	wire = append(wire, windows...)
+	return ns.Put(statestore.DNSCryptStateKey, log.NowUnix(), 0, false, wire)
 }
 
 // ── State helpers ─────────────────────────────────────────────────────────────

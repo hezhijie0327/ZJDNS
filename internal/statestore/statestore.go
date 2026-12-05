@@ -48,6 +48,21 @@ type Writer struct {
 	prefix string
 }
 
+// Canonical namespace names, one per consumer module.
+const (
+	// NamespaceCache holds cache entries (keys as encoded by cacheKey.encode).
+	NamespaceCache = "cache"
+	// NamespaceLatency holds upstream latency samples.
+	NamespaceLatency = "latency"
+	// NamespaceDelegation holds zone-cut delegation snapshots.
+	NamespaceDelegation = "delegation"
+	// NamespaceDNSCrypt holds the DNSCrypt identity + cert windows blob.
+	NamespaceDNSCrypt = "dnscrypt"
+)
+
+// DNSCryptStateKey is the single record key under NamespaceDNSCrypt.
+const DNSCryptStateKey = "state"
+
 // nsSep joins the namespace name and the module key.  Namespace names never
 // contain it (enforced by Store.Namespace), so the first occurrence in a
 // stored key splits it back — module keys may contain further nsSep bytes

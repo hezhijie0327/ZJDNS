@@ -17,6 +17,7 @@ import (
 	"zjdns/internal/log"
 	"zjdns/internal/lrumap"
 	"zjdns/internal/pool"
+	"zjdns/internal/statestore"
 
 	zdnsutil "zjdns/internal/dnsutil"
 
@@ -63,9 +64,9 @@ type Server struct {
 	// handlers share the cap.
 	workerCap chan struct{}
 
-	// store persists the identity + cert windows across restarts; nil disables
-	// persistence.
-	store StateStore
+	// store is the unified state file's dnscrypt namespace; nil disables
+	// persistence (identity re-minted per run).
+	store *statestore.Namespace
 
 	// sharedKeyCache avoids recomputing X25519 per query for classical
 	// DNSCrypt (RFC §8).  Cleared on key rotation.
@@ -122,7 +123,7 @@ func (s *Server) hasClientMagic(b []byte) bool {
 	return false
 }
 
-func New(certificateCfg *config.DNSCryptCertificate, port, providerName string, store StateStore) (*Server, error) {
+func New(certificateCfg *config.DNSCryptCertificate, port, providerName string, store *statestore.Namespace) (*Server, error) {
 	// ── Signing identity ───────────────────────────────────────────────────
 	// Explicit keys are required — like TLS requires a certificate.  The
 	// Ed25519 identity is pinned in config so the sdns:// stamp stays valid
@@ -156,7 +157,7 @@ func New(certificateCfg *config.DNSCryptCertificate, port, providerName string, 
 	// so a fresh window is minted instead.
 	var persistedWindows []windowRecord
 	if store != nil {
-		identity, windowsBlob, err := store.LoadDNSCryptState()
+		identity, windowsBlob, err := loadDNSCryptState(store)
 		if err != nil {
 			log.Warnf("DNSCRYPT: state load failed (starting fresh): %v", err)
 		} else if len(identity) == 96 {

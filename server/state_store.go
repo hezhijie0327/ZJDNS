@@ -1,12 +1,12 @@
 // Unified multi-namespace state file (features.state_file): opening the
-// shared store, legacy per-module state import, shutdown close, and the
-// single-pass compaction behind the state maintenance.
+// shared store, shutdown close, and the single-pass compaction behind the
+// state maintenance.
 package server
 
 import (
 	"cmp"
 	"context"
-	"os"
+	"errors"
 	"slices"
 	"zjdns/config"
 	"zjdns/internal/log"
@@ -16,7 +16,8 @@ import (
 )
 
 // unifiedNS holds the per-module namespace views over the unified state
-// file (zero value in legacy per-module state-file mode).
+// file (zero value when no state file is configured — every module then
+// runs memory-only).
 type unifiedNS struct {
 	cache      *statestore.Namespace
 	latency    *statestore.Namespace
@@ -24,42 +25,32 @@ type unifiedNS struct {
 	dnscrypt   *statestore.Namespace
 }
 
-// legacyImportedSuffix marks a legacy per-module state file whose content
-// has been imported into the unified state file.
-const legacyImportedSuffix = ".imported"
-
-// initUnifiedState opens the unified multi-namespace state file and imports
-// the legacy per-module state files into it, before the module warm-ups
-// read the namespaces.  On an open failure the unified mode is skipped —
-// the legacy per-module state files stay active.
+// initUnifiedState opens the unified multi-namespace state file and wires
+// the per-module namespace views, before the module warm-ups read them.
+// On an open failure the server keeps running memory-only.
 func (s *Server) initUnifiedState(cfg *config.ServerConfig) {
-	path := cfg.Server.Features.UnifiedStateFile()
+	path := cfg.Server.Features.StateFile
 	if path == "" {
 		return
 	}
 	store, err := statestore.Open(path)
 	if err != nil {
-		log.Warnf("SERVER: unified state file open failed (legacy per-module state files stay active): %v", err)
+		log.Warnf("SERVER: unified state file open failed (disk persistence disabled): %v", err)
 		return
 	}
-	cacheNS, err := store.Namespace(statestore.NamespaceCache)
-	if err != nil {
-		s.abandonUnifiedState(store, err)
-		return
-	}
-	latencyNS, err := store.Namespace(statestore.NamespaceLatency)
-	if err != nil {
-		s.abandonUnifiedState(store, err)
-		return
-	}
-	delegationNS, err := store.Namespace(statestore.NamespaceDelegation)
-	if err != nil {
-		s.abandonUnifiedState(store, err)
-		return
-	}
-	dnscryptNS, err := store.Namespace(statestore.NamespaceDNSCrypt)
-	if err != nil {
-		s.abandonUnifiedState(store, err)
+	// The canonical namespace constants are valid by construction — a
+	// Namespace error here is unreachable; fold the checks into one.
+	cacheNS, err1 := store.Namespace(statestore.NamespaceCache)
+	latencyNS, err2 := store.Namespace(statestore.NamespaceLatency)
+	delegationNS, err3 := store.Namespace(statestore.NamespaceDelegation)
+	dnscryptNS, err4 := store.Namespace(statestore.NamespaceDNSCrypt)
+	if err := errors.Join(err1, err2, err3, err4); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
+		defer cancel()
+		if cerr := store.Close(ctx); cerr != nil {
+			log.Warnf("SERVER: unified state close after namespace error: %v", cerr)
+		}
+		log.Warnf("SERVER: unified state file disabled: %v", err)
 		return
 	}
 	s.stateStore = store
@@ -69,83 +60,7 @@ func (s *Server) initUnifiedState(cfg *config.ServerConfig) {
 		delegation: delegationNS,
 		dnscrypt:   dnscryptNS,
 	}
-
-	// Legacy import sequence (internal/statestore/MIGRATION.md): each
-	// legacy file is imported once and renamed on success — a crash
-	// mid-import keeps the source and the next start retries.
-	importLegacyV2(store, statestore.NamespaceCache, s.legacyPath(cfg.Server.Features.CacheStateFile(), path))
-	importLegacyV2(store, statestore.NamespaceLatency, s.legacyPath(cfg.Server.Features.LatencyStateFile(), path))
-	importLegacyV2(store, statestore.NamespaceDelegation, s.legacyPath(cfg.Server.Features.DelegationStateFile(), path))
-	importLegacyDNSCrypt(store, s.legacyPath(cfg.Server.Certificate.DNSCrypt.StateFile, path))
 	log.Infof("SERVER: unified state file ready: %s", path)
-}
-
-// legacyPath returns the legacy state path for import, "" when unset or
-// pointing at the unified file itself (a misconfiguration that would
-// otherwise self-import every start).
-func (s *Server) legacyPath(legacy, unified string) string {
-	if legacy == unified {
-		return ""
-	}
-	return legacy
-}
-
-// abandonUnifiedState releases a store whose namespace wiring failed
-// (unreachable with the canonical namespace constants — kept for the
-// defensive error checks above).
-func (s *Server) abandonUnifiedState(store *statestore.Store, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
-	defer cancel()
-	if cerr := store.Close(ctx); cerr != nil {
-		log.Warnf("SERVER: unified state close after namespace error: %v", cerr)
-	}
-	log.Warnf("SERVER: unified state file disabled: %v", err)
-}
-
-// importLegacyV2 imports one legacy per-module spillfile v2 store into the
-// given namespace and renames the source with legacyImportedSuffix on
-// success; an import error keeps the file for the next start's retry.  A
-// not-yet-existing legacy file is skipped (opening it would create it
-// empty).
-func importLegacyV2(store *statestore.Store, ns, path string) {
-	if path == "" {
-		return
-	}
-	if _, err := os.Stat(path); err != nil {
-		return // no legacy state yet — nothing to import
-	}
-	n, err := statestore.ImportV2(store, ns, path)
-	if err != nil {
-		log.Warnf("SERVER: legacy %s state import from %s failed (kept for retry): %v", ns, path, err)
-		return
-	}
-	if err := os.Rename(path, path+legacyImportedSuffix); err != nil {
-		log.Warnf("SERVER: legacy %s state rename for %s failed: %v", ns, path, err)
-		return
-	}
-	log.Infof("SERVER: imported %d legacy %s records from %s", n, ns, path)
-}
-
-// importLegacyDNSCrypt imports the legacy DNSCrypt identity file into the
-// unified state file's dnscrypt namespace (same rename-on-success contract
-// as importLegacyV2).
-func importLegacyDNSCrypt(store *statestore.Store, path string) {
-	if path == "" {
-		return
-	}
-	imported, err := statestore.ImportDNSCryptState(store, path)
-	if err != nil {
-		log.Warnf("SERVER: legacy dnscrypt state import from %s failed (kept for retry): %v", path, err)
-		return
-	}
-	if !imported {
-		return // no legacy state yet
-	}
-	if err := os.Rename(path, path+legacyImportedSuffix); err != nil {
-		log.Warnf("SERVER: legacy dnscrypt state rename for %s failed: %v", path, err)
-		return
-	}
-	log.Infof("SERVER: imported legacy dnscrypt state from %s", path)
 }
 
 // closeUnifiedState drains the shared async writer and closes the unified
@@ -160,9 +75,8 @@ func (s *Server) closeUnifiedState() {
 
 // compactUnifiedState rewrites the unified state file in a single pass,
 // keeping every namespace's fresh records (newest first within its disk
-// cap) — the multi-namespace equivalent of compactSpill plus the resolver's
-// delegation compaction.  Rewrites only when some namespace's expired
-// records dominate (> 50%) or exceed its cap.
+// cap).  Rewrites only when some namespace's expired records dominate
+// (> 50%) or exceed its cap.
 func compactUnifiedState(store *statestore.Store, ns unifiedNS, cacheCap, latencyCap, delegationCap int) {
 	serve := func(ts int64, entryTTL int) bool {
 		return ttl.CanServeExpired(ts, entryTTL, config.DefaultStaleMaxAge)

@@ -25,7 +25,7 @@ func newRefreshTestRecursive(t *testing.T) *Recursive {
 	// Pre-filled root cache + real store: getRootServers runs before the
 	// delegation branch on every walk — without these it falls to
 	// allRootAddrs/loadHints, which may resolve named.root over the network.
-	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	t.Cleanup(func() { _ = store.Close() })
 	r.cache = store
 	r.rootCache = []string{"10.0.0.99:53"}

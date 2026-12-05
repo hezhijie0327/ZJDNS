@@ -9,59 +9,36 @@ import (
 	"zjdns/config"
 	"zjdns/internal/log"
 	"zjdns/internal/lrumap"
-	"zjdns/internal/spillfile"
 	"zjdns/internal/statestore"
 	"zjdns/internal/stats"
 	"zjdns/internal/ttl"
 )
 
-// diskStore is the disk-tier record interface shared by *spillfile.Store
-// (legacy per-module state files) and *statestore.Namespace (views of the
-// unified multi-namespace state file).  Signatures follow spillfile.Store.
-type diskStore interface {
-	Get(key string) (ts int64, ttl int, validated bool, wire []byte, ok bool)
-	Put(key string, ts int64, ttl int, validated bool, wire []byte) error
-	Delete(key string)
-	Indexed(key string, ts int64) bool
-	Clear() error
-	Warm(topN int, keep func(ts int64, ttl int) bool) (entries []spillfile.WarmEntry, live int)
-}
-
-// diskWriter is the async eviction-write queue shared by
-// spillfile.AsyncWriter (legacy per-module files) and statestore.Writer
-// (the unified store's shared writer view).
-type diskWriter interface {
-	Enqueue(key string, ts int64, ttl int, validated bool, wire []byte) bool
-	Drain(ctx context.Context)
-}
-
 // Cache is an in-memory DNS response cache backed by an LRU map, with an
-// optional disk spill tier.  It implements the Store interface.
-
+// optional disk spill tier (namespaces of the unified state file).  It
+// implements the Store interface.
 type Cache struct {
 	entries    *lrumap.Map[cacheKey, *cacheEntry] // cache key → entry
 	maxEntries int
 	statsMgr   *stats.Journal // in-memory query stats + per-RCODE top-N journal
 
 	// spill is the second-tier disk store: evicted-but-fresh entries land
-	// here and are promoted back on a memory miss.  nil when no state_file
-	// (or unified state file) is configured (single-tier mode).
-	spill    diskStore
-	spillCap int // spill file record cap (≤0 = unbounded)
+	// here and are promoted back on a memory miss.  nil when no unified
+	// state file is configured (single-tier mode).
+	spill *statestore.Namespace
 
 	// spillW drains eviction writes off the entries-mutex: OnEvict runs
 	// under the lrumap lock, where a synchronous WriteAt froze every
 	// concurrent Get/Set for the IO duration.
-	spillW diskWriter
+	spillW *statestore.Writer
 
 	// hasLatencyData gates sortAnswerByLatency: when false (no latency data has
 	// ever been written), the per-hit latency lookup is skipped entirely.
 	hasLatencyData atomic.Bool
 
 	// latencyGen is the latency-table generation: bumped on material
-	// UpdateLatency changes so per-entry
-	// sorted-wire caches can detect staleness without re-reading the
-	// latency map.
+	// UpdateLatency changes so per-entry sorted-wire caches can detect
+	// staleness without re-reading the latency map.
 	latencyGen atomic.Uint64
 
 	// latencies holds per-IP latency data — written by background latency
@@ -72,11 +49,10 @@ type Cache struct {
 	latencyMax int
 
 	// spillLat is the latency-table spill tier (same role as spill).
-	spillLat    diskStore
-	spillLatCap int
+	spillLat *statestore.Namespace
 
 	// spillLatW drains latency-tier eviction writes (same reason as spillW).
-	spillLatW diskWriter
+	spillLatW *statestore.Writer
 
 	// nsecZones is the RFC 8198 aggressive-negative index: per-zone tables of
 	// RRSIG-verified NSEC/NSEC3 denial intervals (nsec.go).  Memory-only — a
@@ -128,32 +104,12 @@ const (
 	maxTTLOffsets = 256
 )
 
-// New creates a two-tier cache with the given entry and latency capacities
-// (<= 0 applies the config defaults).  A non-empty spill path enables the
-// disk tier for that store: the spill file is opened and its hottest
-// entries (by store timestamp) are loaded into memory, up to the mem cap;
-// the rest stay on disk and are promoted back on a memory miss.
-func New(entriesLimit, latencyLimit config.LimitSettings, spillPath, latencySpillPath string) *Cache {
-	c := newCache(entriesLimit, latencyLimit)
-	c.loadSpill(spillPath, entriesLimit.Disk, c.maxEntries)
-	c.loadLatencySpill(latencySpillPath, latencyLimit.Disk, c.latencyMax)
-	return c
-}
-
-// NewUnified creates the two-tier cache over namespaces of the unified
-// multi-namespace state file (features.state_file): entriesNS backs the
-// entries tier and latencyNS the latency tier (nil view = memory-only
-// tier).  The shared store file is owned by the caller — Close drains the
-// in-flight writes but never closes it.
-func NewUnified(entriesLimit, latencyLimit config.LimitSettings, entriesNS, latencyNS *statestore.Namespace) *Cache {
-	c := newCache(entriesLimit, latencyLimit)
-	c.loadEntriesNS(entriesNS, entriesLimit.Disk, c.maxEntries)
-	c.loadLatencyNS(latencyNS, latencyLimit.Disk, c.latencyMax)
-	return c
-}
-
-// newCache builds the memory tiers shared by New and NewUnified.
-func newCache(entriesLimit, latencyLimit config.LimitSettings) *Cache {
+// New creates a two-tier cache over namespaces of the unified multi-namespace
+// state file (features.state_file): entriesNS backs the entries tier and
+// latencyNS the latency tier (nil view = memory-only tier).  The shared store
+// file is owned by the caller — Close drains the in-flight writes but never
+// closes it.
+func New(entriesLimit, latencyLimit config.LimitSettings, entriesNS, latencyNS *statestore.Namespace) *Cache {
 	maxEntries := entriesLimit.Mem
 	if maxEntries <= 0 {
 		maxEntries = config.DefaultMaxCacheEntries
@@ -172,19 +128,18 @@ func newCache(entriesLimit, latencyLimit config.LimitSettings) *Cache {
 		latencyMax: latencyMax,
 	}
 	c.initNXDOMAINNames()
+	c.loadEntriesNS(entriesNS, c.maxEntries)
+	c.loadLatencyNS(latencyNS, c.latencyMax)
 	return c
 }
 
-// Close flushes and closes the spill stores (the in-memory LRUs need no
-// cleanup).  Idempotent — a second Close returns nil instead of
-// os.ErrClosed from the spill stores.
+// Close drains the in-flight eviction writes (bounded).  Idempotent.  The
+// unified state file itself is closed by its owner (the server's shutdown).
 func (s *Cache) Close() error {
-	var err error
 	s.closeOnce.Do(func() {
 		// Let in-flight eviction writes land first (bounded): writes still
-		// queued must reach the store before it closes.  Drain keeps the
-		// writers usable — the unified mode's shared writer is closed by
-		// its owner, and Flush→Close stays idempotent.
+		// queued must reach the store before the owner closes it.  Drain
+		// keeps the writers usable — Flush→Close stays idempotent.
 		drainCtx, drainCancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
 		defer drainCancel()
 		if s.spillW != nil {
@@ -193,39 +148,14 @@ func (s *Cache) Close() error {
 		if s.spillLatW != nil {
 			s.spillLatW.Drain(drainCtx)
 		}
-		err = s.closeSpillFiles(drainCtx)
 	})
-	return err
+	return nil
 }
 
-// closeSpillFiles closes the legacy per-module spill files and joins their
-// writer goroutines.  The unified store's shared file and writer are closed
-// by their owner (the server's shutdown), so the namespace views are left
-// untouched.
-func (s *Cache) closeSpillFiles(drainCtx context.Context) error {
-	if w, ok := s.spillW.(*spillfile.AsyncWriter); ok {
-		w.Close(drainCtx)
-	}
-	if w, ok := s.spillLatW.(*spillfile.AsyncWriter); ok {
-		w.Close(drainCtx)
-	}
-	var err error
-	if f, ok := s.spill.(*spillfile.Store); ok {
-		if e := f.Close(); e != nil && err == nil {
-			err = e
-		}
-	}
-	if f, ok := s.spillLat.(*spillfile.Store); ok {
-		if e := f.Close(); e != nil && err == nil {
-			err = e
-		}
-	}
-	return err
-}
-
-// Flush pushes every in-memory entry to its spill store (skipping records
-// already on disk unchanged) and fsyncs — called at shutdown so a restart
-// warms from disk.  No-op without a disk tier.
+// Flush pushes every in-memory entry to its spill namespace (skipping
+// records already on disk unchanged) — called at shutdown so a restart
+// warms from disk.  No-op without a disk tier.  The unified store's file
+// fsyncs at its owner's Close.
 func (s *Cache) Flush() {
 	// Drain the async writers first so the Indexed check below sees the
 	// queued eviction writes; bounded by the shutdown timeout — a stalled
@@ -286,15 +216,6 @@ func (s *Cache) Flush() {
 				}
 			}
 		}
-	}
-	// Best-effort fsync of the legacy per-module files (the unified store's
-	// file fsyncs at its owner's Close).  _ = error: Close reports hard
-	// errors.
-	if f, ok := s.spill.(*spillfile.Store); ok {
-		_ = f.Flush()
-	}
-	if f, ok := s.spillLat.(*spillfile.Store); ok {
-		_ = f.Flush()
 	}
 }
 

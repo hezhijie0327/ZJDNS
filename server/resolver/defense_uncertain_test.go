@@ -92,7 +92,7 @@ func TestResolveDefenseUncertainNoDelegationCache(t *testing.T) {
 	}}
 	r := newPrefetchTestRecursive(client)
 	r.resolver.recursive = r
-	r.cache = cache.New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	r.cache = cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

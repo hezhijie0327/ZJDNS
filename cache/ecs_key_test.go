@@ -23,7 +23,7 @@ func ecsOpt(t *testing.T, cidr string, prefix uint8) *config.ECSOption {
 // a single cache entry instead of multiplying entries — a per-query
 // rotation of client subnets must not evict the cache.
 func TestSet_ECSVariantsCollapse(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	answer := []dns.RR{&dns.A{Hdr: dns.Header{Name: "cdn.example.com.", Class: dns.ClassINET, TTL: 60}, Addr: netip.MustParseAddr("203.0.113.9")}}
@@ -42,7 +42,7 @@ func TestSet_ECSVariantsCollapse(t *testing.T) {
 // canonicalization: a mixed-case qname (case-echoing glue) stores under the
 // lowercase key the client lookup path uses.
 func TestSet_MixedCaseQnameKeyedCanonically(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	answer := []dns.RR{&dns.A{Hdr: dns.Header{Name: "Ns1.ExAmPlE.CoM.", Class: dns.ClassINET, TTL: 60}, Addr: netip.MustParseAddr("192.0.2.53")}}
@@ -56,7 +56,7 @@ func TestSet_MixedCaseQnameKeyedCanonically(t *testing.T) {
 // TestGetTypes_CanonicalKeys pins the GetTypes key form (Round C RC-2):
 // mixed-case callers hit entries Set stored through the canonical path.
 func TestGetTypes_CanonicalKeys(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	defer func() { _ = s.Close() }()
 
 	answer := []dns.RR{&dns.A{Hdr: dns.Header{Name: "Ns1.ExAmPlE.CoM.", Class: dns.ClassINET, TTL: 60}, Addr: netip.MustParseAddr("192.0.2.53")}}

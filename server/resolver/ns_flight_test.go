@@ -114,7 +114,7 @@ func TestResolveNSAddrFlight_LeaderIntrinsicBudget(t *testing.T) {
 	}}
 	r := newTestRecursive()
 	r.resolver.queryClient = client
-	r.cache = cache.New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	r.cache = cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	r.rootCache = []string{"10.0.0.1:53"}
 	r.rootCacheTime = log.NowUnix()
 

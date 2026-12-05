@@ -31,7 +31,7 @@ func (c *countingErrClient) ExecuteQuery(ctx context.Context, msg *dns.Msg, serv
 func newFailureCacheResolver(t *testing.T, client UpstreamClient) *Resolver {
 	t.Helper()
 	r := newTestResolver(client)
-	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	t.Cleanup(func() { _ = store.Close() })
 	r.cache = store
 	r.failures = newFailureLRU()

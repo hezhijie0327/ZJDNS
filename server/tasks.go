@@ -1,12 +1,10 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"os"
 	"os/signal"
-	"slices"
 	"syscall"
 	"time"
 	"zjdns/cache"
@@ -14,8 +12,6 @@ import (
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
-	"zjdns/internal/spillfile"
-	"zjdns/internal/ttl"
 )
 
 // startBackgroundTasks launches all background goroutines owned by the server.
@@ -28,99 +24,29 @@ func (s *Server) startBackgroundTasks() {
 	s.setupSignalHandling()
 }
 
-// startStateMaintenance periodically compacts the spill stores (dropping
-// expired and over-cap records) and physically removes expired latency and
-// delegation entries, when any state file is configured.  Spill records are
-// written continuously on eviction, so no periodic save is needed — only
-// compaction and expiry cleanup.
+// startStateMaintenance periodically compacts the unified state file
+// (dropping expired and over-cap records) and physically removes expired
+// latency and delegation entries, when a state file is configured.  Spill
+// records are written continuously on eviction, so no periodic save is
+// needed — only compaction and expiry cleanup.
 func (s *Server) startStateMaintenance() {
-	if s.stateStore != nil {
-		// Unified state file: entries, latency and delegations share one
-		// store, compacted in a single pass per tick.
-		s.runBackgroundTicker("state maintenance", config.DefaultCacheSnapshotInterval, func() {
-			cc, ok := s.cacheStore.(*cache.Cache)
-			if !ok {
-				return
-			}
-			compactUnifiedState(s.stateStore, s.stateNS, cc.SpillCap(), cc.LatencySpillCap(), s.dnsResolver.DelegationSpillCap())
-			cc.CleanupLatency()
-			s.dnsResolver.CleanupDelegations()
-		})
+	if s.stateStore == nil {
 		return
 	}
-	feats := s.config.Server.Features
-	cachePath, latencyPath, delegationPath := feats.CacheStateFile(), feats.LatencyStateFile(), feats.DelegationStateFile()
-	if cachePath == "" && latencyPath == "" && delegationPath == "" {
-		return
-	}
-	cacheStore := s.cacheStore
-	if cacheStore == nil {
-		return
-	}
-	cc, ok := cacheStore.(*cache.Cache)
+	cc, ok := s.cacheStore.(*cache.Cache)
 	if !ok {
 		return
 	}
-
+	feats := s.config.Server.Features
 	s.runBackgroundTicker("state maintenance", config.DefaultCacheSnapshotInterval, func() {
-		// Entries spill: rewrite when expired records dominate or the disk
-		// cap is exceeded (dropping the oldest beyond cap).
-		if spill := cc.SpillStore(); spill != nil {
-			compactSpill(spill, cc.SpillCap())
-		}
-		if latencyPath != "" {
-			// Physical expiry cleanup — gated on the latency state file:
-			// the cache-file branch is not the right owner, and a
-			// latency-only deployment must still reap dead entries.
-			cc.CleanupLatency()
-			if spill := cc.LatencySpillStore(); spill != nil {
-				compactSpill(spill, cc.LatencySpillCap())
-			}
-		}
-		if delegationPath != "" {
-			s.dnsResolver.CleanupDelegations()
-			s.dnsResolver.CompactDelegationSpill()
-		}
+		// Entries, latency and delegations share one store, compacted in a
+		// single pass per tick; the disk caps come from the config (the
+		// cache does not own them).
+		compactUnifiedState(s.stateStore, s.stateNS,
+			feats.Cache.Entries.Limit.Disk, feats.Cache.Latency.Limit.Disk, feats.Cache.Delegation.Limit.Disk)
+		cc.CleanupLatency()
+		s.dnsResolver.CleanupDelegations()
 	})
-}
-
-// compactSpill rewrites a spill store keeping only fresh records, newest
-// first within the disk cap (cap <= 0 = unbounded).  Runs when expired
-// records dominate the index (> 50%) or the index exceeds the cap.
-func compactSpill(spill *spillfile.Store, diskCap int) {
-	entries := spill.Entries()
-	if len(entries) == 0 {
-		return
-	}
-	expired := 0
-	for _, e := range entries {
-		if !ttl.CanServeExpired(e.Ts, e.Ttl, config.DefaultStaleMaxAge) {
-			expired++
-		}
-	}
-	if expired*2 <= len(entries) && (diskCap <= 0 || len(entries) <= diskCap) {
-		return // nothing worth rewriting
-	}
-
-	// Newest-first traversal — the disk cap keeps the newest fresh records.
-	slices.SortFunc(entries, func(a, b spillfile.Entry) int { return cmp.Compare(b.Ts, a.Ts) }) // newest first
-	keepSize := len(entries)
-	if diskCap > 0 {
-		keepSize = min(diskCap, keepSize)
-	}
-	keep := make(map[string]bool, keepSize)
-	for _, e := range entries {
-		if !ttl.CanServeExpired(e.Ts, e.Ttl, config.DefaultStaleMaxAge) { // past window — drop
-			continue
-		}
-		if diskCap > 0 && len(keep) >= diskCap {
-			break
-		}
-		keep[e.Key] = true
-	}
-	if err := spill.Compact(func(key string, _ int64, _ int) bool { return keep[key] }); err != nil {
-		log.Warnf("CACHE: spill compact failed: %v", err)
-	}
 }
 
 // runBackgroundTicker runs fn on each tick of a time.Ticker with the given

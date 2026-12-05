@@ -3,13 +3,11 @@ package statestore
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
-	"zjdns/internal/spillfile"
 )
 
 func tmpPath(t *testing.T) string {
@@ -215,98 +213,6 @@ func TestDeleteTombstoneAndCompact(t *testing.T) {
 	}
 	if sizeAfter := fileSize(t, path); sizeAfter >= sizeBefore {
 		t.Fatalf("file did not shrink: before=%d after=%d", sizeBefore, sizeAfter)
-	}
-}
-
-// TestImportV2: a legacy spillfile v2 store is re-put under one namespace
-// and fully readable from the namespace view; the legacy file is untouched.
-func TestImportV2(t *testing.T) {
-	legacyPath := filepath.Join(t.TempDir(), "legacy.spill")
-	legacy, err := spillfile.Create(legacyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range 3 {
-		if err := legacy.Put(testKey(i), int64(1700000000+i), 300, i%2 == 0, testWire(i)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := legacy.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	st := openStore(t, tmpPath(t))
-	defer closeStore(t, st)
-	imported, err := ImportV2(st, NamespaceCache, legacyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if imported != 3 {
-		t.Fatalf("ImportV2 = %d, want 3", imported)
-	}
-
-	ns := mustNamespace(t, st, NamespaceCache)
-	if got := len(ns.Entries()); got != 3 {
-		t.Fatalf("Entries = %d, want 3", got)
-	}
-	for i := range 3 {
-		ts, ttl, validated, wire, ok := ns.Get(testKey(i))
-		if !ok || ts != int64(1700000000+i) || ttl != 300 || validated != (i%2 == 0) || !bytes.Equal(wire, testWire(i)) {
-			t.Fatalf("imported record %d wrong: ok=%t ts=%d ttl=%d validated=%t wire=%q", i, ok, ts, ttl, validated, wire)
-		}
-	}
-	// Caller-owned rename (documented contract) — the file is still there.
-	if _, err := os.Stat(legacyPath); err != nil {
-		t.Fatalf("legacy file disturbed: %v", err)
-	}
-}
-
-// TestImportDNSCryptState: the legacy identity file becomes one record; a
-// missing legacy file is a clean not-imported, a corrupt one an error.
-func TestImportDNSCryptState(t *testing.T) {
-	dir := t.TempDir()
-
-	// No file yet — nothing to import, no error.
-	st := openStore(t, filepath.Join(dir, "s1.bin"))
-	imported, err := ImportDNSCryptState(st, filepath.Join(dir, "absent.bin"))
-	if err != nil || imported {
-		t.Fatalf("absent file: imported=%t err=%v, want false/nil", imported, err)
-	}
-	_ = st.Close(t.Context())
-
-	// A well-formed legacy file.
-	legacyPath := filepath.Join(dir, "zjdns.dnscrypt")
-	identity := bytes.Repeat([]byte{0x42}, dnscryptLegacyIdentityLen)
-	windows := []byte("windows-blob")
-	var lenBuf [2]byte
-	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(windows))) //nolint:gosec // G115: windows blob is a few hundred bytes
-	buf := append([]byte{dnscryptLegacyVersion}, identity...)
-	buf = append(buf, lenBuf[:]...)
-	buf = append(buf, windows...)
-	if err := os.WriteFile(legacyPath, buf, 0o600); err != nil { //nolint:gosec // G306: test fixture
-		t.Fatal(err)
-	}
-	st2 := openStore(t, filepath.Join(dir, "s2.bin"))
-	defer closeStore(t, st2)
-	imported, err = ImportDNSCryptState(st2, legacyPath)
-	if err != nil || !imported {
-		t.Fatalf("ImportDNSCryptState = (%t, %v), want (true, nil)", imported, err)
-	}
-	want := append(append([]byte{}, identity...), windows...)
-	_, _, _, wire, ok := mustNamespace(t, st2, NamespaceDNSCrypt).Get(DNSCryptStateKey)
-	if !ok || !bytes.Equal(wire, want) {
-		t.Fatalf("dnscrypt record wrong: ok=%t wire=%q", ok, wire)
-	}
-
-	// Corrupt layout — error.
-	corrupt := filepath.Join(dir, "corrupt.bin")
-	if err := os.WriteFile(corrupt, []byte{dnscryptLegacyVersion, 0x01}, 0o600); err != nil { //nolint:gosec // G306: test fixture
-		t.Fatal(err)
-	}
-	st3 := openStore(t, filepath.Join(dir, "s3.bin"))
-	defer closeStore(t, st3)
-	if _, err := ImportDNSCryptState(st3, corrupt); err == nil {
-		t.Fatal("corrupt legacy file accepted")
 	}
 }
 

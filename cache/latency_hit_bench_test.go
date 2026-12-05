@@ -12,7 +12,7 @@ import (
 // benchGet prepares one cached A answer with k distinct answer IPs and
 // optional latency data, then measures Get (buildEntry incl. latency sort).
 func benchGet(b *testing.B, withLatency bool, answers int) {
-	c := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	c := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	var ans []dns.RR
 	for i := range answers {
 		addr := netip.MustParseAddr("1.2.3." + itoaBench(i))
@@ -63,7 +63,7 @@ func BenchmarkCacheGet_LatencySort16(b *testing.B) { benchGet(b, true, 16) }
 // repeated hits under the same latency generation skip the re-sort, and a
 // latency update (generation bump) reorders the served answers.
 func TestLatencySortedWireCache(t *testing.T) {
-	c := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	c := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	mk := func() []dns.RR {
 		return []dns.RR{
 			&dns.A{Hdr: dns.Header{Name: "s.example.com.", Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("1.2.3.10")},
@@ -113,7 +113,7 @@ func TestLatencySortedWireCache(t *testing.T) {
 // probe round whose EWMA-smoothed values are unchanged keeps per-entry
 // sorted-wire caches valid; a changed value invalidates exactly once.
 func TestLatencyBatchStableNoBump(t *testing.T) {
-	c := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	c := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	ans := []dns.RR{
 		&dns.A{Hdr: dns.Header{Name: "b.example.com.", Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("1.2.3.10")},
 		&dns.A{Hdr: dns.Header{Name: "b.example.com.", Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("1.2.3.20")},

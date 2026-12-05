@@ -16,7 +16,7 @@ func nxdomainSOA() *dns.SOA {
 
 // RFC 8020 §2: a cached NXDOMAIN for a name denies its whole subtree.
 func TestNegativeAncestor_Cut(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	s.Set("foo.example.com.", dns.TypeA, dns.ClassINET, nil, nil, []dns.RR{nxdomainSOA()}, nil, false, dns.RcodeNameError)
 
 	soa, ttl, ok := s.NegativeAncestor("deep.bar.foo.example.com.")
@@ -31,7 +31,7 @@ func TestNegativeAncestor_Cut(t *testing.T) {
 // The denied name's siblings stay resolvable, and exact negatives still come
 // from the plain cache path (NegativeAncestor only sees ancestors).
 func TestNegativeAncestor_NoSiblingLeak(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	s.Set("bar.foo.example.com.", dns.TypeA, dns.ClassINET, nil, nil, []dns.RR{nxdomainSOA()}, nil, false, dns.RcodeNameError)
 
 	if _, _, ok := s.NegativeAncestor("baz.foo.example.com."); ok {
@@ -46,7 +46,7 @@ func TestNegativeAncestor_NoSiblingLeak(t *testing.T) {
 // RFC 6604/§2: a CNAME chain's NXDOMAIN belongs to the chain's final target —
 // the original qname (which exists) must not cut its subtree.
 func TestNegativeAncestor_CNAMEChainNotIndexed(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	cname := &dns.CNAME{Hdr: dns.Header{Name: "alias.example.com.", Class: dns.ClassINET, TTL: 300}, Target: "gone.example.net."}
 	s.Set("alias.example.com.", dns.TypeA, dns.ClassINET, nil, []dns.RR{cname}, []dns.RR{nxdomainSOA()}, nil, false, dns.RcodeNameError)
 
@@ -57,7 +57,7 @@ func TestNegativeAncestor_CNAMEChainNotIndexed(t *testing.T) {
 
 // Entries without a cacheable negative TTL (no SOA) are not indexed.
 func TestNegativeAncestor_NoSOANotIndexed(t *testing.T) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	s.Set("noSoa.example.com.", dns.TypeA, dns.ClassINET, nil, nil, nil, nil, false, dns.RcodeNameError)
 
 	if _, _, ok := s.NegativeAncestor("x.noSoa.example.com."); ok {

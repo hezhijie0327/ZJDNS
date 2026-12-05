@@ -1,19 +1,28 @@
 // Unified-state mode: the cache tiers over statestore namespace views
-// (features.state_file) — warm/promote round trips, legacy import and the
-// per-namespace FlushDB clear.
+// (features.state_file) — warm/promote round trips, the stale-window
+// miss behavior and the per-namespace FlushDB clear.
 package cache
 
 import (
 	"context"
+	"net/netip"
 	"path/filepath"
 	"testing"
 	"time"
 	"zjdns/config"
+	"zjdns/internal/log"
 	"zjdns/internal/statestore"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
 )
+
+func aRR(name string, ttl uint32) *dns.A {
+	return &dns.A{
+		Hdr:  dns.Header{Name: name, Class: dns.ClassINET, TTL: ttl},
+		Addr: netip.MustParseAddr("192.0.2.1"),
+	}
+}
 
 // unifiedCache opens a unified store in a temp dir and hands back its
 // entries + latency namespace views.
@@ -52,7 +61,7 @@ func waitNSCount(t *testing.T, ns *statestore.Namespace, n int) {
 // view: eviction spills to the shared store and a memory miss promotes back.
 func TestUnifiedSpillEvictPromote(t *testing.T) {
 	store, entriesNS, _ := unifiedCacheStore(t)
-	c := NewUnified(
+	c := New(
 		config.LimitSettings{Mem: 2, Disk: 0}, config.LimitSettings{},
 		entriesNS, nil,
 	)
@@ -88,7 +97,7 @@ func TestUnifiedSpillEvictPromote(t *testing.T) {
 // the unified store's namespaces on reopen.
 func TestUnifiedSpillRestartWarmup(t *testing.T) {
 	store, entriesNS, latNS := unifiedCacheStore(t)
-	c := NewUnified(
+	c := New(
 		config.LimitSettings{Mem: 1000, Disk: 0}, config.LimitSettings{Mem: 1000, Disk: 0},
 		entriesNS, latNS,
 	)
@@ -103,7 +112,7 @@ func TestUnifiedSpillRestartWarmup(t *testing.T) {
 
 	// Reopen with a mem cap of 10: the ten hottest entries load to memory;
 	// the latency sample warms too.
-	c2 := NewUnified(
+	c2 := New(
 		config.LimitSettings{Mem: 10, Disk: 0}, config.LimitSettings{Mem: 10, Disk: 0},
 		entriesNS, latNS,
 	)
@@ -120,32 +129,47 @@ func TestUnifiedSpillRestartWarmup(t *testing.T) {
 	}
 }
 
-// TestUnifiedImportLegacy imports a legacy per-module spill file into the
-// unified store and verifies the entries tier warms from the import.
-func TestUnifiedImportLegacy(t *testing.T) {
-	// Build the legacy entries file through the legacy path itself so the
-	// records carry real cache keys and pre-packed blobs.
-	legacyPath := filepath.Join(t.TempDir(), "cache.state_file")
-	legacy := New(config.LimitSettings{Mem: 100, Disk: 0}, config.LimitSettings{}, legacyPath, "")
-	name := dnsutil.Canonical("import.example.com")
-	legacy.Set(name, dns.TypeA, dns.ClassINET, nil,
-		[]dns.RR{aRR(name, 300)}, nil, nil, false, 0)
-	legacy.Flush()
-	_ = legacy.Close()
-
-	// Import into the unified store (the server's initUnifiedState does this
-	// before the module warm-ups).
+// TestSpillStaleWindow verifies the spill-tier read semantics over the
+// entries namespace: an entry within the RFC 8767 stale window serves
+// (expired=true); past the window it is a miss and dropped from the index.
+func TestSpillStaleWindow(t *testing.T) {
 	store, entriesNS, _ := unifiedCacheStore(t)
-	if _, err := statestore.ImportV2(store, statestore.NamespaceCache, legacyPath); err != nil {
-		t.Fatal(err)
+	c := New(config.LimitSettings{Mem: 100, Disk: 0}, config.LimitSettings{}, entriesNS, nil)
+	putSpill := func(name string, ts int64) {
+		key := cacheKey{qname: name, qtype: dns.TypeA, qclass: dns.ClassINET}
+		msg := new(dns.Msg)
+		dnsutil.SetQuestion(msg, name, dns.TypeA)
+		msg.RecursionAvailable = true
+		msg.Answer = []dns.RR{aRR(name, 300)}
+		if err := msg.Pack(); err != nil {
+			t.Fatal(err)
+		}
+		// Pre-packed BLOB with an empty TTL offset table ([0x02][0x00 0x00][wire]).
+		blob := append([]byte{cacheFormatPrePacked, 0x00, 0x00}, msg.Data...)
+		if err := entriesNS.Put(key.encode(), ts, 300, false, blob); err != nil {
+			t.Fatal(err)
+		}
 	}
-	c := NewUnified(config.LimitSettings{Mem: 100, Disk: 0}, config.LimitSettings{}, entriesNS, nil)
-	entry, found, _ := c.Get("import.example.com.", dns.TypeA, dns.ClassINET, nil)
-	if !found {
-		t.Fatal("imported entry not warmed into the unified cache")
+	staleMaxAge := int64(config.DefaultStaleMaxAge)
+
+	// Expired but within the RFC 8767 stale window → served (expired=true),
+	// so the middleware can serve-stale.
+	putSpill("stale.example.com.", log.NowUnix()-400)
+	entry, found, expired := c.Get("stale.example.com.", dns.TypeA, dns.ClassINET, nil)
+	if !found || !expired {
+		t.Fatalf("within-window entry: found=%t expired=%t, want found+expired", found, expired)
 	}
 	if len(entry.ResponseWire) == 0 {
-		t.Fatal("imported entry pre-packed wire missing")
+		t.Fatal("within-window entry wire missing")
+	}
+
+	// Past the stale window → miss, and dropped from the spill index.
+	putSpill("gone.example.com.", log.NowUnix()-(300+staleMaxAge+10))
+	if _, found, _ := c.Get("gone.example.com.", dns.TypeA, dns.ClassINET, nil); found {
+		t.Fatal("past-window spill entry served")
+	}
+	if got := len(entriesNS.Entries()); got != 1 {
+		t.Fatalf("past-window entry not dropped from the namespace index: %d", got)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
 	defer cancel()
@@ -158,7 +182,7 @@ func TestUnifiedImportLegacy(t *testing.T) {
 // (tombstones) and the memory tier, without touching the shared writer.
 func TestUnifiedFlushDBClear(t *testing.T) {
 	store, entriesNS, latNS := unifiedCacheStore(t)
-	c := NewUnified(
+	c := New(
 		config.LimitSettings{Mem: 10, Disk: 0}, config.LimitSettings{Mem: 10, Disk: 0},
 		entriesNS, latNS,
 	)

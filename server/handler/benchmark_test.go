@@ -15,7 +15,7 @@ import (
 // real pre-packed entry.  The direct-wire fast path promises 0 B/op /
 // 0 allocs/op — the patch must not break that contract.
 func BenchmarkPatchQuestionCase(b *testing.B) {
-	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	store.Set("www.example.com.", dns.TypeA, dns.ClassINET, nil, []dns.RR{&dns.A{
 		Hdr:  dns.Header{Name: "www.example.com.", Class: dns.ClassINET, TTL: 300},
 		Addr: netip.MustParseAddr("192.0.2.1"),

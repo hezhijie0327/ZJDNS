@@ -280,11 +280,28 @@ func TestAncestorZonesMaxLimit(t *testing.T) {
 	}
 }
 
+// delegationTestNS opens a unified state store in a temp dir and returns its
+// delegation namespace.
+func delegationTestNS(t *testing.T) *statestore.Namespace {
+	t.Helper()
+	store, err := statestore.Open(filepath.Join(t.TempDir(), "zjdns.state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(func() { _ = store.Close(closeCtx); cancel() })
+	ns, err := store.Namespace(statestore.NamespaceDelegation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ns
+}
+
 // TestDelegationSpillRoundTrip verifies the delegation cache persists
-// through the spill file — including NS names, addresses and DS records —
-// and is restored with the freshest entries on reopen.
+// through the spill namespace — including NS names, addresses and DS
+// records — and is restored with the freshest entries on reopen.
 func TestDelegationSpillRoundTrip(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegation.snap")
+	ns := delegationTestNS(t)
 
 	r1 := &Recursive{resolver: &Resolver{}, delegations: lrumap.New[string, *delegationEntry](100)}
 	nsRecords := []*dns.NS{
@@ -295,13 +312,11 @@ func TestDelegationSpillRoundTrip(t *testing.T) {
 	}
 	chain := &dnssecChain{childDS: dsRecords}
 	r1.storeDelegation("baidu.com.", "com.", nsRecords, []string{"1.2.3.4:53"}, chain, 0)
-	r1.loadDelegationSpill(path, 0, 100) // enables the spill tier
-	t.Cleanup(func() { _ = r1.spillFile.Close() })
-	r1.flushDelegationSpill() // memory → spill
+	r1.loadDelegationNS(ns, 0, 100) // enables the spill tier
+	r1.flushDelegationSpill()       // memory → spill
 
 	r2 := &Recursive{resolver: &Resolver{}, delegations: lrumap.New[string, *delegationEntry](100)}
-	r2.loadDelegationSpill(path, 0, 100)
-	t.Cleanup(func() { _ = r2.spillFile.Close() })
+	r2.loadDelegationNS(ns, 0, 100)
 	rec, ok := r2.lookupDelegation("www.baidu.com.", dns.TypeA)
 	if !ok {
 		t.Fatal("delegation not restored")
@@ -320,11 +335,10 @@ func TestDelegationSpillRoundTrip(t *testing.T) {
 // TestDelegationSpillEvictPromote verifies an evicted delegation is served
 // from the spill tier and promoted back into memory.
 func TestDelegationSpillEvictPromote(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegation.snap")
+	ns := delegationTestNS(t)
 	r := &Recursive{resolver: &Resolver{}, delegations: lrumap.New[string, *delegationEntry](2)}
-	r.loadDelegationSpill(path, 0, 2)
-	t.Cleanup(func() { _ = r.spillFile.Close() })
-	if r.spillFile == nil {
+	r.loadDelegationNS(ns, 0, 2)
+	if r.spill == nil {
 		t.Fatal("spill tier not enabled")
 	}
 
@@ -338,11 +352,11 @@ func TestDelegationSpillEvictPromote(t *testing.T) {
 
 	// Eviction writes drain asynchronously — poll for the spill record.
 	deadline := time.Now().Add(2 * time.Second)
-	for r.spillFile.EntryCount() != 1 && time.Now().Before(deadline) {
+	for len(ns.Entries()) != 1 && time.Now().Before(deadline) {
 		time.Sleep(2 * time.Millisecond)
 	}
-	if got := r.spillFile.EntryCount(); got != 1 {
-		t.Fatalf("spill EntryCount = %d, want 1", got)
+	if got := len(ns.Entries()); got != 1 {
+		t.Fatalf("spill record count = %d, want 1", got)
 	}
 	rec, ok := r.lookupDelegation("www.baidu.com.", dns.TypeA)
 	if !ok {
@@ -359,19 +373,10 @@ func TestDelegationSpillEvictPromote(t *testing.T) {
 }
 
 // TestDelegationNSRoundTrip verifies the delegation cache persists through a
-// namespace view of the unified state file (features.state_file mode) with
-// the same fidelity as the legacy per-module spill file.
+// namespace view of the unified state file (features.state_file mode) and
+// leaves the shared writer owned by the caller.
 func TestDelegationNSRoundTrip(t *testing.T) {
-	store, err := statestore.Open(filepath.Join(t.TempDir(), "zjdns.state"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	t.Cleanup(func() { _ = store.Close(closeCtx); cancel() })
-	ns, err := store.Namespace(statestore.NamespaceDelegation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ns := delegationTestNS(t)
 
 	nsRecords := []*dns.NS{
 		{Hdr: dns.Header{Name: "baidu.com.", Class: dns.ClassINET, TTL: 3600}, Ns: "ns1.baidu.com."},

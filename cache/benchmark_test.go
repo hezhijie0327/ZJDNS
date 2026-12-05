@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"fmt"
 	"net/netip"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
+	"zjdns/internal/statestore"
 
 	"codeberg.org/miekg/dns"
 )
@@ -51,16 +53,36 @@ func BenchmarkStoreParallel(b *testing.B) {
 	})
 }
 
-// spillBenchCache builds a two-tier cache with a temp spill file.
+// spillBenchCache builds a two-tier cache over a unified-state namespace.
 func spillBenchCache(b *testing.B, mem int) *Cache {
 	b.Helper()
+	entriesNS := benchNamespace(b)
 	c := New(
 		config.LimitSettings{Mem: mem, Disk: 0},
 		config.LimitSettings{Mem: 0, Disk: 0},
-		filepath.Join(b.TempDir(), "bench.cache"), "",
+		entriesNS, nil,
 	)
-	b.Cleanup(func() { _ = c.Close() })
 	return c
+}
+
+// benchNamespace opens a unified state store in a temp dir and returns its
+// cache namespace (closed via b.Cleanup).
+func benchNamespace(b *testing.B) *statestore.Namespace {
+	b.Helper()
+	store, err := statestore.Open(filepath.Join(b.TempDir(), "bench.state"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	ns, err := store.Namespace(statestore.NamespaceCache)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
+		defer cancel()
+		_ = store.Close(ctx)
+	})
+	return ns
 }
 
 // BenchmarkStoreGetSpillHit measures the memory-miss path with the disk
@@ -87,7 +109,7 @@ func BenchmarkStoreGetSpillHit(b *testing.B) {
 	// Evictions enqueue through the async spill writer — Flush drains the
 	// writers before asserting the disk-tier premise.
 	c.Flush()
-	if c.SpillStore().EntryCount() == 0 {
+	if got := len(c.spill.Entries()); got == 0 {
 		b.Fatalf("setup: nothing spilled (mem=%d)", c.EntryCount())
 	}
 
@@ -131,7 +153,7 @@ func BenchmarkStoreSetWithSpill(b *testing.B) {
 // on the miss path: zone pick (map iteration) + canonical binary search +
 // Appendix B + wildcard-denial scan over a populated table.
 func BenchmarkSynthesizeNegative_NSECHit(b *testing.B) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := &dns.SOA{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 3600}, Minttl: 900}
 	wild := &dns.NSEC{
 		Hdr:        dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 86400},
@@ -156,7 +178,7 @@ func BenchmarkSynthesizeNegative_NSECHit(b *testing.B) {
 // BenchmarkNegativeAncestor measures the RFC 8020 probe: the ancestor walk is
 // on EVERY cache miss, so it must stay allocation-free.
 func BenchmarkNegativeAncestor_Miss(b *testing.B) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
@@ -167,7 +189,7 @@ func BenchmarkNegativeAncestor_Miss(b *testing.B) {
 }
 
 func BenchmarkNegativeAncestor_Hit(b *testing.B) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := &dns.SOA{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 3600}, Minttl: 900}
 	s.Set("foo.example.com.", dns.TypeA, dns.ClassINET, nil, nil, []dns.RR{soa}, nil, false, dns.RcodeNameError)
 	b.ReportAllocs()
@@ -182,7 +204,7 @@ func BenchmarkNegativeAncestor_Hit(b *testing.B) {
 // BenchmarkNSECZonePick512 measures the worst-case zone pick: 512 zone
 // tables iterated per miss-path synthesis attempt.
 func BenchmarkNSECZonePick512(b *testing.B) {
-	s := New(config.LimitSettings{}, config.LimitSettings{}, "", "")
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := &dns.SOA{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 3600}, Minttl: 900}
 	wild := &dns.NSEC{
 		Hdr:        dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 86400},
