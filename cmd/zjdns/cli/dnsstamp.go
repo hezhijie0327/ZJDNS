@@ -13,9 +13,18 @@ import (
 // RunDNSStampDecode parses an sdns:// stamp and prints the equivalent ZJDNS
 // upstream server JSON configuration entry.
 func RunDNSStampDecode(stampStr string) error {
-	s, err := zstamp.Parse(stampStr)
+	relay, s, err := zstamp.ParseRelayTarget(stampStr)
 	if err != nil {
 		return err
+	}
+
+	switch {
+	case s.Proto == zstamp.ProtoDNSCryptRelay || s.Proto == zstamp.ProtoODoHRelay:
+		// A relay stamp names no upstream, so the decoded entry could never
+		// be loaded back — fail loudly instead of emitting an unusable one.
+		return fmt.Errorf("%s stamps name no upstream, use sdns://<relay>/<target>", protoLabel(s.Proto))
+	case relay != nil && (relay.Proto != zstamp.ProtoODoHRelay || s.Proto != zstamp.ProtoODoHTarget):
+		return fmt.Errorf("%s stamps are not supported ahead of %s (an ODoH relay ahead of an ODoH target is)", protoLabel(relay.Proto), protoLabel(s.Proto))
 	}
 
 	entry := config.UpstreamServer{
@@ -31,20 +40,17 @@ func RunDNSStampDecode(stampStr string) error {
 		// ProtoToConfig's raw mapping would emit an entry that fails
 		// validation on reload.
 		entry.Protocol = config.ProtoHTTPS
-	case zstamp.ProtoODoHTarget, zstamp.ProtoDNSCryptRelay, zstamp.ProtoODoHRelay:
-		// These stamps have no ZJDNS upstream representation (no valid
-		// protocol in the validator's table), so the decoded entry could
-		// never be loaded back — fail loudly instead of emitting an
-		// unusable JSON entry.
-		return fmt.Errorf("%s stamps cannot be represented as a %s upstream", protoLabel(s.Proto), config.DefaultProjectName)
+	case zstamp.ProtoODoHTarget:
+		entry.Address = s.BuildODoHURL()
+		if relay != nil {
+			entry.Relay = relay.BuildODoHRelayTemplate()
+		}
 	default:
 		// Every other stamp type carries a plain host:port address.
 		entry.Address = s.Address
 	}
 
 	// TLS SNI / DNSCrypt provider name, without the port stamps carry on it.
-	// The ODoH-target guard is unnecessary: those stamps already returned an
-	// error above.
 	if s.ProviderName != "" {
 		entry.ServerName = s.Hostname()
 	}

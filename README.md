@@ -120,7 +120,7 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `address` | string | `host:port` / `https://host:port/path` / `sdns://` |
+| `address` | string | `host:port` / `https://host:port/path` / `sdns://`（含 oDoH target 与 `sdns://<relay>/<target>`） |
 | `protocol` | string | 传输协议（`udp`/`tls`/`quic`/`https`/`http3`/`odoh`/`odoh-tlcp`/`odoh-http3`/`dtls`/`dnscrypt`/`tlcp`/`http-tlcp`/`dtlcp`/`recursive`），`sdns://` 自动推导 |
 | `server_name` | string | TLS SNI / DNSCrypt provider name |
 | `skip_tls_verify` | bool | 跳过 TLS 证书验证 |

@@ -876,6 +876,33 @@ func TestValidateConfig_ODOHTLCPUpstream(t *testing.T) {
 	}
 }
 
+// ── oDoH stamps: the target stamp is the URL; a relay stamp ahead of it is the
+// relay template (sdns://<relay>/<target>).
+
+func TestResolveStamp_ODoHTarget(t *testing.T) {
+	stamp := &zstamp.DNSStamp{
+		Proto:        zstamp.ProtoODoHTarget,
+		ProviderName: "odoh.example.com",
+		Path:         "/dns-query",
+	}
+	server := &UpstreamServer{Address: stamp.String()}
+	if err := resolveStamp(server, 0, "upstream"); err != nil {
+		t.Fatalf("resolveStamp: %v", err)
+	}
+	if server.Protocol != ProtoODOH {
+		t.Errorf("oDoH stamp protocol = %q, want %q", server.Protocol, ProtoODOH)
+	}
+	if server.Address != "https://odoh.example.com/dns-query" {
+		t.Errorf("oDoH stamp address = %q, want the built https:// URL", server.Address)
+	}
+	if server.ServerName != "odoh.example.com" {
+		t.Errorf("oDoH stamp server_name = %q, want the provider hostname", server.ServerName)
+	}
+	if server.Relay != "" {
+		t.Errorf("plain target stamp relay = %q, want empty", server.Relay)
+	}
+}
+
 // A stamp's provider name carries its port ("host:port", and Quad9's DoH
 // stamp carries ":443"); a certificate is issued for the hostname alone.
 func TestResolveStamp_ServerNameDropsPort(t *testing.T) {
@@ -887,6 +914,7 @@ func TestResolveStamp_ServerNameDropsPort(t *testing.T) {
 		{"DoH with an explicit default port", &zstamp.DNSStamp{Proto: zstamp.ProtoDOH, Address: "9.9.9.9:443", ProviderName: "dns.quad9.net:443", Path: "/dns-query"}, "dns.quad9.net"},
 		{"DoH on another port", &zstamp.DNSStamp{Proto: zstamp.ProtoDOH, Address: "9.9.9.9:8443", ProviderName: "dns.quad9.net:8443", Path: "/dns-query"}, "dns.quad9.net"},
 		{"DoT", &zstamp.DNSStamp{Proto: zstamp.ProtoDOT, Address: "9.9.9.9:853", ProviderName: "dns.quad9.net:853"}, "dns.quad9.net"},
+		{"oDoH target with a port", &zstamp.DNSStamp{Proto: zstamp.ProtoODoHTarget, ProviderName: "odoh.example.com:8443", Path: "/dns-query"}, "odoh.example.com"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -896,6 +924,88 @@ func TestResolveStamp_ServerNameDropsPort(t *testing.T) {
 			}
 			if server.ServerName != tc.want {
 				t.Errorf("server_name = %q, want %q", server.ServerName, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveStamp_ODoHRelayTarget(t *testing.T) {
+	target := &zstamp.DNSStamp{Proto: zstamp.ProtoODoHTarget, ProviderName: "odoh.example.com", Path: "/dns-query"}
+	relay := &zstamp.DNSStamp{
+		Proto:        zstamp.ProtoODoHRelay,
+		Address:      "1.2.3.4:8443",
+		ProviderName: "relay.example.com",
+		Path:         "/proxy",
+	}
+	stamped := relay.String() + "/" + strings.TrimPrefix(target.String(), "sdns://")
+	server := &UpstreamServer{Address: stamped}
+	if err := resolveStamp(server, 0, "upstream"); err != nil {
+		t.Fatalf("resolveStamp: %v", err)
+	}
+	if server.Protocol != ProtoODOH {
+		t.Errorf("protocol = %q, want %q", server.Protocol, ProtoODOH)
+	}
+	if server.Address != "https://odoh.example.com/dns-query" {
+		t.Errorf("address = %q, want the target URL", server.Address)
+	}
+	wantRelay := "https://relay.example.com:8443/proxy{?targethost,targetpath}"
+	if server.Relay != wantRelay {
+		t.Errorf("relay = %q, want %q", server.Relay, wantRelay)
+	}
+
+	// An explicit relay wins over the stamp's.
+	explicit := "https://my.relay/proxy{?targethost,targetpath}"
+	server = &UpstreamServer{Address: stamped, Relay: explicit}
+	if err := resolveStamp(server, 0, "upstream"); err != nil {
+		t.Fatalf("explicit relay: resolveStamp: %v", err)
+	}
+	if server.Relay != explicit {
+		t.Errorf("relay = %q, want the explicit %q", server.Relay, explicit)
+	}
+}
+
+func TestResolveStamp_ODoHTransportChoice(t *testing.T) {
+	stamp := &zstamp.DNSStamp{Proto: zstamp.ProtoODoHTarget, ProviderName: "odoh.example.com"}
+	for _, proto := range []string{ProtoODOHTLCP, ProtoODOHHTTP3} {
+		server := &UpstreamServer{Address: stamp.String(), Protocol: proto}
+		if err := resolveStamp(server, 0, "upstream"); err != nil {
+			t.Fatalf("protocol %q: resolveStamp: %v", proto, err)
+		}
+		if server.Protocol != proto {
+			t.Errorf("protocol = %q, want the explicit %q", server.Protocol, proto)
+		}
+	}
+	server := &UpstreamServer{Address: stamp.String(), Protocol: ProtoHTTPS}
+	if err := resolveStamp(server, 0, "upstream"); err == nil {
+		t.Error("explicit protocol https on an ODoH target stamp must not resolve")
+	}
+}
+
+func TestResolveStamp_RelayStampsRejected(t *testing.T) {
+	odohRelay := &zstamp.DNSStamp{Proto: zstamp.ProtoODoHRelay, Address: "1.2.3.4:8443", ProviderName: "relay.example.com", Path: "/proxy"}
+	cryptRelay := &zstamp.DNSStamp{Proto: zstamp.ProtoDNSCryptRelay, Address: "5.6.7.8:5443"}
+	dnscrypt := &zstamp.DNSStamp{
+		Proto:        zstamp.ProtoDNSCrypt,
+		Address:      "1.2.3.4:8443",
+		ProviderName: "2.dnscrypt-cert.example.com",
+		PublicKey:    []byte("0123456789abcdef0123456789abcdef"),
+	}
+	tests := []struct {
+		name    string
+		address string
+		want    string
+	}{
+		{"relay alone", odohRelay.String(), "names no upstream"},
+		{"DNSCrypt relay alone", cryptRelay.String(), "names no upstream"},
+		{"DNSCrypt relay ahead of a DNSCrypt server", cryptRelay.String() + "/" + strings.TrimPrefix(dnscrypt.String(), "sdns://"), "apply to ODoH only"},
+		{"ODoH relay ahead of a DoH server", odohRelay.String() + "/" + strings.TrimPrefix(
+			(&zstamp.DNSStamp{Proto: zstamp.ProtoDOH, Address: "1.2.3.4:443", ProviderName: "doh.example.com"}).String(), "sdns://"), "apply to ODoH only"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := resolveStamp(&UpstreamServer{Address: tc.address}, 0, "upstream")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("resolveStamp() error = %v, want it to contain %q", err, tc.want)
 			}
 		})
 	}

@@ -96,9 +96,17 @@ func resolveStamp(server *UpstreamServer, index int, category string) error {
 		return nil
 	}
 
-	s, err := zstamp.Parse(server.Address)
+	relay, s, err := zstamp.ParseRelayTarget(server.Address)
 	if err != nil {
 		return fmt.Errorf("%s server %d stamp parse failed: %w", category, index, err)
+	}
+	switch {
+	case s.Proto == zstamp.ProtoDNSCryptRelay || s.Proto == zstamp.ProtoODoHRelay:
+		return fmt.Errorf("%s server %d: a relay stamp names no upstream, use sdns://<relay>/<target>", category, index)
+	case relay != nil && (relay.Proto != zstamp.ProtoODoHRelay || s.Proto != zstamp.ProtoODoHTarget):
+		// A DNSCrypt relay ahead of a DNSCrypt server is Anonymized
+		// DNSCrypt, which the upstream client does not speak.
+		return fmt.Errorf("%s server %d: relay stamps apply to ODoH only (an ODoH relay ahead of an ODoH target)", category, index)
 	}
 
 	// Protocol: if not explicitly set, infer from stamp.
@@ -112,10 +120,15 @@ func resolveStamp(server *UpstreamServer, index int, category string) error {
 		)
 	}
 
-	// Address: for DoH, reconstruct the full URL from stamp fields.
+	// Address: for DoH and ODoH targets, reconstruct the full URL from
+	// stamp fields.
 	switch s.Proto {
 	case zstamp.ProtoDOH:
 		server.Address = s.BuildDoHURL()
+	case zstamp.ProtoODoHTarget:
+		// An ODoH target stamp names no address: the provider name is the
+		// URL host.
+		server.Address = s.BuildODoHURL()
 	default:
 		server.Address = s.Address
 	}
@@ -126,6 +139,12 @@ func resolveStamp(server *UpstreamServer, index int, category string) error {
 	// in, certificate verification fails against the bare hostname.
 	if server.ServerName == "" && s.ProviderName != "" {
 		server.ServerName = s.Hostname()
+	}
+
+	// Relay: an ODoH relay stamp ahead of the target becomes the relay URI
+	// template.
+	if relay != nil && server.Relay == "" {
+		server.Relay = relay.BuildODoHRelayTemplate()
 	}
 
 	// PublicKey: for DNSCrypt, populate from stamp if not explicitly set.
@@ -154,9 +173,9 @@ func protocolMatchesStamp(userProto string, stampProto zstamp.ProtoType) bool {
 		return userProto == ProtoTLS
 	case zstamp.ProtoDOQ:
 		return userProto == ProtoQUIC
-	case zstamp.ProtoODoHTarget, zstamp.ProtoDNSCryptRelay, zstamp.ProtoODoHRelay:
-		// These stamp types have no direct config protocol — always accept.
-		return true
+	case zstamp.ProtoODoHTarget:
+		// The target is reached over whichever oDoH transport is chosen.
+		return userProto == ProtoODOH || userProto == ProtoODOHTLCP || userProto == ProtoODOHHTTP3
 	default:
 		return false
 	}

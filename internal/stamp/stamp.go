@@ -181,6 +181,14 @@ func Parse(stampStr string) (*DNSStamp, error) {
 		if err := s.parseSecure(bin, "ODoH target", true, true); err != nil {
 			return nil, err
 		}
+		// The stamp has no address: the provider name (host or host:port)
+		// is what the target URL is built from.
+		if s.ProviderName == "" {
+			return nil, errors.New("stamp: ODoH target has no host name")
+		}
+		if _, err := stripAndValidatePort(s.ProviderName); err != nil {
+			return nil, err
+		}
 	case ProtoDNSCryptRelay:
 		s = &DNSStamp{Proto: proto}
 		// proto(1) + LP length byte(1) — the structural minimum; the LP
@@ -205,6 +213,27 @@ func Parse(stampStr string) (*DNSStamp, error) {
 	}
 
 	return s, nil
+}
+
+// ParseRelayTarget decodes the relay form of a stamp, "sdns://<relay>/<target>":
+// a relay stamp and the service stamp reached through it — an ODoH relay
+// ahead of an ODoH target.  relay is nil for a plain stamp.
+func ParseRelayTarget(stampStr string) (relay, target *DNSStamp, err error) {
+	if !strings.HasPrefix(stampStr, stampPrefix) {
+		return nil, nil, ErrNotAStamp
+	}
+	encodedRelay, encodedTarget, hasRelay := strings.Cut(stampStr[len(stampPrefix):], "/")
+	if !hasRelay {
+		target, err = Parse(stampStr)
+		return nil, target, err
+	}
+	if relay, err = Parse(stampPrefix + encodedRelay); err != nil {
+		return nil, nil, fmt.Errorf("relay stamp: %w", err)
+	}
+	if target, err = Parse(stampPrefix + encodedTarget); err != nil {
+		return nil, nil, fmt.Errorf("target stamp: %w", err)
+	}
+	return relay, target, nil
 }
 
 // ProtoToConfig maps a stamp protocol ID to the corresponding config protocol
@@ -290,4 +319,36 @@ func (s *DNSStamp) BuildDoHURL() string {
 func (s *DNSStamp) Hostname() string {
 	host, _ := stripAndValidatePort(s.ProviderName)
 	return host
+}
+
+// BuildODoHURL constructs the target URL from an ODoH target stamp: the
+// provider name (host or host:port) and the HTTP path (default /dns-query).
+func (s *DNSStamp) BuildODoHURL() string {
+	path := s.Path
+	if path == "" {
+		path = "/dns-query"
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return "https://" + s.ProviderName + path
+}
+
+// BuildODoHRelayTemplate constructs the relay URI template an ODoH client
+// posts to — "https://relay.example/proxy{?targethost,targetpath}" (RFC 9230
+// §4.1) — from an ODoH relay stamp.  The provider name is the URL host; the
+// relay address contributes its port unless it is the default 443.
+func (s *DNSStamp) BuildODoHRelayTemplate() string {
+	host := s.ProviderName
+	if host == "" {
+		host = s.Address
+	}
+	if _, port, err := net.SplitHostPort(s.Address); err == nil && !strings.Contains(host, ":") && port != strconv.Itoa(DefaultHTTPSPort) {
+		host = net.JoinHostPort(host, port)
+	}
+	path := s.Path
+	if path != "" && !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return "https://" + host + path + "{?targethost,targetpath}"
 }

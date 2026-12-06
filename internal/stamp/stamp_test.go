@@ -1,8 +1,11 @@
 package stamp
 
 import (
+	"bytes"
 	"encoding/base64"
 	encodingbinary "encoding/binary"
+	"errors"
+	"strings"
 	"testing"
 )
 
@@ -649,6 +652,174 @@ func TestParseODoHRelay(t *testing.T) {
 	if s.Path != "/proxy" {
 		t.Errorf("Path = %q, want %q", s.Path, "/proxy")
 	}
+}
+
+func TestParseODoHTargetRequiresHost(t *testing.T) {
+	// [proto=0x05][props=0x00*8][host=""][path="/dns-query"] — the host is
+	// what the target URL is built from.
+	path := []byte("/dns-query")
+	binary := []byte{0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0x00}
+	binary = append(binary, byte(len(path))) //nolint:gosec // G115: test vector
+	binary = append(binary, path...)
+
+	if _, err := Parse(encodeTestStamp(t, binary)); err == nil {
+		t.Fatal("expected an error for an ODoH target without a host name, got nil")
+	}
+}
+
+func TestParseODoHTargetRejectsBadPort(t *testing.T) {
+	host := []byte("odoh.example.com:99999")
+	path := []byte("/dns-query")
+
+	binary := []byte{0x05, 0, 0, 0, 0, 0, 0, 0, 0}
+	binary = append(binary, byte(len(host))) //nolint:gosec // G115: test vector
+	binary = append(binary, host...)
+	binary = append(binary, byte(len(path))) //nolint:gosec // G115: test vector
+	binary = append(binary, path...)
+
+	// The port check is the shared host:port validator, whose error is the
+	// bare "stamp: port range".
+	if _, err := Parse(encodeTestStamp(t, binary)); err == nil || !strings.Contains(err.Error(), "port") {
+		t.Errorf("Parse() error = %v, want a port error", err)
+	}
+}
+
+func TestBuildODoHURL(t *testing.T) {
+	tests := []struct {
+		name     string
+		provider string
+		path     string
+		want     string
+	}{
+		{"stamp path", "odoh.example.com", "/dns-query", "https://odoh.example.com/dns-query"},
+		{"default path", "odoh.example.com", "", "https://odoh.example.com/dns-query"},
+		{"explicit port", "odoh.example.com:8443", "/proxy", "https://odoh.example.com:8443/proxy"},
+		{"path without a leading slash", "odoh.example.com", "proxy", "https://odoh.example.com/proxy"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &DNSStamp{Proto: ProtoODoHTarget, ProviderName: tc.provider, Path: tc.path}
+			if got := s.BuildODoHURL(); got != tc.want {
+				t.Errorf("BuildODoHURL() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildODoHRelayTemplate(t *testing.T) {
+	tests := []struct {
+		name     string
+		addr     string
+		provider string
+		path     string
+		want     string
+	}{
+		{"default port dropped", "1.2.3.4:443", "relay.example.com", "/proxy", "https://relay.example.com/proxy{?targethost,targetpath}"},
+		{"address port rides along", "1.2.3.4:8443", "relay.example.com", "/proxy", "https://relay.example.com:8443/proxy{?targethost,targetpath}"},
+		{"port on the provider name wins", "1.2.3.4:8443", "relay.example.com:8443", "/proxy", "https://relay.example.com:8443/proxy{?targethost,targetpath}"},
+		{"no hostname falls back to the address", "1.2.3.4:8443", "", "/proxy", "https://1.2.3.4:8443/proxy{?targethost,targetpath}"},
+		{"no path", "1.2.3.4", "relay.example.com", "", "https://relay.example.com{?targethost,targetpath}"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &DNSStamp{Proto: ProtoODoHRelay, Address: tc.addr, ProviderName: tc.provider, Path: tc.path}
+			if got := s.BuildODoHRelayTemplate(); got != tc.want {
+				t.Errorf("BuildODoHRelayTemplate() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// ============================================================================
+// Relay form: sdns://<relay>/<target>
+// ============================================================================
+
+// odohTargetStamp is a plain ODoH target stamp.
+func odohTargetStamp() *DNSStamp {
+	return &DNSStamp{Proto: ProtoODoHTarget, ProviderName: "odoh.example.com", Path: "/dns-query"}
+}
+
+// odohRelayStamp is an ODoH relay stamp listening on 1.2.3.4:8443.
+func odohRelayStamp() *DNSStamp {
+	return &DNSStamp{Proto: ProtoODoHRelay, Address: "1.2.3.4:8443", ProviderName: "relay.example.com", Path: "/proxy"}
+}
+
+// relayForm joins a relay stamp and a service stamp into "sdns://<relay>/<target>".
+func relayForm(relay, target *DNSStamp) string {
+	return relay.String() + "/" + strings.TrimPrefix(target.String(), stampPrefix)
+}
+
+func TestParseRelayTarget(t *testing.T) {
+	target := odohTargetStamp()
+	relay := odohRelayStamp()
+
+	t.Run("plain stamp has no relay", func(t *testing.T) {
+		gotRelay, gotTarget, err := ParseRelayTarget(target.String())
+		if err != nil {
+			t.Fatalf("ParseRelayTarget() error: %v", err)
+		}
+		if gotRelay != nil {
+			t.Errorf("relay = %+v, want nil", gotRelay)
+		}
+		if gotTarget.ProviderName != "odoh.example.com" {
+			t.Errorf("target ProviderName = %q", gotTarget.ProviderName)
+		}
+	})
+
+	t.Run("ODoH relay ahead of ODoH target", func(t *testing.T) {
+		gotRelay, gotTarget, err := ParseRelayTarget(relayForm(relay, target))
+		if err != nil {
+			t.Fatalf("ParseRelayTarget() error: %v", err)
+		}
+		if gotRelay == nil || gotRelay.Proto != ProtoODoHRelay {
+			t.Fatalf("relay = %+v, want an ODoH relay", gotRelay)
+		}
+		// The encoder moves a non-default port onto the provider name.
+		if gotRelay.ProviderName != "relay.example.com:8443" || gotRelay.Path != "/proxy" {
+			t.Errorf("relay host/path = %q %q", gotRelay.ProviderName, gotRelay.Path)
+		}
+		if gotTarget.Proto != ProtoODoHTarget || gotTarget.ProviderName != "odoh.example.com" {
+			t.Errorf("target proto/host = %d %q", gotTarget.Proto, gotTarget.ProviderName)
+		}
+	})
+
+	t.Run("DNSCrypt relay ahead of DNSCrypt server", func(t *testing.T) {
+		// Decoded as a pair here; whether a client can use it is the
+		// consumer's decision (config.resolveStamp).
+		cryptRelay := &DNSStamp{Proto: ProtoDNSCryptRelay, Address: "5.6.7.8:5443"}
+		server := &DNSStamp{
+			Proto:        ProtoDNSCrypt,
+			Address:      "1.2.3.4:8443",
+			ProviderName: "2.dnscrypt-cert.example.com",
+			PublicKey:    bytes.Repeat([]byte{0xA5}, 32),
+		}
+		gotRelay, gotTarget, err := ParseRelayTarget(relayForm(cryptRelay, server))
+		if err != nil {
+			t.Fatalf("ParseRelayTarget() error: %v", err)
+		}
+		if gotRelay.Proto != ProtoDNSCryptRelay || gotTarget.Proto != ProtoDNSCrypt {
+			t.Errorf("pair = %d ahead of %d", gotRelay.Proto, gotTarget.Proto)
+		}
+	})
+
+	t.Run("not a stamp", func(t *testing.T) {
+		if _, _, err := ParseRelayTarget("https://odoh.example.com/dns-query"); !errors.Is(err, ErrNotAStamp) {
+			t.Errorf("ParseRelayTarget() error = %v, want ErrNotAStamp", err)
+		}
+	})
+
+	t.Run("bad relay stamp", func(t *testing.T) {
+		_, _, err := ParseRelayTarget(stampPrefix + "AAAA/" + strings.TrimPrefix(target.String(), stampPrefix))
+		if !errors.Is(err, ErrTooShort) {
+			t.Errorf("ParseRelayTarget() error = %v, want ErrTooShort", err)
+		}
+	})
+
+	t.Run("bad target stamp", func(t *testing.T) {
+		if _, _, err := ParseRelayTarget(relay.String() + "/AAAA"); !errors.Is(err, ErrTooShort) {
+			t.Errorf("ParseRelayTarget() error = %v, want ErrTooShort", err)
+		}
+	})
 }
 
 // ============================================================================

@@ -968,6 +968,38 @@ status "https://127.0.0.1:10448/proxy?targethost=127.0.0.1:10445&targetpath=/dns
 pkill -f "relay-strict.json"; pkill -f "loopback/server-odoh-relay.json"
 ```
 
+### Upstream stamps
+
+An oDoH upstream may be written as a stamp instead of a URL.  A target stamp
+(0x05) is the target URL; the relay form `sdns://<relay>/<target>` pairs an
+ODoH relay stamp (0x85) with it and becomes the `relay` template.  `protocol`
+stays optional — `odoh-tlcp` / `odoh-http3` pick the record layer of the
+client hops, exactly as for a URL.
+
+```bash
+T=$(./zjdns --dnsstamp --encode --proto odoh-target --provider-name odoh.example.com --path /dns-query)
+R=$(./zjdns --dnsstamp --encode --proto odoh-relay --stamp-addr 203.0.113.10 \
+      --provider-name relay.example.com --path /proxy)
+./zjdns --dnsstamp --decode "$T"                                 # address + protocol "odoh" + server_name
+./zjdns --dnsstamp --decode "sdns://${R#sdns://}/${T#sdns://}"   # adds "relay": "https://relay.example.com/proxy{?targethost,targetpath}"
+
+# Upstream entry: the whole chain in one stamp
+# { "address": "sdns://<relay>/<target>", "protocol": "odoh-tlcp" }
+```
+
+For a loopback run of that entry use `odoh-target --provider-name
+127.0.0.1:11443` and `odoh-relay --stamp-addr 127.0.0.1:11446 --provider-name
+127.0.0.1`, which match the shared-port target and the relay instance of
+`docs/benchmark/loadtest.md` (oDoH over TLCP / HTTP/3); that relay sets
+`relay_allow_private`.
+
+Every stamped upstream takes its `server_name` from the provider name minus
+the port: public stamps carry the port on it (Quad9's DoH stamp says
+`dns9.quad9.net:443`), and a port-bearing name fails certificate
+verification.  A plain DNSCrypt stamp (0x01) fills `protocol`, `server_name`
+and `public_key`; the DNSCrypt relay form — Anonymized DNSCrypt — is
+rejected, because the upstream client does not speak it.
+
 ## oDoH Interop (ZJDNS ↔ RouteDNS)
 
 routedns implements all three oDoH roles on the shared odoh-go library
