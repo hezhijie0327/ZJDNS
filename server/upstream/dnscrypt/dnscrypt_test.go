@@ -41,39 +41,7 @@ func (h *testDNSHandler) ServeDNS(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
 
 func startTestDNSCryptServer(t *testing.T) (addr, stamp string) {
 	t.Helper()
-	rc, err := dnscert.GenerateResolverConfig("example.com", nil)
-	if err != nil {
-		t.Fatalf("GenerateResolverConfig: %v", err)
-	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("find port: %v", err)
-	}
-	port := l.Addr().(*net.TCPAddr).Port
-	_ = l.Close()
-	cfg := &config.DNSCryptCertificate{PublicKey: rc.PublicKey, PrivateKey: rc.PrivateKey}
-	srv, err := serverdnscrypt.New(cfg, strconv.Itoa(port), rc.ProviderName, nil)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	if err := srv.Start(&testDNSHandler{}); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
-	addr = "127.0.0.1:" + strconv.Itoa(port)
-	for range 50 {
-		conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	stamp, err = rc.CreateStamp(addr)
-	if err != nil {
-		t.Fatalf("CreateStamp: %v", err)
-	}
-	return addr, stamp
+	return startTestDNSCryptServerWithHandler(t, &testDNSHandler{})
 }
 
 func newQuery(name string) *dns.Msg {
@@ -457,6 +425,8 @@ func (h *bigResponseHandler) ServeDNS(req *dns.Msg, _ edns.RequestMeta) *dns.Msg
 	return reply
 }
 
+// startTestDNSCryptServerWithHandler starts a loopback DNSCrypt test server
+// serving handler and returns its address and stamp.
 func startTestDNSCryptServerWithHandler(t *testing.T, handler interface {
 	ServeDNS(*dns.Msg, edns.RequestMeta) *dns.Msg
 },
@@ -466,12 +436,7 @@ func startTestDNSCryptServerWithHandler(t *testing.T, handler interface {
 	if err != nil {
 		t.Fatalf("GenerateResolverConfig: %v", err)
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("find port: %v", err)
-	}
-	port := l.Addr().(*net.TCPAddr).Port
-	_ = l.Close()
+	port := freeDualPort(t)
 	cfg := &config.DNSCryptCertificate{PublicKey: rc.PublicKey, PrivateKey: rc.PrivateKey}
 	srv, err := serverdnscrypt.New(cfg, strconv.Itoa(port), rc.ProviderName, nil)
 	if err != nil {
@@ -481,6 +446,7 @@ func startTestDNSCryptServerWithHandler(t *testing.T, handler interface {
 		t.Fatalf("Start: %v", err)
 	}
 	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	assertUDPBound(t, port)
 	addr = "127.0.0.1:" + strconv.Itoa(port)
 	for range 50 {
 		conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
@@ -495,6 +461,43 @@ func startTestDNSCryptServerWithHandler(t *testing.T, handler interface {
 		t.Fatalf("CreateStamp: %v", err)
 	}
 	return addr, stamp
+}
+
+// freeDualPort returns a loopback port free on both TCP and UDP.  The
+// DNSCrypt server binds one number on both, and ResolveBindAddrs skips an
+// address it cannot bind — a TCP-only probe hands out a port that another
+// process, or a pool socket an earlier test has not recycled yet, already
+// holds on UDP, and the client's datagrams then hit a closed port.
+func freeDualPort(t *testing.T) int {
+	t.Helper()
+	for range 100 {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("find port: %v", err)
+		}
+		port := l.Addr().(*net.TCPAddr).Port
+		u, err := net.ListenPacket("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		_ = l.Close()
+		if err == nil {
+			_ = u.Close()
+			return port
+		}
+	}
+	t.Fatal("no loopback port free on both TCP and UDP")
+	return 0
+}
+
+// assertUDPBound fails when 127.0.0.1:port is still bindable over UDP: the
+// server skips an address it lost between the probe and its bind, and the
+// test would otherwise fail downstream with an ICMP-driven "connection
+// closed".
+func assertUDPBound(t *testing.T, port int) {
+	t.Helper()
+	u, err := net.ListenPacket("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err == nil {
+		_ = u.Close()
+		t.Fatalf("test server did not bind 127.0.0.1:%d over UDP — port collision", port)
+	}
 }
 
 func TestDNSCrypt_TCTruncation_EndToEnd(t *testing.T) {
