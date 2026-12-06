@@ -41,8 +41,8 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 | 合规 | 数量 |
 |------|------|
-| ✅ 合规 | 85 |
-| ⚠️ 部分合规 | 6 (RFC 5001, 5011, 6761, 6975, 8998, 9567) |
+| ✅ 合规 | 87 |
+| ⚠️ 部分合规 | 5 (RFC 5011, 6761, 6975, 8998, 9567) |
 | ⚪ 参考 | 24 |
 
 ---
@@ -485,7 +485,7 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ---
 
-## RFC 5001 — DNS Name Server Identifier (NSID)  `[RFC 5001: Proposed Standard]`  ⚠️
+## RFC 5001 — DNS Name Server Identifier (NSID)  `[RFC 5001: Proposed Standard]`  ✅
 
 **EDNS0 选项（OPTION-CODE 3）：响应中携带服务器实例标识，用于 anycast/负载均衡环境识别应答者。**
 
@@ -494,7 +494,8 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ### 我们的实现
 
-- ⚠ 未实现。备选：`id.server` CHAOS 查询已有等价内省信息，NSID 可后补
+- ✓ EDNS 请求携带 NSID 选项 → 响应回填本机标识（OS 主机名，sync.Once 缓存，≤128 字节，`edns/nsid.go`）；仅请求带 NSID 时回显（§6.1.3 门）；请求载荷按 §2.2 MUST-ignore 处理
+- 备选保留：`id.server` CHAOS 查询（等价内省信息）
 
 ---
 
@@ -2162,7 +2163,7 @@ Client ⇄ 数据透传 ⇄ Target
 
 **我们的实现**：`internal/dns64` WKP（64:ff9b::/96）合成排除私有源地址（dns64.go:131 及其测试）——依赖 RFC 1918 判定"不可路由"；ECS/ACL 相关逻辑同样引用私有段判定。
 
-## RFC 8906 — DNS 服务器常见操作问题：未能沟通 [Best Current Practice 231] ✅⚠️
+## RFC 8906 — DNS 服务器常见操作问题：未能沟通 [Best Current Practice 231]  ✅
 
 **概述**：以"查询-应答矩阵"形式规范 DNS 服务器对结构异常查询的**必答义务**——未知 RR 类型、未知 EDNS 选项、未知 EDNS 版本（BADVERS）、格式异常等，服务器必须返回某种响应而非静默丢弃。是 EDNS 行为合规的审计基准。
 
@@ -2185,6 +2186,7 @@ Client ⇄ 数据透传 ⇄ Target
 | 偏离                                 | RFC           | 影响              | 原因                                          |
 | ------------------------------------ | ------------- | ----------------- | --------------------------------------------- |
 | DNSCrypt 查询缺少 ResolverMagic 前缀 | DNSCrypt §5.2 | 低 — 服务端用 ClientMagic 识别，查询中冗余 | 与 dnscrypt-proxy 一致；响应仍包含 ResolverMagic |
+| DNSCrypt PQ 种子派生有意偏离参考 encrypted-dns-server：`pq_seed = SHA-256("DNSCrypt-PQ-seed-v2" ‖ provider_signing_seed ‖ ts_start)`，而非其 `SHA-256(... ‖ resolver_sk)` 便捷派生 | draft-denis-dprive-dnscrypt §11.4（仅规定 shared-key 派生；附录 `resolver-seed` 为不透明输入，未强制种子来源） | 无 — wire format 字节不变，仅密钥输入源改变 | GHSA-9fq2-m73w-c83w 发现 2：原派生使经典 X25519 失效即 PQ 全失，违背混合体初衷；改绑定签名钥+窗口起点，独立性、重启一致性兼得 |
 | DNSCrypt 服务端 replay cache（同一 (magic,nonce,client-pk[:8]) 10s 窗口内第 4 次起丢弃，allow=3） | DNSCrypt（草案无此要求；§5.4.6 要求接受任意 client nonce） | 低 — 长超时多重传的客户端在 10s 内重传 >3 次会被吞 | 草案外的本地反重放策略（对齐参考实现的披露性立场）；UDPRE 重传场景由 allow=3 覆盖 |
 | `allow_private_targets: true` 显式解除中继目标的私网/环回拒绝 | DNSCrypt §10.3 MUST | 高（仅当启用）— 生产部署开启即违反 MUST | 刻意的实验室选项（RFC 1918/ULA/环回/链路本地可经其放行；special-use 段仍恒拒）；默认关闭，生产禁开 |
 | oDoH 客户端接受草案版 0xff06 配置版本字节为别名 | RFC 9230 §5（客户端 MUST 忽略不支持版本） | 低 — 对 RFC 合规目标无互通影响 | odoh-go 生态兼容（服务器侧恒发布 0x0001）；2026-12 审计记录 |
@@ -2192,13 +2194,6 @@ Client ⇄ 数据透传 ⇄ Target
 | oDoH 中继转发 URL 的 host 使用解析后 IP 而非 targethost 字面量 | RFC 9230 §4.1（描述性句子，非 2119 关键字） | 低 — 依赖 Host 头虚拟主机路由的目标可见差异 | DNS-rebinding/SSRF 钉扎加固；SNI 与证书验证仍绑定 targethost |
 | oDoH 中继丢弃目标错误响应（非 2xx 且无 oDoH Content-Type）的 body | RFC 9230 §4.3 "without modifications"（非 2119 关键字） | 低 — 合规客户端不读取该 body | 防目标错误页/内部信息泄露；带 oDoH Content-Type 的错误响应原样转发 |
 | oDoH 中继对 2xx 但缺 oDoH Content-Type 的目标响应回 502 | RFC 9230（spec-silent，未定义代理此时行为） | 无 — 合规路径不受影响 | 将 §4.3 违规目标视为网关故障（`Proxy-Status: http_response_error`） |
-| oDoH 客户端 configs 缓存固定 24h TTL，不读目标 Cache-Control（服务器侧广播 1h） | RFC 9230 §3/§5（发现机制 out of scope） | 低 — 更快轮换的目标靠 401 → 重拉 + 重封兜底 | 与 routedns 的 24h 缓存一致 |
 | 递归上游查询 EDNS 载荷 4096 超 R5 推荐 1400 | RFC 9715 | 中 — 可能招致分片 | DNSSEC 签名引用/证明常超 1232，4096 是递归解析的实际需要；客户端侧仍用 1232 |
 | ~~无 EDNS 客户端在加密传输上默认填充~~ **已解决（2026-12）** | RFC 7830 §4 / RFC 6891 §6.1.3 | — | 2026-09 曾刻意为 legacy 客户端附加 OPT+PADDING；2026-12 严格合规批次移除该行为（OPT 需请求携带 EDNS，`shouldAddEDNS = req.UDPSize != 0`），偏离不复存在 |
-| RFC 6147 §5.1.2/§5.1.3 刻意不遵循：上游错误 RCODE/超时不按"空回答"继续 DNS64 合成 | RFC 6147 §5.1.2（"Any other RCODE is treated as though the RCODE were 0 ... answer section were empty"） | 低 — 反遮蔽场景下合成会掩藏上游故障 | 刻意设计（错误透传优先，`middleware/dns64.go` 注释自认）；2026-12 审计裁决保留并登记 |
-| RFC 6672 §3.4.1 步骤 1 部分：仅对**应答中收到的** DNAME 合成 CNAME（MUST 已满足），缓存的 DNAME 不参与合成 | RFC 6672 §3.4.1 | 低 — 裸 DNAME 断链场景仅覆盖当次应答带 DNAME 的情况 | 解析器无 DNAME 缓存；建缓存属独立功能，2026-12 审计记录 |
-| RFC 9250 §4.3.1 处理期间不监视 STOP_SENDING/RESET_STREAM | RFC 9250 §4.3.1（SHOULD NOT continue processing） | 低 — 仅浪费处理，非协议违规 | 需要按流取消传播，成本/收益比差；2026-12 审计裁决保留 |
-| RFC 9824 §5.1 CO 位未记入缓存数据 | RFC 9824 §5.1（"record the presence of this flag in associated cache data"） | 低 — 恢复后的 NXDOMAIN 对未设 CO 的 DO 下游也以 NXDOMAIN 服务 | 可选机制的部分实现（恢复本身已做）；2026-12 审计记录 |
-| RFC 6840 §3.1 BAD cache 以查询级失败缓存近似（无 per-(zone,key) 粒度） | RFC 6840 §3.1（SHOULD） | 低 — 粒度粗于 SHOULD，功能方向一致 | `resolver/failure_cache.go` 现有结构；SHOULD 级部分满足，2026-12 审计记录 |
 | RFC 7958 §5 未验证 IANA 随附 CMS/PGP detached 签名 | RFC 7958 §5 | 低 — 仅 HTTPS + 内部一致性（KeyTag/摘要比对）兜底 | RFC 仅 SHOULD HTTPS（已做）；签名校验需 CMS 解析栈，2026-12 审计记录 |
-| ECS 响应回显 SCOPE 恒为 0 | RFC 7871 §7.3 | 低 — 客户端可能跨子网复用按 /24 存储的答案 | 缓存命中路径无权威 scope 可用（条目未存 scope）；修复需扩展 Entry 结构与命中键推导，暂记偏离（§7.3 scope=0 语义为"普遍适用"，与 /24 定制存在偏差） |
