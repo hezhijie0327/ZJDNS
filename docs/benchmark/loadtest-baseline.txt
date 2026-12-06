@@ -17,11 +17,11 @@ proto=dnscrypt   ok=487409   fail=0      qps=97476.4    avg=0.33    ms min=0.03 
 proto=dnscrypt-tcp ok=508476   fail=0      qps=101686.8   avg=0.31    ms min=0.03    ms max=6.14    ms
 # Section B — one port for the web family: HTTPS + HTTPoverTLCP on TCP 11443, HTTP3 on UDP 11443, oDoH riding
 # all three; the *-relay rows post through a relay instance (11446) that forwards to the same target:
-proto=https      ok=332685   fail=0      qps=66535.0    avg=0.48    ms min=0.05    ms max=8.21    ms
-proto=http-tlcp  ok=365043   fail=0      qps=73000.3    avg=0.44    ms min=0.22    ms max=5.56    ms
-proto=http3      ok=339531   fail=0      qps=67901.2    avg=0.47    ms min=0.09    ms max=7.91    ms
-proto=odoh       ok=151301   fail=0      qps=30258.0    avg=1.05    ms min=0.20    ms max=7.09    ms
-proto=odoh-tlcp  ok=161815   fail=0      qps=32359.7    avg=0.98    ms min=0.42    ms max=6.11    ms
+proto=https      ok=311578   fail=0      qps=62310.0    avg=0.51    ms min=0.05    ms max=7.48    ms
+proto=http-tlcp  ok=362805   fail=0      qps=72556.8    avg=0.44    ms min=0.22    ms max=3.52    ms
+proto=http3      ok=330633   fail=0      qps=66124.5    avg=0.48    ms min=0.07    ms max=11.34   ms
+proto=odoh       ok=153493   fail=0      qps=30693.6    avg=1.04    ms min=0.18    ms max=5.59    ms
+proto=odoh-tlcp  ok=167660   fail=0      qps=33524.9    avg=0.95    ms min=0.42    ms max=5.77    ms
 proto=odoh3 ok=199932   fail=0      qps=39982.0    avg=0.79    ms min=0.17    ms max=8.87    ms
-proto=odoh-relay ok=117975   fail=0      qps=23590.7    avg=1.35    ms min=0.25    ms max=13.05   ms
-proto=odoh-tlcp-relay ok=102882   fail=0      qps=20571.2    avg=1.55    ms min=0.88    ms max=8.97    ms
+proto=odoh-relay ok=109262   fail=0      qps=21847.1    avg=1.46    ms min=0.26    ms max=11.07   ms
+proto=odoh-tlcp-relay ok=99457   fail=0      qps=19887.0    avg=1.61    ms min=0.88    ms max=5.78    ms
