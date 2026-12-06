@@ -53,6 +53,14 @@ type pooledConn interface {
 	close()
 }
 
+// dialWatch is the wake-up state for acquires parked behind a key whose every
+// dial slot is in flight: ch is closed when a dial of the key finishes, and
+// err carries that dial's outcome — written before ch closes.
+type dialWatch struct {
+	ch  chan struct{}
+	err error
+}
+
 // poolCore is the bookkeeping shared by the keyed connection pools.  It is
 // embedded by value — the concrete pool's fields (mu, conns, total, ...) are
 // this struct's — and the pool supplies its pool-specific pieces (what a
@@ -66,6 +74,7 @@ type poolCore[C pooledConn] struct {
 	mu       sync.Mutex
 	conns    map[string][]C
 	dialing  map[string]int
+	watching map[string]*dialWatch
 	maxConns int
 	maxPipe  int
 	maxTotal int // global cap on live connections across all keys
@@ -124,6 +133,7 @@ func newPoolCore[C pooledConn](maxConns, maxPipe, maxTotal int, prefix, noun str
 	return poolCore[C]{
 		conns:    make(map[string][]C),
 		dialing:  make(map[string]int),
+		watching: make(map[string]*dialWatch),
 		maxConns: maxConns,
 		maxPipe:  maxPipe,
 		maxTotal: maxTotal,
@@ -134,65 +144,120 @@ func newPoolCore[C pooledConn](maxConns, maxPipe, maxTotal int, prefix, noun str
 
 // acquire returns a live, non-full connection for key — dialing a new one
 // when the key has room — or the least-loaded live connection when every
-// slot is taken.  ErrNoAvailableSocket means every slot is live or being
-// dialed and nothing is reusable.
+// slot is taken.  A key with every dial slot in flight and nothing reusable
+// parks the caller until a dial finishes (waitForDial) — a cold-start burst
+// must not fail the queries past the dial budget.  ErrNoAvailableSocket
+// means the caller's context ended while parked.
 func (p *poolCore[C]) acquire(ctx context.Context, key, dialAddr string, dial dialFunc, wrap connWrapper[C]) (C, error) {
-	p.mu.Lock()
-	// A shut-down pool answers before dialing — a query must not pay a dial
-	// (and its timeout) only to be discarded afterwards.
-	if p.closed {
-		p.mu.Unlock()
-		var zero C
-		return zero, ErrPoolShutdown
-	}
-	live := p.conns[key]
-	// A lone live connection needs no dead filter — the state of nearly every
-	// acquire, so the prune call is skipped for it.
-	if len(live) != 1 || live[0].IsDead() {
-		live = p.prune(key)
-	}
-
-	// When no connections exist yet, skip the scan entirely.
-	if len(live) == 0 {
-		if p.dialing[key] < p.maxConns {
-			return p.dialAndAdd(ctx, key, dialAddr, dial, wrap)
-		}
-		p.mu.Unlock()
-		var zero C
-		return zero, ErrNoAvailableSocket
-	}
-
-	// First live connection with room wins; a full one is only remembered as
-	// the fallback for when the key cannot grow.
-	var leastLoaded C
-	haveLeast := false // a type-parameter value cannot be compared to nil
-	leastCount := math.MaxInt
-	for _, c := range live {
-		if !c.IsFull() {
+	for {
+		p.mu.Lock()
+		// A shut-down pool answers before dialing — a query must not pay a dial
+		// (and its timeout) only to be discarded afterwards.
+		if p.closed {
 			p.mu.Unlock()
-			// TOCTOU: readLoop may close c after Unlock.  Benign — Exchange
-			// detects it via closed.Load() and the caller retries.
-			return c, nil
+			var zero C
+			return zero, ErrPoolShutdown
 		}
-		if inFlight := int(c.inFlightCount()); inFlight < leastCount {
-			leastCount, leastLoaded, haveLeast = inFlight, c, true
+		live := p.conns[key]
+		// A lone live connection needs no dead filter — the state of nearly every
+		// acquire, so the prune call is skipped for it.
+		if len(live) != 1 || live[0].IsDead() {
+			live = p.prune(key)
 		}
-	}
 
-	if len(live)+p.dialing[key] < p.maxConns {
-		c, err := p.dialAndAdd(ctx, key, dialAddr, dial, wrap)
-		if err != nil && haveLeast && !leastLoaded.IsDead() {
+		// When no connections exist yet, skip the scan entirely.
+		if len(live) == 0 {
+			if p.dialing[key] < p.maxConns {
+				return p.dialAndAdd(ctx, key, dialAddr, dial, wrap)
+			}
+			if err := p.waitForDial(ctx, key); err != nil {
+				var zero C
+				return zero, err
+			}
+			continue
+		}
+
+		// First live connection with room wins; a full one is only remembered as
+		// the fallback for when the key cannot grow.
+		var leastLoaded C
+		haveLeast := false // a type-parameter value cannot be compared to nil
+		leastCount := math.MaxInt
+		for _, c := range live {
+			if !c.IsFull() {
+				p.mu.Unlock()
+				// TOCTOU: readLoop may close c after Unlock.  Benign — Exchange
+				// detects it via closed.Load() and the caller retries.
+				return c, nil
+			}
+			if inFlight := int(c.inFlightCount()); inFlight < leastCount {
+				leastCount, leastLoaded, haveLeast = inFlight, c, true
+			}
+		}
+
+		if len(live)+p.dialing[key] < p.maxConns {
+			c, err := p.dialAndAdd(ctx, key, dialAddr, dial, wrap)
+			if err != nil && haveLeast && !leastLoaded.IsDead() {
+				return leastLoaded, nil
+			}
+			return c, err
+		}
+
+		p.mu.Unlock()
+		if haveLeast {
 			return leastLoaded, nil
 		}
-		return c, err
+		var zero C
+		return zero, fmt.Errorf("%s: no available %s to %s", p.prefix, p.noun, key)
 	}
+}
 
-	p.mu.Unlock()
-	if haveLeast {
-		return leastLoaded, nil
+// waitForDial parks an acquire whose key has every dial slot in flight and
+// nothing reusable.  Entered with p.mu held, returns it released; a nil
+// return tells the caller to look at the key again.  A failed dial fails the
+// parked query with it once no sibling dial is left — re-dialing in turn
+// would serialise the waiters behind one dead upstream.
+func (p *poolCore[C]) waitForDial(ctx context.Context, key string) error {
+	for {
+		w := p.watching[key]
+		if w == nil {
+			w = &dialWatch{ch: make(chan struct{})}
+			p.watching[key] = w
+		}
+		p.mu.Unlock()
+
+		select {
+		case <-w.ch:
+		case <-ctx.Done():
+			return ErrNoAvailableSocket
+		}
+
+		p.mu.Lock()
+		// A successful dial filed its connection under the still-held mutex,
+		// and a shut-down pool is answered by the next acquire pass.
+		if w.err == nil || p.closed || len(p.conns[key]) > 0 {
+			p.mu.Unlock()
+			return nil
+		}
+		if p.dialing[key] == 0 {
+			p.mu.Unlock()
+			return fmt.Errorf("%s: dial %s: %w", p.prefix, key, w.err)
+		}
+		// A sibling dial is still in flight — its outcome decides too.
 	}
-	var zero C
-	return zero, fmt.Errorf("%s: no available %s to %s", p.prefix, p.noun, key)
+}
+
+// releaseWaiters wakes every acquire parked on key's in-flight dials with
+// their outcome.  Must be called with p.mu held, and the mutex must stay
+// held until the dial's effect on the key is visible (admit has filed the
+// connection) — a woken waiter re-checks only after re-taking it.
+func (p *poolCore[C]) releaseWaiters(key string, err error) {
+	w := p.watching[key]
+	if w == nil {
+		return
+	}
+	w.err = err
+	close(w.ch)
+	delete(p.watching, key)
 }
 
 // dialAndAdd dials a new connection and adds it to the pool.  It is entered
@@ -206,11 +271,12 @@ func (p *poolCore[C]) dialAndAdd(ctx context.Context, key, dialAddr string, dial
 	p.mu.Lock()
 	p.decDialing(key)
 	if dialErr != nil {
+		p.releaseWaiters(key, dialErr)
 		p.mu.Unlock()
 		var zero C
 		return zero, fmt.Errorf("%s: dial %s: %w", p.prefix, key, dialErr)
 	}
-
+	p.releaseWaiters(key, nil) // the mutex stays held until admit has filed the connection
 	return p.admit(key, wrap(key, conn, p.maxPipe))
 }
 
@@ -407,6 +473,9 @@ func (p *poolCore[C]) Shutdown() {
 	}
 	p.conns = make(map[string][]C)
 	p.total = 0
+	for key := range p.watching {
+		p.releaseWaiters(key, nil) // the next acquire pass of a woken caller answers ErrPoolShutdown
+	}
 	p.mu.Unlock()
 
 	for _, c := range all {

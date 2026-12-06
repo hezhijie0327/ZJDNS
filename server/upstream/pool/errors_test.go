@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"testing"
+	"time"
 )
 
 // TestSentinels_ExchangeOnClosedConn verifies the closed-connection hot path
@@ -20,14 +21,17 @@ func TestSentinels_ExchangeOnClosedConn(t *testing.T) {
 }
 
 // TestSentinels_AcquireSaturated verifies the saturated-pool hot path returns
-// the ErrNoAvailableSocket sentinel.
+// the ErrNoAvailableSocket sentinel: a key with every dial slot in flight
+// parks the acquire, and the caller's context ending is what fails it.
 func TestSentinels_AcquireSaturated(t *testing.T) {
 	p := NewUDPPool(1, 16, 0, testKeyExtractor)
 	p.mu.Lock()
 	p.dialing["busy"] = 1 // maxConns dials already in flight, zero conns
 	p.mu.Unlock()
 
-	_, err := p.Acquire(context.Background(), "busy", "127.0.0.1:1", false, func(context.Context, string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := p.Acquire(ctx, "busy", "127.0.0.1:1", false, func(context.Context, string) (net.Conn, error) {
 		t.Fatal("dialFunc must not be called when the key is saturated")
 		return nil, nil
 	})

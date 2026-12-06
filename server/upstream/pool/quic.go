@@ -76,8 +76,10 @@ func (c *QUICConn) lastUsedAt() int64 { return c.lastUsed.Load() }
 func (c *QUICConn) poolKey() string { return c.addr }
 
 // Acquire gets a reusable QUIC connection for the key — round-robin across
-// the pooled ones, dialing a new one when none is pooled.  ErrNoAvailableSocket
-// means every slot is live or being dialed.
+// the pooled ones, dialing a new one when none is pooled.  A key with every
+// dial slot in flight parks the caller until a dial finishes (same contract
+// as poolCore.acquire); ErrNoAvailableSocket means the caller's context
+// ended while parked.
 func (p *QUIC) Acquire(ctx context.Context, key string, dial quicDialFunc) (*QUICConn, error) {
 	// Check for context cancellation before acquiring the lock to avoid
 	// a potentially blocking lock acquisition on a cancelled context.
@@ -86,24 +88,29 @@ func (p *QUIC) Acquire(ctx context.Context, key string, dial quicDialFunc) (*QUI
 		return nil, ctx.Err()
 	default:
 	}
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return nil, ErrPoolShutdown
-	}
-	live := p.prune(key)
-	if len(live) > 0 {
-		// Round-robin across live connections rather than always returning
-		// live[0], which would leave connections[1..N] unused.
-		idx := rand.IntN(len(live)) //nolint:gosec // G404: QUIC connection selection — not cryptographic
-		pc := live[idx]
-		pc.lastUsed.Store(log.NowUnix())
-		p.mu.Unlock()
-		return pc, nil
-	}
-	if p.dialing[key] >= p.maxConns {
-		p.mu.Unlock()
-		return nil, ErrNoAvailableSocket
+	for {
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return nil, ErrPoolShutdown
+		}
+		live := p.prune(key)
+		if len(live) > 0 {
+			// Round-robin across live connections rather than always returning
+			// live[0], which would leave connections[1..N] unused.
+			idx := rand.IntN(len(live)) //nolint:gosec // G404: QUIC connection selection — not cryptographic
+			pc := live[idx]
+			pc.lastUsed.Store(log.NowUnix())
+			p.mu.Unlock()
+			return pc, nil
+		}
+		if p.dialing[key] >= p.maxConns {
+			if err := p.waitForDial(ctx, key); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		break
 	}
 	p.dialing[key]++
 	p.mu.Unlock()
@@ -113,11 +120,13 @@ func (p *QUIC) Acquire(ctx context.Context, key string, dial quicDialFunc) (*QUI
 	p.mu.Lock()
 	p.decDialing(key)
 	if err != nil {
+		p.releaseWaiters(key, err)
 		p.mu.Unlock()
 		return nil, fmt.Errorf("%s: dial %s: %w", p.prefix, key, err)
 	}
 	pc := &QUICConn{Conn: conn, addr: key}
 	pc.lastUsed.Store(log.NowUnix())
+	p.releaseWaiters(key, nil) // the mutex stays held until admit has filed the connection
 	return p.admit(key, pc)
 }
 
@@ -164,6 +173,7 @@ func (p *QUIC) Put(key string, conn *quic.Conn) {
 	// not evict first.
 	evicted := p.evictForCap(pc)
 	total := p.total // capture under the lock — the log below runs after Unlock
+	p.releaseWaiters(key, nil)
 	p.mu.Unlock()
 	for _, v := range evicted {
 		v.close()
