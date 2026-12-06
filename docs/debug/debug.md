@@ -852,28 +852,6 @@ BIN=/tmp/zjdns bash docs/debug/port-share-matrix.sh   # PORT=11443: 443 needs ro
 | Response gate | The target's status is forwarded unmodified with `Proxy-Status: received-status=N`, so a 401 from a rotated key reaches the client.  Bodies are relayed only with the oDoH media type — a 2xx without it is 502 `error="http_response_error"`, an error status is forwarded without the target's error body.  Always `Cache-Control: no-cache, no-store` (§4.1) |
 | Unreachable target | 502 + `Proxy-Status: error="connection_failed"` |
 
-### μODoH multi-hop (modoh-server encoding)
-
-A relay may chain through further relays: `relayhost[i]` / `relaypath[i]`
-name the relays still to traverse.  Each relay forwards to `relayhost[1]`,
-drops itself, and re-indexes the rest — the rules are modoh-server's, so a
-chain it accepts is accepted here:
-
-```text
-client → relay A
-  POST /proxy?relayhost[1]=relay-b.example&relaypath[1]=/proxy&targethost=odoh.example&targetpath=/dns-query
-relay A → relay B
-  POST /proxy?targethost=odoh.example&targetpath=%2Fdns-query
-relay B → target
-  POST /dns-query
-```
-
-| Rule | Value |
-|------|-------|
-| Subsequent nodes (relays + target) | at most 3; a longer chain is 400 |
-| Loop | A chain naming a node twice — or the relay itself — is 508 Loop Detected.  Nodes compare as host plus effective port, so a relay and a target sharing an IP on different ports are distinct nodes |
-| Parameters | Even count, every `relayhost[i]` paired with `relaypath[i]` counted from 1 |
-
 ### Loopback E2E (ZJDNS ↔ ZJDNS)
 
 A relay never forwards to itself (loop detection), so the relay role runs
@@ -941,8 +919,7 @@ pkill -f "loopback/server.json"
 
 ### HTTP envelope behavior (relay)
 
-`curl -g` is required: the μODoH parameters contain `[i]`, which curl would
-otherwise read as a glob.
+`curl -g` is required: curl would otherwise treat bracketed URL parts as globs.
 
 ```bash
 /tmp/zjdns -config docs/debug/loopback/server-odoh-relay.json &
@@ -955,8 +932,7 @@ status() { curl -sgk -D - -o /dev/null -X POST -H "$CT" --data-binary "x" "$1" \
 curl -sk -o /dev/null -w "%{http_code}\n" $R                                                # 405 (GET)
 status "$R"                                                                               # 400 (no routing)
 status "$R?targethost=127.0.0.1:10446&targetpath=/dns-query"                              # 508 (names itself)
-status "$R?targethost=a.example&targetpath=/&relayhost[1]=b.example&relaypath[1]=/proxy&relayhost[2]=c.example&relaypath[2]=/proxy&relayhost[3]=d.example&relaypath[3]=/proxy"
-                                                                                         # 400 (too many subsequent nodes)
+status "$R?targethost=a.example&targetpath=/&extra=1"                                     # 400 (unknown parameter)
 status "$R?targethost=does-not-exist-zzz.invalid&targetpath=/dns-query"                   # 502 error="connection_failed"
 
 # Destination policy: without relay_allow_private a loopback target is refused.

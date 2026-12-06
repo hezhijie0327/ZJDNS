@@ -1,9 +1,6 @@
 // Oblivious DoH relay (RFC 9230 §4.1, §4.3): forwards sealed queries to their
-// target — or, for a μODoH chain, to the next relay — without ever seeing the
-// plaintext.  Routing arrives entirely in the URL query: targethost /
-// targetpath name the final target; relayhost[i] / relaypath[i] list the
-// relays still to traverse after this one (modoh-server's μODoH encoding — a
-// plain oDoH relay request is the zero-relay case).
+// target without ever seeing the plaintext.  Routing arrives entirely in the
+// URL query: targethost / targetpath name the target this relay forwards to.
 
 package tls
 
@@ -26,24 +23,14 @@ import (
 	"zjdns/internal/resolv"
 )
 
-// odohHop is one routing endpoint: a URL host (host[:port]) and an absolute
-// path.
-type odohHop struct {
+// odohTarget is the validated routing of one relay request: a URL host
+// (host[:port]) and an absolute path.
+type odohTarget struct {
 	host string
 	path string
 }
 
-// odohRoute is the validated routing of one relay request.
-type odohRoute struct {
-	target odohHop
-	relays []odohHop // relays still to traverse after this one, in order
-}
-
 const (
-	// odohMaxSubsequentNodes bounds the relays plus target one request may
-	// name — how far a μODoH chain may extend through this relay (the
-	// modoh-server default).
-	odohMaxSubsequentNodes = 3
 	// odohMaxHopHostLen bounds a routing host parameter.
 	odohMaxHopHostLen = 253
 	// odohMaxTargetPathLen bounds a routing path parameter.
@@ -71,14 +58,13 @@ var (
 
 	errODoHHopEmpty     = errors.New("odoh: empty hop")
 	errODoHHopInvalid   = errors.New("odoh: invalid routing parameter")
-	errODoHHopTooMany   = errors.New("odoh: too many subsequent nodes")
 	errODoHHopLoop      = errors.New("odoh: routing loop")
 	errODoHTargetDenied = errors.New("odoh: target denied by relay policy")
 )
 
-// serveODoHRelay forwards a sealed query to the next hop without ever seeing
+// serveODoHRelay forwards a sealed query to the target without ever seeing
 // the plaintext (RFC 9230 §4.1 proxy behavior).  The request is rebuilt from
-// scratch for the next hop — no client header is carried (§4.5) — and a
+// scratch for the target — no client header is carried (§4.5) — and a
 // response body is relayed only when it carries the oDoH media type.
 func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -90,16 +76,13 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request) {
 		s.rejectODoHRelay(w, http.StatusUnsupportedMediaType, odohProxyStatusRequestError, "only contentType oblivious-dns-message allowed")
 		return
 	}
-	route, err := parseODoHRoute(r.URL.Query(), r.Host)
+	target, err := parseODoHTarget(r.URL.Query(), r.Host)
 	if err != nil {
 		status, msg := http.StatusBadRequest, "invalid targethost or targetpath"
-		switch {
-		case errors.Is(err, errODoHHopLoop):
-			// 508 Loop Detected — modoh-server's status for a chain that
-			// revisits a node.
+		if errors.Is(err, errODoHHopLoop) {
+			// 508 Loop Detected — the request names this relay as its own
+			// target, which an oDoH chain must never do.
 			status, msg = http.StatusLoopDetected, "routing loop detected"
-		case errors.Is(err, errODoHHopTooMany):
-			msg = "too many subsequent nodes"
 		}
 		s.rejectODoHRelay(w, status, odohProxyStatusRequestError, msg)
 		return
@@ -114,8 +97,8 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	next := route.nextHopURL()
-	//nolint:gosec // G704: forwarding to the client-named next hop IS the oDoH relay contract (RFC 9230 §4.1); the route is validated above, the destination policy is enforced at dial time, and the payload is HPKE ciphertext this relay cannot read.
+	next := &url.URL{Scheme: "https", Host: target.host, Path: target.path}
+	//nolint:gosec // G704: forwarding to the client-named target IS the oDoH relay contract (RFC 9230 §4.1); the route is validated above, the destination policy is enforced at dial time, and the payload is HPKE ciphertext this relay cannot read.
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, next.String(), bytes.NewReader(body))
 	if err != nil {
 		s.rejectODoHRelay(w, http.StatusBadRequest, odohProxyStatusRequestError, "invalid targethost or targetpath")
@@ -249,65 +232,23 @@ func odohCheckHopAddr(ip netip.Addr) error {
 	return fmt.Errorf("%w: %s", errODoHTargetDenied, ip)
 }
 
-// parseODoHRoute validates the routing query of a relay request.  The rules
-// are modoh-server's, so a chain it accepts is a chain this relay accepts: an
-// even number of parameters, at most odohMaxSubsequentNodes (relays plus
-// target), and every relayhost[i] paired with a relaypath[i] counted from 1.
-// self is the authority the client used to reach this relay — a chain that
-// names it again, or any node twice, is a loop.
-func parseODoHRoute(q url.Values, self string) (odohRoute, error) {
-	if len(q) < 2 || len(q)%2 != 0 {
-		return odohRoute{}, errODoHHopInvalid
+// parseODoHTarget validates the routing query of a relay request: exactly
+// the targethost and targetpath parameters, nothing else.  self is the
+// authority the client used to reach this relay — a request naming it again
+// is a loop.
+func parseODoHTarget(q url.Values, self string) (odohTarget, error) {
+	if len(q) != 2 {
+		return odohTarget{}, errODoHHopInvalid
 	}
-	if len(q)/2 > odohMaxSubsequentNodes {
-		return odohRoute{}, errODoHHopTooMany
+	host, err := odohParseHopHost(q.Get("targethost"))
+	path := q.Get("targetpath")
+	if err != nil || !odohValidTargetPath(path) {
+		return odohTarget{}, errODoHHopInvalid
 	}
-	targetHost, err := odohParseHopHost(q.Get("targethost"))
-	targetPath := q.Get("targetpath")
-	if err != nil || !odohValidTargetPath(targetPath) {
-		return odohRoute{}, errODoHHopInvalid
+	if self != "" && odohAuthority(host) == odohAuthority(self) {
+		return odohTarget{}, errODoHHopLoop
 	}
-	rt := odohRoute{target: odohHop{host: targetHost, path: targetPath}}
-	for i := 1; i <= (len(q)-2)/2; i++ {
-		host, err := odohParseHopHost(q.Get(odohRelayParam("relayhost", i)))
-		path := q.Get(odohRelayParam("relaypath", i))
-		if err != nil || !odohValidTargetPath(path) {
-			return odohRoute{}, errODoHHopInvalid
-		}
-		rt.relays = append(rt.relays, odohHop{host: host, path: path})
-	}
-	if odohHasLoop(rt, self) {
-		return odohRoute{}, errODoHHopLoop
-	}
-	return rt, nil
-}
-
-// odohRelayParam builds an indexed routing parameter name ("relayhost[1]").
-func odohRelayParam(name string, i int) string {
-	return name + "[" + strconv.Itoa(i) + "]"
-}
-
-// odohHasLoop reports whether the chain revisits a node.  Every hop is
-// compared as a URL authority — lower-cased host plus effective port — so a
-// relay and a target sharing an IP on different ports are distinct nodes,
-// while A→B→A is caught.
-func odohHasLoop(rt odohRoute, self string) bool {
-	seen := make([]string, 0, odohMaxSubsequentNodes+1)
-	if self != "" {
-		seen = append(seen, odohAuthority(self))
-	}
-	repeated := func(hop odohHop) bool {
-		a := odohAuthority(hop.host)
-		if slices.Contains(seen, a) {
-			return true
-		}
-		seen = append(seen, a)
-		return false
-	}
-	if repeated(rt.target) {
-		return true
-	}
-	return slices.ContainsFunc(rt.relays, repeated)
+	return odohTarget{host: host, path: path}, nil
 }
 
 // odohAuthority normalizes a routing host to its URL authority: lower-cased
@@ -318,24 +259,6 @@ func odohAuthority(host string) string {
 		h, p = strings.Trim(host, "[]"), config.DefaultODoHPort
 	}
 	return net.JoinHostPort(strings.ToLower(h), p)
-}
-
-// nextHopURL builds the URL this relay forwards to.  Plain oDoH goes straight
-// to the target.  With remaining relays the first one is the next hop and
-// receives the rest of the chain re-indexed (relayhost[1] always names the
-// next hop) followed by the final target.
-func (rt odohRoute) nextHopURL() *url.URL {
-	if len(rt.relays) == 0 {
-		return &url.URL{Scheme: "https", Host: rt.target.host, Path: rt.target.path}
-	}
-	q := url.Values{}
-	for i, hop := range rt.relays[1:] {
-		q.Set(odohRelayParam("relayhost", i+1), hop.host)
-		q.Set(odohRelayParam("relaypath", i+1), hop.path)
-	}
-	q.Set("targethost", rt.target.host)
-	q.Set("targetpath", rt.target.path)
-	return &url.URL{Scheme: "https", Host: rt.relays[0].host, Path: rt.relays[0].path, RawQuery: q.Encode()}
 }
 
 // odohParseHopHost validates a routing host — DNS name, IP literal, or

@@ -12,7 +12,7 @@
 ### DNS 解析
 - **递归解析**：从 IANA 根服务器逐步解析至权威服务器，完整 DNSSEC 信任链（根提示 + 延迟排序缓存 + 委派缓存）
 - **上游转发**：主/备服务器并发查询 + 首胜策略；支持 `protocol: "recursive"` 纯递归模式
-- **Oblivious DoH（RFC 9230）**：服务端 target/relay 双角色（`/.well-known/odohconfigs` 密钥发现，`key_seed` 固定密钥），同一端口可同时经 TLS / TLCP（国密）/ HTTP/3 承载，并与 DoH、DoH-TLCP、DNSCrypt、DoH3 共享 443；上游 `protocol` 支持 `odoh` / `odoh-tlcp` / `odoh-http3`，可经 relay 转发（relay 兼容 modoh 的 μODoH 多跳；与 routedns 互通）
+- **Oblivious DoH（RFC 9230）**：服务端 target/relay 双角色（`/.well-known/odohconfigs` 密钥发现，`key_seed` 固定密钥），同一端口可同时经 TLS / TLCP（国密）/ HTTP/3 承载，并与 DoH、DoH-TLCP、DNSCrypt、DoH3 共享 443；上游 `protocol` 支持 `odoh` / `odoh-tlcp` / `odoh-http3`，可经 relay 转发
 - **CNAME 追踪**：最大 16 级，防循环检测
 - **QNAME 最小化**：[RFC 9156](docs/rfc/rfc9156.txt)，默认启用
 - **委派缓存**：zone-cut 委派记录（NS 名称 + DS）内存 LRU + 快照文件，后续同域子域名查询直接跳过已知层级
@@ -27,7 +27,7 @@
 | Plain DNS | 53 | UDP/TCP | [RFC 1035](docs/rfc/rfc1035.txt) |
 | DoT | 853 | TCP + TLS 1.3 | [RFC 7858](docs/rfc/rfc7858.txt) |
 | DoQ | 853 | QUIC | [RFC 9250](docs/rfc/rfc9250.txt) |
-| DoH / DoH3 | 443 | HTTP/2 + HTTP/3 | [RFC 8484](docs/rfc/rfc8484.txt) / [RFC 9114](docs/rfc/rfc9114.txt) |
+| DoH / DoH3 | 443 | HTTP/2、HTTP/3 | [RFC 8484](docs/rfc/rfc8484.txt) / [RFC 9114](docs/rfc/rfc9114.txt) |
 | oDoH | 443 | HTTP/2、HTTP/3、TLCP + HPKE（target/relay；上游 `odoh` / `odoh-tlcp` / `odoh-http3`） | [RFC 9230](docs/rfc/rfc9230.txt) |
 | DTLS | 853 | UDP + DTLS 1.2+ | [RFC 8094](docs/rfc/rfc8094.txt) |
 | DNSCrypt | 443 | UDP/TCP + PQ KEM | [draft-denis-dprive-dnscrypt](docs/rfc/draft-denis-dprive-dnscrypt.txt) |

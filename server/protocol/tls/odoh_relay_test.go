@@ -78,16 +78,11 @@ func odohHopHost(srv *httptest.Server) string {
 	return strings.TrimPrefix(srv.URL, "https://")
 }
 
-// odohRelayPath builds the relay request path for a chain: the final target
-// followed by the relays to traverse (host, path pairs).
-func odohRelayPath(targetHost string, relays ...odohHop) string {
+// odohRelayPath builds the relay request path naming the final target.
+func odohRelayPath(targetHost string) string {
 	q := url.Values{}
 	q.Set("targethost", targetHost)
 	q.Set("targetpath", config.DefaultODoHQueryPath)
-	for i, hop := range relays {
-		q.Set(odohRelayParam("relayhost", i+1), hop.host)
-		q.Set(odohRelayParam("relaypath", i+1), hop.path)
-	}
 	return config.DefaultODoHRelayPath + "?" + q.Encode()
 }
 
@@ -113,17 +108,10 @@ func odohOpenRecorded(t *testing.T, w *httptest.ResponseRecorder, qctx *odoh.Que
 	}
 }
 
-// TestParseODoHRoute pins the routing rules and the next-hop URL against
-// modoh-server's own cases: its is_looped_test loop set, its
-// test_build_next_hop_url URLs byte for byte (the re-indexed μODoH chain and
-// the too-many-subsequent-nodes cut), plus the malformed shapes.
-func TestParseODoHRoute(t *testing.T) {
-	const (
-		plain      = "targethost=example1.com&targetpath=/dns-query"
-		oneRelay   = "targethost=example2.com&targetpath=/dns-query&relayhost[1]=example3.com&relaypath[1]=/proxy"
-		twoRelays  = "targethost=example2.com&targetpath=/dns-query&relayhost[1]=example3.com&relaypath[1]=/proxy&relayhost[2]=example4.com&relaypath[2]=/proxy"
-		threeRelay = "targethost=example2.com&targetpath=/dns-query&relayhost[1]=example3.com&relaypath[1]=/proxy&relayhost[2]=example4.com&relaypath[2]=/proxy&relayhost[3]=example5.com&relaypath[3]=/proxy"
-	)
+// TestParseODoHTarget pins the routing rules: exactly targethost and
+// targetpath, the target must not name this relay, and the authority
+// comparison folds case and the default port.
+func TestParseODoHTarget(t *testing.T) {
 	tests := []struct {
 		name     string
 		rawQuery string
@@ -131,30 +119,18 @@ func TestParseODoHRoute(t *testing.T) {
 		wantErr  error
 		wantNext string
 	}{
-		// modoh-server test_build_next_hop_url.
-		{"plain oDoH", plain, "example.com", nil, "https://example1.com/dns-query"},
-		{"one relay", oneRelay, "example1.com", nil, "https://example3.com/proxy?targethost=example2.com&targetpath=%2Fdns-query"},
-		{"two relays re-index", twoRelays, "example1.com", nil, "https://example3.com/proxy?relayhost%5B1%5D=example4.com&relaypath%5B1%5D=%2Fproxy&targethost=example2.com&targetpath=%2Fdns-query"},
-		{"three relays is one too many", threeRelay, "example1.com", errODoHHopTooMany, ""},
-		// modoh-server is_looped_test.
+		{"plain oDoH", "targethost=example1.com&targetpath=/dns-query", "example.com", nil, "https://example1.com/dns-query"},
 		{"loop: target is this relay", "targethost=example.com&targetpath=/dns-query", "example.com", errODoHHopLoop, ""},
-		{"loop: target is this relay, trailing slash", "targethost=example.com&targetpath=/&relayhost[1]=example.com&relaypath[1]=/proxy", "example.com", errODoHHopLoop, ""},
-		{"loop: every node is this relay", "targethost=example.com&targetpath=/dns-query&relayhost[1]=example.com&relaypath[1]=/proxy&relayhost[2]=example.com&relaypath[2]=/proxy", "example.com", errODoHHopLoop, ""},
-		{"loop: target repeats a relay", "targethost=example.com&targetpath=/dns-query&relayhost[1]=example.com&relaypath[1]=/proxy&relayhost[2]=example.com&relaypath[2]=/proxy", "example1.com", errODoHHopLoop, ""},
-		{"loop: last relay is this relay", "targethost=example.com&targetpath=/dns-query&relayhost[1]=example2.com&relaypath[1]=/proxy&relayhost[2]=example.com&relaypath[2]=/proxy", "example.com", errODoHHopLoop, ""},
-		{"loop: target repeats this relay among relays", "targethost=example.com&targetpath=/dns-query&relayhost[1]=example1.com&relaypath[1]=/proxy&relayhost[2]=example2.com&relaypath[2]=/proxy", "example.com", errODoHHopLoop, ""},
-		{"no loop", twoRelays, "example1.com", nil, "https://example3.com/proxy?relayhost%5B1%5D=example4.com&relaypath%5B1%5D=%2Fproxy&targethost=example2.com&targetpath=%2Fdns-query"},
-		// Nodes are compared as URL authorities: another port on the same
-		// host is another node; an explicit default port and case are not.
+		// The target is compared as a URL authority: another port on the
+		// same host is another node; an explicit default port and case are
+		// folded.
 		{"same host, other port", "targethost=example.com:8443&targetpath=/dns-query", "example.com", nil, "https://example.com:8443/dns-query"},
 		{"loop: default port and case folded", "targethost=EXAMPLE.com:443&targetpath=/dns-query", "example.com", errODoHHopLoop, ""},
 		{"loop: bare IPv6 literal", "targethost=%3A%3A1&targetpath=/dns-query", "::1", errODoHHopLoop, ""},
 		// Malformed shapes.
 		{"no targetpath", "targethost=example.com", "", errODoHHopInvalid, ""},
 		{"no targethost", "targetpath=/dns-query", "", errODoHHopInvalid, ""},
-		{"unpaired relaypath", "targethost=a.com&targetpath=/&relaypath[1]=/proxy", "", errODoHHopInvalid, ""},
-		{"relay without a path", "targethost=a.com&targetpath=/&relayhost[1]=b.com", "", errODoHHopInvalid, ""},
-		{"relay index gap", "targethost=a.com&targetpath=/&relayhost[1]=b.com&relaypath[1]=/p&relayhost[2]=c.com&relayhost[3]=d.com", "", errODoHHopInvalid, ""},
+		{"extra parameter", "targethost=example.com&targetpath=/dns-query&extra=1", "", errODoHHopInvalid, ""},
 		{"relative targetpath", "targethost=a.com&targetpath=dns-query", "", errODoHHopInvalid, ""},
 		{"targetpath traversal", "targethost=a.com&targetpath=/a/../b", "", errODoHHopInvalid, ""},
 		{"userinfo smuggle", "targethost=public.example%40private.example&targetpath=/", "", errODoHHopInvalid, ""},
@@ -165,15 +141,16 @@ func TestParseODoHRoute(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse query: %v", err)
 			}
-			rt, err := parseODoHRoute(q, tc.self)
+			target, err := parseODoHTarget(q, tc.self)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tc.wantErr)
 			}
 			if tc.wantErr != nil {
 				return
 			}
-			if got := rt.nextHopURL().String(); got != tc.wantNext {
-				t.Fatalf("next hop = %s, want %s", got, tc.wantNext)
+			next := &url.URL{Scheme: "https", Host: target.host, Path: target.path}
+			if got := next.String(); got != tc.wantNext {
+				t.Fatalf("target URL = %s, want %s", got, tc.wantNext)
 			}
 		})
 	}
@@ -368,44 +345,6 @@ func TestServeODoHRelayForward(t *testing.T) {
 // TestServeODoHRelayMultiHop forwards a two-hop μODoH chain, client → relay
 // A → relay B → target: each relay strips itself and re-indexes the rest, as
 // modoh-server does.
-func TestServeODoHRelayMultiHop(t *testing.T) {
-	targetCore, kp := newODoHTestServer(t)
-	target := httptest.NewTLSServer(http.HandlerFunc(targetCore.serveODoH))
-	t.Cleanup(target.Close)
-	targetHost := odohHopHost(target)
-
-	seen := make(chan *http.Request, 1)
-	relayB := newODoHRelayTestServer(nil, true, false)
-	srvB := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case seen <- r:
-		default:
-		}
-		relayB.serveODoH(w, r)
-	}))
-	t.Cleanup(srvB.Close)
-	odohTestTrust(relayB.odohRelayClient, odohTestRoots(target))
-
-	relayA := newODoHRelayTestServer(odohTestRoots(srvB), true, false)
-	r, qctx := odohSealedRequest(t, nil, kp, odohRelayPath(targetHost, odohHop{host: odohHopHost(srvB), path: config.DefaultODoHRelayPath}))
-	w := httptest.NewRecorder()
-	relayA.serveODoH(w, r)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("chain status = %d body=%s", w.Code, w.Body.String())
-	}
-	odohOpenRecorded(t, w, qctx)
-
-	got := <-seen
-	wantQuery := "targethost=" + url.QueryEscape(targetHost) + "&targetpath=%2Fdns-query"
-	if got.URL.Path != config.DefaultODoHRelayPath || got.URL.RawQuery != wantQuery {
-		t.Fatalf("relay B saw %s?%s, want /proxy?%s", got.URL.Path, got.URL.RawQuery, wantQuery)
-	}
-}
-
-// TestServeODoHRelayResponseGate pins the RFC 9230 §4.3 response rules: a
-// target's error status reaches the client without the target's error body,
-// and a successful response without the oDoH media type is a 502.
 func TestServeODoHRelayResponseGate(t *testing.T) {
 	_, kp := newODoHTestServer(t)
 	tests := []struct {
@@ -504,13 +443,13 @@ func TestServeODoHRelayVerifiesTargetTLS(t *testing.T) {
 }
 
 // TestServeODoHRelayRejects pins the RFC 9230 §4.1 request checks — every
-// rejection carries a Proxy-Status error parameter — and the μODoH routing
-// rejections: a chain naming this relay again is 508, an over-long one 400.
-// None of these reaches the network.
+// rejection carries a Proxy-Status error parameter — and the routing
+// rejection for a request naming this relay as its own target (508).  None
+// of these reaches the network.
 func TestServeODoHRelayRejects(t *testing.T) {
 	_, kp := newODoHTestServer(t)
 	relay := newODoHRelayTestServer(nil, false, false)
-	self := odohHop{host: "relay.example", path: config.DefaultODoHRelayPath}
+	self := "relay.example"
 
 	tests := []struct {
 		name       string
@@ -523,9 +462,7 @@ func TestServeODoHRelayRejects(t *testing.T) {
 		{"wrong content type", odohRelayPath("a.com"), func(r *http.Request) { r.Header.Set("Content-Type", "application/dns-message") }, http.StatusUnsupportedMediaType, odohProxyStatusRequestError},
 		{"missing targetpath", config.DefaultODoHRelayPath + "?targethost=a.com", nil, http.StatusBadRequest, odohProxyStatusRequestError},
 		{"empty body", odohRelayPath("a.com"), func(r *http.Request) { r.Body = http.NoBody }, http.StatusBadRequest, odohProxyStatusRequestError},
-		{"loop: target is this relay", odohRelayPath(self.host), func(r *http.Request) { r.Host = self.host }, http.StatusLoopDetected, odohProxyStatusRequestError},
-		{"loop: next relay is this relay", odohRelayPath("a.com", self, odohHop{host: "b.com", path: "/proxy"}), func(r *http.Request) { r.Host = self.host }, http.StatusLoopDetected, odohProxyStatusRequestError},
-		{"too many subsequent nodes", odohRelayPath("a.com", odohHop{host: "b.com", path: "/proxy"}, odohHop{host: "c.com", path: "/proxy"}, odohHop{host: "d.com", path: "/proxy"}), nil, http.StatusBadRequest, odohProxyStatusRequestError},
+		{"loop: target is this relay", odohRelayPath(self), func(r *http.Request) { r.Host = self }, http.StatusLoopDetected, odohProxyStatusRequestError},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
