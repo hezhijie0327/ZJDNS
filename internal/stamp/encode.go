@@ -35,6 +35,11 @@ func (s *DNSStamp) MarshalStamp() (string, error) {
 	case ProtoPlain:
 		return s.plainString(), nil
 	case ProtoDNSCrypt:
+		// §4.2.3: the provider name must be a valid DNS name — fail fast
+		// at stamp generation instead of emitting an unusable stamp.
+		if err := validateDNSName(s.ProviderName); err != nil {
+			return "", err
+		}
 		return s.dnsCryptString(), nil
 	case ProtoDOH:
 		return s.encodeSecure(ProtoDOH, DefaultHTTPSPort, false), nil
@@ -212,6 +217,46 @@ func validatePort(port string) error {
 		return ErrInvalidPort
 	}
 	return nil
+}
+
+// validateDNSName enforces the DNSCrypt stamp provider-name requirements
+// (draft-denis-dns-stamps §4.2.3): a valid DNS name in LDH presentation form
+// with no terminating period.  Underscores are rejected — provider names are
+// hostnames.
+func validateDNSName(name string) error {
+	if name == "" {
+		return errors.New("stamp: provider name must not be empty")
+	}
+	if strings.HasSuffix(name, ".") {
+		return errors.New("stamp: provider name must not include a terminating period")
+	}
+	if len(name) > maxDNSNameLen {
+		return errors.New("stamp: provider name exceeds 253 characters")
+	}
+	for label := range strings.SplitSeq(name, ".") {
+		if len(label) < 1 || len(label) > maxDNSLabelLen {
+			return fmt.Errorf("stamp: provider name label %q must be 1-63 characters", label)
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return fmt.Errorf("stamp: provider name label %q must not start or end with a hyphen", label)
+		}
+		for _, c := range label {
+			if !isLDH(c) {
+				return fmt.Errorf("stamp: provider name label %q contains invalid characters", label)
+			}
+		}
+	}
+	return nil
+}
+
+// isLDH reports whether c is a letter-digit-hyphen character (RFC 1035 §2.3.1).
+func isLDH(c rune) bool {
+	switch {
+	case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '-':
+		return true
+	default:
+		return false
+	}
 }
 
 func validateAddrAndHostname(addr, hostname string) error {

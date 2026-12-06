@@ -134,7 +134,7 @@ func (s *DNSStamp) parseDNSCrypt(bin []byte) error {
 	copy(s.PublicKey, bin[pos:pos+length])
 	pos += length
 
-	// Provider name.
+	// Provider name — MUST be a valid DNS name without a terminating period per §4.2.3.
 	if pos >= binLen {
 		return ErrTruncatedLength
 	}
@@ -145,6 +145,10 @@ func (s *DNSStamp) parseDNSCrypt(bin []byte) error {
 	pos++
 	s.ProviderName = string(bin[pos : pos+length])
 	pos += length
+
+	if err := validateDNSName(s.ProviderName); err != nil {
+		return err
+	}
 
 	if pos != binLen {
 		return ErrTrailingGarbage

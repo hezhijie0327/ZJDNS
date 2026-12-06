@@ -88,6 +88,14 @@ const (
 	minRelayLen      = 2             // proto + LP length byte(1)
 )
 
+// DNS name limits (RFC 1035 §2.3.4): presentation-form name ≤ 253 octets,
+// each label 1-63 octets.  Enforced on the DNSCrypt provider name
+// (draft-denis-dns-stamps §4.2.3).
+const (
+	maxDNSNameLen  = 253
+	maxDNSLabelLen = 63
+)
+
 // Common errors returned by Parse.
 var (
 	ErrNotAStamp        = errors.New("not a stamp: must start with sdns://")

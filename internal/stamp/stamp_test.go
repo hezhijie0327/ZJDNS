@@ -874,3 +874,96 @@ func TestEncodeDecode_IPv6RoundTrip(t *testing.T) {
 		t.Errorf("round-trip address = %q, want %q", decoded.Address, "[2606:4700::1111:443]")
 	}
 }
+
+// ============================================================================
+// DNSCrypt provider name validation (§4.2.3)
+// ============================================================================
+
+// dnsCryptStampWithProvider builds a DNSCrypt stamp carrying the given
+// provider name so tests can feed arbitrary names to the parser.
+func dnsCryptStampWithProvider(t *testing.T, provider string) string {
+	t.Helper()
+	bin := []byte{0x01, 0, 0, 0, 0, 0, 0, 0, 0} // proto + props
+	addr := []byte("1.2.3.4:8443")
+	bin = append(bin, byte(len(addr))) //nolint:gosec // G115: test vector
+	bin = append(bin, addr...)
+	pk := bytes.Repeat([]byte{0xA5}, 32)
+	bin = append(bin, byte(len(pk))) //nolint:gosec // G115: key size is 32
+	bin = append(bin, pk...)
+	bin = append(bin, byte(len(provider))) //nolint:gosec // G115: test vector
+	bin = append(bin, []byte(provider)...)
+	return encodeTestStamp(t, bin)
+}
+
+func TestParseDNSCryptProviderNameValidation(t *testing.T) {
+	longLabel := strings.Repeat("a", 63)
+	longName := strings.Join([]string{longLabel, longLabel, longLabel, longLabel}, ".") // 255 chars
+	tests := []struct {
+		name     string
+		provider string
+		wantErr  bool
+	}{
+		{"valid multi-label", "2.dnscrypt-cert.example.com", false},
+		{"valid single label", "localhost", false},
+		{"valid uppercase", "DNSCrypt-Cert.Example.COM", false},
+		{"valid 63-char label", longLabel + ".com", false},
+		{"valid 253-char name", longLabel + "." + longLabel + "." + longLabel + "." + strings.Repeat("a", 61), false},
+		{"trailing dot", "example.com.", true},
+		{"empty name", "", true},
+		{"label over 63", strings.Repeat("a", 64) + ".com", true},
+		{"name over 253", longName, true},
+		{"underscore", "exa_mple.com", true},
+		{"hyphen at label start", "-example.com", true},
+		{"hyphen at label end", "example-.com", true},
+		{"empty label", "a..com", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse(dnsCryptStampWithProvider(t, tc.provider))
+			if tc.wantErr && err == nil {
+				t.Errorf("Parse(provider=%q) succeeded, want error", tc.provider)
+			}
+			if !tc.wantErr && err != nil {
+				t.Errorf("Parse(provider=%q) error: %v", tc.provider, err)
+			}
+		})
+	}
+}
+
+func TestEncodeDNSCryptProviderNameRoundTrip(t *testing.T) {
+	t.Run("valid name round-trips", func(t *testing.T) {
+		s := &DNSStamp{
+			Proto:        ProtoDNSCrypt,
+			Address:      "1.2.3.4:8443",
+			ProviderName: "2.dnscrypt-cert.example.com",
+			PublicKey:    bytes.Repeat([]byte{0xA5}, 32),
+		}
+		encoded, err := s.MarshalStamp()
+		if err != nil {
+			t.Fatalf("MarshalStamp() error: %v", err)
+		}
+		got, err := Parse(encoded)
+		if err != nil {
+			t.Fatalf("Parse(%q) error: %v", encoded, err)
+		}
+		if got.ProviderName != s.ProviderName {
+			t.Errorf("ProviderName = %q, want %q", got.ProviderName, s.ProviderName)
+		}
+	})
+
+	t.Run("invalid name fails at generation", func(t *testing.T) {
+		s := &DNSStamp{
+			Proto:        ProtoDNSCrypt,
+			Address:      "1.2.3.4:8443",
+			ProviderName: "example.com.",
+			PublicKey:    bytes.Repeat([]byte{0xA5}, 32),
+		}
+		if _, err := s.MarshalStamp(); err == nil {
+			t.Error("MarshalStamp() succeeded for trailing-dot provider name, want error")
+		}
+		// String() cannot return errors — failures surface as the sentinel.
+		if got := s.String(); !strings.HasPrefix(got, "sdns://error:") {
+			t.Errorf("String() = %q, want an sdns://error: sentinel", got)
+		}
+	})
+}
