@@ -119,14 +119,14 @@ Audit framework: [AUDIT.md](AUDIT.md) (single-file playbook at the repo root; le
 ## Commands
 
 ```bash
-# One-time per clone (and after every eTLS version bump): materialise the
-# patched eTLS replacement dir — go commands fail with
-# "replacement directory ./.etls-patched does not exist" until this has run.
-sh scripts/prepare-etls.sh            # POSIX (Docker/CI) — see third_party/patches/README.md
-pwsh scripts/prepare-etls.ps1         # Windows twin
+# One-time per clone (and after every version bump of a patched module):
+# materialise the build-time replacement dirs (eTLS, gotlcp) — go commands
+# fail with "replacement directory ./.etls-patched does not exist" until this has run.
+sh scripts/prepare-patches.sh         # POSIX (Docker/CI) — see third_party/patches/README.md
+pwsh scripts/prepare-patches.ps1      # Windows twin
 
 # Weekly dependency refresh (floats tracked deps to main/master, includes the
-# eTLS dance; Docker build runs the same script)
+# replace dance for the patched modules; Docker build runs the same script)
 sh scripts/update-deps.sh             # Windows twin: pwsh scripts/update-deps.ps1
 
 # Build
@@ -192,7 +192,7 @@ pwsh scripts/install-hook.ps1                  # Windows
 
 Module path: `zjdns` (Go 1.27.0, pure Go — `CGO_ENABLED=0` compatible).
 
-Key dependencies: `codeberg.org/miekg/dns` (DNS), `github.com/quic-go/quic-go` (QUIC/DoQ/DoH3), `gitlab.com/go-extension/http` (eHTTP — net/http with native eTLS for DoH), `gitlab.com/go-extension/tls` (eTLS — crypto/tls fork with KTLS), `github.com/pion/dtls/v3` (DTLS 1.2+), `github.com/cloudflare/circl` (X-Wing PQ/T KEM for DNSCrypt), `gitee.com/Trisia/gotlcp` (TLCP + DTLCP — SM2/SM3/SM4, pure Go).
+Key dependencies: `codeberg.org/miekg/dns` (DNS), `github.com/quic-go/quic-go` (QUIC/DoQ/DoH3), `gitlab.com/go-extension/http` (eHTTP — net/http with native eTLS for DoH), `gitlab.com/go-extension/tls` (eTLS — crypto/tls fork with KTLS; build-time patched), `github.com/pion/dtls/v3` (DTLS 1.2+), `github.com/cloudflare/circl` (X-Wing PQ/T KEM for DNSCrypt), `gitee.com/Trisia/gotlcp` (TLCP + DTLCP — SM2/SM3/SM4, pure Go; build-time patched).
 
 ## Version Bumping
 
@@ -323,7 +323,7 @@ All layers share a mutable `QueryContext`. Any layer may short-circuit by settin
 - **Stream connections (RFC 7766)**: plain TCP, DoT and TLCP share one connection loop, `shared.ServeStream` (`server/protocol/shared/stream.go`) — bounded per-connection workers (`DefaultMaxPipe`), a dedicated writer goroutine coalescing up to 16 frames per `writev`, pooled frame/message buffers, half-close flush before teardown. A transport supplies only a `StreamConfig` (log prefix, request metadata, idle/handshake timeouts, SNI client-name hook) plus its accept loop
 - **Datagram connections (RFC 8094)**: DNS-over-DTLS and DTLCP share `shared.ServeDatagrams` — each datagram is one length-prefixed message read by a single `Read`, served on bounded workers, responses serialized by a per-connection mutex; the transport supplies a `DatagramConfig` (log prefix and name, request metadata, idle timeout, response writer). An idle connection closes after `DefaultDTLSIdleTimeout` (30 s); a saturated connection drops the datagram (the client retransmits)
 - **Shared-port demux** (`internal/demux`): TCP TLS vs TLCP by record-header version byte (`0x03`/`0x01`, 10s sniff deadline per conn); UDP detection order is deliberately conservative — plain-DNS query shape first, then QUIC (first byte ≥ 0xC0 AND length ≥ 1200, RFC 9000 §14), then DTLS (`0x14–0x18` + version `0xFEFD`/`0xFEFC`/`0xFEFB`), DTLCP (`0x0101`), DNSCrypt fallback. Per-client protocol result cached (`peerProto`, 65536 cap); per-client conns reaped inline after 60s idle
-- **DTLCP gotlcp workarounds** (`gitee.com/Trisia/gotlcp`): the library's `Listen/Dial("udp",...)` routes through `net.Listen/net.Dial`, which cannot serve connected-UDP semantics — server uses `net.ListenUDP` + `acceptDTLCP()` feeding the pre-read ClientHello, client uses `net.ListenPacket` + `HandshakeContext`. Only one DTLCP connection at a time (shared `*net.UDPConn`). Listener `Close()` collects conns under the lock, unlocks, THEN closes (the conn wrapper takes the same mutex)
+- **DTLCP gotlcp workarounds** (`gitee.com/Trisia/gotlcp`): the library's `Listen/Dial("udp",...)` routes through `net.Listen/net.Dial`, which cannot serve connected-UDP semantics — server uses `net.ListenUDP` + `acceptDTLCP()` feeding the pre-read ClientHello, client uses `net.ListenPacket` + `HandshakeContext`. Only one DTLCP connection at a time (shared `*net.UDPConn`). Listener `Close()` collects conns under the lock, unlocks, THEN closes (the conn wrapper takes the same mutex). Two upstream defects are build-time patches (`third_party/patches/gotlcp/`, pinned by `server/protocol/tlcp/dtlcp_patch_test.go`): the client's cookie-carrying ClientHello goes out at once after HelloVerifyRequest (upstream waits one retransmit interval, 1 s), and `Close` sends close_notify before closing its socket (upstream closed it first, so the alert never left)
 - **DNSCrypt PQ wire formats**: classical query `<client-magic 8><client-pk 32><nonce/2 12><encrypted>`; PQ initial `<client-magic 8><xwing-ct 1120><nonce/2 12><encrypted>`; PQ resumed `<PQResumeMagic 8><ticket-len 2><ticket N><nonce/2 12><encrypted>`; response `<resolver-magic 8><nonce 24><encrypted>` (+ 2-byte control prefix after decryption for PQ). Classical cert 124 B, PQ cert 1320 B; PQ ClientMagic = first 8 B of SHA-256(pq_pk) flipped to avoid QUIC/PQResumeMagic collision. Tickets: XChacha20-Poly1305 under SHA-256(signing key); 86 B plaintext = resume-secret(32)+es-version(2)+client-magic(8)+serial(4)+ts-end(4)+expiry(4)+profile-ext-hash(32)
 - **Reverse proxies / client names**: `server.trusted_proxies` gates header extraction (CF-Connecting-IP > True-Client-IP > X-Real-IP > X-Forwarded-For right-to-left past trusted hops; peer outside the list = headers never trusted). Client names `[a-z0-9][a-z0-9-]{0,62}` via `{endpoint}/{name}` path or `{name}.{domain}` SNI; a non-IP ACL entry is a client name (allow-wins exemption model); self-signed certs carry a `*.{domain}` wildcard SAN
 - **Connection pools** (`server/upstream/pool`): `ConnPool` (TCP/DoT), `UDPPool`, `RawPool` (opaque length-prefixed frames — DNSCrypt over TCP) and `QUIC` embed one generic `poolCore` — per-key sets, dial accounting, dead filtering, LRU/global-cap eviction, reap and shutdown live there once; a pool supplies only its dial wrapper, log identity and selection rule (first non-full / round-robin). `UDPConn` and `RawConn` demultiplex responses by a fixed-size `MatchKey` (`IDKey` — 2-byte message ID; `BytesKey` — DNSCrypt client-nonce prefix), never a string, so deriving a key from a datagram allocates nothing. Per-key `maxConns=8`, per-conn `maxPipe=16`, global `maxTotal=512`; dial-time eviction (dead → idle-LRU → any-LRU, closes outside the lock); idle recycle UDP 30 s / stream 60 s; pool key `addr|proxy` (SOCKS5 handshakes paid once per socket). Server-side caps derive from `DefaultServerGoroutineLimit` (256)

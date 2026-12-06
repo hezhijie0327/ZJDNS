@@ -54,11 +54,11 @@ go build ./... && go test ./... -short && golangci-lint run
 | codeberg.org/miekg/dns | codeberg.org/miekg/dns | DNS messages/types/parsing (fork) |
 | github.com/quic-go/quic-go | github.com/quic-go/quic-go | QUIC/DoQ/DoH3 |
 | github.com/pion/dtls/v4 | github.com/pion/dtls | DTLS 1.2+ client/server (v3 line frozen; switched to v4 in 2026-11: zero exported-surface breakage, SessionStore interface unchanged) |
-| gitlab.com/go-extension/tls | **Build-time patch**: `scripts/prepare-etls.{sh,ps1}` → `.etls-patched` (go.mod replace; patches in `third_party/patches/`, see its README.md; dependency refresh goes through `scripts/update-deps.{sh,ps1}`) | eTLS (crypto/tls fork + KTLS) |
+| gitlab.com/go-extension/tls | **Build-time patch**: `scripts/prepare-patches.{sh,ps1}` → `.etls-patched` (go.mod replace; patches in `third_party/patches/etls/`, see `third_party/patches/README.md`; dependency refresh goes through `scripts/update-deps.{sh,ps1}`) | eTLS (crypto/tls fork + KTLS) |
 | gitlab.com/go-extension/http | gitlab.com/go-extension/http | eHTTP (net/http + native eTLS) |
 | github.com/cloudflare/circl | github.com/cloudflare/circl | X-Wing PQ/T KEM (DNSCrypt) |
 | github.com/emmansun/gmsm | github.com/emmansun/gmsm | SM2/SM3/SM4/XTS (TLCP side + DNSSEC SM3 DS) |
-| gitee.com/Trisia/gotlcp | gitee.com/Trisia/gotlcp | TLCP/DTLCP protocol stacks |
+| gitee.com/Trisia/gotlcp | **Build-time patch**: same flow → `.gotlcp-patched` (patches in `third_party/patches/gotlcp/`: DTLCP cookie ClientHello sent at once, close_notify before the socket close) | TLCP/DTLCP protocol stacks |
 | github.com/klauspost/compress | github.com/klauspost/compress | zstd (DNS wire compression) |
 
 golang.org/x/{crypto,net,sync,sys} track tags; no update from the proxy's `go list -m -u` means already latest.

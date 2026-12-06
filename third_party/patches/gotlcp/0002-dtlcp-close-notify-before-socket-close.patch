@@ -1,0 +1,73 @@
+diff --git a/dtlcp/conn.go b/dtlcp/conn.go
+--- a/dtlcp/conn.go
++++ b/dtlcp/conn.go
+@@ -1454,12 +1454,14 @@ var errShutdown = errors.New("dtlcp: protocol is shutdown")
+ var errEarlyCloseWrite = errors.New("dtlcp: CloseWrite called before handshake complete")
+ 
+ // Close 关闭连接。
+-// 实现顺序为：先关闭底层 pconn 以解阻塞正在 I/O 中的 Read/ReadFrom/Write/WriteTo，
+-// 再等待所有活跃调用退出后清理资源；若握手已完成，最后调用 closeNotify 尝试发送 close_notify
+-// 告警通知对端，但由于此时 pconn 已先被关闭，该发送通常必然失败（代码注释亦承认这一点）。
++// 实现顺序为：握手已完成时先发送 close_notify 告警通知对端（必须在底层连接
++// 关闭前发出；有活跃调用持有发送锁时不等待，跳过 alert），再关闭底层 pconn
++// 以解阻塞正在 I/O 中的 Read/ReadFrom/Write/WriteTo，最后等待所有活跃调用
++// 退出后清理资源。
+ //
+ // 返回值：
+-//   - error：连接此前已被关闭时返回 net.ErrClosed；若握手已完成，通常会返回包装后的 close_notify 发送失败错误（连接仍已被关闭）；其余情况返回 nil。
++//   - error：连接此前已被关闭时返回 net.ErrClosed；若握手已完成且 close_notify
++//     发送失败，返回包装后的发送错误（连接仍已被关闭）；其余情况返回 nil。
+ func (c *Conn) Close() error {
+ 	// 设置关闭标记，阻止新调用进入
+ 	for {
+@@ -1472,6 +1474,18 @@ func (c *Conn) Close() error {
+ 		}
+ 	}
+ 
++	// LOCAL-PATCH-2: close_notify 必须在底层连接关闭前发出 —— 原实现先关
++	// pconn 再发 alert，发送必然失败，对端永远收不到关闭通知。有活跃调用
++	// 持有 c.out 时不等待锁（阻塞中的写入只能靠关闭套接字解阻塞），放弃
++	// alert；握手未完成时没有 alert 可发。
++	var alertErr error
++	if c.handshakeComplete() && c.out.TryLock() {
++		if err := c.closeNotifyLocked(); err != nil {
++			alertErr = fmt.Errorf("dtlcp: failed to send closeNotify alert (but connection was closed anyway): %w", err)
++		}
++		c.out.Unlock()
++	}
++
+ 	// 先关闭底层连接，解阻塞正在 pconn.ReadFrom()/pconn.WriteTo() 上等待的 I/O 调用
+ 	c.pconn.Close()
+ 
+@@ -1479,13 +1493,6 @@ func (c *Conn) Close() error {
+ 	for atomic.LoadInt32(&c.activeCall) > 1 {
+ 	}
+ 
+-	// closeNotify 在 pconn 已关闭后调用会失败，但非致命
+-	var alertErr error
+-	if c.handshakeComplete() {
+-		if err := c.closeNotify(); err != nil {
+-			alertErr = fmt.Errorf("dtlcp: failed to send closeNotify alert (but connection was closed anyway): %w", err)
+-		}
+-	}
+ 	setZero(c.workKey)
+ 	c.workKey = nil
+ 
+@@ -1507,12 +1514,16 @@ func (c *Conn) CloseWrite() error {
+ func (c *Conn) closeNotify() error {
+ 	c.out.Lock()
+ 	defer c.out.Unlock()
++	return c.closeNotifyLocked()
++}
+ 
++// closeNotifyLocked 发送 close_notify 告警，须持有 c.out。
++func (c *Conn) closeNotifyLocked() error {
+ 	if !c.closeNotifySent {
+ 		c.SetWriteDeadline(time.Now().Add(time.Second * 5))
+ 		c.closeNotifyErr = c.sendAlertLocked(alertCloseNotify)
+ 		c.closeNotifySent = true
+-		c.SetWriteDeadline(time.Now())
++		c.SetWriteDeadline(time.Time{})
+ 	}
+ 	return c.closeNotifyErr
+ }

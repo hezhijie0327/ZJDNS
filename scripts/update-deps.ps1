@@ -2,14 +2,15 @@
 # Usage:
 #   pwsh scripts/update-deps.ps1
 #
-# The eTLS bump needs the dropreplace / go-get-master / re-replace dance from
-# the Dockerfile: with the replace directive active a plain `go get` silently
-# no-ops the module (see third_party/patches/README.md "Version tracking").
-# A patch that no longer applies to master aborts the second prepare-etls
-# loudly - regenerate it per README "Re-sync".
+# A patched module (eTLS, gotlcp - see third_party/patches/README.md) needs the
+# dropreplace / go-get / re-replace dance from the Dockerfile: with the replace
+# directive active a plain `go get` silently no-ops the module (see
+# third_party/patches/README.md "Version tracking"). A patch that no longer
+# applies to the fresh upstream HEAD aborts the second prepare-patches loudly -
+# regenerate it per README "Re-sync".
 #
-# The patch step calls the native PowerShell twin scripts/prepare-etls.ps1
-# (the Docker build uses the POSIX twin scripts/prepare-etls.sh instead).
+# The patch step calls the native PowerShell twin scripts/prepare-patches.ps1
+# (the Docker build uses the POSIX twin scripts/prepare-patches.sh instead).
 
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
@@ -27,28 +28,43 @@ function Invoke-Step {
     if ($LASTEXITCODE -ne 0) { throw "update-deps: failed: $Exe $($ArgList -join ' ')" }
 }
 
-# ./.etls-patched must exist before any go command while the replace is active.
-Invoke-Step pwsh scripts/prepare-etls.ps1
+function Restore-Replace {
+    # Re-add the replaces so go.mod stays buildable against the previously
+    # prepared replacement trees.
+    go mod edit "-replace=gitlab.com/go-extension/tls=./.etls-patched" "-replace=gitee.com/Trisia/gotlcp=./.gotlcp-patched"
+}
+
+function Bump-Patched {
+    # With the replace directive active a plain `go get` silently no-ops the
+    # module, so drop it, fetch, and re-add it.
+    param([string]$Module, [string]$Ref, [string]$Dest)
+    Invoke-Step go mod edit "-dropreplace=$Module"
+    Invoke-Step go get -u "$Module@$Ref"
+    Invoke-Step go mod edit "-replace=$Module=$Dest"
+}
+
+# The replacement dirs must exist before any go command while the replaces are active.
+Invoke-Step pwsh scripts/prepare-patches.ps1
 
 Invoke-Step go get -u codeberg.org/miekg/dns@main
-Invoke-Step go get -u gitee.com/Trisia/gotlcp@main
 Invoke-Step go get -u github.com/cloudflare/circl@main
 Invoke-Step go get -u github.com/klauspost/compress@master
 Invoke-Step go get -u github.com/pion/dtls/v4@main
 Invoke-Step go get -u github.com/quic-go/quic-go@master
 
-# eTLS master dance; on failure re-add the replace so go.mod stays buildable
-# against the previously prepared ./.etls-patched tree.
+# Patched modules track upstream HEAD: a patch that no longer applies there
+# fails the prepare step below loudly; on failure re-add the replaces so go.mod
+# stays buildable against the previously prepared replacement trees.
 try {
-    Invoke-Step go mod edit "-dropreplace=gitlab.com/go-extension/tls"
-    Invoke-Step go get -u gitlab.com/go-extension/tls@master
+    Bump-Patched gitlab.com/go-extension/tls master ./.etls-patched
+    Bump-Patched gitee.com/Trisia/gotlcp main ./.gotlcp-patched
 }
 catch {
-    go mod edit "-replace=gitlab.com/go-extension/tls=./.etls-patched"
+    Restore-Replace
     throw
 }
-Invoke-Step go mod edit "-replace=gitlab.com/go-extension/tls=./.etls-patched"
+Restore-Replace
 
-Invoke-Step pwsh scripts/prepare-etls.ps1
+Invoke-Step pwsh scripts/prepare-patches.ps1
 Invoke-Step go mod tidy
 Write-Host "update-deps: done - review git diff go.mod go.sum before committing"

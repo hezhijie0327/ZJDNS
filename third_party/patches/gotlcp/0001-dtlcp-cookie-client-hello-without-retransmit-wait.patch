@@ -1,0 +1,33 @@
+diff --git a/dtlcp/handshake_client.go b/dtlcp/handshake_client.go
+--- a/dtlcp/handshake_client.go
++++ b/dtlcp/handshake_client.go
+@@ -339,6 +339,11 @@ func (c *Conn) exchangeClientHello(hello, initialHello *clientHelloMsg) (*server
+ 		c.retransmitTimer.reset()
+ 
+ 		// 读循环：接收响应，处理超时和对端重传
++		// LOCAL-PATCH-1: 标签用于从 switch 内直接跳出读循环 —— 收到
++		// HelloVerifyRequest 后必须立刻回到外层循环发出带 cookie 的
++		// ClientHello；原实现的 break 只跳出 switch，报文要等一次重传
++		// 超时（默认 1s）才发出。
++	readLoop:
+ 		for {
+ 			// 设置读取超时
+ 			c.pconn.SetReadDeadline(time.Now().Add(c.retransmitTimer.current))
+@@ -367,7 +372,7 @@ func (c *Conn) exchangeClientHello(hello, initialHello *clientHelloMsg) (*server
+ 				if len(hello.cookie) > 0 {
+ 					// 对端重传了 HelloVerifyRequest，我们重传 ClientHello
+ 					c.hsState.Store(int32(stateSending))
+-					break
++					break readLoop
+ 				}
+ 
+ 				// 正常 cookie 交换：保存 cookie
+@@ -378,7 +383,7 @@ func (c *Conn) exchangeClientHello(hello, initialHello *clientHelloMsg) (*server
+ 				helloSeq = c.messageSeq
+ 				c.messageSeq++
+ 				c.hsState.Store(int32(stateSending))
+-				break
++				break readLoop
+ 
+ 			case *serverHelloMsg:
+ 				// Cookie 交换完成
