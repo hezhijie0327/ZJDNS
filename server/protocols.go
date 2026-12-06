@@ -103,10 +103,13 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 			ODoHEndpoint:  cfg.Server.Protocol.ODOH.Endpoint,
 			ODoHMode:      cfg.Server.Protocol.ODOH.Mode,
 			ODoHKeySeed:   cfg.Server.Protocol.ODOH.KeySeed,
-			SelfSigned:    cfg.Server.Certificate.TLS.SelfSigned,
-			CertFile:      cfg.Server.Certificate.TLS.CertFile,
-			KeyFile:       cfg.Server.Certificate.TLS.KeyFile,
-			Domain:        cfg.Server.Certificate.Domain,
+
+			ODoHRelayAllowPrivate:  cfg.Server.Protocol.ODOH.RelayAllowPrivate,
+			ODoHRelaySkipTLSVerify: cfg.Server.Protocol.ODOH.RelaySkipTLSVerify,
+			SelfSigned:             cfg.Server.Certificate.TLS.SelfSigned,
+			CertFile:               cfg.Server.Certificate.TLS.CertFile,
+			KeyFile:                cfg.Server.Certificate.TLS.KeyFile,
+			Domain:                 cfg.Server.Certificate.Domain,
 
 			TrustedProxies: trustedProxies,
 		}

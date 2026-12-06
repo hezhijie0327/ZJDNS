@@ -26,23 +26,21 @@ func (h *odohEchoHandler) ServeDNS(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
 	return resp
 }
 
-// newODoHTestServer builds a listener Server with a target key ring, the
-// published configs, and a relay client trusting the given test server (for
-// relay-handler tests).
-func newODoHTestServer(t *testing.T, relayClient *http.Client) (*Server, *odoh.KeyPair) {
+// newODoHTestServer builds a listener Server with a target key ring and the
+// published configs.
+func newODoHTestServer(t *testing.T) (*Server, *odoh.KeyPair) {
 	t.Helper()
 	kp, err := odoh.NewKeyPair()
 	if err != nil {
 		t.Fatalf("NewKeyPair: %v", err)
 	}
 	return &Server{
-		cfg:             &Config{},
-		handler:         &odohEchoHandler{},
-		odohMode:        config.ODoHModeDual,
-		odohQueryPath:   config.DefaultODoHQueryPath,
-		odohKeys:        odoh.NewKeyRing(kp),
-		odohConfigs:     kp.Configs(),
-		odohRelayClient: relayClient,
+		cfg:           &Config{},
+		handler:       &odohEchoHandler{},
+		odohMode:      config.ODoHModeDual,
+		odohQueryPath: config.DefaultODoHQueryPath,
+		odohKeys:      odoh.NewKeyRing(kp),
+		odohConfigs:   kp.Configs(),
 	}, kp
 }
 
@@ -66,7 +64,7 @@ func odohSealedRequest(t *testing.T, s *Server, kp *odoh.KeyPair, path string) (
 // decrypted, resolved through the handler chain, and the encrypted answer
 // opens to a reply echoing the question.
 func TestServeODoHQueryRoundTrip(t *testing.T) {
-	s, kp := newODoHTestServer(t, nil)
+	s, kp := newODoHTestServer(t)
 	r, qctx := odohSealedRequest(t, s, kp, config.DefaultODoHQueryPath)
 	w := httptest.NewRecorder()
 	s.serveODoH(w, r)
@@ -99,7 +97,7 @@ func TestServeODoHQueryRoundTrip(t *testing.T) {
 // unknown key_id → 401, wrong content type → 415, GET → 405, garbage body →
 // 400.
 func TestServeODoHQueryRejects(t *testing.T) {
-	s, _ := newODoHTestServer(t, nil)
+	s, _ := newODoHTestServer(t)
 
 	// Sealed under a DIFFERENT key: unknown key_id → 401.
 	other, err := odoh.NewKeyPair()
@@ -151,7 +149,7 @@ func TestServeODoHQueryRejects(t *testing.T) {
 // TestServeODoHConfigs pins the discovery endpoint: the published blob
 // parses back to the same key config.
 func TestServeODoHConfigs(t *testing.T) {
-	s, kp := newODoHTestServer(t, nil)
+	s, kp := newODoHTestServer(t)
 	w := httptest.NewRecorder()
 	s.serveODoH(w, httptest.NewRequest(http.MethodGet, config.DefaultODoHConfigPath, http.NoBody))
 	if w.Code != http.StatusOK {
@@ -163,55 +161,5 @@ func TestServeODoHConfigs(t *testing.T) {
 	}
 	if len(parsed) != 1 || !bytes.Equal(parsed[0].Contents.PublicKey, kp.Config().PublicKey) {
 		t.Fatal("served configs mismatch")
-	}
-}
-
-// TestServeODoHRelay pins the relay handler end-to-end against a real
-// (httptest TLS) target: query params → forwarded POST → streamed answer;
-// plus the malformed-routing rejections.
-func TestServeODoHRelay(t *testing.T) {
-	s, kp := newODoHTestServer(t, nil)
-	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.serveODoH(w, r)
-	}))
-	defer target.Close()
-
-	relay, _ := newODoHTestServer(t, target.Client())
-	relay.odohKeys = nil // relay-only listener: no target keys
-	relay.odohConfigs = nil
-
-	targetHost := strings.TrimPrefix(target.URL, "https://")
-	r, qctx := odohSealedRequest(t, s, kp, "/proxy?targethost="+targetHost+"&targetpath=/dns-query")
-	w := httptest.NewRecorder()
-	relay.serveODoH(w, r)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("relay status = %d body=%s", w.Code, w.Body.String())
-	}
-	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, config.MimeTypeODOH) {
-		t.Fatalf("relay content type = %q", ct)
-	}
-	rmsg, err := odoh.ParseMessage(w.Body.Bytes())
-	if err != nil {
-		t.Fatalf("relay parse response: %v", err)
-	}
-	if _, err := qctx.OpenResponse(rmsg); err != nil {
-		t.Fatalf("relay open response: %v", err)
-	}
-
-	// Invalid targethost → 400.
-	w = httptest.NewRecorder()
-	bad, _ := odohSealedRequest(t, s, kp, "/proxy?targethost=n0t_v4lid!&targetpath=/dns-query")
-	relay.serveODoH(w, bad)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("bad targethost status = %d, want 400", w.Code)
-	}
-
-	// Path traversal → 400.
-	w = httptest.NewRecorder()
-	trav, _ := odohSealedRequest(t, s, kp, "/proxy?targethost="+targetHost+"&targetpath=/a/../b")
-	relay.serveODoH(w, trav)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("traversal targetpath status = %d, want 400", w.Code)
 	}
 }

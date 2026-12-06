@@ -63,7 +63,8 @@ type HTTPSEndpoint struct {
 }
 
 // ODoHEndpoint holds the listener settings for Oblivious DoH (RFC 9230):
-// port, target endpoint path, serving mode, and the optional HPKE key seed.
+// port, target endpoint path, serving mode, the optional HPKE key seed, and
+// the relay forwarding policy.
 type ODoHEndpoint struct {
 	Port string `json:"port,omitzero"`
 	// Endpoint is the oDoH target query path (default /dns-query).
@@ -76,6 +77,16 @@ type ODoHEndpoint struct {
 	// ObliviousDoHConfigs across restarts; empty generates a fresh key at
 	// boot (clients re-fetch configs automatically).
 	KeySeed string `json:"key_seed,omitzero"`
+	// RelayAllowPrivate lets the relay (relay/dual modes) forward to
+	// private, loopback, link-local, and shared-address targets.  Off by
+	// default: a relay is reachable by any client, and forwarding to
+	// internal addresses would make it a door into the operator's network.
+	RelayAllowPrivate bool `json:"relay_allow_private,omitzero"`
+	// RelaySkipTLSVerify disables target certificate verification on the
+	// relay-to-target hop, for targets serving private or self-signed
+	// certificates.  Client privacy is unaffected either way — the relay
+	// only ever carries HPKE ciphertext.
+	RelaySkipTLSVerify bool `json:"relay_skip_tls_verify,omitzero"`
 }
 
 // CertificateSettings holds the unified TLS, TLCP, and DNSCrypt certificate and key

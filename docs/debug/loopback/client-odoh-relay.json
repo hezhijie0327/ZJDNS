@@ -12,7 +12,7 @@
       "protocol": "odoh",
       "server_name": "zjdns-test.local",
       "skip_tls_verify": true,
-      "relay": "https://127.0.0.1:10445/proxy{?targethost,targetpath}"
+      "relay": "https://127.0.0.1:10446/proxy{?targethost,targetpath}"
     }
   ]
 }

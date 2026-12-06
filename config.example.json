@@ -19,7 +19,9 @@
         "port": "443",
         "endpoint": "/dns-query",
         "mode": "dual",
-        "key_seed": ""
+        "key_seed": "",
+        "relay_allow_private": false,
+        "relay_skip_tls_verify": false
       },
       "tlcp": "853",
       "http_tlcp": {

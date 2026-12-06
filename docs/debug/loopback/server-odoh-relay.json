@@ -1,0 +1,18 @@
+{
+  "log_level": "debug",
+  "server": {
+    "protocol": {
+      "odoh": {
+        "port": "10446",
+        "mode": "relay",
+        "relay_allow_private": true,
+        "relay_skip_tls_verify": true
+      }
+    },
+    "certificate": {
+      "domain": "zjdns-relay.local",
+      "tls": { "self_signed": true }
+    }
+  },
+  "upstream": [{ "address": "223.5.5.5:53", "protocol": "udp" }]
+}

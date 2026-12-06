@@ -50,11 +50,17 @@ type Config struct {
 	// ODoHKeySeed is the optional hex HPKE key seed; empty generates a
 	// random key per boot.
 	ODoHKeySeed string
-	SelfSigned  bool
-	CertFile    string
-	KeyFile     string
-	Domain      string
-	KTLS        *KTLSSettings
+	// ODoHRelayAllowPrivate lets the relay forward to private, loopback,
+	// link-local, and shared-address targets (relay/dual modes).
+	ODoHRelayAllowPrivate bool
+	// ODoHRelaySkipTLSVerify disables target certificate verification on
+	// the relay-to-target hop (relay/dual modes).
+	ODoHRelaySkipTLSVerify bool
+	SelfSigned             bool
+	CertFile               string
+	KeyFile                string
+	Domain                 string
+	KTLS                   *KTLSSettings
 	// TrustedProxies gates proxy-header client-IP extraction on the HTTP
 	// listeners (DoH, DoH3): CF-Connecting-IP / X-Forwarded-For are honoured
 	// only when the socket peer falls inside one of these networks.  Nil
@@ -121,6 +127,9 @@ type Server struct {
 	odohKeys        *odoh.KeyRing
 	odohConfigs     []byte
 	odohRelayClient *http.Client
+	// odohRelayAllowPrivate records the relay destination policy: false =
+	// only public targets (the dial-time gate in dialODoHRelay).
+	odohRelayAllowPrivate bool
 }
 
 // debugListener wraps a net.Listener to log every raw TCP connection before
@@ -308,29 +317,16 @@ func (s *Server) initODoH() error {
 		log.Infof("TLS: oDoH target key ready (key_id %x)", kp.KeyID())
 	}
 	if s.odohMode == config.ODoHModeRelay || s.odohMode == config.ODoHModeDual {
-		// InsecureSkipVerify on the relay→target hop: the relay only ever
-		// carries HPKE ciphertext, and target authenticity is enforced
-		// end-to-end by the key_id/HPKE key match — TLS name verification
-		// adds nothing a forged target cannot already do (it could only
-		// corrupt/deny answers, which an on-path attacker can do anyway).
-		//nolint:gosec // G402: see comment above
-		s.odohRelayClient = &http.Client{
-			Timeout: config.DefaultDNSQueryTimeout,
-			Transport: &http.Transport{
-				ForceAttemptHTTP2:      true,
-				DisableCompression:     true,
-				MaxIdleConns:           config.DefaultMaxIdleConns,
-				MaxIdleConnsPerHost:    config.DefaultMaxIdleConnsPerHost,
-				IdleConnTimeout:        config.DefaultHTTPIdleConnTimeout,
-				TLSClientConfig:        &stdtls.Config{InsecureSkipVerify: true},
-				ReadBufferSize:         32 << 10,
-				MaxResponseHeaderBytes: 1 << 16,
-			},
-			// Never follow redirects: a relay that follows would re-send the
-			// (encrypted) query to an arbitrary host.
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
+		// A relay is reachable by any client, so the destination policy is
+		// strict by default: public targets only, private ones by explicit
+		// opt-in (otherwise a door into the operator's own network).
+		s.odohRelayAllowPrivate = s.cfg.ODoHRelayAllowPrivate
+		s.odohRelayClient = s.newODoHRelayClient()
+		if s.odohRelayAllowPrivate {
+			log.Warnf("TLS: oDoH relay allows private targets (relay_allow_private) — reachable by any client")
+		}
+		if s.cfg.ODoHRelaySkipTLSVerify {
+			log.Warnf("TLS: oDoH relay skips target certificate verification (relay_skip_tls_verify)")
 		}
 	}
 	return nil

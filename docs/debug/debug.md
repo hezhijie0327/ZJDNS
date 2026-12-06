@@ -11,6 +11,7 @@ docs/debug/
 │   ├── server.json         # server: all protocols + self-signed TLS + DNSCrypt + TLCP/DTLCP
 │   ├── server-dnssec.json  # server: dnssec_enforce=true, recursive mode
 │   ├── server-shared.json  # server: shared ports (TCP 20443: HTTPS+HTTPoverTLCP+DNSCrypt, TCP 20853: DoT+TLCP-DoT, UDP 20443: HTTP3+DNSCrypt, UDP 20853: DoQ+DTLS+DTLCP)
+│   ├── server-odoh-relay.json  # server: oDoH relay-only instance (/proxy), for the relay path
 │   ├── recursive-mqtype.json          # server: recursive mode + mqtype [1,28] (RFC 10029 merge)
 │   ├── client-udp.json     # client: UDP → server
 │   ├── client-tcp.json     # client: TCP → server
@@ -18,7 +19,7 @@ docs/debug/
 │   ├── client-https.json   # client: HTTPS → server
 │   ├── client-http3.json   # client: HTTP3 → server
 │   ├── client-odoh.json    # client: ODoH → server (configs auto-fetched)
-│   ├── client-odoh-relay.json # client: ODoH via server relay endpoint (/proxy)
+│   ├── client-odoh-relay.json # client: ODoH via the relay instance (/proxy) → server
 │   ├── client-quic.json    # client: QUIC → server
 │   ├── client-dtls.json    # client: DTLS → server
 │   ├── client-tlcp.json    # client: TLCP → server
@@ -190,7 +191,7 @@ client) — point `client-mqtype.json` at it via `sed 's/10533/13733/'`.
 | `client-https.json` | 11853 | DoH | 10443 |
 | `client-http3.json` | 13953 | DoH3 | 10444 |
 | `client-odoh.json` | 12953 | ODoH (target) | 10445 |
-| `client-odoh-relay.json` | 12954 | ODoH via relay | 10445 (/proxy) |
+| `client-odoh-relay.json` | 12954 | ODoH via relay | 10446 (/proxy) → 10445 |
 | `client-quic.json` | 10953 | DoQ | 10784 |
 | `client-dtls.json` | 14953 | DTLS | 10434 |
 | `client-tlcp.json` | 14553 | TLCP | 10850 |
@@ -240,7 +241,7 @@ pkill -f "client-tls"
 # ODoH client — the first query fetches the target key config from
 # /.well-known/odohconfigs (cached 24h; a 401 refetches automatically).
 # client-odoh-relay.json additionally routes the sealed query through the
-# server's own relay endpoint (/proxy).
+# relay instance (server-odoh-relay.json, /proxy) — start it too.
 /tmp/zjdns -config docs/debug/loopback/client-odoh.json &
 sleep 2
 dig @127.0.0.1 -p 12953 www.baidu.com A +short
@@ -764,7 +765,7 @@ implements all three roles:
 | Role | Endpoint | Config |
 |------|----------|--------|
 | Target | `POST {protocol.odoh.endpoint}` (default `/dns-query`) | `protocol.odoh.{port,endpoint,key_seed}` |
-| Relay | `POST /proxy?targethost=&targetpath=` | `protocol.odoh.mode: relay` (or `dual`) |
+| Relay | `POST /proxy?targethost=&targetpath=` | `protocol.odoh.mode: relay` (or `dual`), `relay_allow_private`, `relay_skip_tls_verify` |
 | Key config | `GET /.well-known/odohconfigs` | served in `target`/`dual` mode |
 
 `mode` selects the role: `target` (default), `relay`, `dual`.  `key_seed`
@@ -774,10 +775,48 @@ both servers.  Without it a fresh key is generated per boot (clients
 refetch configs automatically; a 401 from a rotated target triggers a
 refetch-and-retry on the client side).
 
+### Relay behavior
+
+| Aspect | Rule |
+|--------|------|
+| Destination policy | Public targets only by default: loopback, RFC 1918 / ULA, link-local, and shared-address (RFC 6598) destinations are refused **after name resolution, at dial time** — 403 + `Proxy-Status: error="http_request_denied"`.  `relay_allow_private` opts in; a relay is reachable by any client, so that makes it a door into the operator's network |
+| Target TLS | Verified against system roots.  `relay_skip_tls_verify` is for private or self-signed targets (loopback tests) |
+| Request checks | POST + `application/oblivious-dns-message` (RFC 9230 §4.1): 405 / 415 / 400, each with `Proxy-Status: error="http_request_error"` |
+| Routing | `targethost` (DNS name, IP literal, optional `:port`) and `targetpath` (rooted, no `..`).  The next hop is rebuilt from these values only; no client header reaches the target (§4.5) |
+| Response gate | The target's status is forwarded unmodified with `Proxy-Status: received-status=N`, so a 401 from a rotated key reaches the client.  Bodies are relayed only with the oDoH media type — a 2xx without it is 502 `error="http_response_error"`, an error status is forwarded without the target's error body.  Always `Cache-Control: no-cache, no-store` (§4.1) |
+| Unreachable target | 502 + `Proxy-Status: error="connection_failed"` |
+
+### μODoH multi-hop (modoh-server encoding)
+
+A relay may chain through further relays: `relayhost[i]` / `relaypath[i]`
+name the relays still to traverse.  Each relay forwards to `relayhost[1]`,
+drops itself, and re-indexes the rest — the rules are modoh-server's, so a
+chain it accepts is accepted here:
+
+```text
+client → relay A
+  POST /proxy?relayhost[1]=relay-b.example&relaypath[1]=/proxy&targethost=odoh.example&targetpath=/dns-query
+relay A → relay B
+  POST /proxy?targethost=odoh.example&targetpath=%2Fdns-query
+relay B → target
+  POST /dns-query
+```
+
+| Rule | Value |
+|------|-------|
+| Subsequent nodes (relays + target) | at most 3; a longer chain is 400 |
+| Loop | A chain naming a node twice — or the relay itself — is 508 Loop Detected.  Nodes compare as host plus effective port, so a relay and a target sharing an IP on different ports are distinct nodes |
+| Parameters | Even count, every `relayhost[i]` paired with `relaypath[i]` counted from 1 |
+
 ### Loopback E2E (ZJDNS ↔ ZJDNS)
+
+A relay never forwards to itself (loop detection), so the relay role runs
+as its own instance — `server-odoh-relay.json` on 10446 — in front of the
+dual-mode target on 10445:
 
 ```bash
 /tmp/zjdns -config docs/debug/loopback/server.json &
+/tmp/zjdns -config docs/debug/loopback/server-odoh-relay.json &
 sleep 3
 
 # Target path: configs discovery + encrypted exchange.
@@ -788,12 +827,12 @@ dig @127.0.0.1 -p 12953 www.baidu.com A +short
 dig @127.0.0.1 -p 12953 nonexistent-blank-zzz.invalid A | grep status   # NXDOMAIN propagates
 pkill -f "client-odoh.json"
 
-# Relay path: client -> /proxy -> target on the same listener.
+# Relay path: client -> relay instance (/proxy) -> target instance.
 /tmp/zjdns -config docs/debug/loopback/client-odoh-relay.json &
 sleep 2
 dig @127.0.0.1 -p 12954 www.baidu.com A +short
 pkill -f "client-odoh-relay.json"
-pkill -f "loopback/server.json"
+pkill -f "loopback/server-odoh-relay.json"; pkill -f "loopback/server.json"
 ```
 
 Expected: valid answers through both paths; NXDOMAIN survives the round
@@ -812,6 +851,35 @@ curl -sk -o /dev/null -w "%{http_code}\n" -X POST -H "Content-Type: application/
 curl -sk -o /dev/null -w "%{http_code}\n" -X POST -H "Content-Type: application/oblivious-dns-message" \
   --data-binary "$(printf '\x01\xff\xff\x00\x00\x00\x00')" https://127.0.0.1:10445/dns-query   # 401 (unknown key_id)
 pkill -f "loopback/server.json"
+```
+
+### HTTP envelope behavior (relay)
+
+`curl -g` is required: the μODoH parameters contain `[i]`, which curl would
+otherwise read as a glob.
+
+```bash
+/tmp/zjdns -config docs/debug/loopback/server-odoh-relay.json &
+sleep 3
+CT="Content-Type: application/oblivious-dns-message"
+R=https://127.0.0.1:10446/proxy
+status() { curl -sgk -D - -o /dev/null -X POST -H "$CT" --data-binary "x" "$1" \
+  | grep -iE '^HTTP|proxy-status' | tr -d '\r'; }
+
+curl -sk -o /dev/null -w "%{http_code}\n" $R                                                # 405 (GET)
+status "$R"                                                                               # 400 (no routing)
+status "$R?targethost=127.0.0.1:10446&targetpath=/dns-query"                              # 508 (names itself)
+status "$R?targethost=a.example&targetpath=/&relayhost[1]=b.example&relaypath[1]=/proxy&relayhost[2]=c.example&relaypath[2]=/proxy&relayhost[3]=d.example&relaypath[3]=/proxy"
+                                                                                         # 400 (too many subsequent nodes)
+status "$R?targethost=does-not-exist-zzz.invalid&targetpath=/dns-query"                   # 502 error="connection_failed"
+
+# Destination policy: without relay_allow_private a loopback target is refused.
+sed -e 's/"relay_allow_private": true/"relay_allow_private": false/' -e 's/10446/10448/' \
+  docs/debug/loopback/server-odoh-relay.json > /tmp/relay-strict.json && chmod 600 /tmp/relay-strict.json
+/tmp/zjdns -config /tmp/relay-strict.json &
+sleep 2
+status "https://127.0.0.1:10448/proxy?targethost=127.0.0.1:10445&targetpath=/dns-query"  # 403 error="http_request_denied"
+pkill -f "relay-strict.json"; pkill -f "loopback/server-odoh-relay.json"
 ```
 
 ## oDoH Interop (ZJDNS ↔ RouteDNS)
@@ -913,7 +981,10 @@ pkill -f routedns; pkill -f "zjdns-odoh-test/server.json"
 > (one unproxied request — routedns documents the same behavior).
 > ZJDNS's relay accepts `host:port` targethosts and IP targets; routedns's
 > relay regex accepts only bare hostnames, so loopback relay chains should
-> use the ZJDNS relay.
+> use the ZJDNS relay — as its own instance (copy
+> `loopback/server-odoh-relay.json` and point it at the target), because the
+> relay refuses private destinations and untrusted target certificates unless
+> `relay_allow_private` / `relay_skip_tls_verify` are set.
 
 ## RouteDNS DTLS Test (ZJDNS ↔ RouteDNS)
 

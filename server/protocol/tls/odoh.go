@@ -6,14 +6,12 @@
 package tls
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"zjdns/config"
 	"zjdns/edns"
@@ -207,130 +205,4 @@ func (s *Server) serveODoHQuery(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	//nolint:gosec // G705: oDoH wire format, not user-facing HTML
 	_, _ = w.Write(rmsg.Marshal())
-}
-
-// serveODoHRelay forwards an oblivious query to its target without ever
-// seeing the plaintext (RFC 9230 §4.1 proxy behavior).  Routing comes from
-// the targethost/targetpath query parameters — the exact form routedns's
-// client emits for the https://host/proxy{?targethost,targetpath} template.
-func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "only POST is allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, config.MimeTypeODOH) {
-		http.Error(w, "only contentType oblivious-dns-message allowed", http.StatusUnsupportedMediaType)
-		return
-	}
-	targetHost := r.URL.Query().Get("targethost")
-	targetPath := r.URL.Query().Get("targetpath")
-	if !odohValidTargetHost(targetHost) {
-		http.Error(w, "invalid targethost", http.StatusBadRequest)
-		return
-	}
-	if !odohValidTargetPath(targetPath) {
-		http.Error(w, "invalid targetpath", http.StatusBadRequest)
-		return
-	}
-
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, config.DefaultDOHMaxRequestSize))
-	if err != nil {
-		http.Error(w, "query body too large", http.StatusRequestEntityTooLarge)
-		return
-	}
-
-	target := "https://" + targetHost + targetPath
-	//nolint:gosec // G704: forwarding to the client-supplied targethost/targetpath IS the oDoH relay contract (RFC 9230 §4.1); both are validated above and the payload is HPKE ciphertext the relay cannot read.
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target, bytes.NewReader(body))
-	if err != nil {
-		http.Error(w, "invalid target request", http.StatusBadRequest)
-		return
-	}
-	req.Header.Set("Content-Type", config.MimeTypeODOH)
-	req.Header.Set("Accept", config.MimeTypeODOH)
-	// RFC 9230 §4.5: proxies MUST NOT forward client-identifying headers.
-	req.Header.Del("Forwarded")
-	req.Header.Del("X-Forwarded-For")
-	req.Header.Del("X-Real-IP")
-
-	//nolint:gosec // G704: see the request-construction note above.
-	resp, err := s.odohRelayClient.Do(req)
-	if err != nil {
-		// RFC 9230 §4.1: target connection failures are 502 with a
-		// Proxy-Status error parameter.
-		w.Header().Set("Proxy-Status", `error="connection_failed"`)
-		http.Error(w, "failed to reach target", http.StatusBadGateway)
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		// Forward the target's failure status untouched (§4.3) with the
-		// received-status marker so clients can attribute it.
-		w.Header().Set("Proxy-Status", fmt.Sprintf("received-status=%d", resp.StatusCode))
-		w.WriteHeader(resp.StatusCode)
-		_, _ = io.Copy(w, io.LimitReader(resp.Body, config.DefaultDOHMaxRequestSize))
-		return
-	}
-	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, config.MimeTypeODOH) {
-		// RFC 9230 §4.3: successful proxied responses MUST carry the oDoH
-		// content type — a target that omits it is broken, not the client.
-		w.Header().Set("Proxy-Status", `error="http_response_error"`)
-		http.Error(w, "target response missing oblivious content type", http.StatusBadGateway)
-		return
-	}
-	w.Header().Set("Content-Type", config.MimeTypeODOH)
-	w.Header().Set("Proxy-Status", fmt.Sprintf("received-status=%d", resp.StatusCode))
-	_, _ = io.Copy(w, io.LimitReader(resp.Body, config.DefaultDOHMaxRequestSize))
-}
-
-// odohValidTargetHost accepts IP literals, DNS hostname shapes, and an
-// optional ":port" suffix (routedns's relay regex rejects IP targets and
-// carries no port — useless for loopback testing — so ZJDNS's relay is
-// deliberately more permissive).
-func odohValidTargetHost(host string) bool {
-	if host == "" || len(host) > 253 {
-		return false
-	}
-	if net.ParseIP(host) != nil {
-		return true
-	}
-	if h, p, err := net.SplitHostPort(host); err == nil {
-		port, perr := strconv.Atoi(p)
-		if perr != nil || port < 1 || port > 65535 || h == "" {
-			return false
-		}
-		if net.ParseIP(h) != nil {
-			return true
-		}
-		host = h
-	}
-	for _, label := range strings.Split(host, ".") {
-		if label == "" || len(label) > 63 {
-			return false
-		}
-		for _, c := range label {
-			switch {
-			case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '-':
-			default:
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// odohValidTargetPath validates the relay's target path parameter: rooted,
-// bounded, and without traversal segments (mirrors routedns's proxy checks).
-func odohValidTargetPath(path string) bool {
-	if path == "" || len(path) > 1024 || !strings.HasPrefix(path, "/") {
-		return false
-	}
-	for _, seg := range strings.Split(path, "/") {
-		if seg == ".." {
-			return false
-		}
-	}
-	return true
 }
