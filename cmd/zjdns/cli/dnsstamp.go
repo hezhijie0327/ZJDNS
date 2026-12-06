@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"zjdns/config"
 	zstamp "zjdns/internal/stamp"
@@ -115,6 +116,13 @@ func RunDNSStampEncode(protoStr, addr, providerName, publicKeyHex, path string, 
 
 	if proto == zstamp.ProtoDNSCrypt && len(s.PublicKey) == 0 {
 		return errors.New("--public-key is required for DNSCrypt stamps")
+	}
+	if proto == zstamp.ProtoDNSCryptRelay {
+		// Relay stamps carry a mandatory port (§4.7.2); encoding one
+		// without would produce a stamp the parser rejects.
+		if _, _, err := net.SplitHostPort(addr); err != nil {
+			return errors.New("--stamp-addr for dnscrypt-relay must be host:port")
+		}
 	}
 	if proto == zstamp.ProtoODoHTarget && providerName == "" {
 		return errors.New("--provider-name is required for odoh-target protocol")

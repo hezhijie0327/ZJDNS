@@ -104,11 +104,10 @@ func (s *DNSStamp) oDohTargetString() string {
 }
 
 func (s *DNSStamp) dnsCryptRelayString() string {
-	bin := make([]byte, 0, 32)
-	bin = append(bin, byte(ProtoDNSCryptRelay)) //nolint:gosec // G115: proto byte
-	addr := stripDefaultPort(s.Address, DefaultHTTPSPort)
-	bin = append(bin, byte(len(addr))) //nolint:gosec // G115: address length bounded to 255
-	bin = append(bin, []byte(addr)...)
+	// The port rides verbatim: relay stamps carry a mandatory port
+	// (§4.7.2), so stripping the default would produce a stamp the parser
+	// rejects.
+	bin := append([]byte{byte(ProtoDNSCryptRelay), byte(len(s.Address))}, s.Address...) //nolint:gosec // G115: proto byte, address length bounded to 255
 	return stampPrefix + base64.RawURLEncoding.EncodeToString(bin)
 }
 
