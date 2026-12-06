@@ -128,7 +128,7 @@ func ServeStream(conn net.Conn, parent context.Context, handler edns.DNSHandler,
 
 		// The first ReadFull triggers the TLS handshake (lazy handshake in
 		// crypto/tls).  Use the HANDSHAKE timeout for the first read only;
-		// the idle deadline is re-armed as each frame arrives.
+		// the idle deadline is re-armed once each complete message arrives.
 		if firstRead {
 			timeout := cfg.HandshakeTimeout
 			if timeout <= 0 {
@@ -158,8 +158,6 @@ func ServeStream(conn net.Conn, parent context.Context, handler edns.DNSHandler,
 				meta.ClientName = cfg.ClientName(conn)
 			}
 		}
-		_ = conn.SetReadDeadline(time.Now().Add(cfg.IdleTimeout))
-
 		msgLength := binary.BigEndian.Uint16(lengthBuf[:])
 		if msgLength == 0 || msgLength > dns.MaxMsgSize {
 			return
@@ -177,12 +175,18 @@ func ServeStream(conn net.Conn, parent context.Context, handler edns.DNSHandler,
 			msgBuf = make([]byte, frameLen)
 		}
 		copy(msgBuf, lengthBuf[:])
+		// RFC 7766 §6.2.3: the deadline armed before the length prefix
+		// covers the COMPLETE message — re-arming here (before the body)
+		// would give prefix and body one idle timeout each and double the
+		// slow-read window.  The next frame's idle deadline is armed below,
+		// once the message has been read in full.
 		if _, err := io.ReadFull(reader, msgBuf[zdnsutil.DNSFramePrefixLen:]); err != nil {
 			if pooledBuf != nil {
 				pool.DefaultBuffer.Put(pooledBuf)
 			}
 			return
 		}
+		_ = conn.SetReadDeadline(time.Now().Add(cfg.IdleTimeout))
 
 		req := pool.DefaultMessage.Get()
 		req.Data = msgBuf
@@ -190,11 +194,25 @@ func ServeStream(conn net.Conn, parent context.Context, handler edns.DNSHandler,
 			if log.IsDebug() {
 				log.Debugf("%s: stream unpack from %s failed: %v", prefix, remote, err)
 			}
+			// RFC 8906 §4: a silently dropped frame leaves a stream client's
+			// retransmit looping on the same connection until its timeout —
+			// answer FORMERR (question echoed when it parses) and keep the
+			// connection in frame sync (the stream equivalent of the UDP
+			// path's MsgAcceptFunc rejection).  Built BEFORE the buffers go
+			// back to the pool — Put zeroes them.
+			frame := formErrFrame(msgBuf)
 			pool.DefaultMessage.Put(req)
 			if pooledBuf != nil {
 				pool.DefaultBuffer.Put(pooledBuf)
 			}
-			continue
+			if frame != nil {
+				select {
+				case writeCh <- writeTask{data: frame}:
+				case <-connCtx.Done():
+				}
+				continue
+			}
+			return // frame too short to echo even the header — abandon the connection
 		}
 		// pooledBuf must NOT be returned to the pool here: req.Data points
 		// into it and the query worker re-reads it during processing.
@@ -320,4 +338,37 @@ func writeFrames(conn net.Conn, writeCh <-chan writeTask, prefix string, remote 
 			return
 		}
 	}
+}
+
+// formErrFrame builds a framed FORMERR response for an unparseable stream
+// frame (RFC 8906 §4: a silent drop leaves a connected client's retransmits
+// looping on the same connection until its timeout).  The ID, opcode and RD
+// bit are echoed from the received header; the question is echoed when it
+// parses off the wire, otherwise the response carries header only
+// (QDCOUNT=0).  data is the received fork-style frame (2-byte prefix +
+// body); nil when even the response header cannot be built.
+func formErrFrame(data []byte) []byte {
+	body := data[zdnsutil.DNSFramePrefixLen:]
+	if len(body) < dns.MsgHeaderSize {
+		return nil
+	}
+	var question []byte
+	if qdcount := binary.BigEndian.Uint16(body[4:6]); qdcount >= 1 {
+		if off, ok := zdnsutil.SkipWireName(body, dns.MsgHeaderSize); ok && off+4 <= len(body) {
+			question = body[dns.MsgHeaderSize : off+4]
+		}
+	}
+	qlen := len(question)
+	frame := make([]byte, zdnsutil.DNSFramePrefixLen+dns.MsgHeaderSize+qlen)
+	//nolint:gosec // G115: header+question is bounded by the received frame (≤ MaxMsgSize), fits uint16
+	binary.BigEndian.PutUint16(frame, uint16(dns.MsgHeaderSize+qlen))
+	h := frame[zdnsutil.DNSFramePrefixLen:]
+	binary.BigEndian.PutUint16(h, binary.BigEndian.Uint16(body)) // ID echo
+	h[2] = 0x80 | body[2]&0x78 | body[2]&0x01                    // QR=1, opcode + RD echoed
+	h[3] = dns.RcodeFormatError
+	if qlen > 0 {
+		binary.BigEndian.PutUint16(h[4:6], 1) // QDCOUNT = the echoed question
+		copy(h[dns.MsgHeaderSize:], question)
+	}
+	return frame
 }

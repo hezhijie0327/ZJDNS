@@ -261,6 +261,13 @@ func (c *Client) doQUICQuery(ctx context.Context, conn *quic.Conn, msg *dns.Msg,
 		msg.ID = originalID
 		return nil, fmt.Errorf("write: %w", err)
 	}
+	// RFC 9250 §4.1: the client MUST indicate through the STREAM FIN
+	// mechanism that no further data will be sent.  A compliant server MAY
+	// defer processing the query until the FIN arrives, so the send side is
+	// closed here — before reading — while the receive direction stays
+	// open.  quic-go's Stream.Close finishes the send direction only; the
+	// deferred Close below is idempotent.
+	_ = stream.Close()
 
 	respBuf := pool.DefaultBuffer.Get()
 	defer pool.DefaultBuffer.Put(respBuf)

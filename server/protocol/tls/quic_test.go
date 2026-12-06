@@ -3,15 +3,29 @@ package tls
 import (
 	"context"
 	stdtls "crypto/tls"
+	"encoding/binary"
+	"errors"
+	"io"
 	"net"
 	"testing"
 	"time"
 	"zjdns/config"
+	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
+	"zjdns/internal/doq"
 	"zjdns/internal/lrumap"
 
+	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/dnsutil"
 	"github.com/quic-go/quic-go"
 )
+
+// doqEchoHandler answers every query with an empty NOERROR reply.
+type doqEchoHandler struct{}
+
+func (doqEchoHandler) ServeDNS(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
+	return zdnsutil.SetReply(new(dns.Msg), req)
+}
 
 // TestDOQZombieConnectionDoesNotPinAdmission pins the Round 6 audit P11
 // property: a zombie DoQ client — handshake complete, then silently vanished
@@ -107,5 +121,214 @@ func TestDOQZombieConnectionDoesNotPinAdmission(t *testing.T) {
 	}
 	if got := len(s.quicConnSem); got != 0 {
 		t.Errorf("admission slots still held after handler exit = %d, want 0", got)
+	}
+}
+
+// startDOQTestServer serves one loopback DoQ listener through the
+// production handleDOQConnections path and returns the listener address.
+func startDOQTestServer(t *testing.T, handler edns.DNSHandler) *net.UDPAddr {
+	t.Helper()
+	s, err := New(handler, &Config{SelfSigned: true, Domain: "doq.test"})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("listen UDP: %v", err)
+	}
+
+	addrCache := lrumap.New[string, time.Time](config.DefaultQUICAddrCacheSize)
+	transport := &quic.Transport{
+		Conn:                udpConn,
+		VerifySourceAddress: makeAddrValidator(addrCache),
+	}
+
+	quicTLSConfig := s.QUICTLSConfig().Clone()
+	quicTLSConfig.NextProtos = config.NextProtoDOQ
+	listener, err := transport.ListenEarly(quicTLSConfig, &quic.Config{
+		MaxIdleTimeout: config.DefaultQUICServerIdleTimeout,
+		Allow0RTT:      true,
+	})
+	if err != nil {
+		t.Fatalf("listen early: %v", err)
+	}
+
+	s.groups.quic.Go(func() error {
+		defer zdnsutil.HandlePanic("DoQ server")
+		s.handleDOQConnections(listener, addrCache)
+		return nil
+	})
+	t.Cleanup(func() {
+		s.cancel(nil)
+		_ = listener.Close()
+		_ = transport.Close()
+		_ = udpConn.Close()
+	})
+	return listener.Addr().(*net.UDPAddr)
+}
+
+// dialDOQ connects a raw quic-go client to the test server.
+func dialDOQ(t *testing.T, addr *net.UDPAddr, tlsCfg *stdtls.Config, early bool) (*quic.Transport, *quic.Conn) {
+	t.Helper()
+	cliUDP, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("listen client UDP: %v", err)
+	}
+	t.Cleanup(func() { _ = cliUDP.Close() })
+	cliTr := &quic.Transport{Conn: cliUDP}
+	t.Cleanup(func() { _ = cliTr.Close() })
+
+	cfg := &quic.Config{MaxIdleTimeout: config.DefaultQUICServerIdleTimeout}
+	var conn *quic.Conn
+	if early {
+		conn, err = cliTr.DialEarly(context.Background(), addr, tlsCfg, cfg)
+	} else {
+		conn, err = cliTr.Dial(context.Background(), addr, tlsCfg, cfg)
+	}
+	if err != nil {
+		t.Fatalf("client dial: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.CloseWithError(doq.QUICCodeNoError, "") })
+	select {
+	case <-conn.HandshakeComplete():
+	case <-time.After(5 * time.Second):
+		t.Fatal("client handshake timeout")
+	}
+	return cliTr, conn
+}
+
+// doqTLSConfig builds the client TLS config shared by the DoQ tests.
+func doqTLSConfig(cache stdtls.ClientSessionCache) *stdtls.Config {
+	return &stdtls.Config{
+		NextProtos:         config.NextProtoDOQ,
+		InsecureSkipVerify: true, //nolint:gosec // self-signed test certificate
+		MinVersion:         stdtls.VersionTLS13,
+		ClientSessionCache: cache,
+	}
+}
+
+// doqQueryFrame builds the RFC 9250 frame for a standard A query.
+func doqQueryFrame(t *testing.T, id uint16, opcode uint8) []byte {
+	t.Helper()
+	msg := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
+	msg.ID = id
+	msg.Opcode = opcode
+	if err := msg.Pack(); err != nil {
+		t.Fatalf("pack: %v", err)
+	}
+	return msg.Data
+}
+
+// doqReadResponse reads one framed response and unpacks it.
+func doqReadResponse(t *testing.T, stream *quic.Stream) *dns.Msg {
+	t.Helper()
+	var prefix [2]byte
+	if _, err := io.ReadFull(stream, prefix[:]); err != nil {
+		t.Fatalf("read response length: %v", err)
+	}
+	frame := make([]byte, 2+int(binary.BigEndian.Uint16(prefix[:])))
+	copy(frame, prefix[:])
+	if _, err := io.ReadFull(stream, frame[2:]); err != nil {
+		t.Fatalf("read response body: %v", err)
+	}
+	resp := new(dns.Msg)
+	resp.Data = frame
+	if err := resp.Unpack(); err != nil {
+		t.Fatalf("unpack response: %v", err)
+	}
+	resp.Data = nil
+	return resp
+}
+
+// TestDOQZeroMessageIDServed pins the compliant path: a query with ID=0 is
+// served normally (RFC 9250 §4.2.1).
+func TestDOQZeroMessageIDServed(t *testing.T) {
+	addr := startDOQTestServer(t, doqEchoHandler{})
+	_, conn := dialDOQ(t, addr, doqTLSConfig(nil), false)
+
+	stream, err := conn.OpenStream()
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	if _, err := stream.Write(doqQueryFrame(t, 0, dns.OpcodeQuery)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	_ = stream.Close() // client FIN per RFC 9250 §4.1
+
+	_ = stream.SetReadDeadline(time.Now().Add(3 * time.Second))
+	resp := doqReadResponse(t, stream)
+	if resp.ID != 0 || !resp.Response || resp.Rcode != dns.RcodeSuccess {
+		t.Fatalf("unexpected response: id=%x qr=%v rcode=%d", resp.ID, resp.Response, resp.Rcode)
+	}
+}
+
+// TestDOQNonZeroMessageIDAbortsConnection pins RFC 9250 §4.2.1/§4.3.3: a
+// query with a non-zero DNS Message ID is a protocol error — the connection
+// is aborted with DOQ_PROTOCOL_ERROR and no DNS response is written.
+func TestDOQNonZeroMessageIDAbortsConnection(t *testing.T) {
+	addr := startDOQTestServer(t, doqEchoHandler{})
+	_, conn := dialDOQ(t, addr, doqTLSConfig(nil), false)
+
+	stream, err := conn.OpenStream()
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	if _, err := stream.Write(doqQueryFrame(t, 0x1234, dns.OpcodeQuery)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	_ = stream.Close()
+
+	_ = stream.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 512)
+	var appErr *quic.ApplicationError
+	if _, rerr := stream.Read(buf); !errors.As(rerr, &appErr) {
+		t.Fatalf("read = %v, want an application error", rerr)
+	}
+	if appErr.ErrorCode != doq.QUICCodeProtocolError {
+		t.Fatalf("error code = %d, want DOQ_PROTOCOL_ERROR (%d)", appErr.ErrorCode, doq.QUICCodeProtocolError)
+	}
+}
+
+// TestDOQ0RTTNonReplayableRefusedWithTooEarlyEDE pins RFC 9250 §4.5: a
+// non-replayable transaction (opcode other than QUERY/NOTIFY) received in
+// 0-RTT is refused with EDE "Too Early" (RFC 8914 info-code 26) in the OPT.
+func TestDOQ0RTTNonReplayableRefusedWithTooEarlyEDE(t *testing.T) {
+	addr := startDOQTestServer(t, doqEchoHandler{})
+	cache := stdtls.NewLRUClientSessionCache(2)
+	tlsCfg := doqTLSConfig(cache)
+
+	// Warm-up connection (1-RTT) collects the session ticket.
+	_, conn1 := dialDOQ(t, addr, tlsCfg, false)
+	time.Sleep(250 * time.Millisecond) // session ticket delivery
+	_ = conn1.CloseWithError(doq.QUICCodeNoError, "")
+
+	// 0-RTT connection carrying a non-replayable UPDATE transaction.
+	_, conn2 := dialDOQ(t, addr, tlsCfg, true)
+	if !conn2.ConnectionState().Used0RTT {
+		t.Fatal("0-RTT did not engage — the test would exercise the wrong path")
+	}
+	stream, err := conn2.OpenStream()
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	if _, err := stream.Write(doqQueryFrame(t, 0, dns.OpcodeUpdate)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	_ = stream.Close()
+
+	_ = stream.SetReadDeadline(time.Now().Add(3 * time.Second))
+	resp := doqReadResponse(t, stream)
+	if resp.Rcode != dns.RcodeRefused {
+		t.Fatalf("rcode = %d, want REFUSED for a non-replayable 0-RTT transaction", resp.Rcode)
+	}
+	found := false
+	for _, opt := range resp.Pseudo {
+		if ede, ok := opt.(*dns.EDE); ok && ede.InfoCode == dns.ExtendedErrorTooEarly {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("response OPT carries no EDE Too Early (%d): pseudo = %v", dns.ExtendedErrorTooEarly, resp.Pseudo)
 	}
 }

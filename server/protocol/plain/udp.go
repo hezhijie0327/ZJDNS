@@ -18,12 +18,15 @@ import (
 
 // udpDatagram is one received datagram handed from a shard read loop to a
 // worker.  buf is a shared.PacketBufPool buffer — ownership moves with the
-// struct; the worker returns it after serving.
+// struct; the worker returns it after serving.  oob carries the received
+// pktinfo control data (kernel wire format); the reply sources from it
+// (RFC 2181 §4.1).
 type udpDatagram struct {
 	conn *net.UDPConn
 	buf  *[]byte
 	n    int
 	src  *net.UDPAddr
+	oob  []byte
 }
 
 // udpListener serves plain DNS over UDP on sharded REUSEPORT sockets feeding
@@ -139,6 +142,10 @@ func (l *udpListener) stop() {
 // ReadFromUDP silently truncates larger datagrams and the parse then fails to
 // a silent drop, matching (and exceeding) the fork's 1232-byte read bound.
 func (l *udpListener) readLoop(conn *net.UDPConn) {
+	capture, err := newUDPCapture(conn)
+	if err != nil {
+		log.Infof("PLAIN: UDP destination capture unavailable on %s: %v — replies use the kernel-selected source (RFC 2181 §4.1 degraded)", conn.LocalAddr(), err)
+	}
 	for {
 		select {
 		case <-l.ctx.Done():
@@ -148,7 +155,7 @@ func (l *udpListener) readLoop(conn *net.UDPConn) {
 		pb := shared.PacketBufPool.Get().(*[]byte)
 		// Read at MsgPrefixSize so the delivered buffer is fork-style
 		// Msg.Data: process fills the length prefix before Unpack.
-		n, src, err := conn.ReadFromUDP((*pb)[dns.MsgPrefixSize:])
+		n, src, oob, err := capture.readFrom((*pb)[dns.MsgPrefixSize:])
 		if err != nil {
 			shared.PacketBufPool.Put(pb)
 			select {
@@ -165,7 +172,7 @@ func (l *udpListener) readLoop(conn *net.UDPConn) {
 			return
 		}
 		select {
-		case l.work <- udpDatagram{conn: conn, buf: pb, n: n, src: src}:
+		case l.work <- udpDatagram{conn: conn, buf: pb, n: n, src: src, oob: oob}:
 		default:
 			// Worker pool saturated — drop; a DNS client retransmits.
 			shared.PacketBufPool.Put(pb)
@@ -189,7 +196,10 @@ func (l *udpListener) process(d udpDatagram, w *udpResponseWriter, sess *dns.Ses
 	defer zdnsutil.HandlePanic("UDP query worker")
 	defer shared.PacketBufPool.Put(d.buf)
 	w.conn, w.sess = d.conn, sess
-	sess.Addr, sess.OOB = d.src, nil
+	// The received OOB travels on the session: the fork's Msg.WriteTo feeds
+	// it through udpoob.Source and replies from Src=dst (RFC 2181 §4.1) —
+	// nil OOB keeps the kernel-selected source.
+	sess.Addr, sess.OOB = d.src, d.oob
 	// Assemble the fork-style Msg.Data: length prefix + datagram.
 	data := (*d.buf)[:dns.MsgPrefixSize+d.n]
 	binary.BigEndian.PutUint16(*d.buf, uint16(d.n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
@@ -251,6 +261,8 @@ func (w *udpResponseWriter) Hijack()               {}
 
 // Write routes through WriteMsgUDP with the session address; OOB is nil —
 // the kernel selects the reply source (same as the shared-port dispatch).
+// DNS replies themselves never land here: the fork's Msg.WriteTo takes the
+// session path for *net.UDPConn writers and applies udpoob.Source(sess.OOB).
 func (w *udpResponseWriter) Write(b []byte) (int, error) {
 	n, _, err := w.conn.WriteMsgUDP(b, nil, w.sess.Addr)
 	return n, err

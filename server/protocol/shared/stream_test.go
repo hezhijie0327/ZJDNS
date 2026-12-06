@@ -232,9 +232,9 @@ func TestServeStream_NilResponseKeepsServing(t *testing.T) {
 	}
 }
 
-// TestServeStream_BadFrames pins the two malformed-frame exits: a zero
-// length closes the connection, while a frame that fails Unpack is skipped
-// without derailing the stream.
+// TestServeStream_BadFrames pins the malformed-frame handling: a zero
+// length closes the connection, while a frame that fails Unpack is answered
+// with FORMERR (RFC 8906 §4) and the connection stays in frame sync.
 func TestServeStream_BadFrames(t *testing.T) {
 	handler := echoHandler()
 
@@ -249,7 +249,7 @@ func TestServeStream_BadFrames(t *testing.T) {
 		}
 	})
 
-	t.Run("garbage skipped", func(t *testing.T) {
+	t.Run("garbage answered with FORMERR", func(t *testing.T) {
 		client := startStreamServer(t, handler, testStreamConfig())
 		// 12 bytes of 0xFF: every header count set, no section data behind.
 		burst := append([]byte{0, 12}, bytes.Repeat([]byte{0xFF}, 12)...)
@@ -257,10 +257,67 @@ func TestServeStream_BadFrames(t *testing.T) {
 		if _, err := client.Write(burst); err != nil {
 			t.Fatalf("write: %v", err)
 		}
+		// RFC 8906 §4: the unparseable frame is answered, not dropped — ID
+		// echoed, no question (the garbage counts parse to nothing).
+		formErr := readStreamFrame(t, client)
+		if formErr.ID != 0xFFFF || formErr.Rcode != dns.RcodeFormatError || len(formErr.Question) != 0 {
+			t.Fatalf("garbage frame response = %v, want FORMERR echoing ID 0xFFFF without a question", formErr)
+		}
+		// The pipelined good query right behind it still answers.
 		if resp := readStreamFrame(t, client); resp.ID != 1 {
 			t.Fatalf("response ID = %d, want 1", resp.ID)
 		}
+		// The connection stays usable for a subsequent query.
+		if _, err := client.Write(streamQuery(t, 2, "example.com.")); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		if resp := readStreamFrame(t, client); resp.ID != 2 {
+			t.Fatalf("response ID = %d, want 2 — the connection lost frame sync", resp.ID)
+		}
 	})
+
+	t.Run("FORMERR echoes the question", func(t *testing.T) {
+		client := startStreamServer(t, handler, testStreamConfig())
+		// Header promising an answer RR that never follows — Unpack fails,
+		// but the question parses and must be echoed (RFC 8906 §4).
+		body := []byte{0x02, 0x02, 0x01, 0x00, 0, 1, 0, 1, 0, 0, 0, 0}
+		body = append(body, "\x07example\x03com\x00"...)
+		body = append(body, 0, 1, 0, 1)                      // QTYPE=A QCLASS=IN
+		frame := append([]byte{0, byte(len(body))}, body...) //nolint:gosec // G115: frame length ≤ MaxMsgSize, fits a byte in this test
+		if _, err := client.Write(frame); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		formErr := readStreamFrame(t, client)
+		if formErr.ID != 0x0202 || formErr.Rcode != dns.RcodeFormatError || len(formErr.Question) != 1 ||
+			formErr.Question[0].Header().Name != "example.com." {
+			t.Fatalf("bad body response = %v, want FORMERR echoing the example.com. question", formErr)
+		}
+	})
+}
+
+// TestServeStream_IdleTimeoutCoversWholeMessage pins RFC 7766 §6.2.3: the
+// idle deadline armed before the length prefix covers prefix AND body — a
+// client that sends the prefix and stalls is closed after ONE idle timeout,
+// not two.
+func TestServeStream_IdleTimeoutCoversWholeMessage(t *testing.T) {
+	const idle = 200 * time.Millisecond
+	client := startStreamServer(t, echoHandler(), &StreamConfig{
+		Prefix:      "TEST",
+		Meta:        edns.RequestMeta{Protocol: config.ProtoTCP},
+		IdleTimeout: idle,
+	})
+	// Prefix announcing a 64-byte body, then stall — the body never comes.
+	if _, err := client.Write([]byte{0, 64}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	start := time.Now()
+	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := client.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("read = %v, want EOF (connection closed at the idle timeout)", err)
+	}
+	if elapsed := time.Since(start); elapsed >= 2*idle {
+		t.Fatalf("close took %v — the prefix re-armed the idle deadline (double window)", elapsed)
+	}
 }
 
 // TestServeStream_WorkerCap pins the per-connection worker bound: at most

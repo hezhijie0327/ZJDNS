@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"encoding/binary"
 	"net/netip"
+	"strconv"
 	"testing"
 	zdnsutil "zjdns/internal/dnsutil"
 
@@ -117,5 +119,129 @@ func TestTruncateWire_Malformed(t *testing.T) {
 	short := []byte{0, 1, 2, 3}
 	if got := truncateWire(short); len(got) != len(short) {
 		t.Errorf("short wire changed length: %d → %d", len(short), len(got))
+	}
+}
+
+// stagedMsg packs a response with one A answer, one SOA authority and n A
+// additional records; the Additional-less twin is returned too (its bare
+// length is exactly the additional section's start offset).
+func stagedMsg(t *testing.T, id uint16, add int) (full, base []byte) {
+	t.Helper()
+	build := func(extra int) *dns.Msg {
+		msg := new(dns.Msg)
+		req := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
+		req.ID = id
+		zdnsutil.SetReply(msg, req)
+		msg.RecursionAvailable = true
+		msg.Answer = []dns.RR{&dns.A{
+			Hdr:  dns.Header{Name: "example.com.", TTL: 300, Class: dns.ClassINET},
+			Addr: netip.MustParseAddr("192.0.2.1"),
+		}}
+		msg.Ns = []dns.RR{&dns.SOA{
+			Hdr: dns.Header{Name: "example.com.", TTL: 300, Class: dns.ClassINET},
+			Ns:  "ns1.example.com.", Mbox: "host.example.com.", Serial: 1, Refresh: 7200, Retry: 3600, Expire: 1209600, Minttl: 300,
+		}}
+		for i := range extra {
+			msg.Extra = append(msg.Extra, &dns.A{
+				Hdr:  dns.Header{Name: "host.example.com.", TTL: 300, Class: dns.ClassINET},
+				Addr: netip.MustParseAddr("192.0.2." + strconv.Itoa(10+i)),
+			})
+		}
+		return msg
+	}
+	fullMsg := build(add)
+	if err := fullMsg.Pack(); err != nil {
+		t.Fatal(err)
+	}
+	baseMsg := build(0)
+	if err := baseMsg.Pack(); err != nil {
+		t.Fatal(err)
+	}
+	return fullMsg.Data, baseMsg.Data
+}
+
+// stagedCounts reads the RR counts of a fork-style wire.
+func stagedCounts(wire []byte) (an, ns, ar int) {
+	body := wire[dns.MsgPrefixSize:]
+	return int(binary.BigEndian.Uint16(body[6:8])), int(binary.BigEndian.Uint16(body[8:10])), int(binary.BigEndian.Uint16(body[10:12]))
+}
+
+// TestTruncateWireStaged_DropsAdditionalBeforeTC pins RFC 2181 §9: when only
+// the ADDITIONAL section overflows the budget, it is dropped with TC clear
+// and answer/authority preserved — no whole-packet TC truncation.
+func TestTruncateWireStaged_DropsAdditionalBeforeTC(t *testing.T) {
+	full, base := stagedMsg(t, 0xBEEF, 4)
+	budget := len(base) - dns.MsgPrefixSize // question + answer + authority
+
+	staged := truncateWireStaged(full, budget)
+
+	if staged[dns.MsgPrefixSize+2]&0x02 != 0 {
+		t.Error("TC bit set — additional-only overflow must not truncate (RFC 2181 §9)")
+	}
+	if an, ns, ar := stagedCounts(staged); an != 1 || ns != 1 || ar != 0 {
+		t.Fatalf("RR counts = %d/%d/%d, want 1/1/0", an, ns, ar)
+	}
+	parsed := new(dns.Msg)
+	parsed.Data = bytes.Clone(staged)
+	if err := parsed.Unpack(); err != nil {
+		t.Fatalf("staged wire does not parse: %v", err)
+	}
+	if len(parsed.Answer) != 1 || len(parsed.Ns) != 1 || len(parsed.Extra) != 0 {
+		t.Fatalf("sections = %d/%d/%d, want 1/1/0", len(parsed.Answer), len(parsed.Ns), len(parsed.Extra))
+	}
+	if len(staged) >= len(full) {
+		t.Error("staged wire is not smaller than the input")
+	}
+}
+
+// TestTruncateWireStaged_DropsAuthorityWhenNeeded pins the second stage:
+// when answer+authority still overflows the budget, authority goes too —
+// answer kept, TC clear.
+func TestTruncateWireStaged_DropsAuthorityWhenNeeded(t *testing.T) {
+	full, base := stagedMsg(t, 0xBEEF, 4)
+	budget := len(base) - dns.MsgPrefixSize - 10 // one answer no longer fits either
+
+	staged := truncateWireStaged(full, budget)
+
+	if staged[dns.MsgPrefixSize+2]&0x02 != 0 {
+		t.Error("TC bit set — dropping authority suffices, TC must stay clear")
+	}
+	if an, ns, ar := stagedCounts(staged); an != 1 || ns != 0 || ar != 0 {
+		t.Fatalf("RR counts = %d/%d/%d, want 1/0/0", an, ns, ar)
+	}
+	parsed := new(dns.Msg)
+	parsed.Data = bytes.Clone(staged)
+	if err := parsed.Unpack(); err != nil {
+		t.Fatalf("staged wire does not parse: %v", err)
+	}
+	if len(parsed.Answer) != 1 || len(parsed.Ns) != 0 {
+		t.Fatalf("sections = %d/%d, want 1/0", len(parsed.Answer), len(parsed.Ns))
+	}
+}
+
+// TestTruncateWireStaged_AnswerOverflowFallsBackToTC pins the fallback:
+// when even the answer cannot fit, the TC path truncates to header +
+// question (+ OPT) exactly as before (RFC 2181 §9).
+func TestTruncateWireStaged_AnswerOverflowFallsBackToTC(t *testing.T) {
+	full, _ := stagedMsg(t, 0xBEEF, 4)
+
+	staged := truncateWireStaged(full, dns.MsgHeaderSize+len("example.com.")+4-1) // question alone barely doesn't fit
+
+	if staged[dns.MsgPrefixSize+2]&0x02 == 0 {
+		t.Error("TC bit not set on the answer-overflow fallback")
+	}
+	if an, ns, ar := stagedCounts(staged); an != 0 || ns != 0 || ar != 0 {
+		t.Fatalf("RR counts = %d/%d/%d, want 0/0/0", an, ns, ar)
+	}
+}
+
+// TestTruncateWireStaged_UnderBudgetUnchanged pins the caller contract: a
+// wire already within the budget passes through byte-for-byte.
+func TestTruncateWireStaged_UnderBudgetUnchanged(t *testing.T) {
+	full, _ := stagedMsg(t, 0xBEEF, 4)
+
+	staged := truncateWireStaged(full, len(full)-dns.MsgPrefixSize)
+	if !bytes.Equal(staged, full) {
+		t.Error("under-budget wire was modified")
 	}
 }

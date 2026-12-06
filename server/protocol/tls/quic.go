@@ -269,16 +269,17 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 		return
 	}
 
-	// RFC 9250 §4.3.3 requires dropping the connection on a non-zero
-	// Message ID.  Real-world stubs (legacy embedded resolvers) do send
-	// non-zero IDs, and AdGuard's dnsproxy deliberately tolerates them for
-	// exactly that reason — a hard close turns one quirky client into a
-	// reconnect loop.  Documented deviation: serve the transaction and echo
-	// the client's ID back instead of killing the stream.
+	// RFC 9250 §4.2.1: the DNS Message ID MUST be zero on DoQ; a non-zero
+	// ID is a protocol error and §4.3.3 says to abort the connection with
+	// DOQ_PROTOCOL_ERROR (the client side of this transport already
+	// enforces the mirror rule on responses).
 	if req.ID != 0 {
 		if log.IsDebug() {
-			log.Debugf("TLS: DoQ non-zero message ID %d from %s — tolerated (RFC 9250 §4.3.3 deviation)", req.ID, conn.RemoteAddr())
+			log.Debugf("TLS: DoQ non-zero message ID %d from %s — aborting per RFC 9250 §4.2.1/§4.3.3", req.ID, conn.RemoteAddr())
 		}
+		_ = conn.CloseWithError(doq.QUICCodeProtocolError, "non-zero DNS message ID")
+		pool.DefaultMessage.Put(req)
+		return
 	}
 
 	// RFC 9250 §5.5.2: the edns-tcp-keepalive option is a fatal error on
@@ -298,10 +299,14 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 	// RFC 9250 §4.5: QUERY and NOTIFY are replayable and MAY be carried in
 	// 0-RTT; other opcodes must not. For non-replayable transactions the
 	// server must either queue the query until the handshake completes or
-	// reply REFUSED with EDE "Too Early" — a stream reset is neither.
+	// reply REFUSED with EDE "Too Early" — a stream reset is neither.  The
+	// REFUSED carries EDE info-code 26 "Too Early" (RFC 8914) in the OPT;
+	// DoQ mandates EDNS on every query, so the OPT is legal here (RFC 9250
+	// §4.5 permits EDNS-bearing responses).
 	if used0RTT && req.Opcode != dns.OpcodeQuery && req.Opcode != dns.OpcodeNotify {
 		refused := zdnsutil.SetReply(&dns.Msg{}, req)
 		refused.Rcode = dns.RcodeRefused
+		refused.Pseudo = append(refused.Pseudo, &dns.EDE{InfoCode: dns.ExtendedErrorTooEarly})
 		if err := s.respondQUIC(stream, refused); err != nil {
 			if log.IsDebug() {
 				log.Debugf("TLS: DoQ 0-RTT REFUSED send failed: %v", err)
