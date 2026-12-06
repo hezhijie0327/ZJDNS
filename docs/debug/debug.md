@@ -976,7 +976,8 @@ upstream traffic):
 
 | Path | Client | Target | Status |
 |------|--------|--------|--------|
-| A | routedns `protocol = "odoh"` | ZJDNS target | pass (A/AAAA/MX/TXT/NXDOMAIN) |
+| A | routedns `protocol = "odoh"`, preset `target-config` | ZJDNS target | pass (A/AAAA/MX/TXT/NXDOMAIN) |
+| A2 | routedns `protocol = "odoh"`, no `target-config` | ZJDNS target | pass (configs auto-discovered at `/.well-known/odohconfigs`) |
 | B | ZJDNS `protocol: "odoh"` | routedns target | pass (auto `/.well-known/odohconfigs` discovery) |
 | C | ZJDNS `protocol: "odoh"` + `relay` | ZJDNS relay → target | pass |
 | D | routedns → routedns (control) | routedns target | pass |
@@ -989,23 +990,30 @@ upstream traffic):
 > generate a cert carrying an IP SAN for ZJDNS:
 
 ```bash
-# One-time cert for ZJDNS (routedns verifies hostnames strictly).
+mkdir -p /tmp/zjdns-odoh-test
+# One-time certs — the IP SANs cover the 127.0.0.1 loopback addresses, which
+# routedns verifies strictly.
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
   -keyout /tmp/zjdns.crt.key -out /tmp/zjdns.crt \
   -subj "/CN=zjdns-test.local" -days 365 \
   -addext "subjectAltName=IP:127.0.0.1,DNS:zjdns-test.local,DNS:localhost"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -keyout /tmp/rdns.key -out /tmp/rdns.crt \
+  -subj "/CN=127.0.0.1" -days 365 \
+  -addext "subjectAltName=IP:127.0.0.1,DNS:localhost"
 ```
 
-`/tmp/zjdns-odoh-test/server.json` (ZJDNS target, dual mode, shared seed):
+`/tmp/zjdns-odoh-test/server.json` (ZJDNS target, dual mode, shared seed; its
+plain UDP listener is the routedns target's backend):
 
 ```json
 {
-  "log_level": "warning",
   "server": {
+    "log_level": "warn",
     "protocol": {
       "udp": "10533",
       "odoh": { "port": "10445", "endpoint": "/dns-query", "mode": "dual",
-                "key_seed": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7" }
+                "key_seed": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7" }
     },
     "certificate": {
       "domain": "zjdns-test.local",
@@ -1023,7 +1031,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
 address = "127.0.0.1:14533"
 protocol = "odoh"
 resolver = "backend"
-key-seed = "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+key-seed = "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
 server-crt = "/tmp/rdns.crt"
 server-key = "/tmp/rdns.key"
 
@@ -1049,7 +1057,23 @@ protocol = "udp"
 resolver = "zjdns-odoh"
 ```
 
+For path A2 drop the `target-config` line (routedns then fetches the configs
+from the target); for path D point a routedns client at its own target:
+
+```toml
+[resolvers.rdns-odoh]
+ca = "/tmp/rdns.crt"
+protocol = "odoh"
+target = "https://127.0.0.1:14533/dns-query"
+
+[listeners.rdns-selftest]
+address = "127.0.0.1:15354"
+protocol = "udp"
+resolver = "rdns-odoh"
+```
+
 ```bash
+chmod 600 /tmp/zjdns-odoh-test/*.json     # ZJDNS warns on world-readable configs
 /tmp/zjdns -config /tmp/zjdns-odoh-test/server.json &
 nohup /path/to/routedns /tmp/zjdns-odoh-test/rdns-target.toml &
 nohup /path/to/routedns /tmp/zjdns-odoh-test/rdns-client.toml &
@@ -1058,8 +1082,16 @@ sleep 3
 dig @127.0.0.1 -p 15353 example.com A +short            # path A (routedns -> ZJDNS)
 # path B: any ZJDNS client with upstream protocol "odoh" pointing at
 # https://127.0.0.1:14533/dns-query (configs auto-fetch, skip_tls_verify ok)
-pkill -f routedns; pkill -f "zjdns-odoh-test/server.json"
+pkill -f "zjdns-odoh-test/rdns-"; pkill -f "zjdns-odoh-test/server.json"
 ```
+
+> [!NOTE]
+> routedns's client drops the target port when it posts through a proxy
+> (`targethost` is the bare hostname) and its own relay accepts hostname
+> targets on port 443 only.  A relayed path therefore needs the target on
+> port 443 (root), so path C is exercised with a ZJDNS client in this
+> loopback; the request format is the same either way
+> (`POST /proxy?targethost=&targetpath=`, `application/oblivious-dns-message`).
 
 > [!NOTE]
 > routedns config files are positional arguments (`routedns file.toml`),
