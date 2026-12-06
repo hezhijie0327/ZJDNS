@@ -104,7 +104,7 @@ func (s *Server) Save() error {
 // caught up on the next call.
 func (s *Server) renewalLoop() {
 	defer zdnsutil.HandlePanic("DNSCRYPT key rotation")
-	renewal := time.NewTicker(config.DefaultDNSCryptCertificateRenewal)
+	renewal := time.NewTicker(s.renewal)
 	defer renewal.Stop()
 	purge := time.NewTicker(config.DefaultDNSCryptKeyPurgeInterval)
 	defer purge.Stop()
@@ -231,7 +231,7 @@ func (s *Server) deriveAndSign(previous *dnscryptcrypto.CertPair, now uint32) []
 		PrivateKey:   dnscryptcrypto.HexEncodeKey(s.signingSK),
 	}
 
-	renewalSec := uint32(config.DefaultDNSCryptCertificateRenewal / time.Second)
+	renewalSec := uint32(s.renewal / time.Second) //nolint:gosec // G115: validated ≥ 1m, far below uint32 seconds
 	ttlSec := uint32(config.DefaultDNSCryptCertificateTTL / time.Second)
 
 	var (

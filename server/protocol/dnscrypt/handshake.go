@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"time"
-	"zjdns/config"
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
@@ -80,7 +79,7 @@ func (s *Server) handleHandshake(b []byte, isUDP bool) (res []byte, err error) {
 	// Static TTL: the renewal interval (ref: DNSCRYPT_CERTS_RENEWAL).  The
 	// cert's NotAfter is up to 24h away, so clients re-fetch well before the
 	// certificate expires.
-	ttl := uint32(config.DefaultDNSCryptCertificateRenewal / time.Second)
+	ttl := uint32(s.renewal / time.Second) //nolint:gosec // G115: validated ≥ 1m, far below uint32 seconds
 
 	// The PQ cert (~1.3 KB) is included over UDP only when the response fits
 	// within the client query size (§10.3 anti-amplification); over TCP it is

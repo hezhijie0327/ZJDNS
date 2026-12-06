@@ -135,6 +135,11 @@ type TLCPCertificate struct {
 type DNSCryptCertificate struct {
 	PrivateKey string `json:"private_key,omitzero"` // Ed25519 private key (hex, optional — auto-generated if empty)
 	PublicKey  string `json:"public_key,omitzero"`  // Ed25519 public key (hex, optional — auto-generated if empty)
+	// KeyRotationPeriod mints a fresh short-term key window every period
+	// (Go duration string; default 8h, the reference interval).  The old
+	// windows stay decryptable until their certificates expire — the
+	// overlap is the certificate validity itself, no separate knob.
+	KeyRotationPeriod string `json:"key_rotation_period,omitzero"`
 	// AnonymizedDNS configures the Anonymized DNSCrypt relay target
 	// (disabled by default).
 	AnonymizedDNS AnonymizedDNS `json:"anonymized_dns,omitzero"`

@@ -104,6 +104,23 @@ func validateConfig(cfg *ServerConfig) error {
 	if err := validateCertDomain(cfg); err != nil {
 		return err
 	}
+	if err := validateDNSCryptRotation(cfg); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateDNSCryptRotation checks the DNSCrypt key-rotation period: the
+// same Go-duration floor as the oDoH rotation knobs.
+func validateDNSCryptRotation(cfg *ServerConfig) error {
+	v := cfg.Server.Certificate.DNSCrypt.KeyRotationPeriod
+	if v == "" {
+		return nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < DefaultODoHKeyRotationMin {
+		return fmt.Errorf("server.certificate.dnscrypt.key_rotation_period must be a duration of at least %s, got %q", DefaultODoHKeyRotationMin, v)
+	}
 	return nil
 }
 

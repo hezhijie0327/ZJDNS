@@ -65,6 +65,10 @@ func generateExampleConfig() (string, error) {
 			BlacklistedIPs:        []string{"100.64.0.0/10"},
 			AllowPrivateTargets:   false, // lab opt-in: also allow private/loopback targets
 		},
+		// Short-term key windows mint every period (default 8h, the
+		// reference interval); old windows stay decryptable until their
+		// certificates expire.
+		KeyRotationPeriod: "8h",
 	}
 
 	cfg.Server.Features.KTLS = &config.KTLSSettings{KernelTX: true}

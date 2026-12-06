@@ -1071,3 +1071,36 @@ func TestValidateConfig_ODOHKeyRotation(t *testing.T) {
 		})
 	}
 }
+
+// The DNSCrypt rotation period follows the same duration floor as the oDoH
+// rotation knobs; empty keeps the reference 8h interval.
+func TestValidateConfig_DNSCryptKeyRotation(t *testing.T) {
+	const body = `{"server":{"protocol":{"udp":"53535","dnscrypt":"8443"},"certificate":{"domain":"test.example.com","tls":{"self_signed":true},"dnscrypt":{"public_key":"1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53","private_key":"34E2546B6F4C1FCE695E0C62DD3D74D39CEA52C70A283E7615EF4B67F82178D51A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074","key_rotation_period":"%s"}}},"upstream":[{"address":"8.8.8.8:53"}]}`
+	tests := []struct {
+		name, value, wantErr string
+	}{
+		{"default", "", ""},
+		{"ok", "4h", ""},
+		{"below the floor", "10s", "at least 1m0s"},
+		{"not a duration", "tomorrow", "must be a duration"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			cfg := fmt.Sprintf(body, tc.value)
+			if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadConfig(path)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)
+			}
+		})
+	}
+}

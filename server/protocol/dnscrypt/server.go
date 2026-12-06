@@ -29,9 +29,12 @@ import (
 type Server struct {
 	keys []keyEntry // [current, previous, ...], newest first
 
-	handler        edns.DNSHandler
-	port           string
-	providerName   string
+	handler      edns.DNSHandler
+	port         string
+	providerName string
+	// renewal is the key-window minting interval: the configured
+	// key_rotation_period, defaulting to the reference 8h.
+	renewal        time.Duration
 	certificateCfg *config.DNSCryptCertificate
 	udpConns       []*net.UDPConn
 	tcpListeners   []net.Listener
@@ -233,6 +236,12 @@ func New(certificateCfg *config.DNSCryptCertificate, port, providerName string, 
 		replayCache:    lrumap.New[replayKey, *replayEntry](config.DefaultDNSCryptReplayCacheSize),
 		relay:          relay,
 		store:          store,
+	}
+	s.renewal = config.DefaultDNSCryptCertificateRenewal
+	if certificateCfg.KeyRotationPeriod != "" {
+		if d, err := time.ParseDuration(certificateCfg.KeyRotationPeriod); err == nil {
+			s.renewal = d
+		}
 	}
 	s.publishKeys()
 
