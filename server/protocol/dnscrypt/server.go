@@ -212,7 +212,7 @@ func New(certificateCfg *config.DNSCryptCertificate, port, providerName string, 
 	if port == "" {
 		port = config.DefaultDNSCryptPort
 	}
-	relay, err := newRelayConfig(&certificateCfg.AnonymizedDNS, port)
+	relay, err := newRelayConfig(certificateCfg.Anonymized, port)
 	if err != nil {
 		return nil, err
 	}

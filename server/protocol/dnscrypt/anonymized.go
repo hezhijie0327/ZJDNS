@@ -107,9 +107,9 @@ var relayMinResponseSize = dnscryptcrypto.MinResponseOverhead(dnscryptcrypto.XCh
 
 // newRelayConfig compiles the certificate.dnscrypt.anonymized_dns settings
 // into the runtime relay policy.  Returns nil when the relay is disabled.
-func newRelayConfig(cfg *config.AnonymizedDNS, port string) (*relayConfig, error) {
-	if cfg == nil || !cfg.Enabled {
-		return nil, nil //nolint:nilnil // a disabled relay is valid configuration, not an error
+func newRelayConfig(cfg *config.Anonymized, port string) (*relayConfig, error) {
+	if cfg == nil {
+		return nil, nil //nolint:nilnil // no relay block: valid configuration, not an error
 	}
 	ownPort, err := strconv.ParseUint(port, 10, 16)
 	if err != nil {

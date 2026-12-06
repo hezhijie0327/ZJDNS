@@ -55,11 +55,11 @@ func generateExampleConfig() (string, error) {
 	cfg.Server.Certificate.DNSCrypt = config.DNSCryptCertificate{
 		PublicKey:  "1A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074",
 		PrivateKey: "34E2546B6F4C1FCE695E0C62DD3D74D39CEA52C70A283E7615EF4B67F82178D51A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074",
-		AnonymizedDNS: config.AnonymizedDNS{
+		Anonymized: &config.Anonymized{
 			// Relay other clients' DNSCrypt queries without reading them
 			// (draft-denis-dprive-dnscrypt §10.3): targets must be public
-			// unicast, and only the ports below are reachable.
-			Enabled:               true,
+			// unicast, and only the ports below are reachable.  The block's
+			// presence is the enable switch.
 			AllowedPorts:          []uint16{443, 53},
 			AllowNonReservedPorts: false,
 			BlacklistedIPs:        []string{"100.64.0.0/10"},

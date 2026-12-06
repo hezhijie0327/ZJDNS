@@ -52,7 +52,7 @@ docs/debug/
 │   ├── proxy-pq.toml                     # DNSCrypt-proxy client (pqdnscrypt=true, default)
 │   ├── proxy-classic.toml                # DNSCrypt-proxy client (pqdnscrypt=false)
 │   ├── proxy-classic-ephemeral.toml      # DNSCrypt-proxy client (classical + ephemeral keys)
-│   ├── relay-server.json                 # ZJDNS Anonymized DNSCrypt relay target (anonymized_dns on)
+│   ├── relay-server.json                 # ZJDNS Anonymized DNSCrypt relay target (anonymized on)
 │   └── proxy-relay.toml                  # DNSCrypt-proxy routed via the ZJDNS relay → Quad9
 ├── defense/                # Anti-pollution defense scenarios
 │   ├── spoofguard.json              # forwarding UDP + spoofguard (8.8.8.8)

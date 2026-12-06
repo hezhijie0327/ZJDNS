@@ -80,10 +80,10 @@ func relayClient(t *testing.T) *net.UDPConn {
 }
 
 // relayServer builds a Server with the given anonymized_dns settings.
-func relayServer(t *testing.T, cfg *config.AnonymizedDNS) *Server {
+func relayServer(t *testing.T, cfg *config.Anonymized) *Server {
 	t.Helper()
 	certCfg := testCfg()
-	certCfg.AnonymizedDNS = *cfg
+	certCfg.Anonymized = cfg
 	srv, err := New(certCfg, "0", "2.dnscrypt-cert.example.com", nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -91,8 +91,8 @@ func relayServer(t *testing.T, cfg *config.AnonymizedDNS) *Server {
 	t.Cleanup(func() {
 		_ = srv.Shutdown(context.Background())
 	})
-	if cfg.Enabled && srv.relay == nil {
-		t.Fatal("relay config compiled to nil despite enabled=true")
+	if cfg != nil && srv.relay == nil {
+		t.Fatal("relay config compiled to nil despite a relay block")
 	}
 	return srv
 }
@@ -182,7 +182,7 @@ func TestRelayEndToEnd(t *testing.T) {
 	target := startRelayTarget(t, func(query []byte) [][]byte {
 		return [][]byte{encryptedResp(len(query) - 16)}
 	})
-	srv := relayServer(t, &config.AnonymizedDNS{Enabled: true, AllowNonReservedPorts: true})
+	srv := relayServer(t, &config.Anonymized{AllowNonReservedPorts: true})
 	allowLoopbackTarget(srv)
 	client := relayClient(t)
 
@@ -207,7 +207,7 @@ func TestRelayAntiAmplification(t *testing.T) {
 		// First an over-amplifying answer (dropped), then a fitting one.
 		return [][]byte{encryptedResp(innerLen + 100), encryptedResp(64)}
 	})
-	srv := relayServer(t, &config.AnonymizedDNS{Enabled: true, AllowNonReservedPorts: true})
+	srv := relayServer(t, &config.Anonymized{AllowNonReservedPorts: true})
 	allowLoopbackTarget(srv)
 	client := relayClient(t)
 
@@ -226,7 +226,7 @@ func TestRelayAntiAmplification(t *testing.T) {
 // TestRelayRejectsNonGlobalTargets verifies loopback and private targets are
 // refused before any forwarding happens.
 func TestRelayRejectsNonGlobalTargets(t *testing.T) {
-	srv := relayServer(t, &config.AnonymizedDNS{Enabled: true, AllowNonReservedPorts: true})
+	srv := relayServer(t, &config.Anonymized{AllowNonReservedPorts: true})
 	client := relayClient(t)
 	for _, tc := range []struct {
 		ip     string
@@ -250,8 +250,7 @@ func TestRelayRejectsNonGlobalTargets(t *testing.T) {
 // TestRelayRejectsBlacklistedIP verifies the blocklist wins over the global
 // gate (documentation ranges pass is-global but stay configurable).
 func TestRelayRejectsBlacklistedIP(t *testing.T) {
-	srv := relayServer(t, &config.AnonymizedDNS{
-		Enabled:               true,
+	srv := relayServer(t, &config.Anonymized{
 		AllowNonReservedPorts: true,
 		BlacklistedIPs:        []string{"198.51.100.0/24", "2001:db8::/32"},
 	})
@@ -267,8 +266,7 @@ func TestRelayRejectsBlacklistedIP(t *testing.T) {
 
 // TestRelayPortPolicy verifies the reserved-port gate and the allowlist.
 func TestRelayPortPolicy(t *testing.T) {
-	srv := relayServer(t, &config.AnonymizedDNS{
-		Enabled:      true,
+	srv := relayServer(t, &config.Anonymized{
 		AllowedPorts: []uint16{20000},
 	})
 	client := relayClient(t)
@@ -291,7 +289,7 @@ func TestRelayPortPolicy(t *testing.T) {
 // one of the host's addresses is refused (would relay to self).  Loopback is
 // used because it is always an interface address.
 func TestRelayRejectsSelfForward(t *testing.T) {
-	srv := relayServer(t, &config.AnonymizedDNS{Enabled: true, AllowNonReservedPorts: true})
+	srv := relayServer(t, &config.Anonymized{AllowNonReservedPorts: true})
 	allowLoopbackTarget(srv) // isolate the self gate from the global gate
 	srv.relay.ownPort = 44000
 	client := relayClient(t)
@@ -313,7 +311,7 @@ func TestRelayRejectsSelfForward(t *testing.T) {
 // TestRelayRejectsQUICConfusion verifies the QUIC-v1 colliding prefix inside
 // the encapsulated query is refused.
 func TestRelayRejectsQUICConfusion(t *testing.T) {
-	srv := relayServer(t, &config.AnonymizedDNS{Enabled: true, AllowNonReservedPorts: true})
+	srv := relayServer(t, &config.Anonymized{AllowNonReservedPorts: true})
 	client := relayClient(t)
 
 	inner := opaqueInner(64)
@@ -328,7 +326,7 @@ func TestRelayRejectsQUICConfusion(t *testing.T) {
 // TestRelayRejectsNestedRelay verifies a nested relay magic (forwarding
 // loop) inside the encapsulated query is refused.
 func TestRelayRejectsNestedRelay(t *testing.T) {
-	srv := relayServer(t, &config.AnonymizedDNS{Enabled: true, AllowNonReservedPorts: true})
+	srv := relayServer(t, &config.Anonymized{AllowNonReservedPorts: true})
 	client := relayClient(t)
 
 	inner := opaqueInner(64)
@@ -365,8 +363,7 @@ func TestRelayCertCache(t *testing.T) {
 		}
 		return [][]byte{resp}
 	})
-	srv := relayServer(t, &config.AnonymizedDNS{
-		Enabled:               true,
+	srv := relayServer(t, &config.Anonymized{
 		AllowNonReservedPorts: true,
 	})
 	allowLoopbackTarget(srv)
@@ -439,7 +436,7 @@ func TestRelayTruncatedCertNotCached(t *testing.T) {
 		}
 		return [][]byte{resp}
 	})
-	srv := relayServer(t, &config.AnonymizedDNS{Enabled: true, AllowNonReservedPorts: true})
+	srv := relayServer(t, &config.Anonymized{AllowNonReservedPorts: true})
 	allowLoopbackTarget(srv)
 	client := relayClient(t)
 
@@ -473,15 +470,18 @@ func TestRelayTruncatedCertNotCached(t *testing.T) {
 	}
 }
 
-// TestRelayDisabled verifies that without anonymized_dns the relay magic
-// falls through to the regular path and nothing is forwarded or answered.
+// TestRelayDisabled verifies that without an anonymized block the relay
+// magic falls through to the regular path and nothing is forwarded or
+// answered.  The block's PRESENCE enables the relay — a nil field is the
+// only disabled form (an empty block enables with an empty port table,
+// which refuses every target).
 func TestRelayDisabled(t *testing.T) {
 	target := startRelayTarget(t, func(query []byte) [][]byte {
 		return [][]byte{encryptedResp(64)}
 	})
-	srv := relayServer(t, &config.AnonymizedDNS{}) // disabled (zero value)
+	srv := relayServer(t, nil)
 	if srv.relay != nil {
-		t.Fatal("relay compiled despite enabled=false")
+		t.Fatal("relay compiled without an anonymized block")
 	}
 	client := relayClient(t)
 
@@ -536,28 +536,25 @@ func TestRelayCertResponseClassification(t *testing.T) {
 	}
 }
 
-// TestNewRelayConfig covers the compile step: disabled → nil, invalid
+// TestNewRelayConfig covers the compile step: no block → nil, invalid
 // blocklist entries are hard errors, ports and prefixes are parsed.
 func TestNewRelayConfig(t *testing.T) {
-	if r, err := newRelayConfig(&config.AnonymizedDNS{}, "443"); r != nil || err != nil {
-		t.Fatalf("disabled relay: want nil config, got (%v, %v)", r, err)
+	if r, err := newRelayConfig(nil, "443"); r != nil || err != nil {
+		t.Fatalf("no relay block: want nil config, got (%v, %v)", r, err)
 	}
-	if _, err := newRelayConfig(&config.AnonymizedDNS{
-		Enabled:        true,
+	if _, err := newRelayConfig(&config.Anonymized{
 		BlacklistedIPs: []string{"not-an-ip"},
 	}, "443"); err == nil {
 		t.Fatal("invalid blacklisted_ips entry: want error, got nil")
 	}
-	if _, err := newRelayConfig(&config.AnonymizedDNS{
-		Enabled:        true,
+	if _, err := newRelayConfig(&config.Anonymized{
 		AllowedPorts:   []uint16{53, 5353},
 		BlacklistedIPs: []string{"10.0.0.0/8", "192.0.2.1"},
 	}, "443"); err != nil {
 		t.Fatalf("valid relay config: %v", err)
 	}
 
-	srv := relayServer(t, &config.AnonymizedDNS{
-		Enabled:               true,
+	srv := relayServer(t, &config.Anonymized{
 		AllowNonReservedPorts: true,
 	})
 	r := srv.relay

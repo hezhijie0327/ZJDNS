@@ -39,7 +39,7 @@
 
 - **oDoH（RFC 9230）**：target / relay 双角色 + 上游客户端（`protocol` = `odoh` / `odoh3` / `odoh-tlcp`，客户跳分别走 TLS / QUIC / TLCP）。查询对 relay 与 target 均加密——target 只见 relay，relay 只见密文。relay 兼容 `?targethost,targetpath` 模板，`relay_allow_private` / `relay_skip_tls_verify` 控制目的地与证书策略。上游对 `/.well-known/odohconfigs` 自动发现（`application/octet-stream`，兼容 odoh-go 的 0xff06 版本字节），401 触发重取并重封一次
 - **oDoH 密钥轮换**（可选）：`key_rotation_period` 周期换发目标密钥，`key_rotation_overlap`（默认 24h = 一个 configs 缓存生存期）让退役密钥继续可解密——持旧配置的客户端拿到应答而非 401
-- **匿名 DNSCrypt**（[draft §10](docs/rfc/draft-denis-dprive-dnscrypt.txt)）：服务端 relay 角色（`certificate.dnscrypt.anonymized_dns`：目标端口白名单、黑名单、`allow_private_targets` 实验开关，防放大校验，中继证书缓存）；客户端上游 `anonymized_relay` 或两段式 stamp `sdns://<relay>/<server>`——resolver 只见 relay，relay 无法解密
+- **匿名 DNSCrypt**（[draft §10](docs/rfc/draft-denis-dprive-dnscrypt.txt)）：服务端 relay 角色（`certificate.dnscrypt.anonymized`：目标端口白名单、黑名单、`allow_private_targets` 实验开关，防放大校验，中继证书缓存）；客户端上游 `anonymized_relay` 或两段式 stamp `sdns://<relay>/<server>`——resolver 只见 relay，relay 无法解密
 - **DNSCrypt 密钥轮换**：`certificate.dnscrypt.key_rotation_period` 配置短期密钥窗口换发周期（默认 8h，与参考实现同值）；旧窗口在证书有效期内继续可解密
 - **SOCKS5 代理**：每上游可选（TCP CONNECT + UDP ASSOCIATE，[RFC 1928](docs/rfc/rfc1928.txt)）
 - **TLS 隐私 Profile**：[RFC 8310](docs/rfc/rfc8310.txt) strict（默认）/ opportunistic
@@ -130,8 +130,7 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT         # DNSCrypt 证书
       "dnscrypt": {
         "public_key": "…", "private_key": "…",
         "key_rotation_period": "8h",
-        "anonymized_dns": {
-          "enabled": true,
+        "anonymized": {
           "allowed_ports": [443, 53],
           "blacklisted_ips": ["100.64.0.0/10"],
           "allow_private_targets": false
