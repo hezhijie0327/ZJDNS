@@ -30,6 +30,12 @@ type odohTarget struct {
 	path string
 }
 
+// odohTargetKey carries the client-named target hostname through the
+// forwarding request's context into the transport's dialer, which uses it as
+// the TLS ServerName — certificate verification stays bound to the name the
+// client chose even though the connection dials the relay-validated address.
+type odohTargetKey struct{}
+
 const (
 	// odohMaxHopHostLen bounds a routing host parameter.
 	odohMaxHopHostLen = 253
@@ -62,10 +68,21 @@ var (
 	errODoHTargetDenied = errors.New("odoh: target denied by relay policy")
 )
 
+// portString returns the host's port, defaulting to 443 — the relay always
+// forwards over TLS (RFC 9230 §4.1).
+func (t odohTarget) portString() string {
+	if _, port, err := net.SplitHostPort(t.host); err == nil {
+		return port
+	}
+	return config.DefaultHTTPSPort
+}
+
+func odohTargetContext(ctx context.Context, host string) context.Context {
+	return context.WithValue(ctx, odohTargetKey{}, host)
+}
+
 // serveODoHRelay forwards a sealed query to the target without ever seeing
-// the plaintext (RFC 9230 §4.1 proxy behavior).  The request is rebuilt from
-// scratch for the target — no client header is carried (§4.5) — and a
-// response body is relayed only when it carries the oDoH media type.
+
 func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -97,9 +114,31 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	next := &url.URL{Scheme: "https", Host: target.host, Path: target.path}
-	//nolint:gosec // G704: forwarding to the client-named target IS the oDoH relay contract (RFC 9230 §4.1); the route is validated above, the destination policy is enforced at dial time, and the payload is HPKE ciphertext this relay cannot read.
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, next.String(), bytes.NewReader(body))
+	// The forwarded URL is pinned to an address THIS relay resolved and
+	// validated — never the raw client string.  The client-named hostname
+	// rides the request context into the transport's dialer, which keeps it
+	// as the TLS ServerName (certificate verification and SNI stay bound to
+	// the name the client chose while the connection itself can only reach
+	// the address the destination policy approved).
+	dialIP, err := s.odohResolveTarget(r.Context(), target.host, s.odohRelayAllowPrivate)
+	if err != nil {
+		log.Debugf("TLS: oDoH relay target %s denied: %v", target.host, err)
+		if errors.Is(err, errODoHTargetDenied) {
+			s.rejectODoHRelay(w, http.StatusForbidden, odohProxyStatusRequestDenied, "target denied by relay policy")
+		} else {
+			s.rejectODoHRelay(w, http.StatusBadGateway, odohProxyStatusConnFailed, "failed to resolve target")
+		}
+		return
+	}
+	next := &url.URL{Scheme: "https", Host: net.JoinHostPort(dialIP.String(), target.portString()), Path: target.path}
+	//nolint:gosec // G704: forwarding to the client-named target IS the oDoH relay contract (RFC 9230 §4.1); the URL host is the relay-validated address, the hostname rides the dial context for certificate verification, and the payload is HPKE ciphertext this relay cannot read.
+	// ServerName must be the bare hostname — a port-suffixed name breaks
+	// the handshake.
+	targetName, _, nameErr := net.SplitHostPort(target.host)
+	if nameErr != nil {
+		targetName = strings.Trim(target.host, "[]")
+	}
+	req, err := http.NewRequestWithContext(odohTargetContext(r.Context(), targetName), http.MethodPost, next.String(), bytes.NewReader(body))
 	if err != nil {
 		s.rejectODoHRelay(w, http.StatusBadRequest, odohProxyStatusRequestError, "invalid targethost or targetpath")
 		return
@@ -154,28 +193,54 @@ func (s *Server) rejectODoHRelay(w http.ResponseWriter, status int, proxyStatus,
 
 // newODoHRelayClient builds the relay's forwarding client.  Target
 // certificates are verified against system roots unless the operator opted
-// out for private or self-signed targets; the destination policy runs at
-// dial time.  Redirects are never followed — a relay that followed one would
-// re-send the query to a host the client never named.
+// out for private or self-signed targets; the URL host is the
+// relay-validated address (odohResolveTarget), and DialTLSContext restores
+// the client-named hostname as the TLS ServerName so verification and SNI
+// stay bound to that name.  Redirects are never followed — a relay that
+// followed one would re-send the query to a host the client never named.
 func (s *Server) newODoHRelayClient() *http.Client {
 	tlsConfig := &stdtls.Config{}
 	if s.cfg.ODoHRelaySkipTLSVerify {
 		//nolint:gosec // G402: explicit operator opt-in for targets serving private or self-signed certificates; client privacy does not depend on this hop (HPKE ciphertext only)
 		tlsConfig.InsecureSkipVerify = true
 	}
+	tr := &http.Transport{
+		ForceAttemptHTTP2:      true,
+		DisableCompression:     true,
+		MaxIdleConns:           config.DefaultMaxIdleConns,
+		MaxIdleConnsPerHost:    config.DefaultMaxIdleConnsPerHost,
+		IdleConnTimeout:        config.DefaultHTTPIdleConnTimeout,
+		TLSClientConfig:        tlsConfig,
+		DialContext:            s.dialODoHRelay,
+		ReadBufferSize:         32 << 10,
+		MaxResponseHeaderBytes: 1 << 16,
+	}
+	// The handshake clones the transport's TLS config (trust roots, verify
+	// mode, InsecureSkipVerify) and adds the client-named hostname from the
+	// request context as ServerName — the URL host is the relay-validated
+	// address and can never carry that name.
+	tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		name, _ := ctx.Value(odohTargetKey{}).(string)
+		cfg := tr.TLSClientConfig.Clone()
+		if name != "" {
+			cfg.ServerName = name
+		}
+		conn, err := s.dialODoHRelay(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		tlsConn := stdtls.Client(conn, cfg)
+		handshakeCtx, cancel := context.WithTimeout(ctx, config.DefaultTLSHandshakeTimeout)
+		defer cancel()
+		if err := tlsConn.HandshakeContext(handshakeCtx); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("TLS handshake with target %s: %w", name, err)
+		}
+		return tlsConn, nil
+	}
 	return &http.Client{
-		Timeout: config.DefaultDNSQueryTimeout,
-		Transport: &http.Transport{
-			ForceAttemptHTTP2:      true,
-			DisableCompression:     true,
-			MaxIdleConns:           config.DefaultMaxIdleConns,
-			MaxIdleConnsPerHost:    config.DefaultMaxIdleConnsPerHost,
-			IdleConnTimeout:        config.DefaultHTTPIdleConnTimeout,
-			TLSClientConfig:        tlsConfig,
-			DialContext:            s.dialODoHRelay,
-			ReadBufferSize:         32 << 10,
-			MaxResponseHeaderBytes: 1 << 16,
-		},
+		Timeout:   config.DefaultDNSQueryTimeout,
+		Transport: tr,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -230,6 +295,46 @@ func odohCheckHopAddr(ip netip.Addr) error {
 		return nil
 	}
 	return fmt.Errorf("%w: %s", errODoHTargetDenied, ip)
+}
+
+// odohResolveTarget resolves the target host and applies the destination
+// policy to every resolved address (public unicast only, unless the relay
+// opted in to private targets).  Returns the address the forward may dial.
+func (s *Server) odohResolveTarget(ctx context.Context, host string, allowPrivate bool) (netip.Addr, error) {
+	name, _, err := net.SplitHostPort(host)
+	if err != nil {
+		name = host
+	}
+	if name == "" {
+		return netip.Addr{}, fmt.Errorf("%w: empty target host", errODoHTargetDenied)
+	}
+	if ip, err := netip.ParseAddr(name); err == nil {
+		if !allowPrivate {
+			if checkErr := odohCheckHopAddr(ip); checkErr != nil {
+				return netip.Addr{}, checkErr
+			}
+		}
+		return ip, nil
+	}
+	ips, err := resolv.Default.LookupHost(ctx, name)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("resolving target %s: %w", name, err)
+	}
+	if len(ips) == 0 {
+		return netip.Addr{}, fmt.Errorf("%w: %s resolves to no address", errODoHTargetDenied, name)
+	}
+	for _, ip := range ips {
+		a, _ := netip.AddrFromSlice(ip)
+		if allowPrivate {
+			// Private targets are the explicit opt-in — every resolved
+			// address is acceptable, loopback included.
+			return a, nil
+		}
+		if checkErr := odohCheckHopAddr(a); checkErr == nil {
+			return a, nil
+		}
+	}
+	return netip.Addr{}, fmt.Errorf("%w: %s resolves to no permitted address", errODoHTargetDenied, name)
 }
 
 // parseODoHTarget validates the routing query of a relay request: exactly

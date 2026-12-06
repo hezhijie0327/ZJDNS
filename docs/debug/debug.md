@@ -815,15 +815,6 @@ go build -o /tmp/zjdns ./cmd/zjdns
 BIN=/tmp/zjdns bash docs/debug/port-share-matrix.sh   # PORT=11443: 443 needs root, the logic is port-independent
 ```
 
-> [!WARNING]
-> Two defects that predate oDoH surface in that matrix (both reproduce on the
-> commit before the oDoH work and live in the shared UDP demux):
-> **P1** — a server with DNSCrypt and DoH3 sharing a UDP port never exits on
-> SIGTERM (shutdown blocks in `quic-go.Transport.Close`); `server-shared.json`
-> and `config.example.json` have that shape, so stop them with `kill -9`.
-> **P2** — in that combination without HTTPS, DNSCrypt queries fail.  The five
-> affected combinations are registered in the script's `KNOWN_FAIL`.
-
 ### Relay behavior
 
 | Aspect | Rule |
@@ -877,7 +868,7 @@ dig @127.0.0.1 -p 21957 www.baidu.com A +short
 dig @127.0.0.1 -p 12958 www.baidu.com A +short
 pkill -f "client-shared-odoh"; pkill -f "client-odoh-tlcp-relay.json"
 pkill -f "loopback/server-odoh-relay.json"
-pkill -f "loopback/server-shared.json"; sleep 2; pkill -9 -f "loopback/server-shared.json" 2>/dev/null   # P1: SIGTERM alone does not exit
+pkill -f "loopback/server-shared.json"
 ```
 
 Expected: valid answers on every path; NXDOMAIN survives the round trip;

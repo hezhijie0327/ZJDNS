@@ -119,10 +119,18 @@ func (c *Client) fetchCertUDP(ctx context.Context, addr string, query []byte, se
 			}
 		}
 	}
+	rawAddr, rawQuery := addr, query[dns.MsgPrefixSize:]
 	if route != nil {
-		return fetchCertOverUDP(ctx, route.dialAddr, route.anonymized(query[dns.MsgPrefixSize:]))
+		rawAddr, rawQuery = route.dialAddr, route.anonymized(rawQuery)
 	}
-	return fetchCertOverUDP(ctx, addr, query[dns.MsgPrefixSize:])
+	if proxyDialer := c.proxyDialer(server); proxyDialer != nil {
+		conn, dErr := proxyDialer.DialUDP(ctx, rawAddr)
+		if dErr != nil {
+			return nil, fmt.Errorf("dial udp via proxy: %w", dErr)
+		}
+		return certExchangeUDP(ctx, conn, rawQuery)
+	}
+	return fetchCertOverUDP(ctx, rawAddr, rawQuery)
 }
 
 // fetchCertTCP fetches the certificate over TCP: pooled when available (the
@@ -175,13 +183,21 @@ func (c *Client) fetchCertTCP(ctx context.Context, addr string, query []byte, se
 			}
 		}
 	}
+	rawAddr, rawQuery := addr, query
 	if route != nil {
 		// The fork-style frame IS the TCP body — wrap the prefixed datagram
 		// in a fresh length prefix (§10.2: the TCP length covers the whole
 		// anonymized query).
-		return fetchCertOverTCP(ctx, route.dialAddr, zdnsutil.WithWirePrefix(route.anonymized(query[dns.MsgPrefixSize:])))
+		rawAddr, rawQuery = route.dialAddr, zdnsutil.WithWirePrefix(route.anonymized(query[dns.MsgPrefixSize:]))
 	}
-	return fetchCertOverTCP(ctx, addr, query)
+	if proxyDialer := c.proxyDialer(server); proxyDialer != nil {
+		conn, dErr := proxyDialer.DialContext(ctx, "tcp", rawAddr)
+		if dErr != nil {
+			return nil, fmt.Errorf("dial tcp via proxy: %w", dErr)
+		}
+		return certExchangeTCP(ctx, conn, rawQuery)
+	}
+	return fetchCertOverTCP(ctx, rawAddr, rawQuery)
 }
 
 // padCertQuery grows the certificate query to paddedLen with a PADDING
@@ -223,6 +239,12 @@ func fetchCertOverUDP(ctx context.Context, addr string, query []byte) (*dns.Msg,
 	if err != nil {
 		return nil, fmt.Errorf("dial udp: %w", err)
 	}
+	return certExchangeUDP(ctx, conn, query)
+}
+
+// certExchangeUDP writes query on the connected socket and reads one reply —
+// shared by the direct and the proxy-dialed certificate fetch.
+func certExchangeUDP(ctx context.Context, conn net.Conn, query []byte) (*dns.Msg, error) {
 	defer func() { _ = conn.Close() }()
 
 	deadline := time.Now().Add(certFetchTimeout)
@@ -263,6 +285,12 @@ func fetchCertOverTCP(ctx context.Context, addr string, query []byte) (*dns.Msg,
 	if err != nil {
 		return nil, fmt.Errorf("dial tcp: %w", err)
 	}
+	return certExchangeTCP(ctx, conn, query)
+}
+
+// certExchangeTCP writes one framed query and reads one framed reply —
+// shared by the direct and the proxy-dialed certificate fetch.
+func certExchangeTCP(ctx context.Context, conn net.Conn, query []byte) (*dns.Msg, error) {
 	defer func() { _ = conn.Close() }()
 
 	deadline := time.Now().Add(certFetchTimeout)

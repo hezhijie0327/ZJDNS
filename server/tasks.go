@@ -197,6 +197,18 @@ func (s *Server) shutdownServer() {
 	defer shutdownCancel()
 	s.plain.Shutdown(shutdownCtx)
 
+	// The shared-port manager MUST close before the TLS/TLCP servers: on a
+	// shared UDP port the DoQ/DoH3 quic-go transports read from the Mux's
+	// quicPacketConn wrappers, and Transport.Close waits for those read
+	// loops.  Mux.Shutdown is what closes the wrappers (unblocking the
+	// reads with net.ErrClosed) and the shared sockets (unblocking the
+	// dispatch loop) — running it after the TLS shutdown deadlocked the
+	// whole server whenever DNSCrypt shared a UDP port with DoH3 (the Mux
+	// close never ran because this function never got past the TLS step).
+	if s.sharedManager != nil {
+		s.sharedManager.Shutdown()
+	}
+
 	if s.tls != nil {
 		if err := s.tls.Shutdown(); err != nil {
 			log.Errorf("TLS: TLS server shutdown failed: %v", err)
@@ -233,10 +245,6 @@ func (s *Server) shutdownServer() {
 		} else {
 			log.Infof("TLCP: server shut down successfully")
 		}
-	}
-
-	if s.sharedManager != nil {
-		s.sharedManager.Shutdown()
 	}
 
 	// Wait for background and cache-refresh goroutines BEFORE closing the

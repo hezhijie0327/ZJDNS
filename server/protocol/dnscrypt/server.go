@@ -138,8 +138,12 @@ func New(certificateCfg *config.DNSCryptCertificate, port, providerName string, 
 	if err != nil {
 		return nil, fmt.Errorf("decoding ed25519 private key: %w", err)
 	}
-	// circl ed25519.Sign panics on wrong-length keys and Public() silently
-	// truncates short ones — validate before constructing.
+	// The public_key half of the pair must match the private key: an
+	// inconsistent pair makes the server sign certificates that NO client
+	// can verify, and every query fails with "no valid dnscrypt
+	// certificate" — far from the config that caused it.  Ed25519 private
+	// keys carry their public half in the last 32 bytes, so the check is a
+	// plain comparison.
 	if len(skBytes) != ed25519.PrivateKeySize {
 		return nil, fmt.Errorf("dnscrypt: ed25519 private key must be %d bytes, got %d", ed25519.PrivateKeySize, len(skBytes))
 	}
@@ -147,6 +151,15 @@ func New(certificateCfg *config.DNSCryptCertificate, port, providerName string, 
 	signingPK, ok := signingSK.Public().(ed25519.PublicKey)
 	if !ok {
 		return nil, errors.New("dnscrypt: signing key is not Ed25519")
+	}
+	if certificateCfg.PublicKey != "" {
+		cfgPK, pErr := dnscryptcrypto.HexDecodeKey(certificateCfg.PublicKey)
+		if pErr != nil {
+			return nil, fmt.Errorf("decoding ed25519 public key: %w", pErr)
+		}
+		if !bytes.Equal(cfgPK, signingPK) {
+			return nil, errors.New("dnscrypt: public_key does not match private_key — the server would sign certificates no client can verify")
+		}
 	}
 	rc := dnscert.ResolverConfig{
 		ProviderName: providerName,
@@ -298,7 +311,48 @@ func (s *Server) HasClientMagic(data []byte) bool {
 }
 
 // Start begins listening for DNSCrypt queries on UDP and TCP.
+// Start binds UDP and TCP listeners (standalone mode).
 func (s *Server) Start(dnsHandler edns.DNSHandler) error {
+	return s.start(dnsHandler, true, true)
+}
+
+// StartTCPOnly binds only the TCP listeners: the UDP side is served by the
+// shared-port Manager (dnscrypt sharing a UDP port with QUIC-family
+// protocols), but the DNSCrypt certificate fetch falls back from UDP to
+// TCP whenever the response exceeds the query size — without a TCP listener
+// on the dnscrypt port every certificate fetch dies and the whole protocol
+// with it.  Call StartBackground first: this variant binds listeners only.
+func (s *Server) StartTCPOnly(dnsHandler edns.DNSHandler) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.handler = dnsHandler
+	var tcpAddrs []string
+	var err error
+	tcpAddrs, err = zdnsutil.ResolveBindAddrs("tcp", s.port)
+	if err != nil {
+		return fmt.Errorf("resolving TCP bind addresses: %w", err)
+	}
+	for _, addr := range tcpAddrs {
+		tcpAddr, err := net.ResolveTCPAddr("tcp", addr)
+		if err != nil {
+			return fmt.Errorf("resolving TCP address %s: %w", addr, err)
+		}
+		listener, err := net.ListenTCP("tcp", tcpAddr)
+		if err != nil {
+			for _, l := range s.tcpListeners {
+				_ = l.Close()
+			}
+			return fmt.Errorf("listening TCP on %s: %w", addr, err)
+		}
+		s.tcpListeners = append(s.tcpListeners, listener)
+		go s.serveTCP(s.ctx, listener)
+	}
+	log.Infof("DNSCRYPT: Listening on TCP %v", tcpAddrs)
+	return nil
+}
+
+func (s *Server) start(dnsHandler edns.DNSHandler, bindUDP, bindTCP bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -318,9 +372,13 @@ func (s *Server) Start(dnsHandler edns.DNSHandler) error {
 		}
 	}()
 
-	udpAddrs, err := zdnsutil.ResolveBindAddrs("udp", s.port)
-	if err != nil {
-		return fmt.Errorf("resolving UDP bind addresses: %w", err)
+	var udpAddrs, tcpAddrs []string
+	var err error
+	if bindUDP {
+		udpAddrs, err = zdnsutil.ResolveBindAddrs("udp", s.port)
+		if err != nil {
+			return fmt.Errorf("resolving UDP bind addresses: %w", err)
+		}
 	}
 	for _, addr := range udpAddrs {
 		uaddr, err := net.ResolveUDPAddr("udp", addr)
@@ -340,14 +398,18 @@ func (s *Server) Start(dnsHandler edns.DNSHandler) error {
 		s.udpConns = append(s.udpConns, conn)
 		go s.serveUDP(s.ctx, conn)
 	}
-	log.Infof("DNSCRYPT: Listening on UDP %v", udpAddrs)
+	if bindUDP {
+		log.Infof("DNSCRYPT: Listening on UDP %v", udpAddrs)
+	}
 
-	tcpAddrs, err := zdnsutil.ResolveBindAddrs("tcp", s.port)
-	if err != nil {
-		for _, c := range s.udpConns {
-			_ = c.Close()
+	if bindTCP {
+		tcpAddrs, err = zdnsutil.ResolveBindAddrs("tcp", s.port)
+		if err != nil {
+			for _, c := range s.udpConns {
+				_ = c.Close()
+			}
+			return fmt.Errorf("resolving TCP bind addresses: %w", err)
 		}
-		return fmt.Errorf("resolving TCP bind addresses: %w", err)
 	}
 	for _, addr := range tcpAddrs {
 		tcpAddr, err := net.ResolveTCPAddr("tcp", addr)
@@ -373,11 +435,14 @@ func (s *Server) Start(dnsHandler edns.DNSHandler) error {
 		s.tcpListeners = append(s.tcpListeners, listener)
 		go s.serveTCP(s.ctx, listener)
 	}
-	log.Infof("DNSCRYPT: Listening on TCP %v", tcpAddrs)
+	if bindTCP {
+		log.Infof("DNSCRYPT: Listening on TCP %v", tcpAddrs)
+	}
 
 	log.Infof("DNSCRYPT: Provider: %s", s.providerName)
 
-	// Start background key renewal goroutine.
+	// Background key renewal: StartBackground owns it in shared mode; the
+	// standalone Start variants spin it up here.
 	go s.renewalLoop()
 	bound = true
 

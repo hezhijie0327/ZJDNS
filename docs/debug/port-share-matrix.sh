@@ -9,11 +9,6 @@
 #   - 服务端日志不得出现 ERROR / PANIC
 #   - 服务端必须在 SIGTERM 后 KILL_AFTER 秒内退出（超时则 SIGKILL 并记为失败）
 #
-# 已知的既有缺陷（与 oDoH 无关，基线同样复现；登记在 KNOWN_FAIL，修好后脚本会提示移除）：
-#   P1 DNSCrypt 与 DoH3 共享 UDP 端口时，服务端 SIGTERM 后挂死
-#      （quic-go Transport.Close ← tls.Server.Shutdown）
-#   P2 上述组合不带 HTTPS 时，DNSCrypt 查询不通
-#
 # 预期规则：
 #   DoH/TLS    通 ⇔ H        DoH/TLCP   通 ⇔ T        DoH3      通 ⇔ h3
 #   oDoH/TLS   通 ⇔ O ∧ (H ∨ ¬T)        oDoH/TLCP  通 ⇔ T ∧ O
@@ -28,7 +23,6 @@
 #   BIN=/tmp/zjdns        被测二进制（默认临时构建 ./cmd/zjdns）
 #   UPSTREAM=223.5.5.5:53 探测用上游（需可解析 example.com）
 #   ONLY=15,6        只跑这些掩码（bit0=H bit1=T bit2=D bit3=O），默认全部
-#   KNOWN_FAIL=4:1,5:1     预期失败的「掩码:h3」组合（默认即 P1/P2 的五种）
 # 依赖: dig, go
 
 set -u
@@ -43,7 +37,7 @@ DNSCRYPT_PUBLIC="54FFA8CCFC7CA6AC94EB30FE97AE1A647FFF14E7ECD360CA5AE65C111F2C237
 BASE="${BASE:-12970}"   # 探测客户端端口基址（+1 … +7）
 ONLY="${ONLY:-}"
 KILL_AFTER="${KILL_AFTER:-8}"   # SIGTERM 后等待退出的秒数
-KNOWN_FAIL="${KNOWN_FAIL-4:1,5:1,7:1,13:1,15:1}"   # D+h3：4 另有 P2
+KNOWN_FAIL="${KNOWN_FAIL-}"   # 预期失败登记处（当前为空；修复后旧登记会以 UNEXPECTED PASS 提示移除）
 QNAME="${QNAME:-example.com}"
 
 WORK="$(mktemp -d)"

@@ -209,12 +209,37 @@ func (s *Server) Start() error {
 				proto.DNSCrypt == proto.HTTP3.Port ||
 				proto.DNSCrypt == proto.DTLS ||
 				proto.DNSCrypt == proto.DTLCP))
-		if sharedDNSCrypt {
-			// Shared-port mode: the shared Manager routes packets
-			// to the DNSCrypt server; only start the key renewal loop.
+		// UDP-shared but not TCP-shared: the shared Manager serves the UDP
+		// side, but the certificate fetch falls back from UDP to TCP on the
+		// dnscrypt port — bind a TCP-only listener there (the HTTPS-anchored
+		// shared TCP group owns the port only when dnscrypt sits on the
+		// HTTPS port).
+		udpSharedOnly := proto.DNSCrypt != "" && proto.DNSCrypt != proto.HTTPS.Port &&
+			(proto.DNSCrypt == proto.QUIC ||
+				proto.DNSCrypt == proto.HTTP3.Port ||
+				proto.DNSCrypt == proto.DTLS ||
+				proto.DNSCrypt == proto.DTLCP)
+		switch {
+		case udpSharedOnly:
+			// UDP-shared without the HTTPS TCP group: the Manager serves
+			// the UDP side, but the certificate fetch falls back from UDP
+			// to TCP on the dnscrypt port — bind a TCP-only listener.
 			s.dnscryptServer.SetHandler(s)
 			s.dnscryptServer.StartBackground()
-		} else {
+			g.Go(func() error {
+				defer zdnsutil.HandlePanic("DNSCrypt TCP server")
+				if err := s.dnscryptServer.StartTCPOnly(s); err != nil {
+					return fmt.Errorf("DNSCrypt TCP startup: %w", err)
+				}
+				<-ctx.Done()
+				return nil
+			})
+		case sharedDNSCrypt:
+			// Shared-port mode: the shared Manager routes UDP packets to
+			// the DNSCrypt server; only start the key renewal loop.
+			s.dnscryptServer.SetHandler(s)
+			s.dnscryptServer.StartBackground()
+		default:
 			g.Go(func() error {
 				defer zdnsutil.HandlePanic("DNSCrypt server")
 				if err := s.dnscryptServer.Start(s); err != nil {
