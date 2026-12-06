@@ -524,6 +524,39 @@ func TestDNSCrypt_TCTruncation_EndToEnd(t *testing.T) {
 	t.Logf("TC test: got %d answers via UDP-initiated query", len(resp.Answer))
 }
 
+// TestDNSCrypt_TC_RetriesTCPImmediately pins §5.4.2: a truncated response
+// sends the query again using TCP immediately — no intermediate UDP
+// escalation rounds.  Observable in the estimator: exactly one blindAdjust
+// fires per truncated query (old behavior escalated 512→1024→2048 over
+// multiple UDP rounds before falling back to TCP at the 4096 cap).
+func TestDNSCrypt_TC_RetriesTCPImmediately(t *testing.T) {
+	// 40 A records → ~1200 bytes → exceeds the 512-byte initial UDP budget.
+	handler := &bigResponseHandler{n: 40}
+	_, stamp := startTestDNSCryptServerWithHandler(t, handler)
+
+	c := New(nil)
+	pqFalse := false
+	server := &config.UpstreamServer{Address: stamp, Protocol: config.ProtoDNSCrypt, PQDNSCrypt: &pqFalse}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	resp, err := c.Execute(ctx, newQuery("big.example.com."), server, false)
+	if err != nil {
+		t.Fatalf("TC immediate TCP: %v", err)
+	}
+	if resp.Truncated {
+		t.Error("final response must not be truncated")
+	}
+	if len(resp.Answer) != 40 {
+		t.Errorf("want 40 answers, got %d", len(resp.Answer))
+	}
+	// One truncated UDP round → one escalation (512 → 1024); the query
+	// itself completed over the §5.4.2 TCP retry.
+	st := cachedState(t, c)
+	if got := int(st.minQueryLen.Load()); got != 1024 {
+		t.Fatalf("want exactly one UDP round before the TCP retry: minQueryLen = %d, want 1024", got)
+	}
+}
+
 func TestDNSCrypt_PQDowngradeProtection(t *testing.T) {
 	// Explicit pqdnscrypt=true but server has no PQ cert → must fail.
 	_, stamp := startTestDNSCryptServer(t)

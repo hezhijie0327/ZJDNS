@@ -133,56 +133,13 @@ func (c *Client) fetchCertUDP(ctx context.Context, addr string, query []byte, se
 	return fetchCertOverUDP(ctx, rawAddr, rawQuery)
 }
 
-// fetchCertTCP fetches the certificate over TCP: pooled when available (the
-// raw pool frames the query and routes the response by its message ID),
-// raw per-fetch dial otherwise.  Cert fetches are rare (once per certificate
-// lifetime per server) — the pool is a connection-reuse bonus on top of the
-// singleflight dedup in state(), not a critical path.
+// fetchCertTCP fetches the certificate over TCP with one connection per
+// fetch: DNSCrypt TCP connections carry a single transaction
+// (draft-denis-dprive-dnscrypt §5.4.4 — client and resolver MUST close the
+// connection after the response), and the plain-DNS cert fetch keeps the
+// same per-exchange dial.  Cert fetches are rare (once per certificate
+// lifetime per server), so the dial cost is not a hot path.
 func (c *Client) fetchCertTCP(ctx context.Context, addr string, query []byte, server *config.UpstreamServer, route *anonRoute) (*dns.Msg, error) {
-	if c.tcpPool != nil && len(query) >= 2 {
-		proxyDialer := c.proxyDialer(server)
-		dialAddr := addr
-		if route != nil {
-			dialAddr = route.dialAddr
-		}
-		key := dialAddr
-		if proxyDialer != nil {
-			key += "|" + server.Proxy
-		}
-		rc, err := c.tcpPool.Acquire(ctx, key, dialAddr, func(dialCtx context.Context, a string) (net.Conn, error) {
-			if proxyDialer != nil {
-				return proxyDialer.DialContext(dialCtx, "tcp", a)
-			}
-			var d net.Dialer
-			return resolv.Default.DialContext(dialCtx, "tcp", a, &d)
-		})
-		if err == nil {
-			// RawConn exchanges bare frames — strip Msg.Data's prefix; the
-			// match key reads the ID behind the relay prefix when routed.
-			bare := query[dns.MsgPrefixSize:]
-			key := query[dns.MsgPrefixSize : dns.MsgPrefixSize+2]
-			if route != nil {
-				bare = route.anonymized(bare)
-				key = bare[len(route.prefix) : len(route.prefix)+2]
-			}
-			respPayload, err := rc.Exchange(ctx, bare, zpool.BytesKey(key))
-			if err == nil {
-				resp, unpackErr := unpackCertResponse(respPayload)
-				// Return the tiered-pool payload buffer — Unpack copied
-				// the records out and cleared the alias.
-				zpool.ReleaseUDPPayload(respPayload)
-				if unpackErr == nil {
-					return resp, nil
-				}
-				log.Debugf("UPSTREAM: DNSCrypt cert pooled TCP unpack failed: %v", unpackErr)
-			} else {
-				if rc.IsDead() {
-					c.tcpPool.Remove(rc)
-				}
-				log.Debugf("UPSTREAM: DNSCrypt cert pooled TCP failed: %v, falling back to raw dial", err)
-			}
-		}
-	}
 	rawAddr, rawQuery := addr, query
 	if route != nil {
 		// The fork-style frame IS the TCP body — wrap the prefixed datagram
@@ -216,20 +173,6 @@ func padCertQuery(query *dns.Msg, paddedLen int) {
 		pad.Padding = strings.Repeat("00", padding)
 		_ = query.Pack()
 	}
-}
-
-// unpackCertResponse unpacks a bare cert-fetch response body (RawConn strips
-// the frame prefix).
-func unpackCertResponse(payload []byte) (*dns.Msg, error) {
-	resp := &dns.Msg{}
-	resp.Data = zdnsutil.WithWirePrefix(payload)
-	if err := resp.Unpack(); err != nil {
-		return nil, fmt.Errorf("unpack: %w", err)
-	}
-	// The records were copied out by the copy-based Unpack — drop the alias so
-	// the caller can release the pooled payload buffer safely.
-	resp.Data = nil
-	return resp, nil
 }
 
 // fetchCertOverUDP sends a single UDP DNS query and returns the unpacked response.

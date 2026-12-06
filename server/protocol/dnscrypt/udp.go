@@ -170,8 +170,9 @@ func (s *Server) handleSaturated(ctx context.Context, b []byte, addr net.Addr, p
 		return
 	}
 	if !s.hasClientMagic(b[:dnscryptcrypto.ClientMagicSize]) && !bytes.Equal(b[:dnscryptcrypto.PQResumeMagicLen], dnscryptcrypto.PQResumeMagic[:]) {
-		// Certificate handshake — cheap, serve it (dropping on anti-
-		// amplification violation: the client retries over TCP).
+		// Certificate handshake — cheap, serve it.  An oversized reply is
+		// truncated with TC (§11.3), never dropped silently: the client
+		// retries over TCP instead of waiting out its timeout.
 		reply, err := s.handleHandshake(b, true)
 		if err != nil {
 			if log.IsDebug() {
@@ -179,11 +180,13 @@ func (s *Server) handleSaturated(ctx context.Context, b []byte, addr net.Addr, p
 			}
 			return
 		}
-		if len(reply) <= len(b) {
-			if _, err := pc.WriteTo(reply, addr); err != nil {
-				if log.IsDebug() {
-					log.Debugf("DNSCRYPT: UDP write to %s failed: %v", addr, err)
-				}
+		reply = fitCertReplyToQuery(reply, len(b))
+		if reply == nil {
+			return
+		}
+		if _, err := pc.WriteTo(reply, addr); err != nil {
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: UDP write to %s failed: %v", addr, err)
 			}
 		}
 		return
@@ -242,35 +245,11 @@ func (s *Server) processUDPPacket(ctx context.Context, b []byte, src net.Addr, p
 			return
 		}
 		// §10.3 anti-amplification: over UDP, a certificate response MUST NOT
-		// be larger than the request.  If it is, set the TC flag to prompt the
-		// client to retry over TCP.
-		if len(reply) > len(b) {
-			origLen := len(reply)
-			truncated := &dns.Msg{}
-			// reply is a bare datagram; wrap for Unpack, strip again after.
-			truncated.Data = zdnsutil.WithWirePrefix(reply)
-			if unpackErr := truncated.Unpack(); unpackErr == nil {
-				dnsutil.Truncate(truncated)
-				if packErr := truncated.Pack(); packErr == nil && len(truncated.Data)-dns.MsgPrefixSize <= len(b) {
-					reply = truncated.Data[dns.MsgPrefixSize:]
-				} else {
-					// Truncation cannot shrink the response to fit the
-					// request — send nothing rather than violate the §10.3
-					// anti-amplification guarantee.
-					if log.IsDebug() {
-						log.Debugf("DNSCRYPT: dropping UDP cert response (%d bytes) for %d-byte request", origLen, len(b))
-					}
-					return
-				}
-			} else {
-				if log.IsDebug() {
-					log.Debugf("DNSCRYPT: dropping unparseable UDP cert response: %v", unpackErr)
-				}
-				return
-			}
-			if log.IsDebug() {
-				log.Debugf("DNSCRYPT: UDP cert response (%d bytes) exceeds request (%d bytes) — returning TC", origLen, len(b))
-			}
+		// be larger than the request — oversized replies are truncated with
+		// TC (the client retries over TCP), never sent oversized.
+		reply = fitCertReplyToQuery(reply, len(b))
+		if reply == nil {
+			return
 		}
 		if _, err := pc.WriteTo(reply, src); err != nil {
 			if log.IsDebug() {
@@ -316,6 +295,41 @@ func (s *Server) processUDPPacket(ctx context.Context, b []byte, src net.Addr, p
 // handleUDPPacket processes a single UDP datagram (standalone mode).
 func (s *Server) handleUDPPacket(ctx context.Context, b []byte, addr *net.UDPAddr, udpConn *net.UDPConn) {
 	s.processUDPPacket(ctx, b, addr, udpConn)
+}
+
+// fitCertReplyToQuery caps a UDP certificate response at the request size
+// (§10.3 anti-amplification): when the marshalled reply exceeds the request
+// it is truncated with TC so the client retries over TCP (§11.3 — a
+// resolver SHOULD respond classical-with-TC rather than stay silent); nil is
+// returned only when the reply cannot be parsed or truncation cannot shrink
+// it below the request — sending nothing beats violating the size bound.
+func fitCertReplyToQuery(reply []byte, reqLen int) []byte {
+	if len(reply) <= reqLen {
+		return reply
+	}
+	origLen := len(reply)
+	truncated := &dns.Msg{}
+	// reply is a bare datagram; wrap for Unpack, strip again after.
+	truncated.Data = zdnsutil.WithWirePrefix(reply)
+	if unpackErr := truncated.Unpack(); unpackErr != nil {
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: dropping unparseable UDP cert response: %v", unpackErr)
+		}
+		return nil
+	}
+	dnsutil.Truncate(truncated)
+	if packErr := truncated.Pack(); packErr != nil || len(truncated.Data)-dns.MsgPrefixSize > reqLen {
+		// Truncation cannot shrink the response to fit the request — send
+		// nothing rather than violate the §10.3 anti-amplification guarantee.
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: dropping UDP cert response (%d bytes) for %d-byte request", origLen, reqLen)
+		}
+		return nil
+	}
+	if log.IsDebug() {
+		log.Debugf("DNSCRYPT: UDP cert response (%d bytes) exceeds request (%d bytes) — returning TC", origLen, reqLen)
+	}
+	return truncated.Data[dns.MsgPrefixSize:]
 }
 
 // setUDPSocketOptions configures the UDP socket for reading packet info.

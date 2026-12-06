@@ -247,8 +247,10 @@ func TestRelayRejectsNonGlobalTargets(t *testing.T) {
 	}
 }
 
-// TestRelayRejectsBlacklistedIP verifies the blocklist wins over the global
-// gate (documentation ranges pass is-global but stay configurable).
+// TestRelayRejectsBlacklistedIP verifies the blocklist wins over the
+// routability gates.  (Documentation ranges are additionally rejected
+// outright by the §10.3 special-use table — see TestRelaySpecialUseTargets —
+// so both entries here are belt-and-braces.)
 func TestRelayRejectsBlacklistedIP(t *testing.T) {
 	srv := relayServer(t, &config.Anonymized{
 		AllowNonReservedPorts: true,
@@ -265,10 +267,13 @@ func TestRelayRejectsBlacklistedIP(t *testing.T) {
 }
 
 // TestRelayPortPolicy verifies the reserved-port gate and the allowlist.
+// The global-address gate is overridden so the 192.0.2.x documentation
+// targets reach the port gate instead of the §10.3 special-use rejection.
 func TestRelayPortPolicy(t *testing.T) {
 	srv := relayServer(t, &config.Anonymized{
 		AllowedPorts: []uint16{20000},
 	})
+	allowLoopbackTarget(srv)
 	client := relayClient(t)
 
 	// Reserved port 53 without allow_non_reserved_ports: refused.
@@ -566,5 +571,61 @@ func TestNewRelayConfig(t *testing.T) {
 	}
 	if r.blacklisted(netip.MustParseAddr("10.1.2.3")) {
 		t.Error("10.1.2.3: want not blacklisted (empty list)")
+	}
+}
+
+// TestRelaySpecialUseTargets verifies the §10.3 special-use table: targets
+// in documentation (RFC 5737/3849), benchmarking (RFC 2544/5180), shared
+// address space (RFC 6598) and reserved (RFC 1112 §4) ranges are rejected by
+// the default global gate AND by the allow_private_targets gate (they are
+// unroutable special-use, not merely private).
+func TestRelaySpecialUseTargets(t *testing.T) {
+	for _, a := range []string{
+		"192.0.2.1",       // documentation (RFC 5737 §2)
+		"198.51.100.7",    // documentation (RFC 5737 §3)
+		"203.0.113.9",     // documentation (RFC 5737 §4)
+		"2001:db8::1",     // documentation (RFC 3849 §2)
+		"198.18.0.1",      // benchmarking (RFC 2544 §11)
+		"198.19.255.254",  // benchmarking (RFC 2544 §11)
+		"2001:2::42",      // benchmarking (RFC 5180 §2.1)
+		"100.64.1.1",      // shared address space / CGN (RFC 6598 §2.1)
+		"240.0.0.1",       // reserved (RFC 1112 §4)
+		"255.255.255.254", // reserved, top edge
+	} {
+		ip := netip.MustParseAddr(a)
+		if isGlobalTarget(ip) {
+			t.Errorf("%s: isGlobalTarget accepted a special-use target", a)
+		}
+		if isRelayableTarget(ip) {
+			t.Errorf("%s: isRelayableTarget (allow_private_targets) accepted a special-use target", a)
+		}
+	}
+
+	// The opt-in still admits what it exists for — RFC 1918 lab nets —
+	// while the default gate keeps refusing them.
+	if !isRelayableTarget(netip.MustParseAddr("10.0.0.1")) {
+		t.Error("allow_private_targets gate must admit RFC 1918 addresses")
+	}
+	if isGlobalTarget(netip.MustParseAddr("10.0.0.1")) {
+		t.Error("default gate must reject RFC 1918 addresses")
+	}
+
+	// End to end: even with private targets allowed, a documentation-range
+	// target is refused before any forwarding happens.
+	target := startRelayTarget(t, func(query []byte) [][]byte {
+		return [][]byte{encryptedResp(64)}
+	})
+	srv := relayServer(t, &config.Anonymized{
+		AllowPrivateTargets:   true,
+		AllowNonReservedPorts: true,
+	})
+	client := relayClient(t)
+	resp := sendRelayQuery(t, srv, client,
+		relayPacket(netip.MustParseAddr("192.0.2.1"), 20000, opaqueInner(64)))
+	if resp != nil {
+		t.Fatal("documentation-range target got a response despite allow_private_targets")
+	}
+	if got := target.queries.Load(); got != 0 {
+		t.Fatalf("target queries: want 0, got %d", got)
 	}
 }

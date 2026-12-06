@@ -37,21 +37,17 @@ type Client struct {
 	// udpPool reuses connected UDP sockets per upstream (see pool/udp.go).
 	// Responses are routed by the client-nonce prefix echoed in the response
 	// header; decryption (nonce half check) + message-ID checks in executeOnce
-	// are the second line of defense against misrouted datagrams.
+	// are the second line of defense against misrouted datagrams.  DNSCrypt
+	// over TCP has no pool: one TCP connection per transaction
+	// (draft-denis-dprive-dnscrypt §5.4.4 — client and resolver MUST close
+	// the connection after the response).
 	udpPool *zpool.UDPPool
-
-	// tcpPool multiplexes pipelined DNSCrypt-over-TCP frames per upstream
-	// (see pool/raw.go).  The encrypted query's DNS ID is unreachable, so
-	// responses are routed by the same client-nonce prefix as UDP; certificate
-	// fetches (plain DNS) share the pool, routed by their message ID.
-	tcpPool *zpool.RawPool
 }
 
-// maxTCRetries bounds the DNSCrypt TC escalation loop. Each escalation
-// consumes one iteration and sets the value for the NEXT query, so reaching
-// AND sending 4096 needs one more iteration than the escalation count — 7
-// iterations from the 64-byte minimum guarantee the max-padding attempt and
-// the RFC §5.4.2 TCP fallback are always reachable.
+// maxTCRetries bounds the relayed TC escalation loop (§5.4.2 item 2 grows the
+// inner UDP padding target one doubling per truncated round); from the
+// 512-byte minimum the 4096-byte transport cap is reached in 3 doublings, so
+// 7 iterations leave generous headroom for concurrent-estimator interference.
 const maxTCRetries = 7
 
 // respBufPool reuses the per-query UDP response buffer. Decrypt copies the
@@ -73,7 +69,6 @@ func New(getProxy func(*config.UpstreamServer) *socks5.Dialer) *Client {
 		getProxy:   getProxy,
 		stateGroup: pending.NewResultGroup[string, *State](),
 		udpPool:    zpool.NewUDPPool(config.DefaultMaxConns, config.DefaultMaxPipe, config.DefaultMaxPoolTotalConns, dnscryptExtractKey),
-		tcpPool:    zpool.NewRawPool(config.DefaultMaxConns, config.DefaultMaxPipe, config.DefaultMaxPoolTotalConns, dnscryptExtractKey),
 	}
 }
 
@@ -115,24 +110,44 @@ func (c *Client) Execute(ctx context.Context, msg *dns.Msg, server *config.Upstr
 		return nil, fmt.Errorf("dnscrypt resolver state: %w", err)
 	}
 
-	// Use a bounded loop instead of recursion for TC retries — the
-	// minQueryLen doubles each round, converging in O(log n).
+	resp, retryTCP, err := c.executeOnce(ctx, msg, state, stampAddr, providerName, server, useTCP, route, false)
+	if err != nil {
+		return nil, err
+	}
+	if !retryTCP {
+		return resp, nil
+	}
+	// §5.4.2 item 1 (MUST): on TC, send the query again using TCP.  The
+	// escalated UDP padding target was already recorded (item 2).
+	if route == nil {
+		// Direct: TCP carries §5.4.3 random padding and no UDP size cap, so
+		// one retry resolves any truncation the UDP budget could not.
+		// Depth-1 recursion: the TCP attempt below never sets retryTCP.
+		return c.Execute(ctx, msg, server, true)
+	}
+	// Relayed (§11.8): the relay forwards the inner query upstream over UDP
+	// regardless of the client→relay transport, so the TCP retry must still
+	// carry the (escalated) inner UDP padding — only the leg changes.  Each
+	// TC'd round escalates the budget first, converging in O(log n).
 	for range maxTCRetries {
-		resp, retry, err := c.executeOnce(ctx, msg, state, stampAddr, providerName, server, useTCP, route)
+		resp, retry, err := c.executeOnce(ctx, msg, state, stampAddr, providerName, server, false, route, true)
 		if err != nil {
 			return nil, err
 		}
 		if !retry {
 			return resp, nil
 		}
-		// retry == true: TC escalation succeeded, loop again
 	}
-	return nil, errors.New("query still truncated after max TC retries")
+	return nil, errors.New("relayed query still truncated after TC escalation")
 }
 
 // executeOnce performs a single DNSCrypt query attempt.
-// Returns (response, shouldRetry, error).
-// shouldRetry is true when TC was handled by escalating minQueryLen.
+// Returns (response, retryOverTCP, error).
+// retryOverTCP is true when the response was truncated — the caller MUST
+// retry the same query over TCP (draft-denis-dprive-dnscrypt §5.4.2 item 1).
+// forceTCPWire moves the encrypted query to the TCP transport while keeping
+// its UDP padding — the relayed TC retry and the oversized-relayed-query
+// path both ride it (§11.6/§11.8).
 func (c *Client) executeOnce(
 	ctx context.Context,
 	msg *dns.Msg,
@@ -141,6 +156,7 @@ func (c *Client) executeOnce(
 	server *config.UpstreamServer,
 	useTCP bool,
 	route *anonRoute,
+	forceTCPWire bool,
 ) (*dns.Msg, bool, error) {
 	// Pooled pack buffer — prepareQuery consumes msg.Data synchronously
 	// (encrypting into a fresh output), so the buffer is released right
@@ -179,21 +195,37 @@ func (c *Client) executeOnce(
 		return nil, false, fmt.Errorf("encrypting dnscrypt query: %w", err)
 	}
 
+	// tcpWire selects the transport the encrypted query rides on.  It
+	// defaults to useTCP, but two relayed cases move a UDP-padded query onto
+	// the TCP leg (the padding itself stays UDP-sized: the relay forwards
+	// the inner query upstream over UDP, so the inner size budget must not
+	// shrink — §11.8): the caller-forced TC retry, and a padded query whose
+	// wire size exceeds the UDP payload-size target (§11.6 — the anonymized
+	// prefix can push a PQ ciphertext query past 1232 bytes).
+	tcpWire := useTCP || forceTCPWire
+	if route != nil && !useTCP &&
+		len(encrypted)+dnscryptcrypto.AnonymizedOverhead > pool.UDPBufferSize {
+		tcpWire = true
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: DNSCrypt relayed query exceeds the UDP payload target, riding TCP to the relay | wire_len=%d", len(encrypted)+dnscryptcrypto.AnonymizedOverhead)
+		}
+	}
+
 	proxyDialer := c.proxyDialer(server)
 	network := "udp"
-	if useTCP {
+	if tcpWire {
 		network = "tcp"
 	}
-	// Reuse pooled connections — the per-query socket()/connect()/close()
-	// syscall churn was the outbound hot path's dominant cost.  TCP is
-	// multiplexed through the raw frame pool (routed by the client-nonce
-	// prefix).  Proxied sockets are pooled too: the pool key includes the
-	// proxy, and the dialFunc establishes the SOCKS5 ASSOCIATE/TCP relay —
-	// the handshake is paid once per socket instead of per query.  A
-	// saturated/shut-down pool must fail the query — its caps exist precisely
-	// to bound concurrent dials, and a per-query fallback would bypass them
-	// (same discipline as plain/udp.go); only failures a fresh socket could
-	// still fix keep the per-query dial.
+	// Reuse pooled UDP connections — the per-query socket()/connect()/close()
+	// syscall churn was the outbound hot path's dominant cost.  TCP is NOT
+	// pooled: one connection per transaction (§5.4.4 prohibits multiple
+	// transactions on the same TCP connection).  Proxied UDP sockets are
+	// pooled too: the pool key includes the proxy, and the dialFunc
+	// establishes the SOCKS5 ASSOCIATE relay — the handshake is paid once
+	// per socket instead of per query.  A saturated/shut-down pool must fail
+	// the query — its caps exist precisely to bound concurrent dials, and a
+	// per-query fallback would bypass them (same discipline as plain/udp.go);
+	// only failures a fresh socket could still fix keep the per-query dial.
 	dialAddr := state.serverAddress
 	if route != nil {
 		dialAddr = route.dialAddr
@@ -203,9 +235,8 @@ func (c *Client) executeOnce(
 		poolKey += "|" + server.Proxy
 	}
 	var pooledUDP *zpool.UDPConn
-	var pooledTCP *zpool.RawConn
 	var conn net.Conn
-	if !useTCP && c.udpPool != nil {
+	if !tcpWire && c.udpPool != nil {
 		pooledUDP, err = c.udpPool.Acquire(ctx, poolKey, dialAddr, false, func(dialCtx context.Context, addr string) (net.Conn, error) {
 			if proxyDialer != nil {
 				return proxyDialer.DialUDP(dialCtx, addr)
@@ -226,32 +257,10 @@ func (c *Client) executeOnce(
 				log.Debugf("UPSTREAM: DNSCrypt UDP pool acquire failed for %s: %v", state.serverAddress, err)
 			}
 		}
-	} else if useTCP && c.tcpPool != nil {
-		pooledTCP, err = c.tcpPool.Acquire(ctx, poolKey, dialAddr, func(dialCtx context.Context, addr string) (net.Conn, error) {
-			if proxyDialer != nil {
-				return proxyDialer.DialContext(dialCtx, "tcp", addr)
-			}
-			var d net.Dialer
-			return resolv.Default.DialContext(dialCtx, "tcp", addr, &d)
-		})
-		if err != nil {
-			if ctx.Err() != nil ||
-				errors.Is(err, zpool.ErrNoAvailableSocket) ||
-				errors.Is(err, zpool.ErrMaxConnsReached) ||
-				errors.Is(err, zpool.ErrPoolShutdown) {
-				return nil, false, err
-			}
-			// Dial failed — fall back to a per-query dial rather than
-			// failing the query (TCP is already the fallback path; the
-			// pool must not become a new failure mode).
-			if log.IsDebug() {
-				log.Debugf("UPSTREAM: DNSCrypt TCP pool acquire failed for %s: %v", state.serverAddress, err)
-			}
-		}
 	}
-	if pooledUDP == nil && pooledTCP == nil {
+	if pooledUDP == nil {
 		if proxyDialer != nil {
-			if useTCP {
+			if tcpWire {
 				conn, err = proxyDialer.DialContext(ctx, "tcp", dialAddr)
 			} else {
 				conn, err = proxyDialer.DialUDP(ctx, dialAddr)
@@ -302,20 +311,7 @@ func (c *Client) executeOnce(
 		}
 		pooledWire = wire
 		respPayload = wire[dns.MsgPrefixSize:]
-	case pooledTCP != nil:
-		// Pooled TCP: the raw pool frames the encrypted query and routes the
-		// response by the client-nonce prefix — same header shape as UDP.
-		// Decrypt below re-checks the nonce half and the message ID.
-		pooledPayload = true
-		respPayload, err = pooledTCP.Exchange(ctx, route.anonymized(encrypted), zpool.BytesKey(clientNonce[:dnscryptcrypto.NonceSize/2]))
-		if err != nil {
-			if pooledTCP.IsDead() {
-				c.tcpPool.Remove(pooledTCP)
-			}
-			// Same as raw TCP: a read error is not a certificate problem.
-			return nil, false, errors.Join(errReadResponse, err)
-		}
-	case useTCP:
+	case tcpWire:
 		if writeErr := dnscryptcrypto.WritePrefixed(route.anonymized(encrypted), conn); writeErr != nil {
 			return nil, false, fmt.Errorf("writing dnscrypt TCP query: %w", writeErr)
 		}
@@ -423,30 +419,28 @@ func (c *Client) executeOnce(
 	}
 
 	if response.Truncated {
-		// §5.4.2: escalate by at least 64 bytes on TC.  We double each
-		// round to converge in O(log n) — matching dnscrypt-proxy's
-		// blindAdjust().  The +64 floor is the RFC minimum.  The EWMA is
-		// reset to the new budget so a concurrent shrink cannot undo the
-		// escalation (estimator state is atomic — no lock on the read path).
-		if state.blindAdjust() {
-			if log.IsDebug() {
-				log.Debugf("UPSTREAM: DNSCrypt min-query-len escalated to %d after TC", state.minQueryLen.Load())
-			}
-			pool.DefaultMessage.Put(response)
-			return nil, true, nil // signal retry
+		// §5.4.2 item 2: record the larger UDP padding target for future UDP
+		// queries — blindAdjust at least doubles the budget (+64 floor is
+		// the RFC minimum) and resets the EWMA so a concurrent shrink cannot
+		// undo the escalation.  This is bookkeeping only; the truncated query
+		// itself goes straight to TCP.
+		if state.blindAdjust() && log.IsDebug() {
+			log.Debugf("UPSTREAM: DNSCrypt min-query-len escalated to %d after TC", state.minQueryLen.Load())
 		}
-		// RFC §5.4.2 MUST: if padding escalation can't resolve
-		// the TC, retry the query over TCP instead.
-		if !useTCP {
+		if useTCP {
+			// The caller already chose TCP and the response is still
+			// truncated: deliver an error, not a truncated payload — the
+			// caller would otherwise parse and cache incomplete data
+			// without any TC awareness.
 			pool.DefaultMessage.Put(response)
-			resp, err := c.Execute(ctx, msg, server, true)
-			return resp, false, err
+			return nil, false, errors.New("response still truncated over TCP")
 		}
-		// TCP still truncated at the max escalation: deliver an error, not
-		// a truncated payload — the caller would otherwise parse and cache
-		// incomplete data without any TC awareness.
+		// §5.4.2 item 1 (MUST): send the query again using TCP — no
+		// intermediate UDP escalation rounds.  The caller picks the retry
+		// shape: direct → random §5.4.3 TCP padding; relayed → escalated
+		// inner UDP padding on the TCP leg (§11.8).
 		pool.DefaultMessage.Put(response)
-		return nil, false, errors.New("response still truncated over TCP at max query length")
+		return nil, true, nil
 	}
 
 	// Feed the observed response size into the estimator: when responses
@@ -544,21 +538,15 @@ func (c *Client) Close() {
 	if c.udpPool != nil {
 		c.udpPool.Shutdown()
 	}
-	if c.tcpPool != nil {
-		c.tcpPool.Shutdown()
-	}
 }
 
-// ReapDead drops dead sockets/connections from the DNSCrypt UDP and TCP
-// pools.  Called periodically by the server.
+// ReapDead drops dead sockets from the DNSCrypt UDP pool.  Called
+// periodically by the server.
 func (c *Client) ReapDead() {
 	if c == nil {
 		return
 	}
 	if c.udpPool != nil {
 		c.udpPool.ReapDead()
-	}
-	if c.tcpPool != nil {
-		c.tcpPool.ReapDead()
 	}
 }

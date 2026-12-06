@@ -49,20 +49,6 @@ func TestPoolAcquire_WarmZeroAlloc(t *testing.T) {
 			return err
 		})
 	})
-
-	t.Run("raw", func(t *testing.T) {
-		dial := fakeDialer()
-		p := NewRawPool(4, 16, 0, rawTestExtractor)
-		defer p.Shutdown()
-
-		if _, err := p.Acquire(ctx, key, key, dial); err != nil {
-			t.Fatalf("warm acquire: %v", err)
-		}
-		assertWarmAcquireZeroAlloc(t, func() error {
-			_, err := p.Acquire(ctx, key, key, dial)
-			return err
-		})
-	})
 }
 
 // assertWarmAcquireZeroAlloc fails when a warm acquire allocates, on average,

@@ -5,6 +5,8 @@
 package dnscrypt
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"time"
@@ -31,6 +33,26 @@ type keyEntry struct {
 	classicalTXT []string
 	pqTXT        []string
 	pqWireSize   int
+}
+
+// ticketKeyGen is one ticket-key generation (§11.7): the sealing key TK and
+// the 4-byte identifier embedded in every ticket it seals (first 4 bytes of
+// SHA-256(TK)).
+type ticketKeyGen struct {
+	key [dnscryptcrypto.XchachaKeySize]byte
+	id  [dnscryptcrypto.TicketKeyIDSize]byte
+}
+
+// ticketKeyRing is the immutable ticket-key view published atomically (same
+// snapshot discipline as keySnapshot): cur seals new tickets, prev (nil
+// before the first rotation) still opens tickets presented after a rotation.
+// The ring never holds more than current + previous — tickets live
+// DefaultDNSCryptPQTicketLifetime (600s) ≪ one renewal interval (8h), so the
+// superseded generation is erased at the next rotation (§11.7: "ticket keys
+// MUST be erased promptly at rotation").
+type ticketKeyRing struct {
+	cur  ticketKeyGen
+	prev *ticketKeyGen
 }
 
 // newKeyEntry precomputes the pair's TXT chunks (classical and PQ) and the
@@ -65,8 +87,8 @@ func (s *Server) ResetKeys() error {
 	// Clear old shared key cache before replacing to release cached keys.
 	s.sharedKeyCache.Clear()
 	s.sharedKeyCache = lrumap.New[[32]byte, [32]byte](config.DefaultDNSCryptSharedKeyCacheSize)
-	// The PQ ticket key is fixed (derived from the signing key at startup);
-	// it is not rotated alongside cert keys.
+	// The PQ ticket key is NOT rotated here (ResetKeys only changes cert
+	// windows); it turns over on the renewal ticker via rotateTicketKey.
 	serial := entries[0].pair.Classical.Serial
 	s.keys = entries
 	s.publishKeys()
@@ -114,11 +136,51 @@ func (s *Server) renewalLoop() {
 			return
 		case <-renewal.C:
 			s.updateKeys()
+			// §11.7: rotate the ticket key on the cert-renewal cadence —
+			// the ticket-key lifetime must not be shorter than the ticket
+			// lifetime, and one renewal (8h) covers every presentable
+			// ticket (600s) many times over.
+			s.rotateTicketKey()
 		case <-purge.C:
 			s.purgeExpiredKeys()
 		case <-s.rotateCh:
 			return
 		}
+	}
+}
+
+// newTicketKeyGen mints a fresh ticket-key generation: a crypto-random TK
+// with its ID derived as the first 4 bytes of SHA-256(TK) (§11.7).
+func newTicketKeyGen() (ticketKeyGen, error) {
+	var g ticketKeyGen
+	if _, err := rand.Read(g.key[:]); err != nil {
+		return g, fmt.Errorf("generating ticket key: %w", err)
+	}
+	id := sha256.Sum256(g.key[:])
+	copy(g.id[:], id[:dnscryptcrypto.TicketKeyIDSize])
+	return g, nil
+}
+
+// rotateTicketKey advances the ticket-key ring (§11.7: "ticket keys MUST be
+// erased promptly at rotation"): the outgoing current generation is kept
+// openable as previous, and the superseded previous generation is erased —
+// dropped from the ring entirely, so no future ticket can be opened with it
+// (in-flight readers finish against their own loaded snapshot; the dropped
+// memory becomes collectable).
+func (s *Server) rotateTicketKey() {
+	g, err := newTicketKeyGen()
+	if err != nil {
+		log.Warnf("DNSCRYPT: ticket key rotation failed (keeping current): %v", err)
+		return
+	}
+	next := &ticketKeyRing{cur: g}
+	if old := s.ticketKeys.Load(); old != nil {
+		p := old.cur // value copy — the old ring is dropped whole
+		next.prev = &p
+	}
+	s.ticketKeys.Store(next)
+	if log.IsDebug() {
+		log.Debugf("DNSCRYPT: ticket key rotated (previous generation remains openable)")
 	}
 }
 
@@ -198,8 +260,9 @@ func (s *Server) updateKeys() {
 		// Clear old shared key cache before replacing to release cached keys.
 		s.sharedKeyCache.Clear()
 		s.sharedKeyCache = lrumap.New[[32]byte, [32]byte](config.DefaultDNSCryptSharedKeyCacheSize)
-		// The PQ ticket key is fixed (derived from the signing key at
-		// startup); it is not rotated alongside cert keys.
+		// The PQ ticket key is rotated by renewalLoop alongside this call —
+		// not here: updateKeys also runs at startup, where rotating would
+		// needlessly demote the fresh generation to previous.
 	}
 	active := len(s.keys)
 	s.publishKeys()
@@ -279,12 +342,24 @@ func buildCertTXTForCert(cert *dnscryptcrypto.Certificate) []string {
 		return nil
 	}
 	escaped := escapeBackslash(certBytes)
-	// Maximum length of a single DNS TXT character-string per RFC 1035 §3.3.
+	return chunkEscapedTXT(escaped)
+}
+
+// chunkEscapedTXT splits escaped cert bytes into RFC 1035 §3.3
+// character-strings (≤255 bytes each), never splitting a doubled backslash
+// across a boundary: every '\' in the escaped form is the first half of a
+// "\\" pair, and the consuming parser folds the pair on the JOINED string —
+// a chunk ending in a lone '\' would escape-decode as the wrong byte.
+func chunkEscapedTXT(escaped []byte) []string {
 	const maxChunk = 255
 	var chunks []string
-	for i := 0; i < len(escaped); i += maxChunk {
+	for i := 0; i < len(escaped); {
 		end := min(i+maxChunk, len(escaped))
+		if end < len(escaped) && escaped[end-1] == '\\' && escaped[end] == '\\' {
+			end--
+		}
 		chunks = append(chunks, string(escaped[i:end]))
+		i = end
 	}
 	return chunks
 }

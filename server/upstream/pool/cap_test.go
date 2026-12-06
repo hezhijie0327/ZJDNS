@@ -146,54 +146,6 @@ func TestConnPool_GlobalCapEvictsLRU(t *testing.T) {
 	}
 }
 
-// TestRawPool_GlobalCapEvictsLRU verifies the raw-frame pool enforces the
-// same global cap.
-func TestRawPool_GlobalCapEvictsLRU(t *testing.T) {
-	_, addr := startFakeRawServer(t, 0)
-	p := NewRawPool(4, 16, 2, rawTestExtractor)
-
-	dialFunc := func(ctx context.Context, a string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", a)
-	}
-
-	c1, err := p.Acquire(context.Background(), "key1", addr, dialFunc)
-	if err != nil {
-		t.Fatalf("acquire 1: %v", err)
-	}
-	c2, err := p.Acquire(context.Background(), "key2", addr, dialFunc)
-	if err != nil {
-		t.Fatalf("acquire 2: %v", err)
-	}
-	c1.lastUsed.Store(100)
-	c2.lastUsed.Store(200)
-
-	c3, err := p.Acquire(context.Background(), "key3", addr, dialFunc)
-	if err != nil {
-		t.Fatalf("acquire 3: %v", err)
-	}
-	if c3 == nil {
-		t.Fatal("acquire 3 returned nil connection")
-	}
-
-	if !c1.IsDead() {
-		t.Error("LRU connection (c1) must be evicted at the global cap")
-	}
-	if c2.IsDead() {
-		t.Error("c2 must survive — it is not the LRU")
-	}
-
-	p.mu.Lock()
-	total, keys := p.total, len(p.conns)
-	p.mu.Unlock()
-	if total != 2 {
-		t.Errorf("total = %d, want 2", total)
-	}
-	if keys != 2 {
-		t.Errorf("keys = %d, want 2", keys)
-	}
-}
-
 // TestConnPool_GlobalCapBusyOvershoot verifies the soft-cap contract for the
 // TCP pool: with every connection busy at maxTotal, a new dial overshoots
 // the cap instead of evicting an in-flight connection and failing its
@@ -225,48 +177,6 @@ func TestConnPool_GlobalCapBusyOvershoot(t *testing.T) {
 	defer c2.inFlight.Add(-1)
 
 	c3, err := p.Acquire(context.Background(), "key3", l.Addr().String(), dialFunc)
-	if err != nil {
-		t.Fatalf("acquire 3: %v", err)
-	}
-	if c3 == nil {
-		t.Fatal("acquire 3 returned nil connection")
-	}
-	if c1.IsDead() || c2.IsDead() {
-		t.Error("busy connections must never be evicted at the global cap")
-	}
-	p.mu.Lock()
-	total := p.total
-	p.mu.Unlock()
-	if total != 3 {
-		t.Errorf("total = %d, want 3 (soft-cap overshoot)", total)
-	}
-}
-
-// TestRawPool_GlobalCapBusyOvershoot verifies the raw-frame pool enforces
-// the same soft-cap contract.
-func TestRawPool_GlobalCapBusyOvershoot(t *testing.T) {
-	_, addr := startFakeRawServer(t, 0)
-	p := NewRawPool(4, 16, 2, rawTestExtractor)
-
-	dialFunc := func(ctx context.Context, a string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", a)
-	}
-
-	c1, err := p.Acquire(context.Background(), "key1", addr, dialFunc)
-	if err != nil {
-		t.Fatalf("acquire 1: %v", err)
-	}
-	c2, err := p.Acquire(context.Background(), "key2", addr, dialFunc)
-	if err != nil {
-		t.Fatalf("acquire 2: %v", err)
-	}
-	c1.inFlight.Add(1)
-	c2.inFlight.Add(1)
-	defer c1.inFlight.Add(-1)
-	defer c2.inFlight.Add(-1)
-
-	c3, err := p.Acquire(context.Background(), "key3", addr, dialFunc)
 	if err != nil {
 		t.Fatalf("acquire 3: %v", err)
 	}

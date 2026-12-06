@@ -31,6 +31,20 @@ type ResponseContext struct {
 	queryPlaintext []byte
 }
 
+// Query-padding policy (RFC 8467 §4.1 via RFC 9230 §6.1/§11): the client
+// pads the query plaintext so the ciphertext length stops leaking the query
+// size to the relay and any observer.  Responses are never padded here —
+// response padding stays at the EDNS(0) layer (RFC 7830), and the
+// cross-implementation vectors pin response plaintexts byte-exactly.
+const (
+	// queryPaddingBlock is the RFC 8467 §4.1 query block size: clients
+	// SHOULD pad queries to the closest multiple of 128 octets.
+	queryPaddingBlock = 128
+	// plaintextHeaderSize is the ObliviousDoHMessagePlaintext framing
+	// overhead: the two uint16 length prefixes (RFC 9230 §6.1).
+	plaintextHeaderSize = 4
+)
+
 // SealQuery encrypts a DNS query under the Target config's public key
 // (RFC 9230 §6.2 encrypt_query_body, §7).  HPKE setup runs per query with a
 // fresh ephemeral key — queries are never reused or cacheable.  Hot-path
@@ -55,7 +69,7 @@ func SealQueryPrepared(dnsMessage []byte, p *PreparedConfig) (*Message, *QueryCo
 	if err != nil {
 		return nil, nil, fmt.Errorf("hpke setup: %w", err)
 	}
-	pt := (&Plaintext{DNSMessage: dnsMessage}).Marshal()
+	pt := (&Plaintext{DNSMessage: dnsMessage, Padding: make([]byte, queryPaddingLen(dnsMessage))}).Marshal()
 	ct, err := sealer.Seal(pt, queryAAD(p.keyID))
 	if err != nil {
 		return nil, nil, fmt.Errorf("seal query: %w", err)
@@ -185,4 +199,14 @@ func (rc *ResponseContext) sealResponse(dnsMessage, padding, nonce []byte) (*Mes
 		return nil, errors.New("sealed response exceeds the uint16 wire limit")
 	}
 	return &Message{Type: MessageTypeResponse, KeyID: nonce, EncryptedMessage: ct}, nil
+}
+
+// queryPaddingLen returns the zero padding length (RFC 9230 §6.1 §padding
+// field) that aligns the marshaled query plaintext — the length an observer
+// infers from the ciphertext — to the next RFC 8467 §4.1 128-octet block
+// boundary.  An already-aligned message needs none, the same >= 0 block
+// arithmetic as the EDNS(0) padding in edns/padding.go.  Client sealing path
+// only; responses must stay unpadded.
+func queryPaddingLen(dnsMessage []byte) int {
+	return (queryPaddingBlock - (plaintextHeaderSize+len(dnsMessage))%queryPaddingBlock) % queryPaddingBlock
 }

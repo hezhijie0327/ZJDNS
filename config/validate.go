@@ -111,7 +111,9 @@ func validateConfig(cfg *ServerConfig) error {
 }
 
 // validateDNSCryptRotation checks the DNSCrypt key-rotation period: the
-// same Go-duration floor as the oDoH rotation knobs.
+// same Go-duration floor as the oDoH rotation knobs, plus a ceiling at the
+// certificate validity — a renewal longer than the certificates it mints
+// would keep expired windows in service.
 func validateDNSCryptRotation(cfg *ServerConfig) error {
 	v := cfg.Server.Certificate.DNSCrypt.KeyRotationPeriod
 	if v == "" {
@@ -120,6 +122,9 @@ func validateDNSCryptRotation(cfg *ServerConfig) error {
 	d, err := time.ParseDuration(v)
 	if err != nil || d < DefaultODoHKeyRotationMin {
 		return fmt.Errorf("server.certificate.dnscrypt.key_rotation_period must be a duration of at least %s, got %q", DefaultODoHKeyRotationMin, v)
+	}
+	if d > DefaultDNSCryptCertificateTTL {
+		return fmt.Errorf("server.certificate.dnscrypt.key_rotation_period must not exceed the certificate validity %s, got %q", DefaultDNSCryptCertificateTTL, v)
 	}
 	return nil
 }
@@ -142,9 +147,12 @@ func validateODoHEndpoint(cfg *ServerConfig) error {
 			return fmt.Errorf("server.protocol.odoh.key_seed must be at least 16 bytes of hex, got %d", len(seed))
 		}
 	}
-	if odoh.KeyRotationPeriod != "" {
+	// "off" explicitly disables the default daily rotation (RFC 9230 §5);
+	// a zero duration ("0") means the same, any other value is a duration
+	// above the floor.
+	if odoh.KeyRotationPeriod != "" && odoh.KeyRotationPeriod != ODoHRotationOff {
 		d, err := time.ParseDuration(odoh.KeyRotationPeriod)
-		if err != nil || d < DefaultODoHKeyRotationMin {
+		if err != nil || (d > 0 && d < DefaultODoHKeyRotationMin) {
 			return fmt.Errorf("server.protocol.odoh.key_rotation_period must be a duration of at least %s, got %q", DefaultODoHKeyRotationMin, odoh.KeyRotationPeriod)
 		}
 	}

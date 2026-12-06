@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -66,6 +68,17 @@ type State struct {
 	pqTicketExpiry    time.Time
 	pqCiphertext      []byte
 	pqEncapsulatedKey [dnscryptcrypto.SharedKeySize]byte
+
+	// Network fingerprint for resumption tickets (draft-denis-dprive-
+	// dnscrypt §11.7.3): a ticket is a linkable handle bound to the
+	// network it was obtained on, so a moved host must discard it.
+	// netAddrsSnap is the last-seen interface-address snapshot,
+	// netCheckedAt the log.NowUnix() of that check (throttled to
+	// DefaultDNSCryptNetChangeCheckInterval — never per query).
+	// listAddrs is injectable for tests.
+	netAddrsSnap string
+	netCheckedAt int64
+	listAddrs    func() ([]net.Addr, error)
 }
 
 // ewmaDecay is the SimpleEWMA decay factor of the response-size estimator.
@@ -115,6 +128,43 @@ func (s *State) blindAdjust() bool {
 			return true
 		}
 	}
+}
+
+// checkNetworkMoved discards the PQ resumption ticket and resume secret when
+// the host's interface address set changed since the last check — the ticket
+// is a stable, linkable identifier (draft-denis-dprive-dnscrypt §11.7.3: "a
+// client SHOULD therefore treat a ticket as bound to the network on which it
+// was obtained ... discard the stored ticket and resume-secret").  The
+// snapshot is recomputed at most every DefaultDNSCryptNetChangeCheckInterval
+// (never per query); the first call only records the baseline.  Called with
+// state.mu held, before prepareQuery decides between a resumed and a fresh
+// query — a wiped ticket falls through to fresh X-Wing encapsulation.
+func (s *State) checkNetworkMoved(now int64) {
+	if s.listAddrs == nil {
+		return
+	}
+	if now-s.netCheckedAt < int64(config.DefaultDNSCryptNetChangeCheckInterval/time.Second) {
+		return
+	}
+	s.netCheckedAt = now
+	addrs, err := s.listAddrs()
+	if err != nil {
+		return // keep the ticket when the address set cannot be read
+	}
+	snaps := make([]string, len(addrs))
+	for i, a := range addrs {
+		snaps[i] = a.String()
+	}
+	slices.Sort(snaps)
+	snap := strings.Join(snaps, ",")
+	if s.netAddrsSnap != "" && snap != s.netAddrsSnap {
+		s.pqTicket = nil
+		s.pqResumeSecret = [dnscryptcrypto.SharedKeySize]byte{}
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: DNSCrypt PQ resumption ticket discarded after network change")
+		}
+	}
+	s.netAddrsSnap = snap
 }
 
 // resolveStamp extracts the server address, provider name, and public key from
@@ -226,9 +276,9 @@ func (c *Client) fetchState(
 ) (*State, error) {
 	certQuery := &dns.Msg{}
 	certQuery.RecursionDesired = true
-	// Random ID: the pooled TCP cert fetch routes responses by the echoed
-	// message ID (2-byte key in the raw pool), so a fixed zero ID would make
-	// sequential fetches on the same connection indistinguishable from stale.
+	// Random ID: the pooled UDP cert fetch routes responses by the echoed
+	// message ID (2-byte key in the pool), so a fixed zero ID would make
+	// sequential fetches indistinguishable from stale responses.
 	certQuery.ID = uint16(rand.Uint32()) //nolint:gosec // G404: DNS message ID — not cryptographic
 	txtRR := new(dns.TXT)
 	txtRR.Hdr = dns.Header{Name: providerName, Class: dns.ClassINET}
@@ -238,9 +288,18 @@ func (c *Client) fetchState(
 		return nil, fmt.Errorf("packing cert query: %w", err)
 	}
 
+	// §11.3: a client retrieving PQ certificates over UDP MUST pad the cert
+	// query to cover the rollover certificate set, exactly as a query that
+	// carries a ciphertext is already large enough to cover its response —
+	// otherwise the target withholds the PQ records and the client silently
+	// drops to classical for the duration of every rollover window.  Relayed
+	// queries subtract the anonymized prefix: the budget bounds the whole
+	// datagram at the relay's upstream hop (§10.3 item 2).
+	paddedLen := config.DefaultDNSCryptRelayCertProbePaddedLen
 	if route != nil {
-		padCertQuery(certQuery, config.DefaultDNSCryptRelayCertProbePaddedLen-dnscryptcrypto.AnonymizedOverhead)
+		paddedLen -= dnscryptcrypto.AnonymizedOverhead
 	}
+	padCertQuery(certQuery, paddedLen)
 	resp, err := c.fetchCert(ctx, addr, certQuery.Data, preferTCP, server, route)
 	if err != nil {
 		return nil, fmt.Errorf("fetching dnscrypt cert from %s: %w", addr, err)
@@ -255,9 +314,12 @@ func (c *Client) fetchState(
 		return nil, fmt.Errorf("parsing dnscrypt cert: %w", err)
 	}
 
-	// Prefer PQ by default (matching official dnscrypt-proxy).
-	// Set "pqdnscrypt": false to use classical XChacha20Poly1305 only.
-	preferPQ := true
+	// "pqdnscrypt" records provisioned PQ knowledge (draft-denis-dprive-
+	// dnscrypt §11.9): true is strict — a certificate response without a
+	// usable PQ certificate fails the fetch, never falling back to a
+	// classical <es-version>; the normal cert-fetch retry handles recovery.
+	// Default false: a client without provisioning MAY fall back.
+	preferPQ := false
 	if server.PQDNSCrypt != nil {
 		preferPQ = *server.PQDNSCrypt
 	}
@@ -276,9 +338,10 @@ func (c *Client) fetchState(
 	return state, nil
 }
 
-// buildState constructs a State from parsed certificates.  When preferPQ is
-// true and a PQ cert is available, the state uses PQ; otherwise classical.
-// The shared key is always derived from the classical cert's X25519 public key.
+// buildState constructs a State from parsed certificates.  With preferPQ
+// (provisioned PQ knowledge, draft-denis-dprive-dnscrypt §11.9) the response
+// MUST contain a usable PQ certificate — a classical-only response is an
+// error, never a fallback; without provisioning the classical cert is used.
 func (c *Client) buildState(
 	addr, providerName string,
 	publicKey []byte,
@@ -288,7 +351,10 @@ func (c *Client) buildState(
 	var esVersion dnscryptcrypto.CryptoConstruction
 	var selectedCert *dnscryptcrypto.Certificate
 	switch {
-	case preferPQ && cert.pq != nil:
+	case preferPQ:
+		if cert.pq == nil {
+			return nil, fmt.Errorf("no PQ dnscrypt certificate for %q (draft-denis-dprive-dnscrypt §11.9: provisioned PQ resolvers must not fall back to classical)", providerName)
+		}
 		esVersion = dnscryptcrypto.XWingPQ
 		selectedCert = cert.pq
 		log.Debugf("UPSTREAM: DNSCrypt PQ selected for %s (serial=%d)", addr, selectedCert.Serial)
@@ -325,6 +391,7 @@ func (c *Client) buildState(
 		clientMagic:   selectedCert.ClientMagic,
 		esVersion:     esVersion,
 		expires:       time.Now().Add(config.DefaultDNSCryptCertificateCacheTTL),
+		listAddrs:     net.InterfaceAddrs,
 	}
 	state.minQueryLen.Store(int32(config.DefaultDNSCryptMinQueryLen))
 	state.ewmaQuerySize.Store(math.Float64bits(float64(config.DefaultDNSCryptMinQueryLen)))

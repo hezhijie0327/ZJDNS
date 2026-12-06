@@ -77,12 +77,13 @@ func GenerateResolverConfig(providerName string, privateKey ed25519.PrivateKey) 
 }
 
 // NewCert generates a signed classical X25519-XChacha20Poly1305 certificate.
-// The serial is always 1 (matching the reference encrypted-dns-server) and
-// timestamps are provided by the caller to guarantee alignment with the
-// paired PQ cert.
+// The serial is the certificate's ts_start (draft-denis-dprive-dnscrypt
+// §5.5): deterministic per window, monotonic across windows — a client
+// seeing a higher serial knows a newer certificate is available.  Timestamps
+// are provided by the caller to guarantee alignment with the paired PQ cert.
 func (rc *ResolverConfig) NewCert(notBefore, notAfter uint32) (cert *dnscryptcrypto.Certificate, err error) {
 	cert = &dnscryptcrypto.Certificate{
-		Serial:    1,
+		Serial:    notBefore,
 		NotAfter:  notAfter,
 		NotBefore: notBefore,
 		ESVersion: dnscryptcrypto.XChacha20Poly1305,
@@ -119,9 +120,9 @@ func (rc *ResolverConfig) NewCert(notBefore, notAfter uint32) (cert *dnscryptcry
 }
 
 // NewPQCert generates a signed PQ X-Wing certificate deterministically derived
-// from the same X25519 seed as the classical cert.  The serial is always 1
-// (matching the reference encrypted-dns-server) and timestamps are provided
-// by the caller to guarantee alignment.
+// from the same X25519 seed as the classical cert.  The serial is the
+// certificate's ts_start (§5.5 — see NewCert) and timestamps are provided by
+// the caller to guarantee alignment.
 func (rc *ResolverConfig) NewPQCert(notBefore, notAfter uint32) (cert *dnscryptcrypto.Certificate, err error) {
 	resolverSk, err := dnscryptcrypto.HexDecodeKey(rc.ResolverSk)
 	if err != nil {
@@ -131,7 +132,7 @@ func (rc *ResolverConfig) NewPQCert(notBefore, notAfter uint32) (cert *dnscryptc
 	pk, sk := dnscryptcrypto.DerivePQKeys(resolverSk)
 
 	cert = &dnscryptcrypto.Certificate{
-		Serial:       1,
+		Serial:       notBefore,
 		NotAfter:     notAfter,
 		NotBefore:    notBefore,
 		ESVersion:    dnscryptcrypto.XWingPQ,
@@ -159,7 +160,7 @@ func (rc *ResolverConfig) NewPQCert(notBefore, notAfter uint32) (cert *dnscryptc
 }
 
 // NewCertPair generates both classical and PQ certificates for a single key
-// window.  Both certs share the same Serial (always 1), NotBefore, and
+// window.  Both certs share the same Serial (= ts_start), NotBefore, and
 // NotAfter.  timestamps are caller-provided so persisted windows can be
 // recreated exactly; the default window is now → now+DefaultDNSCryptCertificateTTL.
 func (rc *ResolverConfig) NewCertPair(notBefore, notAfter uint32) (*dnscryptcrypto.CertPair, error) {

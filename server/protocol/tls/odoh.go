@@ -12,7 +12,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strings"
 	"zjdns/config"
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
@@ -117,7 +116,7 @@ func (s *Server) routeODOH(w http.ResponseWriter, r *http.Request) bool {
 		s.serveODoH(w, r)
 		return true
 	case s.odohQueryPath:
-		if odohIsMediaType(r.Header.Get("Content-Type"), config.MimeTypeODOH) {
+		if odoh.IsMediaType(r.Header.Get("Content-Type"), config.MimeTypeODOH) {
 			s.serveODoH(w, r)
 			return true
 		}
@@ -180,7 +179,9 @@ func (s *Server) serveODoHQuery(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "only POST is allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, config.MimeTypeODOH) {
+	// RFC 9230 §4.1: the target validates the oDoH media type strictly —
+	// case and parameters tolerated, suffix extensions rejected.
+	if ct := r.Header.Get("Content-Type"); !odoh.IsMediaType(ct, config.MimeTypeODOH) {
 		http.Error(w, "only contentType oblivious-dns-message allowed", http.StatusUnsupportedMediaType)
 		return
 	}

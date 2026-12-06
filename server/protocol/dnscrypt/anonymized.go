@@ -105,6 +105,22 @@ var quicV1Magic = [8]byte{0, 0, 0, 0, 0, 0, 0, 1}
 // delimiter).  Computed once — the runtime check is a size+prefix test.
 var relayMinResponseSize = dnscryptcrypto.MinResponseOverhead(dnscryptcrypto.XChacha20Poly1305) + dns.MsgHeaderSize
 
+// relayForbiddenTargetPrefixes are the IANA special-use ranges §10.3 names
+// explicitly ("documentation, benchmarking, and other special-use
+// addresses").  They are enforced ALWAYS — including under the
+// allow_private_targets opt-in — because they are unroutable as real
+// destinations, unlike the RFC 1918 / ULA lab nets that opt-in re-admits.
+var relayForbiddenTargetPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("192.0.2.0/24"),    // documentation (RFC 5737 §2)
+	netip.MustParsePrefix("198.51.100.0/24"), // documentation (RFC 5737 §3)
+	netip.MustParsePrefix("203.0.113.0/24"),  // documentation (RFC 5737 §4)
+	netip.MustParsePrefix("2001:db8::/32"),   // documentation (RFC 3849 §2)
+	netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking (RFC 2544 §11)
+	netip.MustParsePrefix("2001:2::/48"),     // benchmarking (RFC 5180 §2.1)
+	netip.MustParsePrefix("100.64.0.0/10"),   // shared address space / CGN (RFC 6598 §2.1)
+	netip.MustParsePrefix("240.0.0.0/4"),     // reserved, formerly class E (RFC 1112 §4)
+}
+
 // newRelayConfig compiles the certificate.dnscrypt.anonymized_dns settings
 // into the runtime relay policy.  Returns nil when the relay is disabled.
 func newRelayConfig(cfg *config.Anonymized, port string) (*relayConfig, error) {
@@ -125,10 +141,9 @@ func newRelayConfig(cfg *config.Anonymized, port string) (*relayConfig, error) {
 	if cfg.AllowPrivateTargets {
 		// Lab opt-in (mirrors the oDoH relay's relay_allow_private): the
 		// global-address gate drops everything but private ranges, so the
-		// check becomes plain routability.
-		r.isGlobal = func(ip netip.Addr) bool {
-			return ip.IsValid() && ip.IsGlobalUnicast() && !ip.IsLinkLocalUnicast()
-		}
+		// check becomes plain routability.  The §10.3 special-use table
+		// still applies — those ranges are unroutable, not merely private.
+		r.isGlobal = isRelayableTarget
 	}
 	for _, p := range cfg.AllowedPorts {
 		r.allowedPorts[p] = struct{}{}
@@ -149,11 +164,52 @@ func startsRelayQuery(b []byte) bool {
 	return len(b) >= len(relayQueryMagic) && bytes.Equal(b[:len(relayQueryMagic)], relayQueryMagic[:])
 }
 
-// handleAnonymizedDNS serves an anonymized relay query: validate the target,
-// forward the encapsulated encrypted query over a fresh UDP socket, and
-// relay the first acceptable response back to the client (ref
-// handle_anonymized_dns).  The caller gates on s.relay != nil.
+// handleAnonymizedDNS serves an anonymized relay query arriving over UDP:
+// validate the target, forward the encapsulated encrypted query over a fresh
+// UDP socket, and relay the first acceptable response back to the client
+// (ref handle_anonymized_dns).  The caller gates on s.relay != nil.
 func (s *Server) handleAnonymizedDNS(ctx context.Context, b []byte, clientAddr net.Addr, pc net.PacketConn) {
+	s.relayExchange(ctx, b, clientAddr, func(response []byte, isCert bool) {
+		if _, err := pc.WriteTo(response, clientAddr); err != nil {
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: relay response write to %s failed: %v", clientAddr, err)
+			}
+		}
+	})
+}
+
+// handleAnonymizedTCP serves an anonymized relay query arriving over a TCP
+// connection (§10.3-1: relays MUST accept queries over TCP too — before this
+// entry existed, anon-magic TCP frames fell into the decrypt path and tore
+// the connection down).  The caller has already stripped the 2-byte TCP
+// length prefix (§10.2); the response is written with a fresh length prefix.
+// The caller gates on s.relay != nil.
+func (s *Server) handleAnonymizedTCP(ctx context.Context, b []byte, conn net.Conn) {
+	s.relayExchange(ctx, b, conn.RemoteAddr(), func(response []byte, isCert bool) {
+		if err := conn.SetWriteDeadline(time.Now().Add(defaultWriteTimeout)); err != nil {
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: relay TCP write deadline for %s failed: %v", conn.RemoteAddr(), err)
+			}
+			return
+		}
+		if err := dnscryptcrypto.WritePrefixed(response, conn); err != nil {
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: relay TCP response write to %s failed: %v", conn.RemoteAddr(), err)
+			}
+		}
+	})
+}
+
+// relayExchange is the transport-independent relay core shared by the UDP and
+// TCP entries (§10.3-1: relays MUST accept queries over both TCP and UDP).
+// It validates the relay header and target policy, forwards the encapsulated
+// query to the target over UDP (§10.3-2: always UDP, even for a TCP client),
+// and invokes sink exactly once with the first acceptable upstream response —
+// or never, when the query is rejected or the target stays silent.  The
+// response bytes are owned by relayExchange and valid only for the duration
+// of the sink call (the UDP sink writes synchronously; the TCP sink frames
+// with a fresh 2-byte length prefix, §10.2).
+func (s *Server) relayExchange(ctx context.Context, b []byte, clientAddr net.Addr, sink func(response []byte, isCert bool)) {
 	r := s.relay
 	// Strip the 10-byte relay magic: the checks below mirror the reference
 	// handler, whose caller hands it the magic-stripped payload
@@ -220,11 +276,7 @@ func (s *Server) handleAnonymizedDNS(ctx context.Context, b []byte, clientAddr n
 	// cache-first also skips the upstream round trip and keeps serving a
 	// warm certificate while the target is unreachable.
 	if response := r.cachedCertResponse(target, port, inner); response != nil {
-		if _, err := pc.WriteTo(response, clientAddr); err != nil {
-			if log.IsDebug() {
-				log.Debugf("DNSCRYPT: relay cached-cert write to %s failed: %v", clientAddr, err)
-			}
-		}
+		sink(response, false)
 		return
 	}
 
@@ -310,11 +362,7 @@ func (s *Server) handleAnonymizedDNS(ctx context.Context, b []byte, clientAddr n
 		}
 		log.Debugf("DNSCRYPT: relay forwarded %dB query, returned %dB %s response to %s", len(inner), responseLen, kind, clientAddr)
 	}
-	if _, err := pc.WriteTo(response, clientAddr); err != nil {
-		if log.IsDebug() {
-			log.Debugf("DNSCRYPT: relay response write to %s failed: %v", clientAddr, err)
-		}
-	}
+	sink(response, isCert)
 }
 
 // cacheCertificateResponse stores a freshly received certificate response,
@@ -477,15 +525,37 @@ func relayAddrFromBytes(b []byte) netip.Addr {
 	return netip.AddrFrom16(ip16).Unmap()
 }
 
-// isGlobalTarget mirrors the reference IpExt::is_global relay gate: only
-// global unicast destinations are relayable — never loopback, private
-// (RFC 1918 / IPv6 ULA), link-local unicast, unspecified, multicast, or the
-// IPv4 limited-broadcast address.  (The Rust registry-based check
-// additionally refuses documentation/benchmark/reserved ranges; those are
-// unroutable as real destinations, so the narrower core set is kept — see
-// the HANDOVER relay design.)
+// isGlobalTarget is the default relay target gate (§10.3: "MUST reject
+// targets that are not globally routable, including unspecified, loopback,
+// link-local, multicast, private-use, unique-local, documentation,
+// benchmarking, and other special-use addresses"): global unicast only —
+// never loopback, private (RFC 1918 / IPv6 ULA), link-local unicast,
+// unspecified, multicast, the IPv4 limited-broadcast address, or any
+// relayForbiddenTargetPrefixes range.  (The previous narrow set without the
+// special-use table was an intentional-but-unregistered deviation from the
+// Rust registry-based check — see the HANDOVER relay design; this gate is
+// now aligned with §10.3.)
 func isGlobalTarget(ip netip.Addr) bool {
-	return ip.IsValid() && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast()
+	return isRelayableTarget(ip) && !ip.IsPrivate()
+}
+
+// isRelayableTarget is the allow_private_targets gate: plain routability —
+// RFC 1918 / ULA lab nets are re-admitted, but the §10.3 special-use table
+// still applies (unroutable by definition, not merely unlisted).
+func isRelayableTarget(ip netip.Addr) bool {
+	return ip.IsValid() && ip.IsGlobalUnicast() && !ip.IsLinkLocalUnicast() && !isSpecialUseTarget(ip)
+}
+
+// isSpecialUseTarget reports whether ip falls inside one of the §10.3
+// special-use ranges (documentation, benchmarking, shared address space,
+// reserved) — always rejected, regardless of the private-targets opt-in.
+func isSpecialUseTarget(ip netip.Addr) bool {
+	for _, pfx := range relayForbiddenTargetPrefixes {
+		if pfx.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // relayFromIsTarget reports whether the datagram's source address equals the

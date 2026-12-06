@@ -20,6 +20,7 @@ import (
 	"strings"
 	"zjdns/config"
 	"zjdns/internal/log"
+	"zjdns/internal/odoh"
 	"zjdns/internal/resolv"
 )
 
@@ -89,7 +90,7 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request) {
 		s.rejectODoHRelay(w, http.StatusMethodNotAllowed, odohProxyStatusRequestError, "only POST is allowed")
 		return
 	}
-	if !odohIsMediaType(r.Header.Get("Content-Type"), config.MimeTypeODOH) {
+	if !odoh.IsMediaType(r.Header.Get("Content-Type"), config.MimeTypeODOH) {
 		s.rejectODoHRelay(w, http.StatusUnsupportedMediaType, odohProxyStatusRequestError, "only contentType oblivious-dns-message allowed")
 		return
 	}
@@ -169,7 +170,7 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request) {
 	// 401 from a rotated target key must trigger a config refetch — and
 	// successful responses carry the oDoH media type.
 	proxyStatus := "received-status=" + strconv.Itoa(resp.StatusCode)
-	if !odohIsMediaType(resp.Header.Get("Content-Type"), config.MimeTypeODOH) {
+	if !odoh.IsMediaType(resp.Header.Get("Content-Type"), config.MimeTypeODOH) {
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			s.rejectODoHRelay(w, http.StatusBadGateway, odohProxyStatusResponseError, "target response missing oblivious content type")
 			return
@@ -424,13 +425,4 @@ func odohValidTargetPath(path string) bool {
 		return false
 	}
 	return !slices.Contains(strings.Split(path, "/"), "..")
-}
-
-// odohIsMediaType reports whether a Content-Type header names mediaType,
-// tolerating case and parameters.
-func odohIsMediaType(value, mediaType string) bool {
-	if i := strings.IndexByte(value, ';'); i >= 0 {
-		value = value[:i]
-	}
-	return strings.EqualFold(strings.TrimSpace(value), mediaType)
 }

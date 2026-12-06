@@ -163,11 +163,10 @@ func refOpenQuery(t *testing.T, kp *KeyPair, m *Message) []byte {
 	return pt
 }
 
-// refOpenResponse mirrors the HPKE context Export (circl and cisco/go-hpke
-// — the libraries odoh-go deployments run — both expand "sec" over the raw
-// exporter context without the RFC 9180 §5.3 I2OSP(L,2) suffix) and then
-// derives the RFC 9230 §6.2 response key material to open a ZJDNS-sealed
-// response.
+// refOpenResponse replicates the HPKE context Export — the "sec" LabeledExpand
+// carries the RFC 9180 §5.3 I2OSP(L,2) length prefix, as implemented
+// identically by circl, cisco/go-hpke, and odoh-go — and then derives the
+// RFC 9230 §6.2 response key material to open a ZJDNS-sealed response.
 func refOpenResponse(t *testing.T, exporterSecret, queryPlaintext []byte, m *Message) []byte {
 	t.Helper()
 	suiteID := append([]byte("HPKE"),
@@ -203,6 +202,17 @@ func mustRefPubKey(t *testing.T, raw []byte) *ecdh.PublicKey {
 	return pk
 }
 
+// allZeroBytes reports whether b is empty or entirely zero — the RFC 9230
+// §6.1 padding rule.
+func allZeroBytes(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // --- behavior tests ---------------------------------------------------------
 
 func testKeyPair(t *testing.T) *KeyPair {
@@ -231,8 +241,14 @@ func TestRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenQuery: %v", err)
 	}
-	if !bytes.Equal(plain.DNSMessage, dns) || len(plain.Padding) != 0 {
-		t.Fatalf("decrypted query mismatch: dns=%q pad=%d", plain.DNSMessage, len(plain.Padding))
+	// RFC 8467 §4.1 via RFC 9230 §6.1/§11: the sealed query plaintext is
+	// 128-octet aligned, and its padding is all zeros.
+	if (plaintextHeaderSize+len(plain.DNSMessage)+len(plain.Padding))%queryPaddingBlock != 0 {
+		t.Fatalf("query plaintext length %d not %d-aligned",
+			plaintextHeaderSize+len(plain.DNSMessage)+len(plain.Padding), queryPaddingBlock)
+	}
+	if !bytes.Equal(plain.DNSMessage, dns) || !allZeroBytes(plain.Padding) {
+		t.Fatalf("decrypted query mismatch: dns=%q pad non-zero", plain.DNSMessage)
 	}
 
 	respDNS := []byte("\x00\x00\x84\x00fake-dns-answer")
@@ -292,8 +308,14 @@ func TestZJDNSSealsQueryRefOpens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SealQuery: %v", err)
 	}
-	if got := refOpenQuery(t, kp, qmsg); !bytes.Equal(got, (&Plaintext{DNSMessage: dns}).Marshal()) {
-		t.Fatalf("reference decrypt of ZJDNS query mismatch: %q", got)
+	// The client pads its query plaintext (RFC 8467 §4.1), so the reference
+	// receiver sees a padded plaintext — parse it before comparing.
+	refPlain, err := ParsePlaintext(refOpenQuery(t, kp, qmsg))
+	if err != nil {
+		t.Fatalf("parse padded query plaintext: %v", err)
+	}
+	if !bytes.Equal(refPlain.DNSMessage, dns) || !allZeroBytes(refPlain.Padding) {
+		t.Fatalf("reference decrypt of ZJDNS query mismatch: dns=%q pad non-zero", refPlain.DNSMessage)
 	}
 
 	_, rctx, err := OpenQuery(qmsg, ring)
@@ -311,6 +333,35 @@ func TestZJDNSSealsQueryRefOpens(t *testing.T) {
 	}
 	if !bytes.Equal(got, respDNS) {
 		t.Fatalf("roundtrip answer mismatch: %q", got)
+	}
+}
+
+// TestSealQueryPadsQueryPlaintext pins the RFC 8467 §4.1 client padding:
+// every sealed query plaintext is 128-octet aligned with all-zero padding,
+// whatever the DNS message size, including sizes already near a block
+// boundary (RFC 9230 §6.1: zero padding only; responses stay unpadded —
+// the cross-implementation vectors pin those byte-exactly).
+func TestSealQueryPadsQueryPlaintext(t *testing.T) {
+	kp := testKeyPair(t)
+	ring := NewKeyRing(kp)
+
+	for _, size := range []int{1, 12, 40, 123, 124, 125, 127, 128, 4096} {
+		dns := bytes.Repeat([]byte{0xAB}, size)
+		qmsg, _, err := SealQuery(dns, kp.cfg)
+		if err != nil {
+			t.Fatalf("SealQuery(size %d): %v", size, err)
+		}
+		plain, _, err := OpenQuery(qmsg, ring)
+		if err != nil {
+			t.Fatalf("OpenQuery(size %d): %v", size, err)
+		}
+		total := plaintextHeaderSize + len(plain.DNSMessage) + len(plain.Padding)
+		if total%queryPaddingBlock != 0 {
+			t.Fatalf("size %d: plaintext length %d not %d-aligned", size, total, queryPaddingBlock)
+		}
+		if !bytes.Equal(plain.DNSMessage, dns) || !allZeroBytes(plain.Padding) {
+			t.Fatalf("size %d: decrypted query mismatch (dns len %d, non-zero padding)", size, len(plain.DNSMessage))
+		}
 	}
 }
 
@@ -489,6 +540,29 @@ func TestODOHGoInterop(t *testing.T) {
 	}
 	if !bytes.Equal(plain.DNSMessage, mustHex(t, odohGoDNSHex)) {
 		t.Fatalf("decrypted odoh-go query mismatch: %x", plain.DNSMessage)
+	}
+}
+
+// TestIsMediaType pins the strict RFC 9230 §4.1/§4.3 envelope match shared
+// by the client, relay, and target sides: case and parameters are tolerated,
+// suffix extensions are not.
+func TestIsMediaType(t *testing.T) {
+	tests := []struct {
+		value string
+		want  bool
+	}{
+		{"application/oblivious-dns-message", true},
+		{"Application/Oblivious-Dns-Message", true},
+		{"application/oblivious-dns-message; charset=x", true},
+		{" application/oblivious-dns-message ", true},
+		{"application/oblivious-dns-messageX", false},
+		{"application/dns-message", false},
+		{"", false},
+	}
+	for _, tc := range tests {
+		if got := IsMediaType(tc.value, "application/oblivious-dns-message"); got != tc.want {
+			t.Errorf("IsMediaType(%q) = %v, want %v", tc.value, got, tc.want)
+		}
 	}
 }
 

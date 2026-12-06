@@ -64,6 +64,10 @@ func prepareQuery(state *State, q *dnscryptcrypto.EncryptedQuery, packet []byte)
 	}
 
 	// PQ: try resumed query first, fall back to fresh encapsulation.
+	// §11.7.3: the ticket is bound to the network it was obtained on —
+	// discard it before deciding, so a moved host encapsulates fresh.
+	// Called under state.mu (held by executeOnce).
+	state.checkNetworkMoved(log.NowUnix())
 	if len(state.pqTicket) > 0 && time.Now().Before(state.pqTicketExpiry) {
 		q.Nonce = newNonce()
 		sharedKey, err := dnscryptcrypto.PQResumedSharedKey(state.pqResumeSecret, state.clientMagic, q.Nonce[:dnscryptcrypto.NonceSize/2], state.pqTicket)

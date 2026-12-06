@@ -104,7 +104,7 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 			ODoHEndpoint:      cfg.Server.Protocol.ODOH.Endpoint,
 			ODoHMode:          cfg.Server.Protocol.ODOH.Mode,
 			ODoHKeySeed:       cfg.Server.Protocol.ODOH.KeySeed,
-			ODoHRotatePeriod:  parseODoHDuration(cfg.Server.Protocol.ODOH.KeyRotationPeriod),
+			ODoHRotatePeriod:  odohRotationPeriod(cfg.Server.Protocol.ODOH.KeyRotationPeriod),
 			ODoHRotateOverlap: parseODoHDuration(cfg.Server.Protocol.ODOH.KeyRotationOverlap),
 
 			ODoHRelayAllowPrivate:  cfg.Server.Protocol.ODOH.RelayAllowPrivate,
@@ -334,9 +334,24 @@ func (s *Server) initPprof(cfg *config.ServerConfig) {
 // interface and external benchmarks.
 
 // parseODoHDuration converts a validated key_rotation_* config value to a
-// duration; "" parses to 0 (rotation off / overlap default).  The value
-// passed LoadConfig's validation already.
+// duration; "" parses to 0 (overlap default).  The value passed LoadConfig's
+// validation already.
 func parseODoHDuration(v string) time.Duration {
+	d, _ := time.ParseDuration(v)
+	return d
+}
+
+// odohRotationPeriod resolves protocol.odoh.key_rotation_period to the
+// rotation period: "" is the RFC 9230 §5 RECOMMENDED daily default, the
+// ODoHRotationOff ("off"/"0") sentinel disables rotation, and any other
+// validated duration passes through (floor 1m).
+func odohRotationPeriod(v string) time.Duration {
+	switch v {
+	case "":
+		return config.DefaultODoHKeyRotation
+	case config.ODoHRotationOff, "0":
+		return 0
+	}
 	d, _ := time.ParseDuration(v)
 	return d
 }

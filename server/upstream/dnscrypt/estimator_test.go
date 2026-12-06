@@ -162,8 +162,10 @@ func (h *toggleHandler) ServeDNS(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
 }
 
 // TestDNSCrypt_EstimatorShrink_E2E drives the full client pipeline through
-// both estimator branches: a big response escalates the budget via TC
-// (512→1024→2048), then a run of small responses shrinks it back to 1024.
+// both estimator branches: big responses escalate the budget via TC
+// (512→1024→2048 — one doubling per truncated query, since §5.4.2 sends a
+// truncated query straight to TCP), then a run of small responses shrinks it
+// back to 1024.
 func TestDNSCrypt_EstimatorShrink_E2E(t *testing.T) {
 	handler := &toggleHandler{big: true}
 	_, stamp := startTestDNSCryptServerWithHandler(t, handler)
@@ -172,17 +174,23 @@ func TestDNSCrypt_EstimatorShrink_E2E(t *testing.T) {
 	pqFalse := false
 	server := &config.UpstreamServer{Address: stamp, Protocol: config.ProtoDNSCrypt, PQDNSCrypt: &pqFalse}
 
-	// Phase 1: big response → TC escalation until the budget fits.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	resp, err := c.Execute(ctx, newQuery("big.example.com."), server, false)
-	cancel()
-	if err != nil {
-		t.Fatalf("big query: %v", err)
+	// Phase 1: big responses → TC escalation.  Each truncated UDP query
+	// doubles the budget for the NEXT query (§5.4.2 item 2) and retries
+	// itself over TCP immediately (item 1), so 512→1024→2048 needs two
+	// truncated rounds before the UDP budget covers the ~1200-byte response.
+	var st *State
+	for i := range 2 {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		resp, err := c.Execute(ctx, newQuery("big.example.com."), server, false)
+		cancel()
+		if err != nil {
+			t.Fatalf("big query %d: %v", i, err)
+		}
+		if len(resp.Answer) != 40 {
+			t.Fatalf("big query %d: want 40 answers, got %d", i, len(resp.Answer))
+		}
+		st = cachedState(t, c)
 	}
-	if len(resp.Answer) != 40 {
-		t.Fatalf("want 40 answers, got %d", len(resp.Answer))
-	}
-	st := cachedState(t, c)
 	if got := int(st.minQueryLen.Load()); got != 2048 {
 		t.Fatalf("want minQueryLen 2048 after TC escalation, got %d", got)
 	}

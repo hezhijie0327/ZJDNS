@@ -55,7 +55,7 @@ func TestServeDOHRoutesODOH(t *testing.T) {
 	// The shared query path: the media type tells oDoH from DoH.
 	r, qctx := odohPOST(config.DefaultODoHQueryPath, false)
 	w := serve(r)
-	if w.Code != http.StatusOK || !odohIsMediaType(w.Header().Get("Content-Type"), config.MimeTypeODOH) {
+	if w.Code != http.StatusOK || !odoh.IsMediaType(w.Header().Get("Content-Type"), config.MimeTypeODOH) {
 		t.Fatalf("oDoH on the shared path: status %d content-type %q", w.Code, w.Header().Get("Content-Type"))
 	}
 	odohOpenRecorded(t, w, qctx)

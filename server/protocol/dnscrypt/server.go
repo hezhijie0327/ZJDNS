@@ -3,7 +3,6 @@ package dnscrypt
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -52,12 +51,14 @@ type Server struct {
 	// resolver-key rotations — the sdns:// stamp encodes only this key.
 	signingSK ed25519.PrivateKey
 
-	// ticketKey / ticketKeyID seal PQ resumption tickets.  They are derived
-	// from the Ed25519 signing key and NEVER rotate (matching the reference
-	// encrypted-dns-server), so a client's ticket stays valid for its whole
-	// lifetime regardless of cert-window renewals.
-	ticketKey   [dnscryptcrypto.XchachaKeySize]byte
-	ticketKeyID [dnscryptcrypto.TicketKeyIDSize]byte
+	// ticketKeys seals/opens PQ resumption tickets (§11.7).  The current
+	// generation is a fresh random TK per run — never derived from the
+	// signing key — and rotates on the cert-renewal cadence; the previous
+	// generation remains openable for one interval (tickets live 600s ≪ 8h).
+	// Published via atomic.Pointer so the per-packet hot path reads it
+	// lock-free (same discipline as keySnapshot).  Memory-only: a restart
+	// mints fresh keys and clients fall back to initial queries.
+	ticketKeys atomic.Pointer[ticketKeyRing]
 
 	// Rotation goroutine control.
 	rotateCh chan struct{} // closed when rotation goroutine should stop
@@ -258,16 +259,17 @@ func New(certificateCfg *config.DNSCryptCertificate, port, providerName string, 
 	}
 	s.publishKeys()
 
-	// Derive ticket key from the Ed25519 signing key for PQ resumption.
-	// Same derivation as the reference implementation (encrypted-dns-server).
-	{
-		input := make([]byte, 0, 25+len(signingSK))
-		input = append(input, "DNSCrypt-PQ-ticket-key-v1"...)
-		input = append(input, signingSK...)
-		h := sha256.Sum256(input)
-		copy(s.ticketKey[:], h[:])
-		s.ticketKeyID = [dnscryptcrypto.TicketKeyIDSize]byte{0x00, 0x00, 0x00, 0x01}
+	// ── Ticket key (PQ resumption, §11.7) ─────────────────────────────────
+	// Fresh random TK per run: memory-only and independent of the long-lived
+	// signing identity, so a restart implicitly rotates it (clients holding
+	// an old ticket fall back to an initial query) and the sealing key never
+	// outlives the process.  The ticket-key ID is the first 4 bytes of
+	// SHA-256(TK); rotation on the renewal cadence lives in rotateTicketKey.
+	ticketGen, err := newTicketKeyGen()
+	if err != nil {
+		return nil, err
 	}
+	s.ticketKeys.Store(&ticketKeyRing{cur: ticketGen})
 
 	// Catch up renewals missed while the server was stopped: purge expired
 	// windows and mint every window up to now+renewal from the seed chain,

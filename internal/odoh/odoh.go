@@ -9,6 +9,7 @@ import (
 	"crypto/cipher"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/cloudflare/circl/hpke"
 	"github.com/cloudflare/circl/kem"
@@ -116,4 +117,15 @@ func responseAAD(respNonce []byte) []byte {
 	aad := make([]byte, 0, 3+len(respNonce))
 	aad = append(aad, MessageTypeResponse, byte(uint16(len(respNonce))>>8), byte(len(respNonce))) //nolint:gosec // G115: respNonce is max(Nn, Nk) ≤ 32 bytes
 	return append(aad, respNonce...)
+}
+
+// IsMediaType reports whether an HTTP Content-Type / Accept header value
+// names mediaType, tolerating case and trailing parameters — the strict
+// envelope match shared by the client, relay, and target sides (RFC 9230
+// §4.1/§4.3: the media type is "application/oblivious-dns-message").
+func IsMediaType(value, mediaType string) bool {
+	if i := strings.IndexByte(value, ';'); i >= 0 {
+		value = value[:i]
+	}
+	return strings.EqualFold(strings.TrimSpace(value), mediaType)
 }

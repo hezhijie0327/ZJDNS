@@ -1,6 +1,7 @@
 package tls
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -304,6 +306,68 @@ func TestODoHEndpointVerificationNames(t *testing.T) {
 	}
 }
 
+// TestValidateODoHRelayTemplate pins the RFC 9230 §4.1 structural check:
+// the template MUST contain targethost and targetpath exactly once, MUST NOT
+// contain any other variables, and the variables MUST be within the path or
+// query components ("Clients MUST ignore configurations that do not
+// conform").
+func TestValidateODoHRelayTemplate(t *testing.T) {
+	valid := []string{
+		"https://relay.test/proxy{?targethost,targetpath}",
+		"https://relay.test:8443/p{?targethost,targetpath}",
+		"https://relay.test/{targethost}/{targetpath}",
+	}
+	for _, tmpl := range valid {
+		if err := validateODoHRelayTemplate(tmpl); err != nil {
+			t.Errorf("validateODoHRelayTemplate(%q) = %v, want nil", tmpl, err)
+		}
+	}
+	rejected := []struct{ tmpl, wantErr string }{
+		{"https://relay.test/proxy{?targethost}", "targethost and targetpath"},     // targetpath missing
+		{"https://relay.test/{targethost}/{targetpath}{?targethost}", "duplicate"}, // variable twice
+		{"https://relay.test/p{?targethost,targethost}", "duplicate"},              // duplicated in one group
+		{"https://r{?targethost,targetpath}.test/p", "authority"},                  // group in authority
+		{"https://relay.test/p{?targethost}#f{targetpath}", "fragment"},            // group in fragment
+		{"https://relay.test/p{?targethost,targetpath}{?targetpath}", "multiple query-form groups"},
+		{"https://relay.test/{targethost,targetpath}", "single variable"},              // multi-var path group
+		{"https://relay.test/p{?targethost,targetpath,other}", "unsupported variable"}, // unknown variable
+		{"https://relay.test/p{?targethost,}", "unsupported variable"},                 // empty variable
+		{"https://relay.test/p{?targethost,targetpath", "unclosed"},                    // unclosed group
+	}
+	for _, tc := range rejected {
+		err := validateODoHRelayTemplate(tc.tmpl)
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("validateODoHRelayTemplate(%q) = %v, want error %q", tc.tmpl, err, tc.wantErr)
+		}
+	}
+}
+
+// TestExpandODoHRelayCanonicalForms pins that the two canonical RFC 9230
+// §4.1 template forms expand exactly as they did before the structural
+// validation pass was added.
+func TestExpandODoHRelayCanonicalForms(t *testing.T) {
+	target := &url.URL{Scheme: "https", Host: "target.example", Path: "/dns-query"}
+	tests := []struct{ tmpl, want string }{
+		{
+			"https://relay.test/proxy{?targethost,targetpath}",
+			"https://relay.test:443/proxy?targethost=target.example&targetpath=%2Fdns-query",
+		},
+		{
+			"https://relay.test/{targethost}/{targetpath}",
+			"https://relay.test:443/targethost=target.example/targetpath=%2Fdns-query",
+		},
+	}
+	for _, tc := range tests {
+		got, err := expandODoHRelay(tc.tmpl, target)
+		if err != nil {
+			t.Fatalf("expandODoHRelay(%q): %v", tc.tmpl, err)
+		}
+		if got.String() != tc.want {
+			t.Fatalf("expandODoHRelay(%q) = %q, want %q", tc.tmpl, got.String(), tc.want)
+		}
+	}
+}
+
 // TestExecuteODoHWithHopNames pins the names a pluggable transport receives
 // per hop — the TLCP and HTTP/3 transports verify the peer with them.  The
 // relay hop used to inherit server_name, so a relay with a certificate of its
@@ -366,6 +430,61 @@ func TestExecuteODoHWithHopNames(t *testing.T) {
 	want := []string{targetHost + " as target.test", relayHost + " as " + relayName}
 	if strings.Join(hops, ", ") != strings.Join(want, ", ") {
 		t.Fatalf("hops = %q, want %q", hops, want)
+	}
+}
+
+// TestDecodeODoHResponseContentType pins the strict RFC 9230 §4.3 client
+// media-type gate: an answer is opened only when its Content-Type names the
+// oDoH media type — case and parameters tolerated, suffix extensions
+// rejected (the old prefix match accepted those).
+func TestDecodeODoHResponseContentType(t *testing.T) {
+	kp, err := odoh.NewKeyPair()
+	if err != nil {
+		t.Fatalf("NewKeyPair: %v", err)
+	}
+	query := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
+	if err := query.Pack(); err != nil {
+		t.Fatal(err)
+	}
+	qmsg, qctx, err := odoh.SealQuery(query.Data[dns.MsgPrefixSize:], kp.Config())
+	if err != nil {
+		t.Fatalf("SealQuery: %v", err)
+	}
+	_, rctx, err := odoh.OpenQuery(qmsg, odoh.NewKeyRing(kp))
+	if err != nil {
+		t.Fatalf("OpenQuery: %v", err)
+	}
+	reply := new(dns.Msg)
+	zdnsutil.SetReply(reply, query)
+	if err := reply.Pack(); err != nil {
+		t.Fatal(err)
+	}
+	rmsg, err := rctx.SealResponse(reply.Data[dns.MsgPrefixSize:])
+	if err != nil {
+		t.Fatalf("SealResponse: %v", err)
+	}
+
+	c := newODoHTestClient(t)
+	build := func(ct string) *http.Response {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{ct}},
+			Body:       io.NopCloser(bytes.NewReader(rmsg.Marshal())),
+		}
+	}
+	for _, ct := range []string{
+		config.MimeTypeODOH,
+		"APPLICATION/OBLIVIOUS-DNS-MESSAGE",
+		config.MimeTypeODOH + "; charset=x",
+	} {
+		if _, err := c.decodeODoHResponse(qctx, build(ct)); err != nil {
+			t.Errorf("decodeODoHResponse(%q) = %v, want success", ct, err)
+		}
+	}
+	for _, ct := range []string{config.MimeTypeODOH + "X", "application/dns-message", ""} {
+		if _, err := c.decodeODoHResponse(qctx, build(ct)); err == nil || !strings.Contains(err.Error(), "content-type") {
+			t.Errorf("decodeODoHResponse(%q) = %v, want content-type error", ct, err)
+		}
 	}
 }
 

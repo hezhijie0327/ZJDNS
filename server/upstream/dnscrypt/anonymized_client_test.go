@@ -34,9 +34,9 @@ func isCertResponse(resp, query []byte) bool {
 // (draft-denis-dprive-dnscrypt §10.3): peel the 28-byte header, forward the
 // payload to the named target over UDP, relay the first acceptable response
 // back — over UDP unframed, over TCP with a fresh length prefix.  UDP and
-// TCP share one port, like a real relay.  hits counts the datagrams that
-// arrived with the relay magic.
-func startTestAnonymizedRelay(t *testing.T) (addr string, hits func() int) {
+// TCP share one port, like a real relay.  udpHits counts client→relay UDP
+// exchanges; tcpHits counts only the client→relay TCP leg.
+func startTestAnonymizedRelay(t *testing.T) (addr string, udpHits, tcpHits func() int) {
 	t.Helper()
 	tl, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -79,7 +79,7 @@ func startTestAnonymizedRelay(t *testing.T) (addr string, hits func() int) {
 		return resp
 	}
 
-	var received atomic.Int64
+	var udpReceived, tcpReceived atomic.Int64
 	go func() {
 		buf := make([]byte, 65535)
 		for {
@@ -92,7 +92,7 @@ func startTestAnonymizedRelay(t *testing.T) (addr string, hits func() int) {
 				!bytes.Equal(packet[:len(dnscryptcrypto.AnonymizedMagic)], dnscryptcrypto.AnonymizedMagic[:]) {
 				continue
 			}
-			received.Add(1)
+			udpReceived.Add(1)
 			if resp := forward(packet); resp != nil {
 				_, _ = pc.WriteTo(resp, from)
 			}
@@ -119,7 +119,7 @@ func startTestAnonymizedRelay(t *testing.T) (addr string, hits func() int) {
 					!bytes.Equal(packet[:len(dnscryptcrypto.AnonymizedMagic)], dnscryptcrypto.AnonymizedMagic[:]) {
 					return
 				}
-				received.Add(1)
+				tcpReceived.Add(1)
 				resp := forward(packet)
 				if resp == nil {
 					return
@@ -131,7 +131,9 @@ func startTestAnonymizedRelay(t *testing.T) (addr string, hits func() int) {
 			}()
 		}
 	}()
-	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), func() int { return int(received.Load()) }
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
+		func() int { return int(udpReceived.Load()) },
+		func() int { return int(tcpReceived.Load()) }
 }
 
 // TestAnonymizedDNSCrypt routes the whole exchange — certificate fetch and
@@ -140,7 +142,7 @@ func startTestAnonymizedRelay(t *testing.T) (addr string, hits func() int) {
 // passes and the full certificate comes back over the relay's UDP hop.
 func TestAnonymizedDNSCrypt(t *testing.T) {
 	targetAddr, stamp := startTestDNSCryptServer(t)
-	relayAddr, relayHits := startTestAnonymizedRelay(t)
+	relayAddr, relayHits, _ := startTestAnonymizedRelay(t)
 	_ = targetAddr
 
 	c := New(nil)
@@ -208,5 +210,69 @@ func TestAnonymizedPrefix(t *testing.T) {
 	payload := []byte("query")
 	if got := nilRoute.anonymized(payload); !bytes.Equal(got, payload) {
 		t.Errorf("nil route changed the payload: %q", got)
+	}
+}
+
+// TestAnonymizedRelay_OversizedQueryUsesTCP pins §11.6: a relayed query whose
+// padded wire size exceeds the UDP payload-size target (1232 bytes) rides
+// TCP to the relay — the anonymized prefix can push a PQ-ciphertext-sized
+// query past the target.  The query keeps its UDP padding (§11.8: the relay
+// forwards the inner query upstream over UDP) and no truncated/TC exchange
+// is involved: the client chooses TCP from the wire size alone.
+func TestAnonymizedRelay_OversizedQueryUsesTCP(t *testing.T) {
+	handler := &toggleHandler{big: true}
+	_, stamp := startTestDNSCryptServerWithHandler(t, handler)
+	relayAddr, udpHits, tcpHits := startTestAnonymizedRelay(t)
+
+	c := New(nil)
+	pqFalse := false
+	server := &config.UpstreamServer{
+		Address:         stamp,
+		Protocol:        config.ProtoDNSCrypt,
+		PQDNSCrypt:      &pqFalse,
+		AnonymizedRelay: relayAddr,
+	}
+
+	// Escalate the UDP budget past the target: each big query is truncated
+	// over UDP (§5.4.2) and retried over TCP, doubling minQueryLen once per
+	// round — two rounds take the budget 512 → 1024 → 2048.  Every padded
+	// query is then 2048 bytes (+28 prefix) — above the 1232-byte target.
+	for i := range 2 {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		resp, err := c.Execute(ctx, newQuery("big.example.com."), server, false)
+		cancel()
+		if err != nil {
+			t.Fatalf("escalation query %d: %v", i, err)
+		}
+		if len(resp.Answer) != 40 {
+			t.Fatalf("escalation query %d: want 40 answers, got %d", i, len(resp.Answer))
+		}
+	}
+	st := cachedState(t, c)
+	if got := int(st.minQueryLen.Load()); got != 2048 {
+		t.Fatalf("want minQueryLen 2048 after escalation, got %d", got)
+	}
+
+	// Now a small response: no TC anywhere, yet the padded query still
+	// exceeds the UDP target — it must ride the relay's TCP leg, and the
+	// UDP leg must stay silent.
+	handler.mu.Lock()
+	handler.big = false
+	handler.mu.Unlock()
+	beforeUDP, beforeTCP := udpHits(), tcpHits()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	resp, err := c.Execute(ctx, newQuery("small.example.com."), server, false)
+	cancel()
+	if err != nil {
+		t.Fatalf("oversized relayed query: %v", err)
+	}
+	if len(resp.Answer) != 1 {
+		t.Fatalf("want 1 answer, got %d", len(resp.Answer))
+	}
+	if got := tcpHits(); got != beforeTCP+1 {
+		t.Fatalf("relay TCP leg: got %d exchanges, want exactly %d more", got, beforeTCP+1)
+	}
+	if got := udpHits(); got != beforeUDP {
+		t.Fatalf("relay UDP leg: got %d exchanges, want unchanged %d — an oversized relayed query must not ride UDP", got, beforeUDP)
 	}
 }

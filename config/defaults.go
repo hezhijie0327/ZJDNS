@@ -195,6 +195,13 @@ const (
 	// key-config blob (RFC 9230 §5: the format carries no TTL, so the
 	// HTTP header is the only freshness signal).
 	ODoHConfigsCacheControl = "max-age=3600"
+	// DefaultODoHKeyRotation is the key_rotation_period default: RFC 9230
+	// §5 RECOMMENDS that servers rotate keys every day.  The explicit
+	// ODoHRotationOff sentinel (or "0") disables rotation.
+	DefaultODoHKeyRotation = 24 * time.Hour
+	// ODoHRotationOff is the key_rotation_period sentinel that disables the
+	// default daily rotation ("0" means the same).
+	ODoHRotationOff = "off"
 	// DefaultODoHKeyRotationMin is the floor for both key_rotation knobs: a
 	// faster rotation would churn configs faster than clients can fetch.
 	DefaultODoHKeyRotationMin = time.Minute
@@ -239,17 +246,25 @@ const (
 	DefaultDNSCryptPQTicketLifetime    = 600 * time.Second
 	DefaultDNSCryptKeyPurgeInterval    = 30 * time.Second // server: safety-net sweep of expired key windows
 	DefaultDNSCryptMinQueryLen         = 512              // min wire query size (matches dnscrypt-proxy InitialMinQuestionSize)
+	// DefaultDNSCryptNetChangeCheckInterval bounds how often the CLIENT
+	// re-snapshots the host's interface address set to detect a network move
+	// (draft-denis-dprive-dnscrypt §11.7.3 — a resumption ticket is bound to
+	// the network it was obtained on and must be discarded after a move).
+	// Never checked per query.
+	DefaultDNSCryptNetChangeCheckInterval = time.Minute
 
 	// Anonymized DNSCrypt relay target (certificate.dnscrypt.anonymized_dns).
 	DefaultDNSCryptRelayCertCacheSize = 1000 // relayed certificate cache entries (matches ref RELAYED_CERT_CACHE_SIZE)
 	DefaultDNSCryptRelayCertCacheTTL  = 600 * time.Second
 	DefaultDNSCryptRelayTimeout       = 2 * time.Second
-	// DefaultDNSCryptRelayCertProbePaddedLen is the wire length a cert
-	// query is padded to when it travels through an Anonymized DNSCrypt
-	// relay: the relay's upstream hop is UDP-only (draft-denis-dprive-
-	// dnscrypt §10.3 item 2), where the target caps its cert response at
-	// the query size — the full certificate only fits when the query is
-	// padded.  Matches dnscrypt-proxy's certProbePaddedLen.
+	// DefaultDNSCryptRelayCertProbePaddedLen is the wire length every
+	// certificate query is padded to (draft-denis-dprive-dnscrypt §11.3:
+	// a client retrieving PQ certificates over UDP MUST pad the query to
+	// the rollover certificate set, ~3.0 KB — an unpadded query silently
+	// drops to the classical certificate for the duration of every
+	// rollover window).  Relayed queries subtract the anonymized prefix
+	// from the target; direct queries pad the datagram to the full value.
+	// Matches dnscrypt-proxy's certProbePaddedLen.
 	DefaultDNSCryptRelayCertProbePaddedLen = 3200
 	// DefaultDNSCryptRelayMaxPacketSize is the relay encapsulated-query and
 	// response datagram budget (matches ref DNS_MAX_PACKET_SIZE 0x1600).

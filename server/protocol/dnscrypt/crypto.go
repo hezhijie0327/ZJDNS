@@ -166,14 +166,11 @@ func (s *Server) encryptPQ(packet []byte, q *dnscryptcrypto.EncryptedQuery, r *d
 		if _, randErr := rand.Read(nonce[:]); randErr != nil {
 			return nil, fmt.Errorf("generating ticket nonce: %w", randErr)
 		}
-		// Snapshot ticket keys under read lock — rotateKeys() writes them
-		// under write lock; a torn key/ID pair would seal a ticket the
-		// server itself cannot open.
-		s.mu.RLock()
-		ticketKey := s.ticketKey
-		ticketKeyID := s.ticketKeyID
-		s.mu.RUnlock()
-		sealed, err := dnscryptcrypto.PQSealTicket(ticketKey, ticketKeyID, nonce, plaintext)
+		// Seal with the current ticket-key generation — the immutable ring
+		// is published atomically, so key and ID always pair (a torn pair
+		// would seal a ticket the server itself cannot open).
+		ring := s.ticketKeys.Load()
+		sealed, err := dnscryptcrypto.PQSealTicket(ring.cur.key, ring.cur.id, nonce, plaintext)
 		if err != nil {
 			return nil, fmt.Errorf("sealing PQ ticket: %w", err)
 		}
@@ -285,6 +282,21 @@ func (s *Server) decrypt(b []byte) (msg *dns.Msg, query *dnscryptcrypto.Encrypte
 	return nil, nil, fmt.Errorf("decrypting query: no matching key (tried %d pairs)", len(keysSnapshot))
 }
 
+// openTicket opens a presented ticket with the ticket-key ring: the current
+// generation first, then the previous — a ticket sealed just before a
+// rotation is at most one renewal old, far above the DefaultDNSCryptPQTicketLifetime
+// (600s) ceiling, so two generations cover every presentable ticket (§11.7).
+// A ticket no generation opens fails the query (the caller turns it into a
+// silent drop).
+func (s *Server) openTicket(ticket []byte) ([]byte, error) {
+	ring := s.ticketKeys.Load()
+	plain, err := dnscryptcrypto.PQOpenTicket(&ring.cur.key, &ring.cur.id, ticket)
+	if err != nil && ring.prev != nil {
+		plain, err = dnscryptcrypto.PQOpenTicket(&ring.prev.key, &ring.prev.id, ticket)
+	}
+	return plain, err
+}
+
 // decryptPQResumed handles a resumed PQ query.  It tries each key pair's
 // PQ certificate metadata (client magic, serial, NotAfter) to validate the ticket.
 func (s *Server) decryptPQResumed(b []byte) (msg *dns.Msg, query *dnscryptcrypto.EncryptedQuery, err error) {
@@ -293,15 +305,7 @@ func (s *Server) decryptPQResumed(b []byte) (msg *dns.Msg, query *dnscryptcrypto
 		return nil, nil, fmt.Errorf("parsing PQ resumed query: %w", err)
 	}
 
-	// Snapshot the fixed ticket key under the read lock — the key never
-	// rotates, so the snapshot is taken for consistency with the rest of
-	// the read-lock discipline.
-	s.mu.RLock()
-	ticketKey := s.ticketKey
-	ticketKeyID := s.ticketKeyID
-	s.mu.RUnlock()
-
-	ticketPlain, err := dnscryptcrypto.PQOpenTicket(&ticketKey, &ticketKeyID, ticket)
+	ticketPlain, err := s.openTicket(ticket)
 	if err != nil {
 		return nil, nil, fmt.Errorf("opening PQ ticket: %w", err)
 	}

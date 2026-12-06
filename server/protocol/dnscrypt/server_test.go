@@ -2,6 +2,7 @@ package dnscrypt
 
 import (
 	"bytes"
+	"crypto/rand"
 	"strings"
 	"sync"
 	"testing"
@@ -14,16 +15,19 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
-// ageWindow shifts a key window's NotBefore/NotAfter back by d, simulating
-// the passage of time without invalidating the cert (NotAfter stays ahead).
+// ageWindow shifts a key window's Serial/NotBefore/NotAfter back by d,
+// simulating a window minted d earlier (Serial tracks mint-time ts_start)
+// without invalidating the cert (NotAfter stays ahead).
 func ageWindow(srv *Server, idx int, d time.Duration) {
 	srv.mu.Lock()
 	defer srv.mu.Unlock()
 	k := &srv.keys[idx]
 	nb := k.pair.Classical.NotBefore - uint32(d/time.Second) //nolint:gosec // G115: test window shift — protocol-bounded uint32
 	na := nb + uint32(config.DefaultDNSCryptCertificateTTL/time.Second)
+	k.pair.Classical.Serial = nb
 	k.pair.Classical.NotBefore = nb
 	k.pair.Classical.NotAfter = na
+	k.pair.PQ.Serial = nb
 	k.pair.PQ.NotBefore = nb
 	k.pair.PQ.NotAfter = na
 }
@@ -75,9 +79,9 @@ func TestKeyRotation(t *testing.T) {
 		t.Fatalf("after New: want 1 key, got %d", len(srv.keys))
 	}
 
-	// Serial is always 1 (matching encrypted-dns-server).
-	if srv.current().Classical.Serial != 1 {
-		t.Errorf("serial: want 1, got %d", srv.current().Classical.Serial)
+	// Serial tracks the window start (§5.5: a higher serial signals rotation).
+	if srv.current().Classical.Serial != srv.current().Classical.NotBefore {
+		t.Errorf("serial: want %d (ts_start), got %d", srv.current().Classical.NotBefore, srv.current().Classical.Serial)
 	}
 
 	// Age the initial window 8h → the next renewal mints a second window
@@ -89,14 +93,20 @@ func TestKeyRotation(t *testing.T) {
 		t.Fatalf("after updateKeys: want 2 keys, got %d", len(srv.keys))
 	}
 
-	// Both certs in each pair are non-nil and serial stays 1.
+	// Both certs in each pair are non-nil and each pair shares one serial.
 	for _, k := range srv.keys {
 		if k.pair.Classical == nil || k.pair.PQ == nil {
 			t.Error("cert pair has a nil cert")
 		}
-		if k.pair.Classical.Serial != 1 || k.pair.PQ.Serial != 1 {
-			t.Error("cert serial must be 1")
+		if k.pair.Classical.Serial != k.pair.PQ.Serial {
+			t.Error("cert pair serials differ")
 		}
+	}
+	// The renewed window (newest first at index 0) carries a higher serial —
+	// the §5.5 rotation signal.
+	if srv.keys[0].pair.Classical.Serial <= srv.keys[1].pair.Classical.Serial {
+		t.Errorf("renewed serial not higher: newest=%d previous=%d",
+			srv.keys[0].pair.Classical.Serial, srv.keys[1].pair.Classical.Serial)
 	}
 
 	// Classical cert has non-zero ResolverSk.
@@ -541,5 +551,119 @@ func TestCheckReplayConcurrentNonce(t *testing.T) {
 	}
 	if n < 1 {
 		t.Fatal("the first occurrence must pass")
+	}
+}
+
+// sealTestTicket seals a ticket under srv's CURRENT ticket-key generation
+// (the same call the response path makes in encryptPQ).
+func sealTestTicket(t *testing.T, srv *Server) []byte {
+	t.Helper()
+	ring := srv.ticketKeys.Load()
+	var nonce [dnscryptcrypto.XchachaNonceSize]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		t.Fatalf("nonce: %v", err)
+	}
+	var resumeSecret [dnscryptcrypto.SharedKeySize]byte
+	var clientMagic [dnscryptcrypto.ClientMagicSize]byte
+	plaintext := dnscryptcrypto.EncodeTicketPlaintext(
+		resumeSecret, clientMagic, 1, 2, 3, dnscryptcrypto.ProfileExtensionHash())
+	sealed, err := dnscryptcrypto.PQSealTicket(ring.cur.key, ring.cur.id, nonce, plaintext)
+	if err != nil {
+		t.Fatalf("sealing ticket: %v", err)
+	}
+	return sealed
+}
+
+// TestTicketKeyRotation verifies the §11.7 ticket-key ring: roundtrip under
+// the current generation, the ticket-key ID changes at rotation,
+// previous-generation tickets stay openable after one rotation, and tickets
+// from two generations back are rejected (the superseded key is erased).
+func TestTicketKeyRotation(t *testing.T) {
+	srv, err := New(testCfg(), "0", "2.dnscrypt-cert.example.com", nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// Roundtrip under the current generation; the sealed ticket carries the
+	// current ticket-key ID.
+	t0 := sealTestTicket(t, srv)
+	id0 := srv.ticketKeys.Load().cur.id
+	if !bytes.Equal(t0[:dnscryptcrypto.TicketKeyIDSize], id0[:]) {
+		t.Fatal("sealed ticket does not carry the current ticket-key ID")
+	}
+	plain, err := srv.openTicket(t0)
+	if err != nil {
+		t.Fatalf("openTicket roundtrip: %v", err)
+	}
+	if _, err := dnscryptcrypto.DecodeTicketPlaintext(plain); err != nil {
+		t.Fatalf("opened ticket plaintext does not decode: %v", err)
+	}
+
+	// One rotation: a fresh generation seals, the ID changes, and the old
+	// ticket still opens (previous generation remains in the ring).
+	srv.rotateTicketKey()
+	if srv.ticketKeys.Load().cur.id == id0 {
+		t.Fatal("ticket-key ID did not change at rotation")
+	}
+	if _, err := srv.openTicket(t0); err != nil {
+		t.Fatalf("previous-generation ticket must stay openable after one rotation: %v", err)
+	}
+	t1 := sealTestTicket(t, srv)
+	if bytes.Equal(t1[:dnscryptcrypto.TicketKeyIDSize], id0[:]) {
+		t.Fatal("post-rotation ticket sealed under the old ticket-key ID")
+	}
+	if _, err := srv.openTicket(t1); err != nil {
+		t.Fatalf("current-generation ticket after rotation: %v", err)
+	}
+
+	// Second rotation: the oldest generation is erased — its tickets are
+	// rejected, the middle generation still opens.
+	srv.rotateTicketKey()
+	if _, err := srv.openTicket(t0); err == nil {
+		t.Fatal("ticket from two generations back must be rejected (key erased)")
+	}
+	if _, err := srv.openTicket(t1); err != nil {
+		t.Fatalf("previous-generation ticket must stay openable after the second rotation: %v", err)
+	}
+}
+
+// A chunk boundary must never split a doubled backslash: the TXT consumer
+// folds "\\" pairs on the JOINED string, so a chunk ending in a lone '\'
+// decodes as the wrong byte (a minted cert has ~0.5% chance per window of a
+// 0x5C landing exactly there).
+func TestChunkEscapedTXTNeverSplitsEscapePair(t *testing.T) {
+	pairAt := func(off int) []byte {
+		b := bytes.Repeat([]byte("A"), 400)
+		b[off] = '\\'
+		b[off+1] = '\\'
+		return b
+	}
+	// 254: the pair straddles the first 255-byte boundary exactly.
+	for _, off := range []int{254, 253, 255} {
+		in := pairAt(off)
+		chunks := chunkEscapedTXT(in)
+		var joined []byte
+		for i, c := range chunks {
+			if len(c) > 255 {
+				t.Errorf("off %d: chunk %d is %d bytes (>255)", off, i, len(c))
+			}
+			// A chunk ending in the FIRST half of a "\\" pair (next chunk
+			// starts with the second half) is the bug this guards against;
+			// a complete pair at the chunk tail is fine.
+			if i < len(chunks)-1 && strings.HasSuffix(c, `\`) && strings.HasPrefix(chunks[i+1], `\`) {
+				t.Errorf("off %d: escape pair split across chunks %d/%d", off, i, i+1)
+			}
+			joined = append(joined, c...)
+		}
+		if !bytes.Equal(joined, in) {
+			t.Errorf("off %d: roundtrip mismatch", off)
+		}
+	}
+	// No escapes: plain 255-byte chunking is preserved.
+	plain := bytes.Repeat([]byte("B"), 600)
+	chunks := chunkEscapedTXT(plain)
+	if len(chunks) != 3 || len(chunks[0]) != 255 || len(chunks[2]) != 90 {
+		t.Errorf("plain chunking changed: %d chunks, lens %d/%d/%d",
+			len(chunks), len(chunks[0]), len(chunks[1]), len(chunks[2]))
 	}
 }

@@ -146,6 +146,56 @@ func TestServeODoHQueryRejects(t *testing.T) {
 	}
 }
 
+// TestServeODoHQueryContentType pins the strict RFC 9230 §4.1 target media
+// type check: case and parameters are tolerated, suffix extensions and other
+// media types are rejected with 415.
+func TestServeODoHQueryContentType(t *testing.T) {
+	tests := []struct {
+		contentType string
+		wantCode    int
+	}{
+		{config.MimeTypeODOH, http.StatusOK},
+		{"APPLICATION/OBLIVIOUS-DNS-MESSAGE", http.StatusOK},
+		{config.MimeTypeODOH + "; charset=x", http.StatusOK},
+		{config.MimeTypeODOH + "X", http.StatusUnsupportedMediaType},
+		{"application/dns-message", http.StatusUnsupportedMediaType},
+		{"", http.StatusUnsupportedMediaType},
+	}
+	for _, tc := range tests {
+		t.Run(tc.contentType, func(t *testing.T) {
+			s, kp := newODoHTestServer(t)
+			r, _ := odohSealedRequest(t, s, kp, config.DefaultODoHQueryPath)
+			r.Header.Set("Content-Type", tc.contentType)
+			w := httptest.NewRecorder()
+			s.serveODoH(w, r)
+			if w.Code != tc.wantCode {
+				t.Fatalf("content type %q: status = %d, want %d", tc.contentType, w.Code, tc.wantCode)
+			}
+		})
+	}
+}
+
+// TestInitODoHKeyRotation pins the RFC 9230 §5 rotation semantics after the
+// wiring resolves key_rotation_period: a non-zero period (the new 24h
+// default included) starts a rotator, rotation-off keeps the static key ring.
+func TestInitODoHKeyRotation(t *testing.T) {
+	on := &Server{cfg: &Config{ODoHPort: "443", ODoHMode: config.ODoHModeTarget, ODoHRotatePeriod: config.DefaultODoHKeyRotation}}
+	if err := on.initODoH(); err != nil {
+		t.Fatalf("initODoH(default period): %v", err)
+	}
+	if on.odohRotator == nil {
+		t.Fatal("the default 24h period must start a key rotator")
+	}
+
+	off := &Server{cfg: &Config{ODoHPort: "443", ODoHMode: config.ODoHModeTarget}}
+	if err := off.initODoH(); err != nil {
+		t.Fatalf("initODoH(off): %v", err)
+	}
+	if off.odohRotator != nil || off.odohKeys == nil {
+		t.Fatal("rotation off must keep the static key ring without a rotator")
+	}
+}
+
 // TestServeODoHConfigs pins the discovery endpoint: the published blob
 // parses back to the same key config.
 func TestServeODoHConfigs(t *testing.T) {

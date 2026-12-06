@@ -79,8 +79,9 @@ type ODoHEndpoint struct {
 	KeySeed string `json:"key_seed,omitzero"`
 	// KeyRotationPeriod rotates the target key: a fresh random keypair
 	// every period, published immediately at /.well-known/odohconfigs
-	// (clients adopt it on their next fetch).  Off by default — one key
-	// per process.  Go duration string, minimum 1m.
+	// (clients adopt it on their next fetch).  Default 24h — RFC 9230 §5
+	// RECOMMENDS rotating keys every day; the explicit "off" (or "0")
+	// sentinel keeps one key per process.  Go duration string, minimum 1m.
 	KeyRotationPeriod string `json:"key_rotation_period,omitzero"`
 	// KeyRotationOverlap keeps each retired key DECRYPTABLE for this long
 	// after rotation: clients may cache configs for up to the configs
@@ -262,16 +263,21 @@ type UpstreamServer struct {
 	// cached and carry the ZJDNS-private fallback EDE (edns.EDEZJDNSFallback)
 	// so downstream ZJDNS instances refuse to cache them too.  At least one
 	// non-fallback upstream is required when any fallback is configured.
-	Fallback      bool     `json:"fallback,omitzero"`
-	Match         []string `json:"match,omitzero"`
-	Proxy         string   `json:"proxy,omitzero"`
-	PublicKey     string   `json:"public_key,omitzero"`
-	PQDNSCrypt    *bool    `json:"pqdnscrypt,omitzero"`     // prefer PQ DNSCrypt certs (default true)
-	EphemeralKeys *bool    `json:"ephemeral_keys,omitzero"` // per-query X25519 keys for forward secrecy (default true)
-	Poisonguard   bool     `json:"poisonguard,omitzero"`
-	Spoofguard    bool     `json:"spoofguard,omitzero"`
-	Splitguard    bool     `json:"splitguard,omitzero"`
-	HopGuard      bool     `json:"hopguard,omitzero"`
+	Fallback  bool     `json:"fallback,omitzero"`
+	Match     []string `json:"match,omitzero"`
+	Proxy     string   `json:"proxy,omitzero"`
+	PublicKey string   `json:"public_key,omitzero"`
+	// PQDNSCrypt marks the resolver as provisioned PQ-capable
+	// (draft-denis-dprive-dnscrypt §11.9): true is STRICT — a certificate
+	// response without a usable PQ certificate is an error, never a
+	// classical fallback.  Default false: the client falls back to
+	// classical when no PQ certificate is offered.
+	PQDNSCrypt    *bool `json:"pqdnscrypt,omitzero"`
+	EphemeralKeys *bool `json:"ephemeral_keys,omitzero"` // per-query X25519 keys for forward secrecy (default true)
+	Poisonguard   bool  `json:"poisonguard,omitzero"`
+	Spoofguard    bool  `json:"spoofguard,omitzero"`
+	Splitguard    bool  `json:"splitguard,omitzero"`
+	HopGuard      bool  `json:"hopguard,omitzero"`
 	// CapsGuard randomizes the case bit of every ASCII letter in the outbound
 	// question (DNS 0x20, draft-vixie-dnsext-dns0x20-00 §5.1) and discards
 	// responses that do not echo the randomized case, retrying once with the

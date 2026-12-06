@@ -255,7 +255,7 @@ func (c *Client) decodeODoHResponse(qctx *odoh.QueryContext, httpResp *http.Resp
 		return nil, errODoHKeyRejected
 	case httpResp.StatusCode < 200 || httpResp.StatusCode > 299:
 		return nil, fmt.Errorf("HTTP status: %d", httpResp.StatusCode)
-	case !strings.HasPrefix(httpResp.Header.Get("Content-Type"), config.MimeTypeODOH):
+	case !odoh.IsMediaType(httpResp.Header.Get("Content-Type"), config.MimeTypeODOH): // RFC 9230 §4.3
 		return nil, fmt.Errorf("response content-type %q", httpResp.Header.Get("Content-Type"))
 	}
 
@@ -362,7 +362,7 @@ func (c *Client) odohEndpointFor(server *config.UpstreamServer) (*odohEndpoint, 
 	if server.Relay != "" {
 		expanded, err := expandODoHRelay(server.Relay, parsedURL)
 		if err != nil {
-			return nil, fmt.Errorf("relay template: %w", err)
+			return nil, fmt.Errorf("relay template: %w (RFC 9230 §4.1)", err)
 		}
 		postURL = expanded
 	}
@@ -388,6 +388,13 @@ func (c *Client) odohEndpointFor(server *config.UpstreamServer) (*odohEndpoint, 
 // form "{?targethost,targetpath}" and the path form
 // "{targethost}/{targetpath}".
 func expandODoHRelay(tmpl string, targetURL *url.URL) (*url.URL, error) {
+	// RFC 9230 §4.1: "Clients MUST ignore configurations that do not
+	// conform to this template" — the structural pass runs before any
+	// expansion so a non-conforming template fails at endpoint build time.
+	if err := validateODoHRelayTemplate(tmpl); err != nil {
+		return nil, err
+	}
+
 	// RFC 9230 §4.1 targethost is the target hostname; the port rides along
 	// only when it is not the default (routedns's client sends hostname-only
 	// targethost — 443 targets stay compatible everywhere, non-443 targets
@@ -454,4 +461,72 @@ func expandODoHRelay(tmpl string, targetURL *url.URL) (*url.URL, error) {
 		expanded.Host = net.JoinHostPort(expanded.Hostname(), config.DefaultODoHPort)
 	}
 	return expanded, nil
+}
+
+// validateODoHRelayTemplate structurally checks a relay URI template against
+// RFC 9230 §4.1: the template MUST contain both "targethost" and
+// "targetpath" exactly once, MUST NOT contain any other variables, and the
+// variables MUST be within the path or query components — a group in the
+// authority or the fragment is non-conforming, as is a second query-form
+// group (the expander joins only one "?").  Path-form groups hold a single
+// variable, matching the expansion the caller performs.
+func validateODoHRelayTemplate(tmpl string) error {
+	// The fragment starts at the first "#"; the authority spans "scheme://"
+	// up to the first "/" after it (the whole remainder when the template
+	// has no path).
+	fragmentStart := strings.IndexByte(tmpl, '#')
+	authorityEnd := -1
+	if schemeEnd := strings.Index(tmpl, "://"); schemeEnd >= 0 {
+		authorityEnd = len(tmpl)
+		if i := strings.IndexByte(tmpl[schemeEnd+3:], '/'); i >= 0 {
+			authorityEnd = schemeEnd + 3 + i
+		}
+	}
+
+	seen := make(map[string]bool, 2)
+	queryGroups := 0
+	for pos := 0; pos < len(tmpl); {
+		open := strings.IndexByte(tmpl[pos:], '{')
+		if open < 0 {
+			break
+		}
+		pos += open
+		end := strings.IndexByte(tmpl[pos:], '}')
+		if end < 0 {
+			return errors.New("unclosed template group")
+		}
+		end += pos
+		switch {
+		case fragmentStart >= 0 && pos >= fragmentStart:
+			return errors.New("template group in the fragment component")
+		case pos < authorityEnd:
+			return errors.New("template group in the authority component")
+		}
+		group := tmpl[pos+1 : end]
+		pos = end + 1
+
+		queryForm := strings.HasPrefix(group, "?")
+		if queryForm {
+			group = group[1:]
+			queryGroups++
+			if queryGroups > 1 {
+				return errors.New("multiple query-form groups")
+			}
+		} else if strings.Contains(group, ",") {
+			return errors.New("path-form group must hold a single variable")
+		}
+		for v := range strings.SplitSeq(group, ",") {
+			if v != "targethost" && v != "targetpath" {
+				return fmt.Errorf("unsupported variable %q (want targethost, targetpath)", v)
+			}
+			if seen[v] {
+				return fmt.Errorf("duplicate variable %q", v)
+			}
+			seen[v] = true
+		}
+	}
+	if !seen["targethost"] || !seen["targetpath"] {
+		return errors.New("template must contain targethost and targetpath exactly once each")
+	}
+	return nil
 }

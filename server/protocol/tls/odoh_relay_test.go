@@ -273,8 +273,8 @@ func TestOdohIsMediaType(t *testing.T) {
 		{"", false},
 	}
 	for _, tc := range tests {
-		if got := odohIsMediaType(tc.value, config.MimeTypeODOH); got != tc.want {
-			t.Errorf("odohIsMediaType(%q) = %v, want %v", tc.value, got, tc.want)
+		if got := odoh.IsMediaType(tc.value, config.MimeTypeODOH); got != tc.want {
+			t.Errorf("IsMediaType(%q) = %v, want %v", tc.value, got, tc.want)
 		}
 	}
 }
@@ -309,7 +309,7 @@ func TestServeODoHRelayForward(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("relay status = %d body=%s", w.Code, w.Body.String())
 	}
-	if ct := w.Header().Get("Content-Type"); !odohIsMediaType(ct, config.MimeTypeODOH) {
+	if ct := w.Header().Get("Content-Type"); !odoh.IsMediaType(ct, config.MimeTypeODOH) {
 		t.Fatalf("relay content type = %q", ct)
 	}
 	if cc := w.Header().Get("Cache-Control"); cc != odohRelayCacheControl {

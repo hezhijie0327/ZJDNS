@@ -137,8 +137,9 @@ func generateExampleConfig() (string, error) {
 		{Address: "https://odoh.example.com/dns-query", Protocol: config.ProtoODOH3, ServerName: "odoh.example.com", Relay: "https://odoh-proxy.example.com/proxy{?targethost,targetpath}"},
 		// DNSCrypt with explicit fields, anonymized through a relay: the
 		// target sees the relay, the relay cannot decrypt.  pqdnscrypt
-		// (default true) prefers the PQ certificate; ephemeral_keys (default
-		// true) derives a fresh X25519 key per query.
+		// (default false; true = strict, §11.9 no classical fallback)
+		// demands PQ certificates; ephemeral_keys (default true) derives
+		// a fresh X25519 key per query.
 		{
 			Address: "203.0.113.10:8443", Protocol: config.ProtoDNSCrypt, ServerName: "2.dnscrypt-cert.example.com",
 			PublicKey:       "1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53",
