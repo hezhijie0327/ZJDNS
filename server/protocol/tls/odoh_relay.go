@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"zjdns/config"
@@ -297,10 +298,8 @@ func odohHasLoop(rt odohRoute, self string) bool {
 	}
 	repeated := func(hop odohHop) bool {
 		a := odohAuthority(hop.host)
-		for _, prev := range seen {
-			if prev == a {
-				return true
-			}
+		if slices.Contains(seen, a) {
+			return true
 		}
 		seen = append(seen, a)
 		return false
@@ -308,12 +307,7 @@ func odohHasLoop(rt odohRoute, self string) bool {
 	if repeated(rt.target) {
 		return true
 	}
-	for _, hop := range rt.relays {
-		if repeated(hop) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(rt.relays, repeated)
 }
 
 // odohAuthority normalizes a routing host to its URL authority: lower-cased
@@ -376,7 +370,7 @@ func odohParseHopHost(host string) (string, error) {
 			return host, nil
 		}
 	}
-	for _, label := range strings.Split(name, ".") {
+	for label := range strings.SplitSeq(name, ".") {
 		if label == "" || len(label) > 63 {
 			return "", errODoHHopInvalid
 		}
@@ -397,12 +391,7 @@ func odohValidTargetPath(path string) bool {
 	if path == "" || len(path) > odohMaxTargetPathLen || !strings.HasPrefix(path, "/") {
 		return false
 	}
-	for _, seg := range strings.Split(path, "/") {
-		if seg == ".." {
-			return false
-		}
-	}
-	return true
+	return !slices.Contains(strings.Split(path, "/"), "..")
 }
 
 // odohIsMediaType reports whether a Content-Type header names mediaType,
