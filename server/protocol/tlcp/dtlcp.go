@@ -2,8 +2,6 @@ package tlcp
 
 import (
 	"context"
-	"encoding/binary"
-	"errors"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -278,119 +276,19 @@ func (s *Server) serveDTLCPClient(cfg *dtlcp.Config, dc *shared.DemuxPacketConn,
 	log.Debugf("TLCP: DTLCP handshake from client — version=0x%x cipher=%s",
 		conn.ConnectionState().Version, dtlcp.CipherSuiteName(conn.ConnectionState().CipherSuite))
 
-	s.handleDTLCPConnection(conn)
-}
-
-// handleDTLCPConnection reads DNS-over-DTLCP queries.  Each DTLCP record
-// carries one framed DNS message: a 2-byte big-endian length prefix followed
-// by the DNS payload, same as DNS-over-DTLS (TCP framing, RFC 1035 §4.2.2).
-//
-// Queries are served on bounded worker goroutines (DefaultMaxPipe) so one
-// slow upstream does not stall the connection; writes are serialized by a
-// per-connection mutex (datagram protocol — no stream-ordering hazard).
-func (s *Server) handleDTLCPConnection(conn net.Conn) {
-	defer zdnsutil.CloseWithLog(conn, "TLCP DTLCP connection", "TLCP")
-
-	var clientIP net.IP
-	if addr, ok := conn.RemoteAddr().(*net.UDPAddr); ok {
-		clientIP = addr.IP
-	}
 	// Client-name credential: "{name}.{domain}" SNI ("" when absent).
-	clientName := ""
-	if dc, ok := conn.(*dtlcp.Conn); ok {
-		clientName = zdnsutil.ClientNameFromSNI(dc.ConnectionState().ServerName, s.domain)
-	}
-
-	idleTimeout := config.DefaultDTLSIdleTimeout
-	workerCap := make(chan struct{}, config.DefaultMaxPipe)
-	var writeMu sync.Mutex
-	var wg sync.WaitGroup
-	defer wg.Wait() // pending workers may still write; conn is closed after
-
-	for {
-		if err := conn.SetReadDeadline(time.Now().Add(idleTimeout)); err != nil {
-			// A closed/underlying-dead conn fails every deadline set — retrying
-			// would spin the loop at 100% CPU forever; the conn is done.
-			log.Debugf("TLCP: DTLCP SetReadDeadline error: %v", err)
-			return
-		}
-
-		// Fresh pooled buffer per datagram — ownership transfers to the
-		// worker goroutine, so the read loop must not reuse it.
-		buf := pool.DefaultBuffer.Get()
-		n, err := conn.Read(buf)
-		if err != nil {
-			pool.DefaultBuffer.Put(buf)
-			// A read-deadline expiry means the peer went idle — close the
-			// connection instead of retrying forever (a timeout was being
-			// classified as temporary and the loop spun).
-			if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
-				return
-			}
-			if !zdnsutil.IsTemporaryError(err) {
-				return
-			}
-			continue
-		}
-
-		// Parse 2-byte length prefix (TCP DNS framing, RFC 1035 §4.2.2).
-		if n < zdnsutil.DNSFramePrefixLen {
-			pool.DefaultBuffer.Put(buf)
-			continue
-		}
-		msgLen := binary.BigEndian.Uint16(buf[:zdnsutil.DNSFramePrefixLen])
-		if int(msgLen)+zdnsutil.DNSFramePrefixLen > n {
-			log.Debugf("TLCP: DTLCP short read: want %d + 2, got %d", msgLen, n)
-			pool.DefaultBuffer.Put(buf)
-			continue
-		}
-
-		query := pool.DefaultMessage.Get()
-		// Keep prefix + body together — the fork-style frame is what Unpack wants.
-		query.Data = buf[:zdnsutil.DNSFramePrefixLen+msgLen]
-		if err := query.Unpack(); err != nil {
-			log.Debugf("TLCP: DTLCP unpack error: %v", err)
-			pool.DefaultMessage.Put(query)
-			pool.DefaultBuffer.Put(buf)
-			continue
-		}
-
-		// Non-blocking worker admission: a saturated client connection drops
-		// the datagram (the client retransmits) instead of stalling the read
-		// loop for every other in-flight query.
-		select {
-		case workerCap <- struct{}{}:
-		default:
-			pool.DefaultMessage.Put(query)
-			pool.DefaultBuffer.Put(buf)
-			continue
-		}
-
-		wg.Add(1)
-		go func(query *dns.Msg, buf []byte) {
-			defer func() { <-workerCap }()
-			defer zdnsutil.HandlePanic("DTLCP query worker")
-			defer wg.Done()
-			defer pool.DefaultMessage.Put(query)
-			defer pool.DefaultBuffer.Put(buf)
-
-			response := s.handler.ServeDNS(query, edns.RequestMeta{ClientIP: clientIP, ClientName: clientName, IsSecure: true, Protocol: config.ProtoDTLCP})
-			if response == query { //nolint:revive // identity guard: ServeDNS must never return the request
-				response = nil
-			}
-			if response == nil {
-				return
-			}
-			writeMu.Lock()
-			ok := s.sendDTLCPResponse(conn, response)
-			writeMu.Unlock()
-			if !ok {
-				// Write error — close so the read loop exits and queued
-				// workers fail fast.
-				_ = conn.Close()
-			}
-		}(query, buf)
-	}
+	defer zdnsutil.CloseWithLog(conn, "TLCP DTLCP connection", "TLCP")
+	shared.ServeDatagrams(conn, s.handler, &shared.DatagramConfig{
+		Prefix: "TLCP",
+		Name:   "DTLCP",
+		Meta: edns.RequestMeta{
+			ClientName: zdnsutil.ClientNameFromSNI(conn.ConnectionState().ServerName, s.domain),
+			IsSecure:   true,
+			Protocol:   config.ProtoDTLCP,
+		},
+		IdleTimeout: config.DefaultDTLSIdleTimeout,
+		Write:       s.sendDTLCPResponse,
+	})
 }
 
 // sendDTLCPResponse packs and writes a DTLCP response with 2-byte length prefix.

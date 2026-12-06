@@ -1,11 +1,7 @@
 package tls
 
 import (
-	"encoding/binary"
-	"errors"
-	"io"
 	"net"
-	"sync"
 	"time"
 	"zjdns/config"
 	"zjdns/edns"
@@ -13,6 +9,7 @@ import (
 	"zjdns/internal/log"
 	"zjdns/internal/lrumap"
 	"zjdns/internal/pool"
+	"zjdns/server/protocol/shared"
 
 	"codeberg.org/miekg/dns"
 	"github.com/pion/dtls/v4"
@@ -104,131 +101,16 @@ func (s *Server) handleDTLSConnections(listener net.Listener) {
 
 		s.groups.dtls.Go(func() error {
 			defer zdnsutil.HandlePanic("DTLS connection")
-			s.handleDTLSConnection(conn)
+			defer zdnsutil.CloseWithLog(conn, "DTLS connection", "TLS")
+			shared.ServeDatagrams(conn, s.handler, &shared.DatagramConfig{
+				Prefix:      "TLS",
+				Name:        "DTLS",
+				Meta:        edns.RequestMeta{IsSecure: true, Protocol: config.ProtoDTLS},
+				IdleTimeout: config.DefaultDTLSIdleTimeout,
+				Write:       s.sendDTLSResponse,
+			})
 			return nil
 		})
-	}
-}
-
-// handleDTLSConnection reads DNS-over-DTLS queries (RFC 8094).  Each DTLS
-// record carries one framed DNS message: a 2-byte big-endian length prefix
-// followed by the DNS payload.  pion/dtls requires reading the full DTLS
-// record in a single Read() call — partial reads fail.
-//
-// Queries are served on bounded worker goroutines (DefaultMaxPipe) so one
-// slow upstream does not stall the connection; writes are serialized by a
-// per-connection mutex (datagram protocol — no stream-ordering hazard).
-func (s *Server) handleDTLSConnection(conn net.Conn) {
-	defer zdnsutil.CloseWithLog(conn, "DTLS connection", "TLS")
-
-	var clientIP net.IP
-	if addr, ok := conn.RemoteAddr().(*net.UDPAddr); ok {
-		clientIP = addr.IP
-	}
-
-	idleTimeout := config.DefaultDTLSIdleTimeout
-	workerCap := make(chan struct{}, config.DefaultMaxPipe)
-	var writeMu sync.Mutex
-	var wg sync.WaitGroup
-	defer wg.Wait() // pending workers may still write; conn is closed after
-
-	for {
-		// Set read deadline for idle timeout (RFC 8094 §3.3).  When the
-		// deadline fires, Read returns a timeout error and the connection
-		// is closed.  pion/dtls sends a fatal alert on close.
-		if err := conn.SetReadDeadline(time.Now().Add(idleTimeout)); err != nil {
-			// A closed/underlying-dead conn fails every deadline set — retrying
-			// would spin the loop at 100% CPU forever; the conn is done.
-			log.Debugf("TLS: DTLS SetReadDeadline error: %v", err)
-			return
-		}
-
-		// Fresh pooled buffer per datagram — ownership transfers to the
-		// worker goroutine, so the read loop must not reuse it.
-		buf := pool.DefaultBuffer.Get()
-		n, err := conn.Read(buf)
-		if err != nil {
-			pool.DefaultBuffer.Put(buf)
-			if errors.Is(err, io.ErrShortBuffer) {
-				// A record larger than the buffer from a handshaked client
-				// is a protocol violation — pion re-returns ErrShortBuffer
-				// forever, so close the connection.
-				log.Debugf("TLS: closing DTLS connection: record too large for buffer from %s", conn.RemoteAddr())
-				return
-			}
-			// A read-deadline expiry means the peer went idle — close the
-			// connection instead of retrying forever (the deadline error
-			// is classified as temporary by IsTemporaryError, and without
-			// this check the loop re-armed the deadline and spun, holding
-			// an errgroup slot per zombie connection).
-			if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
-				return
-			}
-			if !zdnsutil.IsTemporaryError(err) {
-				return
-			}
-			continue
-		}
-
-		// Parse 2-byte length prefix (TCP DNS framing, RFC 1035 §4.2.2).
-		// DTLS records provide datagram boundaries — the inner prefix
-		// mirrors DoT framing and is not required by RFC 8094.
-		if n < zdnsutil.DNSFramePrefixLen {
-			pool.DefaultBuffer.Put(buf)
-			continue
-		}
-		msgLen := binary.BigEndian.Uint16(buf[:zdnsutil.DNSFramePrefixLen])
-		if int(msgLen)+zdnsutil.DNSFramePrefixLen > n {
-			log.Debugf("TLS: DTLS short read: want %d + 2, got %d", msgLen, n)
-			pool.DefaultBuffer.Put(buf)
-			continue
-		}
-
-		query := pool.DefaultMessage.Get()
-		// Keep prefix + body together — the fork-style frame is what Unpack wants.
-		query.Data = buf[:zdnsutil.DNSFramePrefixLen+msgLen]
-		if err := query.Unpack(); err != nil {
-			log.Debugf("TLS: DTLS unpack error: %v", err)
-			pool.DefaultMessage.Put(query)
-			pool.DefaultBuffer.Put(buf)
-			continue
-		}
-
-		// Non-blocking worker admission: a saturated client connection drops
-		// the datagram (the client retransmits) instead of stalling the read
-		// loop for every other in-flight query.
-		select {
-		case workerCap <- struct{}{}:
-		default:
-			pool.DefaultMessage.Put(query)
-			pool.DefaultBuffer.Put(buf)
-			continue
-		}
-
-		wg.Add(1)
-		go func(query *dns.Msg, buf []byte) {
-			defer func() { <-workerCap }()
-			defer zdnsutil.HandlePanic("DTLS query worker")
-			defer wg.Done()
-			defer pool.DefaultMessage.Put(query)
-			defer pool.DefaultBuffer.Put(buf)
-
-			response := s.handler.ServeDNS(query, edns.RequestMeta{ClientIP: clientIP, IsSecure: true, Protocol: config.ProtoDTLS})
-			if response == query { //nolint:revive // identity guard: ServeDNS must never return the request
-				response = nil
-			}
-			if response == nil {
-				return
-			}
-			writeMu.Lock()
-			ok := s.sendDTLSResponse(conn, response)
-			writeMu.Unlock()
-			if !ok {
-				// Write error — close so the read loop exits and queued
-				// workers fail fast.
-				_ = conn.Close()
-			}
-		}(query, buf)
 	}
 }
 
