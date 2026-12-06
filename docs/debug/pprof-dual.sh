@@ -58,6 +58,9 @@ srv['server'].setdefault('features', {})['cache'] = {
     'delegation': {'limit': {'mem': 1000, 'disk': 20000}, 'state_file': f'{work}/deleg.snap'},
 }
 json.dump(srv, open(f'{work}/server.json', 'w'), indent=1)
+rly = json.load(open('docs/debug/loopback/server-odoh-relay.json'))
+rly['server']['pprof'] = '16061'
+json.dump(rly, open(f'{work}/server-odoh-relay.json', 'w'), indent=1)
 pprof = {'udp':17061,'tcp':17062,'tls':17063,'https':17064,'http3':17065,
          'quic':17066,'dtls':17067,'tlcp':17068,'http-tlcp':17069,'dtlcp':17070,
          'dnscrypt':17071,'dnscrypt-classic':17072,'dnscrypt-ephemeral':17073,
@@ -68,11 +71,15 @@ for name, p in pprof.items():
     json.dump(cfg, open(f'{work}/client-{name}.json', 'w'), indent=1)
 PYEOF
 
-stop_all() { pkill -f "$WORK/server.json" 2>/dev/null; pkill -f "$WORK/client-" 2>/dev/null; }
+# ── 清理上一轮残留（陈旧 log 会污染汇总的 falling back / dialed 统计）──
+rm -f "$WORK"/*.log "$WORK"/*.prof
+
+stop_all() { pkill -f "$WORK/server.json" 2>/dev/null; pkill -f "$WORK/server-odoh-relay.json" 2>/dev/null; pkill -f "$WORK/client-" 2>/dev/null; }
 trap stop_all EXIT
 
-# ── 启动 server ──
+# ── 启动 server + oDoH relay 实例（relay 不可自转发，须独立进程监听 10446）──
 /tmp/zjdns -config "$WORK/server.json" > "$WORK/server.log" 2>&1 &
+/tmp/zjdns -config "$WORK/server-odoh-relay.json" > "$WORK/server-odoh-relay.log" 2>&1 &
 sleep 4
 if ! dig @127.0.0.1 -p 10533 www.baidu.com A +short +time=3 +tries=1 >/dev/null 2>&1; then
   echo "FATAL: server not resolving"; exit 1
@@ -114,7 +121,7 @@ echo -n "server leaked goroutines: "
 go tool pprof -top "$WORK/gls-${CLIENTS[-1]}.prof" 2>/dev/null | grep "Showing nodes" || echo "none"
 echo -n "client leaked goroutines: "
 go tool pprof -top "$WORK/gl-${CLIENTS[-1]}.prof" 2>/dev/null | grep "Showing nodes" || echo "none"
-echo -n "panics in server log:    "; grep -c "PANIC" "$WORK/server.log" || true
+echo -n "panics in server log:    "; cat "$WORK"/server*.log | grep -c "PANIC" || true
 echo -n "panics in client logs:   "; grep -c "PANIC" "$WORK"/client-*.log | grep -v ':0' | wc -l
 echo -n "falling back (all logs): "; grep -c "falling back" "$WORK"/*.log | grep -v ':0' | wc -l
 echo "pool dialed counts (expect 1 per protocol):"

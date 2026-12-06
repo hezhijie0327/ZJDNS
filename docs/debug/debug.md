@@ -508,6 +508,7 @@ go tool pprof -top /tmp/g.prof
 | 2026-08 | Recursive-mode UDP pool keyed unboundedly by authoritative NS address; dead connections pinned (H1) | `ReapDead` periodic reaping + empty-key deletion (pool/udp.go)                |
 | 2026-08 | Proxied DoQ/DoH3 leaked the SOCKS5 relay: 2 fds + 1 goroutine per connection (H3) | quic.Conn Context.Done hook closes pconn (tls/quic.go)                        |
 | 2026-08 | Snapshot save held the LRU lock across the disk write; periodic saves stalled the entire cache (H5) | Collect under the lock, serialize outside it; later replaced by spillfile append writes (spill on eviction, no periodic full saves) |
+| 2026-12 | `pprof-dual.sh` never started the oDoH relay instance — the odoh-relay leg POSTed `/proxy` on 10446 with no listener, the smoke dig timed out and the "ok" column counted SERVFAILs; stale `*-manual.log`/`e2e-run.log` in `$WORK` also polluted the falling-back/dialed summary counts | Script now generates + starts `server-odoh-relay.json` (pprof 16061) and cleans `*.log`/`*.prof` before the run (pprof-dual.sh) |
 
 ### RFC Feature Tests
 
@@ -887,7 +888,12 @@ curl -sk -o /dev/null -w "%{http_code}\n" -X POST -H "Content-Type: application/
 curl -sk -o /dev/null -w "%{http_code}\n" -X POST -H "Content-Type: application/oblivious-dns-message" \
   --data-binary "garbage" https://127.0.0.1:10445/dns-query                                      # 400 (bad envelope)
 curl -sk -o /dev/null -w "%{http_code}\n" -X POST -H "Content-Type: application/oblivious-dns-message" \
-  --data-binary "$(printf '\x01\xff\xff\x00\x00\x00\x00')" https://127.0.0.1:10445/dns-query   # 401 (unknown key_id)
+  --data-binary "$(printf '\x01\xff\xff\x00\x00\x00\x00')" https://127.0.0.1:10445/dns-query   # 400 (malformed: key_id_len=0xffff overruns the body)
+# 401 needs a WELL-FORMED envelope whose key_id the target does not know
+# (RFC 9230 §6.1: type 0x01 ‖ u16 key_id_len ‖ key_id ‖ u16 enc_len ‖ ciphertext):
+python3 -c "import sys; sys.stdout.buffer.write(bytes([0x01,0x00,0x20])+bytes(32)+bytes([0x00,0x04,1,2,3,4]))" > /tmp/odoh-401.bin
+curl -sk -o /dev/null -w "%{http_code}\n" -X POST -H "Content-Type: application/oblivious-dns-message" \
+  --data-binary @/tmp/odoh-401.bin https://127.0.0.1:10445/dns-query                             # 401 (unknown key_id, RFC 9230 §8)
 pkill -f "loopback/server.json"
 ```
 
