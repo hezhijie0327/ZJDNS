@@ -156,7 +156,7 @@ go test -bench=. -short -benchtime=500ms ./...                 # stable numbers
 go test -bench=BenchmarkServerProcessQuery -benchtime=3s ./cmd/zjdns  # integration QPS
 ```
 
-**145 benchmarks** across 35 test files. Baseline: `docs/benchmark/benchmark-baseline.txt`.
+**148 benchmarks** across 36 test files (150 baseline rows — sub-benchmarks count separately). Baseline: `docs/benchmark/benchmark-baseline.txt`.
 
 ```bash
 # Update baseline
@@ -229,7 +229,7 @@ zjdns/
     ├── handler/        ← query pipeline adapter + QueryContext
     │   └── middleware/ ← 12 composable middleware + AssembleChain
     ├── defense/        ← DNS anti-pollution (Detector, capsguard/hopguard/poisonguard — spoofguard lives in upstream/plain, splitguard in upstream)
-    ├── protocol/       ← {plain,tls,tlcp,dnscrypt} server listeners
+    ├── protocol/       ← {plain,tls,tlcp,dnscrypt} server listeners + shared/ (port demux, the RFC 7766/8094 connection loops)
     ├── upstream/       ← {plain,tls,tlcp,dnscrypt} outbound client + pool + SOCKS5
     └── resolver/       ← recursive walk + forward + dnssec/ + probe/
 ```

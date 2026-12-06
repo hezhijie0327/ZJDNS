@@ -1,25 +1,31 @@
-proto=udp        ok=575267   fail=0      qps=115046.6   avg=0.28    ms min=0.02    ms max=1.95    ms
-proto=tcp        ok=596767   fail=180    qps=119346.4   avg=0.27    ms min=0.00    ms max=2.11    ms
-proto=tls        ok=705207   fail=2729   qps=141036.9   avg=0.23    ms min=0.00    ms max=6.28    ms
-proto=quic       ok=279554   fail=0      qps=55902.0    avg=0.57    ms min=0.06    ms max=9.62    ms
-proto=https      ok=268434   fail=0      qps=53683.0    avg=0.59    ms min=0.06    ms max=5.58    ms
-proto=http3      ok=279926   fail=0      qps=55978.7    avg=0.57    ms min=0.09    ms max=5.92    ms
-proto=dtls       ok=337066   fail=2096   qps=37205.1    avg=0.49    ms min=0.00    ms max=9001.39 ms
-proto=tlcp       ok=692922   fail=824    qps=138577.8   avg=0.23    ms min=0.00    ms max=2.05    ms
-proto=http-tlcp  ok=273033   fail=0      qps=54601.4    avg=0.58    ms min=0.23    ms max=4.52    ms
-proto=dtlcp      ok=444980   fail=580    qps=41712.9    avg=0.37    ms min=0.00    ms max=9001.35 ms
-proto=dnscrypt   ok=382392   fail=0      qps=76472.8    avg=0.42    ms min=0.04    ms max=4.26    ms
-proto=dnscrypt-tcp ok=472177   fail=0    qps=94429.7    avg=0.34    ms min=0.03    ms max=2.31    ms
-# 2026-12-06 Round 8 (v5.0.0, macOS arm64, 32 workers x 5s per protocol, info-level server)
-# Round 7 -> Round 8 attribution (A/B on binaries 31932940 vs 3c03f1e8, same machine state):
-#   tcp/https/dnscrypt within noise (tcp +0.5%, https -2.3%, dnscrypt +1.1%) — NO regression.
-#   dtlcp +45% (28.8k -> 41.7k qps, fail 530590 -> 580): the DTLS/DTLCP read-loop
-#   SetReadDeadline-failure spin fix (audit R2) un-wedged the shared UDP conn.
-# Absolute numbers run lower than Round 7 on a machine under sustained benchmark
-# load (thermal) — compare rounds only on equal machine state, or A/B binaries
-# back-to-back. Interleaving a bench-baseline run with a loadtest round poisons
-# both (see AUDIT.md measurement-contamination lesson).
-# At 8 workers dtlcp is fail=0 at 50k qps; the E2E (8 workers via forwarder)
-# is fail=0 on all 14 protocols. Baselines must run an info-level server —
-# debug-level logging halves throughput (tcp 139k -> 43k qps).
-udp=115046 tcp=119346 tls=141036 quic=55902 https=53683 http3=55978 dtls=37205 tlcp=138577 http-tlcp=54601 dtlcp=41712 dnscrypt=76472 dnscrypt-tcp=94429 (qps, loopback)
+proto=udp        ok=608597   fail=0      qps=121714.9   avg=0.26    ms min=0.02    ms max=1.40    ms
+proto=tcp        ok=699691   fail=77     qps=139929.8   avg=0.23    ms min=0.00    ms max=0.88    ms
+proto=tls        ok=716849   fail=3460   qps=143363.3   avg=0.22    ms min=0.00    ms max=10.04   ms
+proto=quic       ok=310471   fail=2630   qps=62088.4    avg=0.51    ms min=0.00    ms max=10.29   ms
+proto=https      ok=335344   fail=0      qps=67062.5    avg=0.48    ms min=0.05    ms max=8.88    ms
+proto=http3      ok=338156   fail=0      qps=67628.2    avg=0.47    ms min=0.08    ms max=4.17    ms
+proto=dtls       ok=366031   fail=2709   qps=39629.6    avg=0.45    ms min=0.00    ms max=9002.31 ms
+proto=tlcp       ok=712940   fail=883    qps=142581.9   avg=0.22    ms min=0.00    ms max=3.75    ms
+proto=http-tlcp  ok=365242   fail=0      qps=73043.5    avg=0.44    ms min=0.23    ms max=2.65    ms
+proto=dtlcp      ok=316594   fail=558748 qps=29914.0    avg=0.51    ms min=0.00    ms max=9002.22 ms
+proto=dnscrypt   ok=482477   fail=0      qps=96491.9    avg=0.33    ms min=0.03    ms max=3.39    ms
+proto=dnscrypt-tcp ok=506931   fail=0      qps=101374.9   avg=0.31    ms min=0.03    ms max=3.69    ms
+# 2026-12-06 Round 9 (debt-clearing series, 4c874e17 -> v5.0.1, macOS arm64, 32 workers x 5s per protocol, info-level server)
+# Round 8 -> Round 9 attribution (whole-system A/B: old server + old load client at fbf14194 vs
+# new, interleaved rounds; udp/https re-run order-balanced over 6 rounds):
+#   udp -0.3%, tcp +0.5%, tls +0.0%, tlcp +0.2%, https +1.3%, http3 -0.2%, http-tlcp +0.4%,
+#   quic +0.2%, dnscrypt -0.4%, dnscrypt-tcp +0.0%; dtls and dtlcp answer equal successful-query
+#   counts — NO regression from the shared pool core, the shared stream/datagram loops, the
+#   fixed-size MatchKey or MessageOptions.
+# Absolute numbers run above Round 8 across the board on a cooler machine state — compare rounds
+# through the A/B, never through absolute QPS.
+# dtlcp fail=558748 is NOT load noise and predates this round: every DTLCP handshake waits one
+# gotlcp retransmit interval (1 s) after HelloVerifyRequest (the client's `break` leaves the
+# switch, not the read loop — dtlcp/handshake_client.go exchangeClientHello), and the upstream
+# pool refuses to queue behind 8 concurrent dials, so workers beyond 8 fail throughout each dial
+# window. The Round 8 binary (3c03f1e8) reproduces it (541k-570k at 32 workers); Round 8's
+# fail=580 could not be reproduced with that binary. At 8 workers dtlcp is fail=0 at ~46-55k qps.
+# Startup saturation in miniature: the first client errors of tcp/tls/quic/dtls/tlcp are
+# "pool: no available socket" while the first 8 dials of each handshake protocol complete.
+# The 12-protocol matrix at 8 workers is fail=0 on every protocol (connectivity gate).
+udp=121715 tcp=139930 tls=143363 quic=62088 https=67063 http3=67628 dtls=39630 tlcp=142582 http-tlcp=73044 dtlcp=29914 dnscrypt=96492 dnscrypt-tcp=101375 (qps, loopback)
