@@ -1,6 +1,8 @@
 package config
 
 import (
+	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -695,5 +697,181 @@ func TestValidateConfig_HTTPSUpstreamPlainSchemeRejected(t *testing.T) {
 	_, err := LoadConfig(path)
 	if err == nil || !strings.Contains(err.Error(), "must be an https URL") {
 		t.Errorf("expected non-https scheme rejection, got: %v", err)
+	}
+}
+
+// TestValidateConfig_Port443Matrix pins the shared-port rule for every
+// subset of the 443-family listeners (HTTPS, HTTPoverTLCP, DNSCrypt, oDoH):
+// oDoH rides the DoH listeners, so it may share their port in any
+// combination.  The rejected shapes predate oDoH — DNSCrypt's TCP side is
+// demuxed only by the HTTPS-anchored group, so without HTTPS it cannot share
+// with HTTPoverTLCP or oDoH.
+func TestValidateConfig_Port443Matrix(t *testing.T) {
+	const port = "443"
+	// One bit per listener; port stays out of the block — a line above the
+	// iota shifts every bit and silently drops the last listener from the
+	// loop.
+	const (
+		https    = 1 << iota // HTTPS (DoH over TLS)
+		httpTLCP             // HTTPoverTLCP
+		dnscrypt             // DNSCrypt (TCP + UDP)
+		odoh                 // oDoH
+	)
+	if odoh != 1<<3 {
+		t.Fatalf("odoh bit = %d, want %d — every listener must be in the matrix", odoh, 1<<3)
+	}
+	name := func(bit int) string {
+		switch bit {
+		case https:
+			return "https"
+		case httpTLCP:
+			return "http_tlcp"
+		case dnscrypt:
+			return "dnscrypt"
+		default:
+			return "odoh"
+		}
+	}
+	for mask := 1; mask < odoh<<1; mask++ {
+		var enabled []string
+		for _, bit := range []int{https, httpTLCP, dnscrypt, odoh} {
+			if mask&bit != 0 {
+				enabled = append(enabled, name(bit))
+			}
+		}
+		proto := map[string]any{}
+		if mask&https != 0 {
+			proto["https"] = map[string]any{"port": port}
+		}
+		if mask&httpTLCP != 0 {
+			proto["http_tlcp"] = map[string]any{"port": port}
+		}
+		if mask&dnscrypt != 0 {
+			proto["dnscrypt"] = port
+		}
+		if mask&odoh != 0 {
+			proto["odoh"] = map[string]any{"port": port}
+		}
+		cert := map[string]any{
+			"domain": "test.example.com",
+			"tls":    map[string]any{"self_signed": true},
+			"tlcp":   map[string]any{"self_signed": true},
+		}
+		if mask&dnscrypt != 0 {
+			cert["dnscrypt"] = map[string]any{
+				"private_key": "1A58FB447665ABF7FEA009B2750A9AB8528B2269CCB443192E82F4029C79592354FFA8CCFC7CA6AC94EB30FE97AE1A647FFF14E7ECD360CA5AE65C111F2C237B",
+				"public_key":  "54FFA8CCFC7CA6AC94EB30FE97AE1A647FFF14E7ECD360CA5AE65C111F2C237B",
+			}
+		}
+		cfg, err := json.Marshal(map[string]any{
+			"server":   map[string]any{"protocol": proto, "certificate": cert},
+			"upstream": []any{map[string]any{"address": "8.8.8.8:53"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, cfg, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = LoadConfig(path)
+		label := strings.Join(enabled, "+")
+		t.Logf("%-18s err=%v", label, err)
+		switch {
+		case mask&dnscrypt != 0 && mask&(httpTLCP|odoh) != 0 && mask&https == 0:
+			if err == nil || !strings.Contains(err.Error(), "port conflict") {
+				t.Errorf("%s: err = %v, want a port conflict (DNSCrypt TCP needs HTTPS to anchor the demux)", label, err)
+			}
+		case err != nil:
+			t.Errorf("%s: unexpected error: %v", label, err)
+		}
+	}
+}
+
+// TestValidateConfig_ODoHPortConflicts pins where oDoH may NOT share: ports
+// of listeners that do not demux it, and — the regression this guards — a
+// group port it is not a member of (the group exemption used to match on
+// the port alone, so such configs passed validation and failed at bind).
+func TestValidateConfig_ODoHPortConflicts(t *testing.T) {
+	const (
+		certs = `"certificate":{"domain":"test.example.com","tls":{"self_signed":true},"tlcp":{"self_signed":true}}`
+		head  = `{"server":{"pprof":"%s","protocol":{`
+		tail  = `},` + certs + `},"upstream":[{"address":"8.8.8.8:53"}]}`
+	)
+	tests := []struct {
+		name    string
+		pprof   string
+		proto   string
+		wantErr string
+	}{
+		{"dedicated port", "", `"odoh":{"port":"8443"}`, ""},
+		{"oDoH beside DoT", "", `"tls":"853","odoh":{"port":"8443"}`, ""},
+		{"oDoH on the DoT port", "", `"tls":"853","odoh":{"port":"853"}`, "port conflict"},
+		{"oDoH on the plain TCP port", "", `"tcp":"53","odoh":{"port":"53"}`, "port conflict"},
+		{"oDoH on the pprof port", "6060", `"odoh":{"port":"6060"}`, "port conflict"},
+		{"DoT on a shared group port", "", `"tls":"443","https":{"port":"443"},"http_tlcp":{"port":"443"}`, "port conflict"},
+		{"oDoH beside DoQ", "", `"quic":"443","odoh":{"port":"443"}`, ""},
+		{"oDoH beside DoH3", "", `"http3":{"port":"443"},"odoh":{"port":"443"}`, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			cfg := fmt.Sprintf(head, tc.pprof) + tc.proto + tail
+			if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadConfig(path)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestValidateConfig_ODOHTLCPUpstream pins the odoh-tlcp upstream protocol:
+// an https URL and server_name like every secure transport, and the same
+// relay template rules as odoh.
+func TestValidateConfig_ODOHTLCPUpstream(t *testing.T) {
+	const (
+		head = `{"server":{"protocol":{"udp":"53535"},"certificate":{"domain":"test.example.com"}},`
+		body = `"upstream":[{"address":"%s","protocol":"odoh-tlcp","server_name":"odoh.example.com"%s}]}`
+	)
+	tests := []struct {
+		name    string
+		address string
+		extra   string
+		wantErr string
+	}{
+		{"direct", "https://odoh.example.com/dns-query", "", ""},
+		{"via relay", "https://odoh.example.com/dns-query", `,"relay":"https://relay.example.com/proxy{?targethost,targetpath}"`, ""},
+		{"relay without targetpath", "https://odoh.example.com/dns-query", `,"relay":"https://relay.example.com/proxy{?targethost}"`, "relay"},
+		{"host:port address", "odoh.example.com:443", "", "must be an https URL"},
+		{"http scheme", "http://odoh.example.com/dns-query", "", "must be an https URL"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			cfg := head + fmt.Sprintf(body, tc.address, tc.extra)
+			if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadConfig(path)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want it to mention %q", err, tc.wantErr)
+			}
+		})
 	}
 }

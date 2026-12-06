@@ -56,7 +56,7 @@ func (s *Server) startDOHServer() error {
 		tlcpListener := tlcp.NewListener(keepAliveListener, tlcpCfg)
 
 		dohSrv := &http.Server{
-			Handler:           http.HandlerFunc(s.serveDOH),
+			Handler:           s.dohHandler(),
 			ConnContext:       StashConn,
 			ReadHeaderTimeout: config.DefaultHTTPReadHeaderTimeout,
 			WriteTimeout:      config.DefaultHTTPServerWriteTimeout,
@@ -82,7 +82,7 @@ func (s *Server) startDOHServer() error {
 
 // ServeDOH handles HTTPoverTLCP requests (exported for shared-port Manager).
 func (s *Server) ServeDOH(w http.ResponseWriter, r *http.Request) {
-	s.serveDOH(w, r)
+	s.dohHandler().ServeHTTP(w, r)
 }
 
 func (s *Server) serveDOH(w http.ResponseWriter, r *http.Request) {

@@ -11,6 +11,7 @@ import (
 	zdnsutil "zjdns/internal/dnsutil"
 
 	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/dnshttp"
 	"codeberg.org/miekg/dns/dnsutil"
 )
 
@@ -127,5 +128,50 @@ func TestServeDOHGETSizeGate(t *testing.T) {
 	s.ServeDOH(rec, r)
 	if rec.Code != http.StatusOK {
 		t.Errorf("normal GET status = %d, want 200", rec.Code)
+	}
+}
+
+// TestUseDOHRoutesODOH pins the middleware hook the server wiring uses to let
+// oDoH share the HTTP-over-TLCP port: the wrapped routing applies to the
+// shared-port entry (ServeDOH) and to the standalone listener handler alike,
+// while DoH requests still reach the DoH handler.
+func TestUseDOHRoutesODOH(t *testing.T) {
+	s := &Server{handler: &ipCaptureHandler{}}
+	s.UseDOH(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/proxy" {
+				w.WriteHeader(http.StatusLoopDetected)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	proxy := func(h http.Handler) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/proxy?targethost=a.example&targetpath=/", http.NoBody))
+		return w
+	}
+	if w := proxy(http.HandlerFunc(s.ServeDOH)); w.Code != http.StatusLoopDetected {
+		t.Errorf("shared-port entry: status %d, want the middleware's 508", w.Code)
+	}
+	if w := proxy(s.dohHTTP); w.Code != http.StatusLoopDetected {
+		t.Errorf("standalone listener handler: status %d, want the middleware's 508", w.Code)
+	}
+
+	query := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
+	query.ID = 0 // dnshttp GET requires message ID 0 (fork rule)
+	if err := query.Pack(); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodGet,
+		config.DefaultQueryPath+"?dns="+base64.RawURLEncoding.EncodeToString(query.Data[dns.MsgPrefixSize:]), http.NoBody)
+	r.RemoteAddr = "192.0.2.1:443"
+	for name, h := range map[string]http.Handler{"shared-port entry": http.HandlerFunc(s.ServeDOH), "standalone listener": s.dohHTTP} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != dnshttp.MimeType {
+			t.Errorf("%s: DoH GET status %d content-type %q, want 200 dns-message", name, w.Code, w.Header().Get("Content-Type"))
+		}
 	}
 }

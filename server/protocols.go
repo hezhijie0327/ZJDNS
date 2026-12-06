@@ -113,6 +113,13 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 
 			TrustedProxies: trustedProxies,
 		}
+		// oDoH shares the HTTP-over-TLCP port without HTTPS on it: the
+		// DoH-TLCP listener owns the port, so the standalone oDoH listener
+		// would EADDRINUSE.
+		if cfg.Server.Protocol.ODOH.Port != "" && cfg.Server.Protocol.ODOH.Port == cfg.Server.Protocol.HTTPTLCP.Port &&
+			cfg.Server.Protocol.ODOH.Port != cfg.Server.Protocol.HTTPS.Port {
+			tlsCfg.SkipODOH = true
+		}
 		if cfg.Server.Features.KTLS != nil {
 			tlsCfg.KTLS = &tls.KTLSSettings{KernelTX: cfg.Server.Features.KTLS.KernelTX, KernelRX: cfg.Server.Features.KTLS.KernelRX}
 		}
@@ -154,6 +161,13 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 		}
 		tlcpSrv.SetTrustedProxies(trustedProxies)
 		tlcpSrv.SetDomain(cfg.Server.Certificate.Domain)
+		if cfg.Server.Protocol.ODOH.Port == cfg.Server.Protocol.HTTPTLCP.Port {
+			// oDoH shares the DoH-TLCP port: its endpoints are routed on the
+			// HTTP-over-TLCP listener, as the TLS side routes them inside
+			// tls.Server.ServeHTTP.
+			tlcpSrv.UseDOH(s.tls.ODoHRouter)
+			log.Infof("TLCP: oDoH served on the DoH-TLCP listener (port %s)", cfg.Server.Protocol.ODOH.Port)
+		}
 		s.tlcpServer = tlcpSrv
 	}
 

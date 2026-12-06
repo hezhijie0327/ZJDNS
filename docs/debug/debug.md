@@ -6,12 +6,13 @@
 docs/debug/
 ├── debug.md                # this file
 ├── pprof-dual.sh           # dual-end load test & pprof collection script (see the "Dual-End Load Test" section)
+├── port-share-matrix.sh    # shared-port matrix: every subset of HTTPS/HTTPoverTLCP/DNSCrypt/oDoH (+DoH3) on one port, started and probed
 ├── domains.txt             # 186 domains (sorted, deduped) for batch tests
 ├── loopback/               # ZJDNS ↔ ZJDNS protocol loopback tests
 │   ├── server.json         # server: all protocols + self-signed TLS + DNSCrypt + TLCP/DTLCP
 │   ├── server-dnssec.json  # server: dnssec_enforce=true, recursive mode
 │   ├── server-shared.json  # server: shared ports (TCP 20443: HTTPS+HTTPoverTLCP+DNSCrypt, TCP 20853: DoT+TLCP-DoT, UDP 20443: HTTP3+DNSCrypt, UDP 20853: DoQ+DTLS+DTLCP)
-│   ├── server-odoh-relay.json  # server: oDoH relay-only instance (/proxy), for the relay path
+│   ├── server-odoh-relay.json  # server: oDoH relay-only instance (/proxy over TLS and TLCP, port 10446)
 │   ├── recursive-mqtype.json          # server: recursive mode + mqtype [1,28] (RFC 10029 merge)
 │   ├── client-udp.json     # client: UDP → server
 │   ├── client-tcp.json     # client: TCP → server
@@ -20,6 +21,7 @@ docs/debug/
 │   ├── client-http3.json   # client: HTTP3 → server
 │   ├── client-odoh.json    # client: ODoH → server (configs auto-fetched)
 │   ├── client-odoh-relay.json # client: ODoH via the relay instance (/proxy) → server
+│   ├── client-odoh-tlcp-relay.json    # client: ODoH over TLCP via the relay instance → shared-port server
 │   ├── client-quic.json    # client: QUIC → server
 │   ├── client-dtls.json    # client: DTLS → server
 │   ├── client-tlcp.json    # client: TLCP → server
@@ -36,7 +38,10 @@ docs/debug/
 │   ├── client-shared-dtls.json         # client: DTLS → shared port 20853 (QUIC+DTLS+DTLCP)
 │   ├── client-shared-tlcp.json         # client: TLCP → shared port 20853 (TLS+TLCP)
 │   ├── client-shared-dtlcp.json        # client: DTLCP → shared port 20853 (QUIC+DTLS+DTLCP)
-│   └── client-shared-http-tlcp.json    # client: HTTPoverTLCP → shared port 20443 (HTTPS+HTTPoverTLCP)
+│   ├── client-shared-http-tlcp.json    # client: HTTPoverTLCP → shared port 20443 (HTTPS+HTTPoverTLCP)
+│   ├── client-shared-odoh.json         # client: ODoH over TLS → shared port 20443
+│   ├── client-shared-odoh-tlcp.json    # client: ODoH over TLCP → shared port 20443
+│   └── client-shared-odoh-http3.json   # client: ODoH over HTTP/3 → shared port 20443
 ├── routedns/               # ZJDNS ↔ RouteDNS tests
 │   └── dtls-client.toml    # RouteDNS DTLS client → ZJDNS DTLS server
 │                            #   Prerequisite: generate cert with the openssl
@@ -192,6 +197,7 @@ client) — point `client-mqtype.json` at it via `sed 's/10533/13733/'`.
 | `client-http3.json` | 13953 | DoH3 | 10444 |
 | `client-odoh.json` | 12953 | ODoH (target) | 10445 |
 | `client-odoh-relay.json` | 12954 | ODoH via relay | 10446 (/proxy) → 10445 |
+| `client-odoh-tlcp-relay.json` | 12958 | ODoH over TLCP via relay | 10446 (/proxy) → 20443 |
 | `client-quic.json` | 10953 | DoQ | 10784 |
 | `client-dtls.json` | 14953 | DTLS | 10434 |
 | `client-tlcp.json` | 14553 | TLCP | 10850 |
@@ -214,6 +220,9 @@ client) — point `client-mqtype.json` at it via `sed 's/10533/13733/'`.
 | `client-shared-tlcp.json` | 21553 | TLCP DoT | 20853 (TLS+TLCP) |
 | `client-shared-dtlcp.json` | 21653 | DTLCP | 20853 (QUIC+DTLS+DTLCP) |
 | `client-shared-http-tlcp.json` | 21554 | HTTPoverTLCP | 20443 (HTTPS+HTTPoverTLCP) |
+| `client-shared-odoh.json` | 21955 | ODoH over TLS | 20443 |
+| `client-shared-odoh-tlcp.json` | 21956 | ODoH over TLCP | 20443 |
+| `client-shared-odoh-http3.json` | 21957 | ODoH over HTTP/3 | 20443 |
 
 > [!NOTE]
 > Forwarding client configs set `tcp` to the same port as `udp`. Without it,
@@ -768,12 +777,69 @@ implements all three roles:
 | Relay | `POST /proxy?targethost=&targetpath=` | `protocol.odoh.mode: relay` (or `dual`), `relay_allow_private`, `relay_skip_tls_verify` |
 | Key config | `GET /.well-known/odohconfigs` | served in `target`/`dual` mode |
 
+All three roles ride every transport below: a client picks the record layer
+with its upstream `protocol`, and the same target key and relay policy apply.
+
 `mode` selects the role: `target` (default), `relay`, `dual`.  `key_seed`
 (hex, ≥16 bytes) pins the HPKE key across restarts — identical seeds also
 derive identical keys in routedns (`key-seed`), so the same hex works on
 both servers.  Without it a fresh key is generated per boot (clients
 refetch configs automatically; a 401 from a rotated target triggers a
 refetch-and-retry on the client side).
+
+### Transports and port sharing
+
+`protocol.odoh.port` names the port oDoH is served on.  oDoH rides every DoH
+listener configured on that port; unless the DoH or DoH-TLCP listener owns the
+port, a dedicated TLS listener binds as well — so one port can serve the TLS,
+TLCP (GB/T 38636), and QUIC record layers at once, the way DoH itself shares
+443:
+
+| Listener on the same port | oDoH served over | Routed by |
+|--------------------------|------------------|-----------|
+| `protocol.https` | TLS (HTTP/2) | the DoH handler (`tls.Server.ServeHTTP`) |
+| `protocol.http_tlcp` | TLCP (HTTP/1.1) | the DoH-TLCP handler (`servertlcp.Server.UseDOH`) |
+| `protocol.http3` | QUIC (HTTP/3) | the DoH3 handler (same `ServeHTTP`) |
+| neither `protocol.https` nor `protocol.http_tlcp` | TLS on a dedicated listener | `startODoHServer` |
+
+Requests are told apart inside the DoH handlers by path (the key-config and
+relay endpoints) and, on a shared query path, by media type
+(`application/oblivious-dns-message` vs `application/dns-message`).
+
+| Upstream `protocol` | Client hops | Requirement on target and relay |
+|---------------------|-------------|---------------------------------|
+| `odoh` | TLS | served over TLS |
+| `odoh-tlcp` | TLCP | served over TLCP (`http_tlcp.port` = `odoh.port`) |
+| `odoh-http3` | QUIC | served over HTTP/3 (`http3.port` = `odoh.port`) |
+
+The client hops are the key-config fetch from the target and the POST to the
+relay (or target); a ZJDNS relay's own hop to the target is always TLS.  The
+target is verified as `server_name` (else its URL hostname), a relay as its
+own hostname.
+
+Validation rules (`config/validate.go`): oDoH may share its port with HTTPS,
+with HTTP-over-TLCP, or with both, in any subset that also includes DNSCrypt.
+DNSCrypt without HTTPS cannot share (`port conflict`), and neither can DoT,
+plain TCP, or pprof.
+
+`docs/debug/port-share-matrix.sh` starts every subset of
+HTTPS / HTTPoverTLCP / DNSCrypt / oDoH — each with and without DoH3 — on one
+port and probes all seven protocol paths, asserting that disabled ones are NOT
+reachable:
+
+```bash
+go build -o /tmp/zjdns ./cmd/zjdns
+BIN=/tmp/zjdns bash docs/debug/port-share-matrix.sh   # PORT=11443: 443 needs root, the logic is port-independent
+```
+
+> [!WARNING]
+> Two defects that predate oDoH surface in that matrix (both reproduce on the
+> commit before the oDoH work and live in the shared UDP demux):
+> **P1** — a server with DNSCrypt and DoH3 sharing a UDP port never exits on
+> SIGTERM (shutdown blocks in `quic-go.Transport.Close`); `server-shared.json`
+> and `config.example.json` have that shape, so stop them with `kill -9`.
+> **P2** — in that combination without HTTPS, DNSCrypt queries fail.  The five
+> affected combinations are registered in the script's `KNOWN_FAIL`.
 
 ### Relay behavior
 
@@ -833,10 +899,30 @@ sleep 2
 dig @127.0.0.1 -p 12954 www.baidu.com A +short
 pkill -f "client-odoh-relay.json"
 pkill -f "loopback/server-odoh-relay.json"; pkill -f "loopback/server.json"
+
+# Shared port 20443: oDoH over TLS, TLCP, and HTTP/3 from one listener set
+# (server-shared.json — HTTPS + HTTPoverTLCP + DNSCrypt + HTTP3 + oDoH).
+/tmp/zjdns -config docs/debug/loopback/server-shared.json &
+/tmp/zjdns -config docs/debug/loopback/server-odoh-relay.json &   # relay, reached over TLCP next
+sleep 3
+/tmp/zjdns -config docs/debug/loopback/client-shared-odoh.json &        # TLS
+/tmp/zjdns -config docs/debug/loopback/client-shared-odoh-tlcp.json &   # TLCP
+/tmp/zjdns -config docs/debug/loopback/client-shared-odoh-http3.json &  # HTTP/3
+/tmp/zjdns -config docs/debug/loopback/client-odoh-tlcp-relay.json &    # TLCP -> relay -> TLS -> target
+sleep 2
+dig @127.0.0.1 -p 21955 www.baidu.com A +short
+dig @127.0.0.1 -p 21956 www.baidu.com A +short
+dig @127.0.0.1 -p 21957 www.baidu.com A +short
+dig @127.0.0.1 -p 12958 www.baidu.com A +short
+pkill -f "client-shared-odoh"; pkill -f "client-odoh-tlcp-relay.json"
+pkill -f "loopback/server-odoh-relay.json"
+pkill -f "loopback/server-shared.json"; sleep 2; pkill -9 -f "loopback/server-shared.json" 2>/dev/null   # P1: SIGTERM alone does not exit
 ```
 
-Expected: valid answers through both paths; NXDOMAIN survives the round
-trip; `server.json` publishes one stable key config per boot.
+Expected: valid answers on every path; NXDOMAIN survives the round trip;
+`server.json` publishes one stable key config per boot.  The relay instance
+shares 10446 between HTTPS and HTTP-over-TLCP, so clients reach `/proxy` over
+either record layer.
 
 ### HTTP envelope behavior (target)
 

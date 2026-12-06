@@ -107,6 +107,36 @@ func (s *Server) serveODoH(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// routeODOH serves r with the oDoH handlers when it is an oDoH request and
+// reports whether it did: the key-config and relay endpoints by path, the
+// target endpoint by media type — that path may be the DoH endpoint too, and
+// RFC 9230 §4.1 names the media type where the path cannot tell them apart.
+func (s *Server) routeODOH(w http.ResponseWriter, r *http.Request) bool {
+	switch r.URL.Path {
+	case config.DefaultODoHConfigPath, config.DefaultODoHRelayPath:
+		s.serveODoH(w, r)
+		return true
+	case s.odohQueryPath:
+		if odohIsMediaType(r.Header.Get("Content-Type"), config.MimeTypeODOH) {
+			s.serveODoH(w, r)
+			return true
+		}
+	}
+	return false
+}
+
+// ODoHRouter wraps next — a DoH handler — so that oDoH requests are served
+// by the oDoH handlers instead.  The server wiring applies it to the
+// HTTP-over-TLCP DoH handler when oDoH shares that port; the TLS side routes
+// inside ServeHTTP.
+func (s *Server) ODoHRouter(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.routeODOH(w, r) {
+			next.ServeHTTP(w, r)
+		}
+	})
+}
+
 // serveODoHConfigs publishes the ObliviousDoHConfigs blob clients fetch for
 // key discovery (RFC 9230 §5 — the discovery mechanism itself is out of
 // scope there; routedns clients GET this exact path).

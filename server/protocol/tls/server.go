@@ -71,6 +71,9 @@ type Config struct {
 	SkipDTLS       bool // skip standalone DTLS listener (shared UDP port with DTLCP)
 	SkipDOQ        bool // skip standalone DoQ listener (shared UDP port with DTLCP)
 	SkipHTTP3      bool // skip standalone DoH3 listener (shared UDP port with DNSCrypt)
+	// SkipODOH skips the standalone oDoH listener: the HTTP-over-TLCP DoH
+	// listener owns the port (oDoH rides it through the server wiring).
+	SkipODOH bool
 }
 
 // protocolGroups holds one errgroup per secure-protocol family (DoT, DoQ,
@@ -130,6 +133,12 @@ type Server struct {
 	// odohRelayAllowPrivate records the relay destination policy: false =
 	// only public targets (the dial-time gate in dialODoHRelay).
 	odohRelayAllowPrivate bool
+	// odohOnDOH: protocol.odoh.port equals protocol.https.port (and
+	// odohOnDOH3: equals protocol.http3.port).  The DoH listeners own the
+	// port and ServeHTTP routes oDoH requests to the oDoH handlers, so no
+	// dedicated oDoH listener is started.
+	odohOnDOH  bool
+	odohOnDOH3 bool
 }
 
 // debugListener wraps a net.Listener to log every raw TCP connection before
@@ -302,6 +311,11 @@ func (s *Server) initODoH() error {
 	if !strings.HasPrefix(s.odohQueryPath, "/") {
 		s.odohQueryPath = "/" + s.odohQueryPath
 	}
+	// oDoH rides the DoH listeners when it shares their port: TLS and,
+	// through the shared-port demux, TLCP record layers on the DoH port;
+	// QUIC on the DoH3 port.
+	s.odohOnDOH = s.cfg.ODoHPort == s.cfg.HTTPSPort
+	s.odohOnDOH3 = s.cfg.HTTP3Port != "" && s.cfg.ODoHPort == s.cfg.HTTP3Port
 
 	if s.odohMode == config.ODoHModeTarget || s.odohMode == config.ODoHModeDual {
 		seed, err := odohSeed(s.cfg.ODoHKeySeed)
@@ -371,14 +385,37 @@ func (s *Server) Start() error {
 	}
 
 	if s.cfg.ODoHPort != "" {
-		g.Go(func() error {
-			defer zdnsutil.HandlePanic("oDoH server")
-			if err := s.startODoHServer(s.cfg.ODoHPort); err != nil {
-				return fmt.Errorf("oDoH startup: %w", err)
-			}
-			<-ctx.Done()
-			return nil
-		})
+		// The standalone listener binds the TCP side of the port unless a
+		// DoH listener already owns it: the HTTPS listener (oDoH rides it)
+		// or, through the server wiring, the HTTP-over-TLCP one.
+		if !s.odohOnDOH && !s.cfg.SkipODOH {
+			g.Go(func() error {
+				defer zdnsutil.HandlePanic("oDoH server")
+				if err := s.startODoHServer(s.cfg.ODoHPort); err != nil {
+					return fmt.Errorf("oDoH startup: %w", err)
+				}
+				<-ctx.Done()
+				return nil
+			})
+		}
+		var riders []string
+		if s.odohOnDOH {
+			// ServeHTTP routes oDoH requests on the DoH listeners: TLS and,
+			// through the shared-port demux, TLCP record layers.
+			riders = append(riders, "DoH")
+		}
+		if s.odohOnDOH3 {
+			riders = append(riders, "DoH3")
+		}
+		switch {
+		case len(riders) == 2:
+			log.Infof("TLS: oDoH served on the DoH and DoH3 listeners (port %s, mode %s, target %s)", s.cfg.ODoHPort, s.odohMode, s.odohQueryPath)
+		case len(riders) == 1:
+			log.Infof("TLS: oDoH served on the %s listener (port %s, mode %s, target %s)", riders[0], s.cfg.ODoHPort, s.odohMode, s.odohQueryPath)
+		case s.cfg.SkipODOH:
+			// The HTTP-over-TLCP listener owns the port; the server wiring
+			// logs it.
+		}
 	}
 
 	if s.cfg.HTTP3Port != "" && !s.cfg.SkipHTTP3 {

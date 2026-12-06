@@ -1,0 +1,14 @@
+{
+  "server": {
+    "log_level": "debug",
+    "protocol": { "udp": "21956", "tcp": "21956" }
+  },
+  "upstream": [
+    {
+      "address": "https://127.0.0.1:20443/dns-query",
+      "protocol": "odoh-tlcp",
+      "server_name": "zjdns-test.local",
+      "skip_tls_verify": true
+    }
+  ]
+}

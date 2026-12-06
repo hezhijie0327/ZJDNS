@@ -88,6 +88,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
+	// oDoH rides the DoH listeners when it shares their port — the DoH3
+	// listener for HTTP/3 requests, the DoH listener for the rest.  Route
+	// its endpoints before DoH parsing.
+	odohRides := s.odohOnDOH
+	if strings.HasPrefix(r.Proto, "HTTP/3") {
+		odohRides = s.odohOnDOH3
+	}
+	if odohRides && s.routeODOH(w, r) {
+		return
+	}
 
 	expectedPath := s.cfg.HTTPSEndpoint
 	if expectedPath == "" {

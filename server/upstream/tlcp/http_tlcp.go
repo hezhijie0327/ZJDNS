@@ -74,7 +74,29 @@ func (c *Client) ExecuteHTTPTLCP(ctx context.Context, msg *dns.Msg, server *conf
 	if err != nil {
 		return nil, err
 	}
-	key := ep.key
+	name := server.ServerName
+	if name == "" {
+		name = ep.url.Hostname()
+	}
+	httpClient := c.dohClientFor(ep.key, name, server)
+	return zdnsutil.ExecuteDoHRequest(ctx, msg, ep.url, httpClient, http.MethodGet)
+}
+
+// ODoHClientFor is the oDoH hop transport over TLCP (the newClient argument
+// of tls.Client.ExecuteODoHWith): every client hop — target config
+// discovery, direct POSTs, relay POSTs — is carried over TLCP with the DoH
+// ALPN, clients cached per host, verification name, and proxy like
+// ExecuteHTTPTLCP.
+func (c *Client) ODoHClientFor(server *config.UpstreamServer) func(host, name string) *http.Client {
+	suffix := "|" + strconv.FormatBool(server.SkipTLSVerify) + "|" + server.Proxy
+	return func(host, name string) *http.Client {
+		return c.dohClientFor(host+"|"+name+suffix, name, server)
+	}
+}
+
+// dohClientFor returns the cached DoH-over-TLCP HTTP client for key (an
+// upstream endpoint key, or an oDoH hop key), verifying the peer as name.
+func (c *Client) dohClientFor(key, name string, server *config.UpstreamServer) *http.Client {
 	var httpClient *http.Client
 	var ok bool
 	if c.httpClient != nil { // Close() never nils the map (client.go) — guarded for symmetry
@@ -83,9 +105,7 @@ func (c *Client) ExecuteHTTPTLCP(ctx context.Context, msg *dns.Msg, server *conf
 	if !ok {
 		tlcpCfg := c.tlcpClientConfig(server).Clone()
 		tlcpCfg.NextProtos = config.NextProtoDOH
-		if tlcpCfg.ServerName == "" {
-			tlcpCfg.ServerName = ep.url.Hostname()
-		}
+		tlcpCfg.ServerName = name
 		proxyDialer := c.getProxy(server)
 
 		transport := &http.Transport{
@@ -103,8 +123,8 @@ func (c *Client) ExecuteHTTPTLCP(ctx context.Context, msg *dns.Msg, server *conf
 			Timeout:   c.timeout,
 			Transport: transport,
 			// Never follow redirects: a 3xx would re-send the full DNS query
-			// (dns= URL) to an arbitrary host — query leak + SSRF, and a
-			// redirect to http:// would bypass TLCP entirely.
+			// (or the sealed oDoH message) to an arbitrary host — query leak
+			// + SSRF, and a redirect to http:// would bypass TLCP entirely.
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -119,6 +139,5 @@ func (c *Client) ExecuteHTTPTLCP(ctx context.Context, msg *dns.Msg, server *conf
 			}
 		}
 	}
-
-	return zdnsutil.ExecuteDoHRequest(ctx, msg, ep.url, httpClient, http.MethodGet)
+	return httpClient
 }

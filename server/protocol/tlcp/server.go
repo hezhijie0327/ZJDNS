@@ -33,7 +33,10 @@ type Server struct {
 	dotPort     string
 	dohPort     string
 	dohEndpoint string
-	dtlcpPort   string
+	// dohHTTP is the HTTP-over-TLCP DoH handler: serveDOH, optionally
+	// wrapped through UseDOH (oDoH sharing the port).
+	dohHTTP   http.Handler
+	dtlcpPort string
 	// domain is the certificate domain used to extract "{name}.{domain}"
 	// SNI client names; empty disables SNI extraction.
 	domain  string
@@ -165,6 +168,7 @@ func New(opts *Options) (*Server, error) {
 		serverCtx:   serverCtx,
 		dotConns:    make(map[net.Conn]struct{}),
 	}
+	s.dohHTTP = http.HandlerFunc(s.serveDOH)
 
 	displayCertificateInfo(&signCert)
 
@@ -220,6 +224,24 @@ func (s *Server) SetTrustedProxies(trusted []*net.IPNet) {
 // does so.
 func (s *Server) SetDomain(domain string) {
 	s.domain = domain
+}
+
+// UseDOH wraps the HTTP-over-TLCP DoH handler with middleware — applied to
+// the standalone listener and the shared-port handler alike.  The server
+// wiring uses it to let oDoH share the DoH-TLCP port.  Must be called before
+// Start.
+func (s *Server) UseDOH(middleware func(http.Handler) http.Handler) {
+	s.dohHTTP = middleware(http.HandlerFunc(s.serveDOH))
+}
+
+// dohHandler returns the HTTP-over-TLCP DoH handler.  New and UseDOH keep
+// dohHTTP set; a Server built without them (handler-level tests) gets the
+// unwrapped handler.
+func (s *Server) dohHandler() http.Handler {
+	if s.dohHTTP != nil {
+		return s.dohHTTP
+	}
+	return http.HandlerFunc(s.serveDOH)
 }
 
 // Start launches all TLCP protocol listeners and blocks until all servers have

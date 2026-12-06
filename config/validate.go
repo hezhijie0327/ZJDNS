@@ -300,6 +300,11 @@ func validatePorts(cfg *ServerConfig) error {
 		if proto.DNSCrypt != "" && proto.DNSCrypt == port {
 			f = append(f, "server.protocol.dnscrypt")
 		}
+		if proto.ODOH.Port != "" && proto.ODOH.Port == port {
+			// oDoH rides the DoH listeners when it shares their port — the
+			// DoH handler routes oDoH requests over both record layers.
+			f = append(f, "server.protocol.odoh.port")
+		}
 		if len(f) < 2 {
 			return nil
 		}
@@ -308,6 +313,15 @@ func validatePorts(cfg *ServerConfig) error {
 		sharedGroups = append(sharedGroups, sharedGroup{
 			port:      proto.HTTPS.Port,
 			fields:    tcp443Fields,
+			transport: "tcp",
+		})
+	}
+	// HTTPoverTLCP + oDoH without HTTPS on that port: the standalone DoH-TLCP
+	// listener serves both over the TLCP record layer.
+	if proto.HTTPTLCP.Port != "" && proto.ODOH.Port == proto.HTTPTLCP.Port && proto.ODOH.Port != proto.HTTPS.Port {
+		sharedGroups = append(sharedGroups, sharedGroup{
+			port:      proto.HTTPTLCP.Port,
+			fields:    []string{"server.protocol.http_tlcp.port", "server.protocol.odoh.port"},
 			transport: "tcp",
 		})
 	}
@@ -369,7 +383,10 @@ func validatePorts(cfg *ServerConfig) error {
 	// belongs to a known shared-port group (or "").
 	sharedGroupFields := func(e portEntry) []string {
 		for _, g := range sharedGroups {
-			if e.value == g.port && e.transport == g.transport {
+			// Membership matters: a protocol that merely uses the same
+			// port as a group is not demuxed by it and would race the
+			// group for the bind.
+			if e.value == g.port && e.transport == g.transport && slices.Contains(g.fields, e.field) {
 				return g.fields
 			}
 		}

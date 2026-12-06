@@ -12,6 +12,7 @@
       "https": { "port": "20443", "endpoint": "/dns-query" },
       "http_tlcp": { "port": "20443", "endpoint": "/dns-query" },
       "http3": { "port": "20443", "endpoint": "/dns-query" },
+      "odoh": { "port": "20443", "mode": "dual" },
       "dnscrypt": "20443"
     },
     "certificate": {

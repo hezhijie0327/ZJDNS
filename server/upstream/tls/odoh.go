@@ -2,7 +2,9 @@
 // application/oblivious-dns-message, directly to the target or through a
 // relay URI template.  Target key configs are discovered at
 // /.well-known/odohconfigs and cached; a 401 (rotated target key) refetches
-// and retries once with a fresh seal.
+// and retries once with a fresh seal.  The seal/open and discovery logic is
+// record-layer agnostic: the hops ride TLS by default, and the TLCP client
+// supplies its own HTTP transport for oDoH over TLCP (ExecuteODoHWith).
 
 package tls
 
@@ -31,10 +33,25 @@ import (
 // the transport-cache key of the POST hop, and the base eTLS config — all
 // built once per UpstreamServer, never per query.
 type odohEndpoint struct {
-	url     *url.URL // the oDoH target (config discovery + direct POSTs)
-	postURL *url.URL // where queries are POSTed (relay when set, else target)
-	postKey string   // transport cache key for the POST hop
-	eTLSCfg *eTLS.Config
+	url *url.URL // the oDoH target (config discovery + direct POSTs)
+	// name is the verification name of the target: server_name when set,
+	// else the URL hostname.
+	name string
+	// postURL is where queries are POSTed — the relay when configured, else
+	// the target.  postName is that hop's verification name: server_name
+	// names the target alone, so a relay is verified as its own hostname.
+	postURL  *url.URL
+	postName string
+	eTLSCfg  *eTLS.Config
+}
+
+// odohTransport carries the oDoH HTTP hops — target config discovery,
+// direct POSTs, relay POSTs.  invalidate is nil when the transport keeps no
+// connection pool to drop; retryable is nil for the HTTP/2 failure policy.
+type odohTransport struct {
+	newClient  func(host, name string) *http.Client
+	invalidate func(host, name string, client *http.Client)
+	retryable  func(error) bool
 }
 
 // odohConfigEntry is a cached target key config with its fetch time.  The
@@ -49,11 +66,47 @@ type odohConfigEntry struct {
 // 401): the cached target config is stale and must be refetched.
 var errODoHKeyRejected = errors.New("odoh: target rejected key id (401)")
 
-// ExecuteODoH performs an Oblivious DoH exchange: seal the query under the
-// target's HPKE public key, POST it through the relay (or directly), and
-// open the encrypted answer.  A 401 from the target (rotated key config)
-// invalidates the cache, refetches, and retries once.
+// shouldRetry reports whether err is a transport failure worth a fresh
+// client.
+func (t odohTransport) shouldRetry(err error) bool {
+	if t.retryable != nil {
+		return t.retryable(err)
+	}
+	return shouldRetryHTTP(err)
+}
+
+// ExecuteODoH performs an Oblivious DoH exchange over TLS: seal the query
+// under the target's HPKE public key, POST it through the relay (or
+// directly), and open the encrypted answer.  A 401 from the target (rotated
+// key config) invalidates the cache, refetches, and retries once.
 func (c *Client) ExecuteODoH(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
+	return c.executeODoH(ctx, msg, server, odohTransport{})
+}
+
+// ExecuteODoHHTTP3 is ExecuteODoH with every client hop carried over QUIC
+// (HTTP/3): RFC 9230 is HTTP-version independent, so oDoH rides DoH3 where
+// the target publishes it (a ZJDNS target with protocol.odoh.port equal to
+// protocol.http3.port).
+func (c *Client) ExecuteODoHHTTP3(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
+	if msg == nil {
+		return nil, errors.New("odoh: nil query message")
+	}
+	if server == nil {
+		return nil, errors.New("odoh: nil server config")
+	}
+	return c.executeODoH(ctx, msg, server, c.odohHTTP3Transport(server))
+}
+
+// ExecuteODoHWith is ExecuteODoH with the HTTP transport of the client hops
+// supplied by the caller: newClient returns the cached client for host (URL
+// host:port), verifying the peer as name.  The TLCP client uses it to carry
+// oDoH over TLCP; nil keeps the default TLS transport.
+func (c *Client) ExecuteODoHWith(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer, newClient func(host, name string) *http.Client) (*dns.Msg, error) {
+	return c.executeODoH(ctx, msg, server, odohTransport{newClient: newClient})
+}
+
+// executeODoH is the transport-independent oDoH exchange.
+func (c *Client) executeODoH(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer, transport odohTransport) (*dns.Msg, error) {
 	if msg == nil {
 		return nil, errors.New("odoh: nil query message")
 	}
@@ -64,7 +117,10 @@ func (c *Client) ExecuteODoH(ctx context.Context, msg *dns.Msg, server *config.U
 	if err != nil {
 		return nil, err
 	}
-	targetCfg, err := c.odohConfigFor(ctx, ep, server)
+	if transport.newClient == nil {
+		transport = c.tlsODOHTransport(server, ep.eTLSCfg)
+	}
+	targetCfg, err := c.odohConfigFor(ctx, ep, server, transport)
 	if err != nil {
 		return nil, fmt.Errorf("odoh: fetch target configs: %w", err)
 	}
@@ -77,17 +133,17 @@ func (c *Client) ExecuteODoH(ctx context.Context, msg *dns.Msg, server *config.U
 	}
 	wire := msg.Data[dns.MsgPrefixSize:]
 
-	resp, err := c.odohExchange(ctx, ep, server, targetCfg, wire)
+	resp, err := c.odohExchange(ctx, ep, transport, targetCfg, wire)
 	if errors.Is(err, errODoHKeyRejected) {
 		// RFC 9230 §8 step 1: the target no longer knows our key_id — its
 		// configs rotated.  Refetch and re-seal (fresh HPKE per attempt).
 		log.Debugf("UPSTREAM: oDoH target %s rejected key id, refetching configs", ep.url.Host)
 		c.odohConfigs.Delete(ep.url.Host)
-		targetCfg, err = c.odohConfigFor(ctx, ep, server)
+		targetCfg, err = c.odohConfigFor(ctx, ep, server, transport)
 		if err != nil {
 			return nil, fmt.Errorf("odoh: refetch target configs: %w", err)
 		}
-		resp, err = c.odohExchange(ctx, ep, server, targetCfg, wire)
+		resp, err = c.odohExchange(ctx, ep, transport, targetCfg, wire)
 	}
 	if err != nil {
 		return nil, err
@@ -95,8 +151,55 @@ func (c *Client) ExecuteODoH(ctx context.Context, msg *dns.Msg, server *config.U
 	return resp, nil
 }
 
-// odohExchange performs one sealed POST exchange against the endpoint.
-func (c *Client) odohExchange(ctx context.Context, ep *odohEndpoint, server *config.UpstreamServer, targetCfg *odoh.PreparedConfig, wire []byte) (*dns.Msg, error) {
+// tlsODOHTransport is the default transport: the cached DoH HTTP clients,
+// keyed by host, verification name, and proxy, dialing eTLS.  invalidate
+// drops a client whose connections went stale so the next newClient rebuilds
+// it.
+func (c *Client) tlsODOHTransport(server *config.UpstreamServer, tlsConfig *eTLS.Config) odohTransport {
+	return odohTransport{
+		newClient: func(host, name string) *http.Client {
+			return c.createDOHClient(host, name, server.SkipTLSVerify, server.Proxy, tlsConfig)
+		},
+		invalidate: func(host, name string, client *http.Client) {
+			if c.dohTransports == nil || !c.dohTransports.CompareAndDelete(transportKey(host, name, server.SkipTLSVerify, server.Proxy), client) {
+				return
+			}
+			if tr, ok := client.Transport.(*http.Transport); ok {
+				tr.CloseIdleConnections()
+			}
+		},
+	}
+}
+
+// odohHTTP3Transport carries the oDoH hops over QUIC: the cached DoH3
+// clients keyed by host, verification name, and proxy.  QUIC connection
+// failures — idle timeout, stateless reset, 0-RTT rejection — are retried on
+// a rebuilt client, as ExecuteHTTP3 does.
+func (c *Client) odohHTTP3Transport(server *config.UpstreamServer) odohTransport {
+	tlsConfig := c.stdTLSConfig(server)
+	key := func(host, name string) string {
+		return "odoh:" + transportKey(host, name, server.SkipTLSVerify, server.Proxy)
+	}
+	return odohTransport{
+		newClient: func(host, name string) *http.Client {
+			tlsCfg := tlsConfig.Clone()
+			tlsCfg.ServerName = name
+			return c.createDOH3Client(key(host, name), host, server.Proxy, tlsCfg)
+		},
+		invalidate: func(host, name string, client *http.Client) {
+			if c.doh3Transports == nil || !c.doh3Transports.CompareAndDelete(key(host, name), client) {
+				return
+			}
+			if t, ok := client.Transport.(*http3Transport); ok {
+				_ = t.Close()
+			}
+		},
+		retryable: func(err error) bool { return isQUICRetryable(err) || shouldRetryHTTP(err) },
+	}
+}
+
+// odohExchange performs one sealed POST exchange against the POST hop.
+func (c *Client) odohExchange(ctx context.Context, ep *odohEndpoint, transport odohTransport, targetCfg *odoh.PreparedConfig, wire []byte) (*dns.Msg, error) {
 	qmsg, qctx, err := odoh.SealQueryPrepared(wire, targetCfg)
 	if err != nil {
 		return nil, fmt.Errorf("odoh: seal query: %w", err)
@@ -110,7 +213,7 @@ func (c *Client) odohExchange(ctx context.Context, ep *odohEndpoint, server *con
 	req.Header.Set("Accept", config.MimeTypeODOH)
 	req.Header.Set("User-Agent", "")
 
-	client := c.createDOHClient(ep.postURL.Host, server.ServerName, server.SkipTLSVerify, server.Proxy, ep.eTLSCfg)
+	client := transport.newClient(ep.postURL.Host, ep.postName)
 	httpResp, err := client.Do(req)
 	if err == nil {
 		var out *dns.Msg
@@ -121,13 +224,11 @@ func (c *Client) odohExchange(ctx context.Context, ep *odohEndpoint, server *con
 	}
 	// Transient transport failures recreate the transport and retry —
 	// same policy as ExecuteHTTPS; caller-side timeouts never retry.
-	for i := 0; err != nil && shouldRetryHTTP(err) && i < config.DefaultSecureTransportRetries; i++ {
-		if c.dohTransports != nil && c.dohTransports.CompareAndDelete(ep.postKey, client) {
-			if tr, ok := client.Transport.(*http.Transport); ok {
-				tr.CloseIdleConnections()
-			}
+	for i := 0; err != nil && transport.shouldRetry(err) && i < config.DefaultSecureTransportRetries; i++ {
+		if transport.invalidate != nil {
+			transport.invalidate(ep.postURL.Host, ep.postName, client)
 		}
-		client = c.createDOHClient(ep.postURL.Host, server.ServerName, server.SkipTLSVerify, server.Proxy, ep.eTLSCfg)
+		client = transport.newClient(ep.postURL.Host, ep.postName)
 		httpResp, err2 := client.Do(req)
 		if err2 != nil {
 			break
@@ -184,7 +285,7 @@ func (c *Client) decodeODoHResponse(qctx *odoh.QueryContext, httpResp *http.Resp
 // /.well-known/odohconfigs on cache miss or expiry.  The fetch dials the
 // TARGET directly (one unproxied anonymity break, matching routedns's
 // client); queries still flow through the relay when configured.
-func (c *Client) odohConfigFor(ctx context.Context, ep *odohEndpoint, server *config.UpstreamServer) (*odoh.PreparedConfig, error) {
+func (c *Client) odohConfigFor(ctx context.Context, ep *odohEndpoint, server *config.UpstreamServer, transport odohTransport) (*odoh.PreparedConfig, error) {
 	key := ep.url.Host
 	if c.odohConfigs != nil {
 		if e, ok := c.odohConfigs.Get(key); ok && time.Since(e.fetched) < config.DefaultODoHConfigTTL {
@@ -202,7 +303,7 @@ func (c *Client) odohConfigFor(ctx context.Context, ep *odohEndpoint, server *co
 	req.Header.Set("Accept", "application/ohttp-keys")
 	req.Header.Set("User-Agent", "")
 
-	client := c.createDOHClient(ep.url.Host, server.ServerName, server.SkipTLSVerify, server.Proxy, ep.eTLSCfg)
+	client := transport.newClient(ep.url.Host, ep.name)
 	httpResp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", cfgURL.String(), err)
@@ -253,10 +354,17 @@ func (c *Client) odohEndpointFor(server *config.UpstreamServer) (*odohEndpoint, 
 		postURL = expanded
 	}
 	ep := &odohEndpoint{
-		url:     parsedURL,
-		postURL: postURL,
-		postKey: transportKey(postURL.Host, server.ServerName, server.SkipTLSVerify, server.Proxy),
-		eTLSCfg: c.eTLSClientConfig(server),
+		url:      parsedURL,
+		name:     server.ServerName,
+		postURL:  postURL,
+		postName: postURL.Hostname(),
+		eTLSCfg:  c.eTLSClientConfig(server),
+	}
+	if ep.name == "" {
+		ep.name = parsedURL.Hostname()
+	}
+	if server.Relay == "" {
+		ep.postName = ep.name
 	}
 	c.odohEndpoints.Set(server, ep)
 	return ep, nil
@@ -328,6 +436,9 @@ func expandODoHRelay(tmpl string, targetURL *url.URL) (*url.URL, error) {
 	}
 	if expanded.Scheme != "https" || expanded.Hostname() == "" {
 		return nil, fmt.Errorf("expanded relay %q must be an https URL with a host", b.String())
+	}
+	if expanded.Port() == "" {
+		expanded.Host = net.JoinHostPort(expanded.Hostname(), config.DefaultODoHPort)
 	}
 	return expanded, nil
 }

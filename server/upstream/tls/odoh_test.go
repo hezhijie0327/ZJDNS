@@ -2,8 +2,10 @@ package tls
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +17,8 @@ import (
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 	zdnsutil "zjdns/internal/dnsutil"
 )
 
@@ -263,5 +267,172 @@ func TestExecuteODoHRejectsRedirect(t *testing.T) {
 	}
 	if n := followed.Load(); n != 0 {
 		t.Fatalf("redirect was followed: landing server hit %d time(s)", n)
+	}
+}
+
+// TestODoHEndpointVerificationNames pins which name each oDoH hop verifies:
+// server_name names the target alone, and a relay is verified as its own
+// hostname — never as the target.
+func TestODoHEndpointVerificationNames(t *testing.T) {
+	c := newODoHTestClient(t)
+	tests := []struct {
+		name, serverName, relay string
+		wantName, wantPost      string
+		wantPostHost            string
+	}{
+		{"relay and server_name", "target.test", "https://relay.test/proxy{?targethost,targetpath}", "target.test", "relay.test", "relay.test:443"},
+		{"relay without server_name", "", "https://relay.test:8443/proxy{?targethost,targetpath}", "target.test", "relay.test", "relay.test:8443"},
+		{"path-form relay template", "target.test", "https://relay.test/{targethost}/{targetpath}", "target.test", "relay.test", "relay.test:443"},
+		{"direct", "target.test", "", "target.test", "target.test", "target.test:443"},
+		{"direct without server_name", "", "", "target.test", "target.test", "target.test:443"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ep, err := c.odohEndpointFor(&config.UpstreamServer{
+				Address:    "https://target.test/dns-query",
+				ServerName: tc.serverName,
+				Relay:      tc.relay,
+			})
+			if err != nil {
+				t.Fatalf("odohEndpointFor: %v", err)
+			}
+			if ep.name != tc.wantName || ep.postName != tc.wantPost || ep.postURL.Host != tc.wantPostHost {
+				t.Fatalf("target verifies as %q, POST hop is %s verified as %q; want %q, %s, %q",
+					ep.name, ep.postURL.Host, ep.postName, tc.wantName, tc.wantPostHost, tc.wantPost)
+			}
+		})
+	}
+}
+
+// TestExecuteODoHWithHopNames pins the names a pluggable transport receives
+// per hop — the TLCP and HTTP/3 transports verify the peer with them.  The
+// relay hop used to inherit server_name, so a relay with a certificate of its
+// own could never pass verification.
+func TestExecuteODoHWithHopNames(t *testing.T) {
+	stub := newODoHTargetStub(t)
+	target := httptest.NewTLSServer(stub.mux())
+	t.Cleanup(target.Close)
+	targetHost := strings.TrimPrefix(target.URL, "https://")
+	relay := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target.URL+"/dns-query", r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		req.Header.Set("Content-Type", config.MimeTypeODOH)
+		resp, err := target.Client().Do(req)
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		w.Header().Set("Content-Type", config.MimeTypeODOH)
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	t.Cleanup(relay.Close)
+	relayHost := strings.TrimPrefix(relay.URL, "https://")
+	relayName, _, err := net.SplitHostPort(relayHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var hops []string
+	newClient := func(host, name string) *http.Client {
+		hops = append(hops, host+" as "+name)
+		switch host {
+		case targetHost:
+			return target.Client()
+		case relayHost:
+			return relay.Client()
+		}
+		t.Errorf("unexpected hop %q", host)
+		return relay.Client()
+	}
+
+	c := newODoHTestClient(t)
+	msg := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
+	out, err := c.ExecuteODoHWith(context.Background(), msg, &config.UpstreamServer{
+		Address:    target.URL + "/dns-query",
+		ServerName: "target.test",
+		Relay:      relay.URL + "/proxy{?targethost,targetpath}",
+	}, newClient)
+	if err != nil {
+		t.Fatalf("ExecuteODoHWith via relay: %v", err)
+	}
+	if !out.Response {
+		t.Fatal("relayed response missing")
+	}
+	want := []string{targetHost + " as target.test", relayHost + " as " + relayName}
+	if strings.Join(hops, ", ") != strings.Join(want, ", ") {
+		t.Fatalf("hops = %q, want %q", hops, want)
+	}
+}
+
+// newODoHH3Server serves h over HTTP/3 on a loopback port, with the test
+// certificate httptest issues for 127.0.0.1.
+func newODoHH3Server(t *testing.T, h http.Handler) string {
+	t.Helper()
+	certSrc := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(certSrc.Close)
+
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &quic.Transport{Conn: pc}
+	listener, err := transport.ListenEarly(&tls.Config{
+		Certificates: certSrc.TLS.Certificates,
+		NextProtos:   config.NextProtoDOH3,
+	}, &quic.Config{MaxIdleTimeout: 10 * time.Second})
+	if err != nil {
+		_ = transport.Close()
+		_ = pc.Close()
+		t.Fatal(err)
+	}
+	// One ServeQUICConn per accepted connection — the same shape as the
+	// server's handleHTTP3Connections.
+	srv := &http3.Server{Handler: h}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept(context.Background())
+			if err != nil {
+				return
+			}
+			go func() { _ = srv.ServeQUICConn(conn) }()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		_ = listener.Close()
+		_ = transport.Close()
+		<-done
+	})
+	return pc.LocalAddr().String()
+}
+
+// TestExecuteODoHHTTP3RoundTrip pins oDoH over QUIC in-process: config
+// discovery and the sealed POST both ride HTTP/3 to an in-process DoH3
+// server.
+func TestExecuteODoHHTTP3RoundTrip(t *testing.T) {
+	stub := newODoHTargetStub(t)
+	addr := newODoHH3Server(t, stub.mux())
+
+	c := newODoHTestClient(t)
+	msg := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
+	out, err := c.ExecuteODoHHTTP3(context.Background(), msg, &config.UpstreamServer{
+		Address:       "https://" + addr + "/dns-query",
+		SkipTLSVerify: true,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteODoHHTTP3: %v", err)
+	}
+	if !out.Response || len(out.Question) != 1 || out.Question[0].Header().Name != "example.com." {
+		t.Fatalf("unexpected response: response=%v question=%+v", out.Response, out.Question)
+	}
+	if out.ID != msg.ID {
+		t.Fatalf("response id %d, want %d", out.ID, msg.ID)
 	}
 }

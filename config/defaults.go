@@ -168,7 +168,9 @@ const (
 	ProtoDTLS     = "dtls"      // DNS-over-DTLS (RFC 8094, matches config protocol.dtls)
 	ProtoDTLCP    = "dtlcp"     // DNS-over-DTLCP (GM/T 0128-2023)
 
-	ProtoODOH = "odoh" // Oblivious DoH (RFC 9230, matches config protocol.odoh)
+	ProtoODOH      = "odoh"       // Oblivious DoH (RFC 9230, matches config protocol.odoh)
+	ProtoODOHTLCP  = "odoh-tlcp"  // oDoH over TLCP: the client hops ride the GB/T 38636 record layer
+	ProtoODOHHTTP3 = "odoh-http3" // oDoH over HTTP/3: the client hops ride QUIC
 
 	ProtoSOCKS5 = "socks5" // SOCKS5 proxy URL scheme (RFC 1928)
 )

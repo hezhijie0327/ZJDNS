@@ -175,6 +175,12 @@ func (c *Client) executeSecureQuery(ctx context.Context, msg *dns.Msg, server *c
 		return c.tlsClient.ExecuteHTTP3(ctx, msg, server)
 	case config.ProtoODOH:
 		return c.tlsClient.ExecuteODoH(ctx, msg, server)
+	case config.ProtoODOHHTTP3:
+		// Same seal/open and discovery logic; every client hop rides QUIC.
+		return c.tlsClient.ExecuteODoHHTTP3(ctx, msg, server)
+	case config.ProtoODOHTLCP:
+		// Same seal/open and discovery logic; every client hop rides TLCP.
+		return c.tlsClient.ExecuteODoHWith(ctx, msg, server, c.tlcpClient.ODoHClientFor(server))
 	case config.ProtoDTLS:
 		// RFC 8094 §3.3: fall back to TLS when DTLS fails (e.g. PMTU
 		// drops large responses).  This works when DTLS and TLS share

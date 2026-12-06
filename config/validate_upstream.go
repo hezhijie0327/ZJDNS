@@ -17,6 +17,10 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
+// odohProtocols are the oDoH transports — the only upstream protocols a
+// relay URI template applies to.
+var odohProtocols = map[string]bool{ProtoODOH: true, ProtoODOHTLCP: true, ProtoODOHHTTP3: true}
+
 func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) error {
 	validProtocols := map[string]bool{
 		// Built-in recursive
@@ -27,12 +31,13 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 		ProtoTCP: true,
 
 		// TLS-based
-		ProtoTLS:   true,
-		ProtoQUIC:  true,
-		ProtoHTTPS: true,
-		ProtoHTTP3: true,
-		ProtoDTLS:  true,
-		ProtoODOH:  true,
+		ProtoTLS:       true,
+		ProtoQUIC:      true,
+		ProtoHTTPS:     true,
+		ProtoHTTP3:     true,
+		ProtoDTLS:      true,
+		ProtoODOH:      true,
+		ProtoODOHHTTP3: true,
 
 		// DNSCrypt
 		ProtoDNSCrypt:    true,
@@ -41,6 +46,7 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 		// TLCP-based (GB/T 38636-2020)
 		ProtoTLCP:     true,
 		ProtoHTTPTLCP: true,
+		ProtoODOHTLCP: true,
 
 		// DTLS-based (GM/T 0128-2023)
 		ProtoDTLCP: true,
@@ -58,7 +64,7 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 			// sdns:// string is not a valid host:port or URL.
 			if !strings.HasPrefix(server.Address, "sdns://") {
 				switch protocol {
-				case ProtoHTTPS, ProtoHTTP3, ProtoHTTPTLCP, ProtoODOH:
+				case ProtoHTTPS, ProtoHTTP3, ProtoHTTPTLCP, ProtoODOH, ProtoODOHTLCP, ProtoODOHHTTP3:
 					// URL-form addresses.  net.SplitHostPort is useless
 					// here (it happily splits "http://host/path" into host
 					// "http"), so parse the URL form directly: an https
@@ -126,8 +132,8 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 		}
 
 		if server.Relay != "" {
-			if protocol != ProtoODOH {
-				return fmt.Errorf("upstream server %d: relay is only valid for protocol %s", i, ProtoODOH)
+			if !odohProtocols[protocol] {
+				return fmt.Errorf("upstream server %d: relay is only valid for the oDoH protocols %s, %s, %s", i, ProtoODOH, ProtoODOHTLCP, ProtoODOHHTTP3)
 			}
 			if err := validateODoHRelayTemplate(server.Relay); err != nil {
 				return fmt.Errorf("upstream server %d: relay invalid: %w", i, err)
