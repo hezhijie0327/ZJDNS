@@ -163,6 +163,7 @@ func (c *Client) state(
 	publicKey []byte,
 	server *config.UpstreamServer,
 	preferTCP bool,
+	route *anonRoute,
 ) (*State, error) {
 	providerName = dnsutil.Fqdn(providerName)
 	cacheKey := addr + "|" + providerName
@@ -200,7 +201,7 @@ func (c *Client) state(
 		// follower (each waits on conn.Read forever).
 		fetchCtx, fetchCancel := context.WithTimeout(workCtx, certFetchTimeout)
 		defer fetchCancel()
-		return c.fetchState(fetchCtx, addr, providerName, publicKey, server, preferTCP)
+		return c.fetchState(fetchCtx, addr, providerName, publicKey, server, preferTCP, route)
 	})
 	if err != nil {
 		return nil, err
@@ -217,6 +218,7 @@ func (c *Client) fetchState(
 	publicKey []byte,
 	server *config.UpstreamServer,
 	preferTCP bool,
+	route *anonRoute,
 ) (*State, error) {
 	certQuery := &dns.Msg{}
 	certQuery.RecursionDesired = true
@@ -232,7 +234,10 @@ func (c *Client) fetchState(
 		return nil, fmt.Errorf("packing cert query: %w", err)
 	}
 
-	resp, err := c.fetchCert(ctx, addr, certQuery.Data, preferTCP, server)
+	if route != nil {
+		padCertQuery(certQuery, config.DefaultDNSCryptRelayCertProbePaddedLen-dnscryptcrypto.AnonymizedOverhead)
+	}
+	resp, err := c.fetchCert(ctx, addr, certQuery.Data, preferTCP, server, route)
 	if err != nil {
 		return nil, fmt.Errorf("fetching dnscrypt cert from %s: %w", addr, err)
 	}

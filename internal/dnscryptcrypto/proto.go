@@ -49,6 +49,14 @@ const (
 	// first 8 bytes of every DNSCrypt response.
 	ResolverMagicSize = 8
 
+	// AnonymizedIPLen and AnonymizedPortLen are the target address fields
+	// that follow AnonymizedMagic; AnonymizedOverhead is their total with
+	// the magic, the per-packet cost an Anonymized DNSCrypt relay adds to
+	// the transport budget.
+	AnonymizedIPLen    = 16
+	AnonymizedPortLen  = 2
+	AnonymizedOverhead = 10 + AnonymizedIPLen + AnonymizedPortLen
+
 	// CertByteLength is the standard length of a serialized certificate.
 	CertByteLength = 124
 
@@ -141,6 +149,12 @@ var (
 )
 
 // IsPQ reports whether the CryptoConstruction uses post-quantum key exchange.
+// AnonymizedMagic opens every Anonymized DNSCrypt packet
+// (draft-denis-dprive-dnscrypt §10.2), followed by AnonymizedIPLen bytes of
+// target IP (IPv4 mapped) and AnonymizedPortLen bytes of big-endian target
+// port.  A var: array composite literals are not constant expressions.
+var AnonymizedMagic = [10]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00}
+
 func (c CryptoConstruction) IsPQ() bool {
 	return c == XWingPQ
 }

@@ -229,6 +229,13 @@ const (
 	DefaultDNSCryptRelayCertCacheSize = 1000 // relayed certificate cache entries (matches ref RELAYED_CERT_CACHE_SIZE)
 	DefaultDNSCryptRelayCertCacheTTL  = 600 * time.Second
 	DefaultDNSCryptRelayTimeout       = 2 * time.Second
+	// DefaultDNSCryptRelayCertProbePaddedLen is the wire length a cert
+	// query is padded to when it travels through an Anonymized DNSCrypt
+	// relay: the relay's upstream hop is UDP-only (draft-denis-dprive-
+	// dnscrypt §10.3 item 2), where the target caps its cert response at
+	// the query size — the full certificate only fits when the query is
+	// padded.  Matches dnscrypt-proxy's certProbePaddedLen.
+	DefaultDNSCryptRelayCertProbePaddedLen = 3200
 	// DefaultDNSCryptRelayMaxPacketSize is the relay encapsulated-query and
 	// response datagram budget (matches ref DNS_MAX_PACKET_SIZE 0x1600).
 	DefaultDNSCryptRelayMaxPacketSize = 5632

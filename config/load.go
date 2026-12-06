@@ -100,13 +100,8 @@ func resolveStamp(server *UpstreamServer, index int, category string) error {
 	if err != nil {
 		return fmt.Errorf("%s server %d stamp parse failed: %w", category, index, err)
 	}
-	switch {
-	case s.Proto == zstamp.ProtoDNSCryptRelay || s.Proto == zstamp.ProtoODoHRelay:
+	if s.Proto == zstamp.ProtoDNSCryptRelay || s.Proto == zstamp.ProtoODoHRelay {
 		return fmt.Errorf("%s server %d: a relay stamp names no upstream, use sdns://<relay>/<target>", category, index)
-	case relay != nil && (relay.Proto != zstamp.ProtoODoHRelay || s.Proto != zstamp.ProtoODoHTarget):
-		// A DNSCrypt relay ahead of a DNSCrypt server is Anonymized
-		// DNSCrypt, which the upstream client does not speak.
-		return fmt.Errorf("%s server %d: relay stamps apply to ODoH only (an ODoH relay ahead of an ODoH target)", category, index)
 	}
 
 	// Protocol: if not explicitly set, infer from stamp.
@@ -141,10 +136,25 @@ func resolveStamp(server *UpstreamServer, index int, category string) error {
 		server.ServerName = s.Hostname()
 	}
 
-	// Relay: an ODoH relay stamp ahead of the target becomes the relay URI
-	// template.
-	if relay != nil && server.Relay == "" {
-		server.Relay = relay.BuildODoHRelayTemplate()
+	// Relay stamps ahead of the target: an ODoH relay becomes the relay URI
+	// template, a DNSCrypt relay the Anonymized DNSCrypt relay address.
+	// A relay whose family does not match the target protocol is a config
+	// error — silently dropping it would relay nothing while the config
+	// says it does.
+	if relay != nil {
+		switch {
+		case relay.Proto == zstamp.ProtoODoHRelay && s.Proto == zstamp.ProtoODoHTarget:
+			if server.Relay == "" {
+				server.Relay = relay.BuildODoHRelayTemplate()
+			}
+		case relay.Proto == zstamp.ProtoDNSCryptRelay && s.Proto == zstamp.ProtoDNSCrypt:
+			if server.AnonymizedRelay == "" {
+				server.AnonymizedRelay = relay.Address
+			}
+		default:
+			return fmt.Errorf("%s server %d: %s stamp does not apply to a %s target",
+				category, index, zstamp.ProtoToConfig(relay.Proto), zstamp.ProtoToConfig(s.Proto))
+		}
 	}
 
 	// PublicKey: for DNSCrypt, populate from stamp if not explicitly set.

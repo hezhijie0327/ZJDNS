@@ -104,7 +104,13 @@ func (c *Client) Execute(ctx context.Context, msg *dns.Msg, server *config.Upstr
 		return nil, fmt.Errorf("resolving dnscrypt stamp: %w", err)
 	}
 
-	state, err := c.state(ctx, stampAddr, providerName, publicKey, server, useTCP)
+	route, err := anonymizedRoute(ctx, server, stampAddr)
+	if err != nil {
+		return nil, fmt.Errorf("anonymized relay: %w", err)
+	}
+	debugfRelay(route, server)
+
+	state, err := c.state(ctx, stampAddr, providerName, publicKey, server, useTCP, route)
 	if err != nil {
 		return nil, fmt.Errorf("dnscrypt resolver state: %w", err)
 	}
@@ -112,7 +118,7 @@ func (c *Client) Execute(ctx context.Context, msg *dns.Msg, server *config.Upstr
 	// Use a bounded loop instead of recursion for TC retries — the
 	// minQueryLen doubles each round, converging in O(log n).
 	for range maxTCRetries {
-		resp, retry, err := c.executeOnce(ctx, msg, state, stampAddr, providerName, server, useTCP)
+		resp, retry, err := c.executeOnce(ctx, msg, state, stampAddr, providerName, server, useTCP, route)
 		if err != nil {
 			return nil, err
 		}
@@ -134,6 +140,7 @@ func (c *Client) executeOnce(
 	stampAddr, providerName string,
 	server *config.UpstreamServer,
 	useTCP bool,
+	route *anonRoute,
 ) (*dns.Msg, bool, error) {
 	// Pooled pack buffer — prepareQuery consumes msg.Data synchronously
 	// (encrypting into a fresh output), so the buffer is released right
@@ -162,7 +169,7 @@ func (c *Client) executeOnce(
 		q.PQCertContext = state.pqCertContext
 	}
 	state.mu.Lock()
-	q.MinQueryLen = int(state.minQueryLen.Load())
+	q.MinQueryLen = route.budgetPadding(int(state.minQueryLen.Load()))
 	// prepareQuery encrypts the bare DNS message — strip Msg.Data's 2-byte
 	// length prefix before handing the wire to the crypto layer.
 	encrypted, clientNonce, sharedKey, err := prepareQuery(state, q, msgData[dns.MsgPrefixSize:])
@@ -187,7 +194,11 @@ func (c *Client) executeOnce(
 	// to bound concurrent dials, and a per-query fallback would bypass them
 	// (same discipline as plain/udp.go); only failures a fresh socket could
 	// still fix keep the per-query dial.
-	poolKey := state.serverAddress
+	dialAddr := state.serverAddress
+	if route != nil {
+		dialAddr = route.dialAddr
+	}
+	poolKey := dialAddr
 	if proxyDialer != nil {
 		poolKey += "|" + server.Proxy
 	}
@@ -195,7 +206,7 @@ func (c *Client) executeOnce(
 	var pooledTCP *zpool.RawConn
 	var conn net.Conn
 	if !useTCP && c.udpPool != nil {
-		pooledUDP, err = c.udpPool.Acquire(ctx, poolKey, state.serverAddress, false, func(dialCtx context.Context, addr string) (net.Conn, error) {
+		pooledUDP, err = c.udpPool.Acquire(ctx, poolKey, dialAddr, false, func(dialCtx context.Context, addr string) (net.Conn, error) {
 			if proxyDialer != nil {
 				return proxyDialer.DialUDP(dialCtx, addr)
 			}
@@ -214,7 +225,7 @@ func (c *Client) executeOnce(
 			log.Debugf("UPSTREAM: DNSCrypt UDP pool acquire failed for %s: %v", state.serverAddress, err)
 		}
 	} else if useTCP && c.tcpPool != nil {
-		pooledTCP, err = c.tcpPool.Acquire(ctx, poolKey, state.serverAddress, func(dialCtx context.Context, addr string) (net.Conn, error) {
+		pooledTCP, err = c.tcpPool.Acquire(ctx, poolKey, dialAddr, func(dialCtx context.Context, addr string) (net.Conn, error) {
 			if proxyDialer != nil {
 				return proxyDialer.DialContext(dialCtx, "tcp", addr)
 			}
@@ -237,12 +248,12 @@ func (c *Client) executeOnce(
 	if pooledUDP == nil && pooledTCP == nil {
 		if proxyDialer != nil {
 			if useTCP {
-				conn, err = proxyDialer.DialContext(ctx, "tcp", state.serverAddress)
+				conn, err = proxyDialer.DialContext(ctx, "tcp", dialAddr)
 			} else {
-				conn, err = proxyDialer.DialUDP(ctx, state.serverAddress)
+				conn, err = proxyDialer.DialUDP(ctx, dialAddr)
 			}
 		} else {
-			conn, err = resolv.Default.DialContext(ctx, network, state.serverAddress, &net.Dialer{})
+			conn, err = resolv.Default.DialContext(ctx, network, dialAddr, &net.Dialer{})
 		}
 		if err != nil {
 			return nil, false, fmt.Errorf("dialing dnscrypt server %s: %w", state.serverAddress, err)
@@ -277,7 +288,7 @@ func (c *Client) executeOnce(
 		// prepends it on read) — the encrypted frame rides inside that
 		// envelope.
 		pooledPayload = true
-		wire, _, exErr := pooledUDP.Exchange(ctx, zdnsutil.WithWirePrefix(encrypted), zpool.BytesKey(clientNonce[:dnscryptcrypto.NonceSize/2])) // _ = ttl: datagram identity is the nonce, hopguard does not key DNSCrypt conns
+		wire, _, exErr := pooledUDP.Exchange(ctx, zdnsutil.WithWirePrefix(route.anonymized(encrypted)), zpool.BytesKey(clientNonce[:dnscryptcrypto.NonceSize/2])) // _ = ttl: datagram identity is the nonce, hopguard does not key DNSCrypt conns
 		if exErr != nil {
 			if pooledUDP.IsDead() {
 				c.udpPool.Remove(pooledUDP)
@@ -292,7 +303,7 @@ func (c *Client) executeOnce(
 		// response by the client-nonce prefix — same header shape as UDP.
 		// Decrypt below re-checks the nonce half and the message ID.
 		pooledPayload = true
-		respPayload, err = pooledTCP.Exchange(ctx, encrypted, zpool.BytesKey(clientNonce[:dnscryptcrypto.NonceSize/2]))
+		respPayload, err = pooledTCP.Exchange(ctx, route.anonymized(encrypted), zpool.BytesKey(clientNonce[:dnscryptcrypto.NonceSize/2]))
 		if err != nil {
 			if pooledTCP.IsDead() {
 				c.tcpPool.Remove(pooledTCP)
@@ -301,7 +312,7 @@ func (c *Client) executeOnce(
 			return nil, false, errors.Join(errReadResponse, err)
 		}
 	case useTCP:
-		if writeErr := dnscryptcrypto.WritePrefixed(encrypted, conn); writeErr != nil {
+		if writeErr := dnscryptcrypto.WritePrefixed(route.anonymized(encrypted), conn); writeErr != nil {
 			return nil, false, fmt.Errorf("writing dnscrypt TCP query: %w", writeErr)
 		}
 		respPayload, err = readPrefixedWithCancel(ctx, conn)
@@ -312,7 +323,7 @@ func (c *Client) executeOnce(
 			return nil, false, fmt.Errorf("reading dnscrypt TCP response: %w", err)
 		}
 	default:
-		_, err = conn.Write(encrypted)
+		_, err = conn.Write(route.anonymized(encrypted))
 		if err != nil {
 			return nil, false, fmt.Errorf("writing dnscrypt query: %w", err)
 		}
@@ -488,9 +499,15 @@ func (c *Client) WarmUp(ctx context.Context, server *config.UpstreamServer) {
 		log.Debugf("UPSTREAM: DNSCrypt WarmUp failed for %s: %v", server.Address, err)
 		return
 	}
+	route, err := anonymizedRoute(ctx, server, addr)
+	if err != nil {
+		log.Debugf("UPSTREAM: DNSCrypt WarmUp failed for %s: %v", server.Address, err)
+		return
+	}
+	debugfRelay(route, server)
 	// _ = error: WarmUp is best-effort — a cert-fetch failure here is only a
 	// missed pre-warm; the first real query will fetch the state itself.
-	_, _ = c.state(ctx, addr, providerName, publicKey, server, server.Protocol == config.ProtoDNSCryptTCP)
+	_, _ = c.state(ctx, addr, providerName, publicKey, server, server.Protocol == config.ProtoDNSCryptTCP, route)
 }
 
 // proxyDialer returns a cached SOCKS5Dialer for the server's proxy URL,

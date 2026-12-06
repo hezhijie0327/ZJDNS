@@ -90,8 +90,10 @@ const (
 )
 
 // relayQueryMagic opens every anonymized relay query (ref
-// ANONYMIZED_DNSCRYPT_QUERY_MAGIC).  A var: Go arrays cannot be constants.
-var relayQueryMagic = [10]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00}
+// ANONYMIZED_DNSCRYPT_QUERY_MAGIC) — dnscryptcrypto.AnonymizedMagic under
+// its reference-implementation name; the upstream client builds packets
+// with the same constant.
+var relayQueryMagic = dnscryptcrypto.AnonymizedMagic
 
 // quicV1Magic is the QUIC-colliding client-magic prefix the DNSCrypt spec
 // §5.5 forbids; an encapsulated "query" carrying it is QUIC tunneling, not
@@ -119,6 +121,14 @@ func newRelayConfig(cfg *config.AnonymizedDNS, port string) (*relayConfig, error
 		ownPort:               uint16(ownPort), //nolint:gosec // G115: ParseUint(_, 10, 16) bounds the value
 		certCache:             lrumap.New[string, certCacheEntry](config.DefaultDNSCryptRelayCertCacheSize),
 		isGlobal:              isGlobalTarget,
+	}
+	if cfg.AllowPrivateTargets {
+		// Lab opt-in (mirrors the oDoH relay's relay_allow_private): the
+		// global-address gate drops everything but private ranges, so the
+		// check becomes plain routability.
+		r.isGlobal = func(ip netip.Addr) bool {
+			return ip.IsValid() && ip.IsGlobalUnicast() && !ip.IsLinkLocalUnicast()
+		}
 	}
 	for _, p := range cfg.AllowedPorts {
 		r.allowedPorts[p] = struct{}{}

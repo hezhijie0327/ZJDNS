@@ -18,13 +18,10 @@ func RunDNSStampDecode(stampStr string) error {
 		return err
 	}
 
-	switch {
-	case s.Proto == zstamp.ProtoDNSCryptRelay || s.Proto == zstamp.ProtoODoHRelay:
+	if s.Proto == zstamp.ProtoDNSCryptRelay || s.Proto == zstamp.ProtoODoHRelay {
 		// A relay stamp names no upstream, so the decoded entry could never
 		// be loaded back — fail loudly instead of emitting an unusable one.
 		return fmt.Errorf("%s stamps name no upstream, use sdns://<relay>/<target>", protoLabel(s.Proto))
-	case relay != nil && (relay.Proto != zstamp.ProtoODoHRelay || s.Proto != zstamp.ProtoODoHTarget):
-		return fmt.Errorf("%s stamps are not supported ahead of %s (an ODoH relay ahead of an ODoH target is)", protoLabel(relay.Proto), protoLabel(s.Proto))
 	}
 
 	entry := config.UpstreamServer{
@@ -44,6 +41,11 @@ func RunDNSStampDecode(stampStr string) error {
 		entry.Address = s.BuildODoHURL()
 		if relay != nil {
 			entry.Relay = relay.BuildODoHRelayTemplate()
+		}
+	case zstamp.ProtoDNSCrypt:
+		entry.Address = s.Address
+		if relay != nil {
+			entry.AnonymizedRelay = relay.Address
 		}
 	default:
 		// Every other stamp type carries a plain host:port address.

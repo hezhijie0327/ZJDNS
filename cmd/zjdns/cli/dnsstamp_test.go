@@ -67,28 +67,45 @@ func TestRunDNSStampDecodeODoH(t *testing.T) {
 	}
 }
 
-func TestRunDNSStampDecodeRejectsRelayStamps(t *testing.T) {
-	cryptRelay := &zstamp.DNSStamp{Proto: zstamp.ProtoDNSCryptRelay, Address: "5.6.7.8:5443"}
+func TestRunDNSStampDecodeDNSCryptRelayTarget(t *testing.T) {
 	dnscrypt := &zstamp.DNSStamp{
 		Proto:        zstamp.ProtoDNSCrypt,
 		Address:      "1.2.3.4:8443",
 		ProviderName: "2.dnscrypt-cert.example.com",
 		PublicKey:    bytes.Repeat([]byte{0xA5}, 32),
 	}
-	tests := []struct {
-		name  string
-		stamp string
-		want  string
-	}{
-		{"relay alone", cryptRelay.String(), "name no upstream"},
-		{"DNSCrypt relay ahead of a DNSCrypt server", cryptRelay.String() + "/" + strings.TrimPrefix(dnscrypt.String(), "sdns://"), "not supported ahead of"},
+	relay := &zstamp.DNSStamp{Proto: zstamp.ProtoDNSCryptRelay, Address: "5.6.7.8:5443"}
+	out, err := captureStdout(t, func() error {
+		return RunDNSStampDecode(relay.String() + "/" + strings.TrimPrefix(dnscrypt.String(), "sdns://"))
+	})
+	if err != nil {
+		t.Fatalf("RunDNSStampDecode: %v", err)
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := captureStdout(t, func() error { return RunDNSStampDecode(tc.stamp) })
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("RunDNSStampDecode() error = %v, want it to contain %q", err, tc.want)
-			}
-		})
+	var entry config.UpstreamServer
+	if err := json.Unmarshal([]byte(out), &entry); err != nil {
+		t.Fatalf("output is not an upstream entry: %v\n%s", err, out)
+	}
+	if entry.Protocol != config.ProtoDNSCrypt {
+		t.Errorf("protocol = %q", entry.Protocol)
+	}
+	if entry.Address != "1.2.3.4:8443" {
+		t.Errorf("address = %q", entry.Address)
+	}
+	if entry.AnonymizedRelay != "5.6.7.8:5443" {
+		t.Errorf("anonymized_relay = %q", entry.AnonymizedRelay)
+	}
+	if entry.ServerName != "2.dnscrypt-cert.example.com" {
+		t.Errorf("server_name = %q", entry.ServerName)
+	}
+	if entry.PublicKey == "" {
+		t.Error("public_key missing")
+	}
+}
+
+func TestRunDNSStampDecodeRejectsRelayStamps(t *testing.T) {
+	cryptRelay := &zstamp.DNSStamp{Proto: zstamp.ProtoDNSCryptRelay, Address: "5.6.7.8:5443"}
+	_, err := captureStdout(t, func() error { return RunDNSStampDecode(cryptRelay.String()) })
+	if err == nil || !strings.Contains(err.Error(), "name no upstream") {
+		t.Errorf("RunDNSStampDecode() error = %v, want it to contain %q", err, "name no upstream")
 	}
 }

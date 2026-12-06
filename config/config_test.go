@@ -984,12 +984,6 @@ func TestResolveStamp_ODoHTransportChoice(t *testing.T) {
 func TestResolveStamp_RelayStampsRejected(t *testing.T) {
 	odohRelay := &zstamp.DNSStamp{Proto: zstamp.ProtoODoHRelay, Address: "1.2.3.4:8443", ProviderName: "relay.example.com", Path: "/proxy"}
 	cryptRelay := &zstamp.DNSStamp{Proto: zstamp.ProtoDNSCryptRelay, Address: "5.6.7.8:5443"}
-	dnscrypt := &zstamp.DNSStamp{
-		Proto:        zstamp.ProtoDNSCrypt,
-		Address:      "1.2.3.4:8443",
-		ProviderName: "2.dnscrypt-cert.example.com",
-		PublicKey:    []byte("0123456789abcdef0123456789abcdef"),
-	}
 	tests := []struct {
 		name    string
 		address string
@@ -997,9 +991,10 @@ func TestResolveStamp_RelayStampsRejected(t *testing.T) {
 	}{
 		{"relay alone", odohRelay.String(), "names no upstream"},
 		{"DNSCrypt relay alone", cryptRelay.String(), "names no upstream"},
-		{"DNSCrypt relay ahead of a DNSCrypt server", cryptRelay.String() + "/" + strings.TrimPrefix(dnscrypt.String(), "sdns://"), "apply to ODoH only"},
 		{"ODoH relay ahead of a DoH server", odohRelay.String() + "/" + strings.TrimPrefix(
-			(&zstamp.DNSStamp{Proto: zstamp.ProtoDOH, Address: "1.2.3.4:443", ProviderName: "doh.example.com"}).String(), "sdns://"), "apply to ODoH only"},
+			(&zstamp.DNSStamp{Proto: zstamp.ProtoDOH, Address: "1.2.3.4:443", ProviderName: "doh.example.com"}).String(), "sdns://"), "does not apply"},
+		{"DNSCrypt relay ahead of an ODoH target", cryptRelay.String() + "/" + strings.TrimPrefix(
+			(&zstamp.DNSStamp{Proto: zstamp.ProtoODoHTarget, ProviderName: "odoh.example.com"}).String(), "sdns://"), "does not apply"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1008,5 +1003,36 @@ func TestResolveStamp_RelayStampsRejected(t *testing.T) {
 				t.Errorf("resolveStamp() error = %v, want it to contain %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// sdns://<dnscrypt-relay>/<dnscrypt-server> is Anonymized DNSCrypt: the
+// relay's address becomes anonymized_relay.
+func TestResolveStamp_DNSCryptRelayTarget(t *testing.T) {
+	target := &zstamp.DNSStamp{
+		Proto:        zstamp.ProtoDNSCrypt,
+		Address:      "1.2.3.4:8443",
+		ProviderName: "2.dnscrypt-cert.example.com",
+		PublicKey:    []byte("0123456789abcdef0123456789abcdef"),
+	}
+	relay := &zstamp.DNSStamp{Proto: zstamp.ProtoDNSCryptRelay, Address: "5.6.7.8:5443"}
+	server := &UpstreamServer{Address: relay.String() + "/" + strings.TrimPrefix(target.String(), "sdns://")}
+	if err := resolveStamp(server, 0, "upstream"); err != nil {
+		t.Fatalf("resolveStamp: %v", err)
+	}
+	if server.Protocol != ProtoDNSCrypt {
+		t.Errorf("protocol = %q, want %q", server.Protocol, ProtoDNSCrypt)
+	}
+	if server.Address != "1.2.3.4:8443" {
+		t.Errorf("address = %q, want the target stamp address", server.Address)
+	}
+	if server.ServerName != "2.dnscrypt-cert.example.com" {
+		t.Errorf("server_name = %q", server.ServerName)
+	}
+	if server.PublicKey == "" {
+		t.Error("public_key not populated from the target stamp")
+	}
+	if server.AnonymizedRelay != "5.6.7.8:5443" {
+		t.Errorf("anonymized_relay = %q, want the relay stamp address", server.AnonymizedRelay)
 	}
 }

@@ -273,7 +273,7 @@ func TestDNSCryptCertificateHandshake(t *testing.T) {
 	defer cancel()
 	c := New(nil)
 	server := &config.UpstreamServer{Address: addr}
-	resp, err := c.fetchCert(ctx, addr, msg.Data, false, server)
+	resp, err := c.fetchCert(ctx, addr, msg.Data, false, server, nil)
 	if err != nil {
 		t.Fatalf("fetchCert: %v", err)
 	}

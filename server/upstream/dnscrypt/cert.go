@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"time"
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
@@ -32,12 +33,12 @@ var certFetchTimeout = config.DefaultDNSQueryTimeout
 // available) — matching dnscrypt-proxy's force_tcp behaviour.  Otherwise UDP
 // is tried first; falls back to TCP on error (firewall blocking UDP, NAT
 // dropping fragments) or truncation per §10.3 of draft-denis-dprive-dnscrypt-10.
-func (c *Client) fetchCert(ctx context.Context, addr string, query []byte, preferTCP bool, server *config.UpstreamServer) (*dns.Msg, error) {
+func (c *Client) fetchCert(ctx context.Context, addr string, query []byte, preferTCP bool, server *config.UpstreamServer, route *anonRoute) (*dns.Msg, error) {
 	if preferTCP {
-		return c.fetchCertTCP(ctx, addr, query, server)
+		return c.fetchCertTCP(ctx, addr, query, server, route)
 	}
 
-	resp, err := c.fetchCertUDP(ctx, addr, query, server)
+	resp, err := c.fetchCertUDP(ctx, addr, query, server, route)
 
 	// Fast path: UDP succeeded without truncation.
 	if err == nil && !resp.Truncated {
@@ -51,7 +52,7 @@ func (c *Client) fetchCert(ctx context.Context, addr string, query []byte, prefe
 		log.Debugf("UPSTREAM: DNSCrypt cert response truncated, retrying over TCP")
 	}
 
-	tcpResp, tcpErr := c.fetchCertTCP(ctx, addr, query, server)
+	tcpResp, tcpErr := c.fetchCertTCP(ctx, addr, query, server, route)
 	if tcpErr != nil {
 		if err != nil {
 			return nil, fmt.Errorf("udp: %w; tcp: %w", err, tcpErr)
@@ -67,14 +68,18 @@ func (c *Client) fetchCert(ctx context.Context, addr string, query []byte, prefe
 // socket routes the plain-DNS response by the echoed message ID — the shared
 // extractor handles both DNSCrypt and plain responses), raw per-fetch dial
 // otherwise.
-func (c *Client) fetchCertUDP(ctx context.Context, addr string, query []byte, server *config.UpstreamServer) (*dns.Msg, error) {
+func (c *Client) fetchCertUDP(ctx context.Context, addr string, query []byte, server *config.UpstreamServer, route *anonRoute) (*dns.Msg, error) {
 	if c.udpPool != nil && len(query) >= 2 {
 		proxyDialer := c.proxyDialer(server)
-		key := addr
+		dialAddr := addr
+		if route != nil {
+			dialAddr = route.dialAddr
+		}
+		key := dialAddr
 		if proxyDialer != nil {
 			key += "|" + server.Proxy
 		}
-		uc, err := c.udpPool.Acquire(ctx, key, addr, false, func(dialCtx context.Context, a string) (net.Conn, error) {
+		uc, err := c.udpPool.Acquire(ctx, key, dialAddr, false, func(dialCtx context.Context, a string) (net.Conn, error) {
 			if proxyDialer != nil {
 				return proxyDialer.DialUDP(dialCtx, a)
 			}
@@ -82,10 +87,18 @@ func (c *Client) fetchCertUDP(ctx context.Context, addr string, query []byte, se
 			return resolv.Default.DialContext(dialCtx, "udp", a, &d)
 		})
 		if err == nil {
-			// The UDP pool exchanges fork-style Msg.Data — the packed query
-			// goes in as-is; the match key reads the ID behind the prefix.
-			// (_ = ttl: certificate fetch carries no defense gating)
-			respPayload, _, err := uc.Exchange(ctx, query, zpool.BytesKey(query[dns.MsgPrefixSize:dns.MsgPrefixSize+2]))
+			// The UDP pool exchanges fork-style Msg.Data — the anonymized
+			// datagram (relay prefix + the bare query) rides in the same
+			// envelope; the match key reads the ID behind relay prefix and
+			// fork prefix.  (_ = ttl: certificate fetch carries no defense
+			// gating)
+			bare := query[dns.MsgPrefixSize:]
+			key := query[dns.MsgPrefixSize : dns.MsgPrefixSize+2]
+			if route != nil {
+				bare = route.anonymized(bare)
+				key = bare[len(route.prefix) : len(route.prefix)+2]
+			}
+			respPayload, _, err := uc.Exchange(ctx, zdnsutil.WithWirePrefix(bare), zpool.BytesKey(key))
 			if err == nil {
 				resp := &dns.Msg{}
 				resp.Data = respPayload // fork-style — readLoop assembles prefix + datagram
@@ -106,7 +119,10 @@ func (c *Client) fetchCertUDP(ctx context.Context, addr string, query []byte, se
 			}
 		}
 	}
-	return fetchCertOverUDP(ctx, addr, query)
+	if route != nil {
+		return fetchCertOverUDP(ctx, route.dialAddr, route.anonymized(query[dns.MsgPrefixSize:]))
+	}
+	return fetchCertOverUDP(ctx, addr, query[dns.MsgPrefixSize:])
 }
 
 // fetchCertTCP fetches the certificate over TCP: pooled when available (the
@@ -114,14 +130,18 @@ func (c *Client) fetchCertUDP(ctx context.Context, addr string, query []byte, se
 // raw per-fetch dial otherwise.  Cert fetches are rare (once per certificate
 // lifetime per server) — the pool is a connection-reuse bonus on top of the
 // singleflight dedup in state(), not a critical path.
-func (c *Client) fetchCertTCP(ctx context.Context, addr string, query []byte, server *config.UpstreamServer) (*dns.Msg, error) {
+func (c *Client) fetchCertTCP(ctx context.Context, addr string, query []byte, server *config.UpstreamServer, route *anonRoute) (*dns.Msg, error) {
 	if c.tcpPool != nil && len(query) >= 2 {
 		proxyDialer := c.proxyDialer(server)
-		key := addr
+		dialAddr := addr
+		if route != nil {
+			dialAddr = route.dialAddr
+		}
+		key := dialAddr
 		if proxyDialer != nil {
 			key += "|" + server.Proxy
 		}
-		rc, err := c.tcpPool.Acquire(ctx, key, addr, func(dialCtx context.Context, a string) (net.Conn, error) {
+		rc, err := c.tcpPool.Acquire(ctx, key, dialAddr, func(dialCtx context.Context, a string) (net.Conn, error) {
 			if proxyDialer != nil {
 				return proxyDialer.DialContext(dialCtx, "tcp", a)
 			}
@@ -130,8 +150,14 @@ func (c *Client) fetchCertTCP(ctx context.Context, addr string, query []byte, se
 		})
 		if err == nil {
 			// RawConn exchanges bare frames — strip Msg.Data's prefix; the
-			// match key reads the ID behind it.
-			respPayload, err := rc.Exchange(ctx, query[dns.MsgPrefixSize:], zpool.BytesKey(query[dns.MsgPrefixSize:dns.MsgPrefixSize+2]))
+			// match key reads the ID behind the relay prefix when routed.
+			bare := query[dns.MsgPrefixSize:]
+			key := query[dns.MsgPrefixSize : dns.MsgPrefixSize+2]
+			if route != nil {
+				bare = route.anonymized(bare)
+				key = bare[len(route.prefix) : len(route.prefix)+2]
+			}
+			respPayload, err := rc.Exchange(ctx, bare, zpool.BytesKey(key))
 			if err == nil {
 				resp, unpackErr := unpackCertResponse(respPayload)
 				// Return the tiered-pool payload buffer — Unpack copied
@@ -149,7 +175,31 @@ func (c *Client) fetchCertTCP(ctx context.Context, addr string, query []byte, se
 			}
 		}
 	}
+	if route != nil {
+		// The fork-style frame IS the TCP body — wrap the prefixed datagram
+		// in a fresh length prefix (§10.2: the TCP length covers the whole
+		// anonymized query).
+		return fetchCertOverTCP(ctx, route.dialAddr, zdnsutil.WithWirePrefix(route.anonymized(query[dns.MsgPrefixSize:])))
+	}
 	return fetchCertOverTCP(ctx, addr, query)
+}
+
+// padCertQuery grows the certificate query to paddedLen with a PADDING
+// pseudo-record, the way dnscrypt-proxy's packDNSExchangeQuery does: a
+// relayed cert fetch rides UDP at the relay's upstream hop, and the target
+// caps its UDP cert response at the received query size — the full
+// certificate only fits once the query is padded.
+func padCertQuery(query *dns.Msg, paddedLen int) {
+	pad := &dns.PADDING{}
+	query.Pseudo = append(query.Pseudo, pad)
+	query.UDPSize = dns.MaxMsgSize
+	if err := query.Pack(); err != nil {
+		return // unchanged query: the fetch falls back to TCP as usual
+	}
+	if padding := paddedLen - (len(query.Data) - dns.MsgPrefixSize); padding > 0 {
+		pad.Padding = strings.Repeat("00", padding)
+		_ = query.Pack()
+	}
 }
 
 // unpackCertResponse unpacks a bare cert-fetch response body (RawConn strips
@@ -181,8 +231,9 @@ func fetchCertOverUDP(ctx context.Context, addr string, query []byte) (*dns.Msg,
 	}
 	_ = conn.SetDeadline(deadline)
 
-	// UDP datagrams carry the bare message — strip Msg.Data's prefix.
-	if _, err := conn.Write(query[dns.MsgPrefixSize:]); err != nil {
+	// The caller hands over the exact datagram to write — the bare DNS
+	// message, or the anonymized prefix + message.
+	if _, err := conn.Write(query); err != nil {
 		return nil, fmt.Errorf("write: %w", err)
 	}
 

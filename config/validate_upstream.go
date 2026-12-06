@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	zdnsutil "zjdns/internal/dnsutil"
+	zstamp "zjdns/internal/stamp"
 
 	"codeberg.org/miekg/dns"
 )
@@ -131,6 +132,14 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 			}
 		}
 
+		if server.AnonymizedRelay != "" {
+			if protocol != ProtoDNSCrypt && protocol != ProtoDNSCryptTCP {
+				return fmt.Errorf("upstream server %d: anonymized_relay is only valid for the protocols %s and %s", i, ProtoDNSCrypt, ProtoDNSCryptTCP)
+			}
+			if err := validateAnonymizedRelay(server.AnonymizedRelay); err != nil {
+				return fmt.Errorf("upstream server %d: anonymized_relay invalid: %w", i, err)
+			}
+		}
 		if server.Relay != "" {
 			if !odohProtocols[protocol] {
 				return fmt.Errorf("upstream server %d: relay is only valid for the oDoH protocols %s, %s, %s", i, ProtoODOH, ProtoODOHTLCP, ProtoODOHHTTP3)
@@ -190,6 +199,32 @@ func validateODoHRelayTemplate(tmpl string) error {
 	slices.Sort(sorted)
 	if !slices.Equal(sorted, []string{"targethost", "targetpath"}) {
 		return errors.New(`template must contain exactly the "targethost" and "targetpath" variables`)
+	}
+	return nil
+}
+
+// validateAnonymizedRelay checks an Anonymized DNSCrypt relay address:
+// "host:port" / "IP:port", or an sdns:// DNSCrypt-relay stamp.
+func validateAnonymizedRelay(relay string) error {
+	if strings.HasPrefix(relay, "sdns://") {
+		stamp, err := zstamp.Parse(relay)
+		if err != nil {
+			return err
+		}
+		if stamp.Proto != zstamp.ProtoDNSCryptRelay {
+			return errors.New("stamp is not a DNSCrypt relay (proto 0x81)")
+		}
+		return nil
+	}
+	host, port, err := net.SplitHostPort(relay)
+	if err != nil {
+		return errors.New("must be host:port or an sdns:// relay stamp")
+	}
+	if host == "" {
+		return errors.New("empty host")
+	}
+	if p, pErr := strconv.ParseUint(port, 10, 16); pErr != nil || p == 0 {
+		return errors.New("port out of range")
 	}
 	return nil
 }

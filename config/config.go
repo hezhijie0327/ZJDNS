@@ -148,6 +148,11 @@ type AnonymizedDNS struct {
 	// BlacklistedIPs are never accepted as relay targets (CIDR prefix or
 	// bare IP).
 	BlacklistedIPs []string `json:"blacklisted_ips,omitzero"`
+	// AllowPrivateTargets lifts the public-address requirement for relay
+	// targets — loopback, RFC1918 and link-local addresses become reachable
+	// through the relay.  For tests and lab topologies; a production relay
+	// must not forward into private networks (SSRF-style reachability).
+	AllowPrivateTargets bool `json:"allow_private_targets,omitzero"`
 }
 
 // FeatureFlags enables optional features: KTLS, DDR, ECS,
@@ -267,6 +272,13 @@ type UpstreamServer struct {
 	// contain exactly the targethost and targetpath variables; empty sends
 	// queries directly to the target (address).
 	Relay string `json:"relay,omitzero"`
+	// AnonymizedRelay routes the DNSCrypt exchange through an Anonymized
+	// DNSCrypt relay (draft-denis-dprive-dnscrypt §10): the query travels
+	// prefixed with the target's IP and port, and the relay — which cannot
+	// decrypt it — forwards it, so the resolver never sees this server's
+	// address.  Value: "IP:port", "host:port", or an sdns:// DNSCrypt-relay
+	// stamp.  Protocols dnscrypt / dnscrypt-tcp only.
+	AnonymizedRelay string `json:"anonymized_relay,omitzero"`
 }
 
 // ZoneRule defines a DNS zone rule for constructing synthetic responses.
