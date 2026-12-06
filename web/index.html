@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ZJDNS</title>
+    <script>
+      /* ZJDesign THEME_BOOTSTRAP (inlined): anti-FOUC theme restore. */
+      (function () {
+        try {
+          var s = localStorage.getItem("zj-theme");
+          if (s !== "light" && s !== "dark" && s !== "black") s = "auto";
+          var d =
+            s === "dark" ||
+            s === "black" ||
+            (s === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          var r = document.documentElement;
+          if (d) r.classList.add("dark");
+          if (s === "black") r.classList.add("black");
+          r.setAttribute("data-theme-mode", s);
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

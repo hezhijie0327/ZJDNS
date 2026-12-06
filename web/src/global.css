@@ -1,0 +1,7 @@
+/* ZJDNS dashboard — the consumer setup ZJDesign documents. */
+@import "tailwindcss";
+@import "@hezhijie0327/zjdesign/tokens";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@source "../node_modules/@hezhijie0327/zjdesign/dist";
