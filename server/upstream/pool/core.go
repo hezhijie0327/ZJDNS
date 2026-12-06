@@ -5,16 +5,26 @@ package pool
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"net"
 	"sync"
 	"zjdns/config"
+	"zjdns/internal/dnscryptcrypto"
 	"zjdns/internal/log"
 )
 
+// MatchKey is a pooled connection's response-routing key — a plain DNS
+// message ID (2 bytes) or a DNSCrypt client-nonce prefix (12 bytes) — held
+// by value, so deriving it from a datagram never allocates.
+type MatchKey struct {
+	n byte // significant bytes in b — the two key shapes never collide
+	b [maxMatchKeyLen]byte
+}
+
 // keyExtractor derives a response's match key from its raw payload.
-type keyExtractor func(payload []byte) (string, bool)
+type keyExtractor func(payload []byte) (MatchKey, bool)
 
 // dialFunc dials the upstream at addr.
 type dialFunc func(ctx context.Context, addr string) (net.Conn, error)
@@ -65,6 +75,38 @@ type poolCore[C pooledConn] struct {
 	// prefix is the canonical log component and error leader; noun names
 	// the pooled resource in debug lines ("connection", "socket").
 	prefix, noun string
+}
+
+// maxMatchKeyLen is the largest key shape: the DNSCrypt client-nonce prefix.
+const maxMatchKeyLen = dnscryptcrypto.NonceSize / 2
+
+// IDKey routes plain DNS responses by their 2-byte message ID.
+func IDKey(id uint16) MatchKey {
+	var k MatchKey
+	k.n = 2
+	binary.BigEndian.PutUint16(k.b[:2], id)
+	return k
+}
+
+// BytesKey routes responses by prefix — a plain DNS ID (2 bytes) or a DNSCrypt
+// client-nonce prefix (maxMatchKeyLen bytes); longer prefixes are cut to
+// maxMatchKeyLen.
+func BytesKey(prefix []byte) MatchKey {
+	var k MatchKey
+	for _, b := range prefix[:min(len(prefix), maxMatchKeyLen)] {
+		k.b[k.n] = b
+		k.n++
+	}
+	return k
+}
+
+// PlainKey is the keyExtractor for plain DNS: the response echoes the query
+// ID in its first two bytes.
+func PlainKey(payload []byte) (MatchKey, bool) {
+	if len(payload) < 2 {
+		return MatchKey{}, false
+	}
+	return IDKey(uint16(payload[0])<<8 | uint16(payload[1])), true
 }
 
 // newPoolCore builds a core with the given limits; <= 0 applies the config

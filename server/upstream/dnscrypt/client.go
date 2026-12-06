@@ -83,15 +83,12 @@ func New(getProxy func(*config.UpstreamServer) *socks5.Dialer) *Client {
 // echoed message ID at [0:2].  The magic check is unambiguous: byte 2 of
 // ResolverMagic (0x66) has the QR flag clear, so a valid DNS response
 // header can never match it.
-func dnscryptExtractKey(payload []byte) (string, bool) {
+func dnscryptExtractKey(payload []byte) (zpool.MatchKey, bool) {
 	if len(payload) >= dnscryptcrypto.ResolverMagicSize+dnscryptcrypto.NonceSize/2 &&
 		bytes.Equal(payload[:dnscryptcrypto.ResolverMagicSize], dnscryptcrypto.ResolverMagic[:]) {
-		return string(payload[dnscryptcrypto.ResolverMagicSize : dnscryptcrypto.ResolverMagicSize+dnscryptcrypto.NonceSize/2]), true
+		return zpool.BytesKey(payload[dnscryptcrypto.ResolverMagicSize : dnscryptcrypto.ResolverMagicSize+dnscryptcrypto.NonceSize/2]), true
 	}
-	if len(payload) >= 2 {
-		return string(payload[:2]), true
-	}
-	return "", false
+	return zpool.PlainKey(payload)
 }
 
 // Execute sends an encrypted DNS query to a DNSCrypt resolver.
@@ -280,7 +277,7 @@ func (c *Client) executeOnce(
 		// prepends it on read) — the encrypted frame rides inside that
 		// envelope.
 		pooledPayload = true
-		wire, _, exErr := pooledUDP.Exchange(ctx, zdnsutil.WithWirePrefix(encrypted), string(clientNonce[:dnscryptcrypto.NonceSize/2])) // _ = ttl: datagram identity is the nonce, hopguard does not key DNSCrypt conns
+		wire, _, exErr := pooledUDP.Exchange(ctx, zdnsutil.WithWirePrefix(encrypted), zpool.BytesKey(clientNonce[:dnscryptcrypto.NonceSize/2])) // _ = ttl: datagram identity is the nonce, hopguard does not key DNSCrypt conns
 		if exErr != nil {
 			if pooledUDP.IsDead() {
 				c.udpPool.Remove(pooledUDP)
@@ -295,7 +292,7 @@ func (c *Client) executeOnce(
 		// response by the client-nonce prefix — same header shape as UDP.
 		// Decrypt below re-checks the nonce half and the message ID.
 		pooledPayload = true
-		respPayload, err = pooledTCP.Exchange(ctx, encrypted, string(clientNonce[:dnscryptcrypto.NonceSize/2]))
+		respPayload, err = pooledTCP.Exchange(ctx, encrypted, zpool.BytesKey(clientNonce[:dnscryptcrypto.NonceSize/2]))
 		if err != nil {
 			if pooledTCP.IsDead() {
 				c.tcpPool.Remove(pooledTCP)

@@ -78,3 +78,38 @@ func assertWarmAcquireZeroAlloc(t *testing.T, acquire func() error) {
 		t.Fatalf("warm Acquire allocates %.2f objects/call, want < 1", allocs)
 	}
 }
+
+// TestMatchKey pins the two key shapes: an ID key and a nonce-prefix key
+// with the same leading bytes never collide, a runt payload yields nothing,
+// and deriving a key allocates nothing — the point of the fixed-size value.
+func TestMatchKey(t *testing.T) {
+	id := IDKey(0x1234)
+	sameLead := BytesKey([]byte{0x12, 0x34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+	if id == sameLead {
+		t.Fatal("an ID key must not collide with a nonce key of the same leading bytes")
+	}
+	if IDKey(0x1234) != id {
+		t.Fatal("IDKey is not deterministic")
+	}
+	if got, ok := PlainKey([]byte{0x12, 0x34, 0x80, 0x00}); !ok || got != id {
+		t.Fatalf("PlainKey = %x, %t; want the ID key %x", got, ok, id)
+	}
+	if _, ok := PlainKey([]byte{0x12}); ok {
+		t.Fatal("a one-byte payload carries no ID")
+	}
+	if got := BytesKey(make([]byte, 2*maxMatchKeyLen)); got.n != maxMatchKeyLen {
+		t.Fatalf("an over-long prefix kept %d bytes, want %d", got.n, maxMatchKeyLen)
+	}
+
+	nonce := make([]byte, maxMatchKeyLen)
+	payload := append(append(make([]byte, 0, 32), make([]byte, 8)...), nonce...)
+	allocs := testing.AllocsPerRun(100, func() {
+		if _, ok := PlainKey(payload); !ok {
+			t.Fatal("PlainKey rejected a full payload")
+		}
+		_ = BytesKey(payload[8:])
+	})
+	if allocs != 0 {
+		t.Fatalf("key derivation allocates %.2f objects/call, want 0", allocs)
+	}
+}

@@ -578,15 +578,15 @@ func TestDNSCryptExtractKey(t *testing.T) {
 	copy(dnscryptResp[8:], nonce)
 
 	key, ok := dnscryptExtractKey(dnscryptResp)
-	if !ok || key != string(nonce) {
-		t.Fatalf("DNSCrypt response: key=%q ok=%v, want nonce prefix %q", key, ok, nonce)
+	if !ok || key != zpool.BytesKey(nonce) {
+		t.Fatalf("DNSCrypt response: key=%x ok=%v, want nonce prefix %q", key, ok, nonce)
 	}
 
 	// Plain DNS response: ID 0x1234 + flags + rest.
 	plainResp := []byte{0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01}
 	key, ok = dnscryptExtractKey(plainResp)
-	if !ok || key != "\x12\x34" {
-		t.Fatalf("plain DNS response: key=%q ok=%v, want ID 0x1234", key, ok)
+	if want := zpool.IDKey(0x1234); !ok || key != want {
+		t.Fatalf("plain DNS response: key=%x ok=%v, want ID 0x1234", key, ok)
 	}
 
 	// A valid DNS response header can never match the resolver magic: byte 2

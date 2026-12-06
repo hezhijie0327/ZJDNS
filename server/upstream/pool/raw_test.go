@@ -64,12 +64,7 @@ func startFakeRawServer(t *testing.T, jitter time.Duration) (srv *fakeRawServer,
 	return s, l.Addr().String()
 }
 
-func rawTestExtractor(payload []byte) (string, bool) {
-	if len(payload) < 2 {
-		return "", false
-	}
-	return string(payload[:2]), true
-}
+func rawTestExtractor(payload []byte) (MatchKey, bool) { return PlainKey(payload) }
 
 func newTestRawConn(t *testing.T, addr string) *RawConn {
 	t.Helper()
@@ -80,7 +75,7 @@ func newTestRawConn(t *testing.T, addr string) *RawConn {
 	c := &RawConn{
 		conn:        conn,
 		addr:        addr,
-		inflight:    make(map[string]*rawPending),
+		inflight:    make(map[MatchKey]*rawPending),
 		capacity:    make(chan struct{}, 16),
 		maxPipe:     16,
 		extractKey:  rawTestExtractor,
@@ -102,7 +97,7 @@ func TestRawConn_Multiplex(t *testing.T) {
 	for i := range 8 {
 		key := fmt.Sprintf("%02d", i)
 		wg.Go(func() {
-			resp, err := c.Exchange(context.Background(), []byte(key+"payload"), key)
+			resp, err := c.Exchange(context.Background(), []byte(key+"payload"), asciiKey(key))
 			if err != nil {
 				errs <- err
 				return
@@ -127,7 +122,7 @@ func TestRawConn_Reuse(t *testing.T) {
 
 	for i := range 5 {
 		key := fmt.Sprintf("%02d", i)
-		resp, err := c.Exchange(context.Background(), []byte(key+"payload"), key)
+		resp, err := c.Exchange(context.Background(), []byte(key+"payload"), asciiKey(key))
 		if err != nil {
 			t.Fatalf("exchange %d: %v", i, err)
 		}
@@ -151,13 +146,13 @@ func TestRawConn_CtxCancelLeavesConnUsable(t *testing.T) {
 	c := newTestRawConn(t, addr)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Millisecond)
-	if _, err := c.Exchange(ctx, []byte("01payload"), "01"); err == nil {
+	if _, err := c.Exchange(ctx, []byte("01payload"), asciiKey("01")); err == nil {
 		t.Fatal("short-ctx exchange should time out")
 	}
 	cancel()
 
 	time.Sleep(30 * time.Millisecond) // let the late response arrive
-	resp, err := c.Exchange(context.Background(), []byte("01payload"), "01")
+	resp, err := c.Exchange(context.Background(), []byte("01payload"), asciiKey("01"))
 	if err != nil {
 		t.Fatalf("re-exchange: %v", err)
 	}
@@ -183,7 +178,7 @@ func TestRawPool_AcquireReuses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire 1: %v", err)
 	}
-	if _, err := c1.Exchange(context.Background(), []byte("01payload"), "01"); err != nil {
+	if _, err := c1.Exchange(context.Background(), []byte("01payload"), asciiKey("01")); err != nil {
 		t.Fatalf("exchange: %v", err)
 	}
 	c2, err := p.Acquire(context.Background(), addr, addr, dialFunc)

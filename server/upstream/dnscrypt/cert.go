@@ -85,7 +85,7 @@ func (c *Client) fetchCertUDP(ctx context.Context, addr string, query []byte, se
 			// The UDP pool exchanges fork-style Msg.Data — the packed query
 			// goes in as-is; the match key reads the ID behind the prefix.
 			// (_ = ttl: certificate fetch carries no defense gating)
-			respPayload, _, err := uc.Exchange(ctx, query, string(query[dns.MsgPrefixSize:dns.MsgPrefixSize+2])) //nolint:gosec // G115: fixed 2-byte ID slice
+			respPayload, _, err := uc.Exchange(ctx, query, zpool.BytesKey(query[dns.MsgPrefixSize:dns.MsgPrefixSize+2]))
 			if err == nil {
 				resp := &dns.Msg{}
 				resp.Data = respPayload // fork-style — readLoop assembles prefix + datagram
@@ -131,7 +131,7 @@ func (c *Client) fetchCertTCP(ctx context.Context, addr string, query []byte, se
 		if err == nil {
 			// RawConn exchanges bare frames — strip Msg.Data's prefix; the
 			// match key reads the ID behind it.
-			respPayload, err := rc.Exchange(ctx, query[dns.MsgPrefixSize:], string(query[dns.MsgPrefixSize:dns.MsgPrefixSize+2])) //nolint:gosec // G115: fixed 2-byte ID slice
+			respPayload, err := rc.Exchange(ctx, query[dns.MsgPrefixSize:], zpool.BytesKey(query[dns.MsgPrefixSize:dns.MsgPrefixSize+2]))
 			if err == nil {
 				resp, unpackErr := unpackCertResponse(respPayload)
 				// Return the tiered-pool payload buffer — Unpack copied

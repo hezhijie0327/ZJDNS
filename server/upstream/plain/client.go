@@ -31,14 +31,8 @@ type Client struct {
 // unconditionally in ExecuteUDP/ExecuteTCP.
 func New(tcpPool *pool.ConnPool, getProxy func(*config.UpstreamServer) *socks5.Dialer, timeout time.Duration) *Client {
 	c := &Client{
-		tcpPool: tcpPool,
-		udpPool: pool.NewUDPPool(config.DefaultMaxConns, config.DefaultMaxPipe, config.DefaultMaxPoolTotalConns, func(payload []byte) (string, bool) {
-			// Plain DNS: the response echoes the query ID in the first two bytes.
-			if len(payload) < 2 {
-				return "", false
-			}
-			return string(payload[:2]), true
-		}),
+		tcpPool:  tcpPool,
+		udpPool:  pool.NewUDPPool(config.DefaultMaxConns, config.DefaultMaxPipe, config.DefaultMaxPoolTotalConns, pool.PlainKey),
 		getProxy: getProxy,
 		timeout:  timeout,
 		hopGuard: defense.NewHopGuard(),

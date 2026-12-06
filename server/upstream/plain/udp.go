@@ -228,8 +228,8 @@ func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *con
 	msg.Data = nil
 	msg.ID = originalID
 
-	payload, respTTL, err := uc.Exchange(ctx, msgData, string([]byte{byte(trackingID >> 8), byte(trackingID)})) //nolint:gosec // G115: DNS ID fits uint16
-	pool.ReleasePackBuf(msgData)                                                                                // class-capacity check inside; grown buffers are dropped
+	payload, respTTL, err := uc.Exchange(ctx, msgData, zpool.IDKey(trackingID))
+	pool.ReleasePackBuf(msgData) // class-capacity check inside; grown buffers are dropped
 	if err != nil {
 		if uc.IsDead() {
 			c.udpPool.Remove(uc)
@@ -346,7 +346,7 @@ func (c *Client) executeUDPCollect(ctx context.Context, msg *dns.Msg, server *co
 		msg.Data = nil
 		msg.ID = originalID
 
-		matchKey := string([]byte{byte(trackingID >> 8), byte(trackingID)}) //nolint:gosec // G115: DNS ID — protocol-bounded uint16
+		matchKey := zpool.IDKey(trackingID)
 		collectCh, err := uc.ExchangeCollect(ctx, msgData, matchKey)
 		pool.ReleasePackBuf(msgData) // class-capacity check inside; grown buffers are dropped
 		if err != nil {

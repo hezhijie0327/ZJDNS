@@ -31,7 +31,7 @@ type RawConn struct {
 	addr      string
 	writeMu   sync.Mutex
 	mu        sync.RWMutex
-	inflight  map[string]*rawPending
+	inflight  map[MatchKey]*rawPending
 	capacity  chan struct{}
 	inFlight  atomic.Int32
 	lastUsed  atomic.Int64 // log.NowUnix() of the last exchange — LRU eviction key
@@ -56,7 +56,7 @@ func newRawConn(addr string, conn net.Conn, maxPipe int, extractKey keyExtractor
 	c := &RawConn{
 		conn:        conn,
 		addr:        addr,
-		inflight:    make(map[string]*rawPending),
+		inflight:    make(map[MatchKey]*rawPending),
 		capacity:    make(chan struct{}, maxPipe),
 		maxPipe:     int32(maxPipe),
 		extractKey:  extractKey,
@@ -70,7 +70,7 @@ func newRawConn(addr string, conn net.Conn, maxPipe int, extractKey keyExtractor
 // Exchange sends one length-prefixed frame and waits for the response whose
 // extracted match key equals matchKey.  The returned slice is owned by the
 // caller.
-func (c *RawConn) Exchange(ctx context.Context, payload []byte, matchKey string) ([]byte, error) {
+func (c *RawConn) Exchange(ctx context.Context, payload []byte, matchKey MatchKey) ([]byte, error) {
 	if len(payload) > rawMaxFrame {
 		return nil, fmt.Errorf("raw pool: frame too large (%d bytes)", len(payload))
 	}
@@ -228,7 +228,7 @@ func (c *RawConn) close() {
 			default:
 			}
 		}
-		c.inflight = make(map[string]*rawPending)
+		c.inflight = make(map[MatchKey]*rawPending)
 		c.mu.Unlock()
 	})
 }

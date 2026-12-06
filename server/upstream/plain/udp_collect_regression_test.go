@@ -132,12 +132,7 @@ func (s *collectTestServer) reply(peer net.Addr, req *dns.Msg, ip netip.Addr, co
 // registration permanently blocks every later collect on that conn.
 func newMaxPipeOneClient(timeout time.Duration) *Client {
 	return &Client{
-		udpPool: pool.NewUDPPool(1, 1, 1, func(payload []byte) (string, bool) {
-			if len(payload) < 2 {
-				return "", false
-			}
-			return string(payload[:2]), true
-		}),
+		udpPool:        pool.NewUDPPool(1, 1, 1, pool.PlainKey),
 		getProxy:       func(*config.UpstreamServer) *socks5.Dialer { return nil },
 		timeout:        timeout,
 		hopGuard:       defense.NewHopGuard(),

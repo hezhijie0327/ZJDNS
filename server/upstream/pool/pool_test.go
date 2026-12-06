@@ -52,6 +52,10 @@ func TestQUIC_ZeroConns(t *testing.T) {
 	pool.Shutdown()
 }
 
+// asciiKey is the key of a payload whose first two bytes are s — what the
+// fake servers echo back for payloads like "01query".
+func asciiKey(s string) MatchKey { return BytesKey([]byte(s)) }
+
 // countTracked sums every pooled connection across all keys — the ground
 // truth p.total must match after any operation sequence.
 func countTracked(p *ConnPool) int {

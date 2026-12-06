@@ -54,7 +54,7 @@ type UDPConn struct {
 	addr      string
 	writeMu   sync.Mutex
 	mu        sync.RWMutex
-	inflight  map[string]*udpPending
+	inflight  map[MatchKey]*udpPending
 	capacity  chan struct{}
 	inFlight  atomic.Int32
 	nextID    atomic.Uint32
@@ -106,7 +106,7 @@ func newUDPConn(addr string, conn net.Conn, maxPipe int, wantTTL bool, extractKe
 		conn:        conn,
 		capture:     capture,
 		addr:        addr,
-		inflight:    make(map[string]*udpPending),
+		inflight:    make(map[MatchKey]*udpPending),
 		capacity:    make(chan struct{}, maxPipe),
 		maxPipe:     int32(maxPipe), //nolint:gosec // G115: bounded by DefaultMaxPipe (16)
 		extractKey:  extractKey,
@@ -199,7 +199,7 @@ func (c *UDPConn) NextID() uint16 {
 // Exchange sends payload and waits for the response whose extracted match key
 // equals matchKey.  The returned slice is owned by the caller; ttl is the
 // winning datagram's captured IP TTL (0 when the socket has no TTL capture).
-func (c *UDPConn) Exchange(ctx context.Context, payload []byte, matchKey string) (data []byte, ttl uint8, err error) {
+func (c *UDPConn) Exchange(ctx context.Context, payload []byte, matchKey MatchKey) (data []byte, ttl uint8, err error) {
 	select {
 	case c.capacity <- struct{}{}:
 		c.inFlight.Add(1)
@@ -319,7 +319,7 @@ func (c *UDPConn) Exchange(ctx context.Context, payload []byte, matchKey string)
 // packet.  The caller must call ReleaseCollect when done to clean up.
 // collectCh is buffered at 4 slots (2 EDNS candidates + non-EDNS fallback +
 // one overflow); packets beyond that are silently dropped.
-func (c *UDPConn) ExchangeCollect(ctx context.Context, payload []byte, matchKey string) (<-chan collectPacket, error) {
+func (c *UDPConn) ExchangeCollect(ctx context.Context, payload []byte, matchKey MatchKey) (<-chan collectPacket, error) {
 	select {
 	case c.capacity <- struct{}{}:
 		c.inFlight.Add(1)
@@ -387,7 +387,7 @@ func (c *UDPConn) WriteQuery(payload []byte) error {
 // per collect round).  The entry is removed under the lock, so readLoop can
 // no longer deliver to it; draining outside the lock cannot race a new
 // delivery.
-func (c *UDPConn) ReleaseCollect(matchKey string) {
+func (c *UDPConn) ReleaseCollect(matchKey MatchKey) {
 	c.mu.Lock()
 	p := c.inflight[matchKey]
 	delete(c.inflight, matchKey)
@@ -510,7 +510,7 @@ func (c *UDPConn) close() {
 				}
 			}
 		}
-		c.inflight = make(map[string]*udpPending)
+		c.inflight = make(map[MatchKey]*udpPending)
 		c.mu.Unlock()
 	})
 }
