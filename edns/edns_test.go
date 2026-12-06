@@ -15,7 +15,7 @@ func TestApplyToMessage_Keepalive(t *testing.T) {
 	dnsutil.SetQuestion(msg, "example.com.", dns.TypeA)
 
 	// tcpKeepaliveTimeout=0 -> no keepalive option in response
-	h.ApplyToMessage(msg, nil, false, "", nil, false, true, 0)
+	h.ApplyToMessage(msg, MessageOptions{ClientWantsPadding: true})
 	for _, o := range msg.Pseudo {
 		if _, ok := o.(*dns.TCPKEEPALIVE); ok {
 			t.Error("unexpected keepalive option with timeout=0")
@@ -25,7 +25,7 @@ func TestApplyToMessage_Keepalive(t *testing.T) {
 	// tcpKeepaliveTimeout=1200 -> keepalive option present in response
 	msg2 := new(dns.Msg)
 	dnsutil.SetQuestion(msg2, "example.com.", dns.TypeA)
-	h.ApplyToMessage(msg2, nil, false, "", nil, false, true, 1200)
+	h.ApplyToMessage(msg2, MessageOptions{ClientWantsPadding: true, TCPKeepalive: 1200})
 	var found bool
 	for _, o := range msg2.Pseudo {
 		if ka, ok := o.(*dns.TCPKEEPALIVE); ok {
@@ -42,7 +42,7 @@ func TestApplyToMessage_Keepalive(t *testing.T) {
 	// tcpKeepaliveTimeout=1200 but isRequest=true -> no keepalive (client-side)
 	msg3 := new(dns.Msg)
 	dnsutil.SetQuestion(msg3, "example.com.", dns.TypeA)
-	h.ApplyToMessage(msg3, nil, false, "", nil, true, true, 1200)
+	h.ApplyToMessage(msg3, MessageOptions{IsRequest: true, ClientWantsPadding: true, TCPKeepalive: 1200})
 	for _, o := range msg3.Pseudo {
 		if _, ok := o.(*dns.TCPKEEPALIVE); ok {
 			t.Error("keepalive should not be included in requests")
@@ -76,7 +76,7 @@ func TestApplyToMessage_RequestFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := new(dns.Msg)
-	h.ApplyToMessage(msg, nil, false, "", nil, true, true, 0)
+	h.ApplyToMessage(msg, MessageOptions{IsRequest: true, ClientWantsPadding: true})
 
 	if !msg.CompactAnswers {
 		t.Error("request must set the CO (Compact Answers OK) bit (RFC 9824)")
@@ -97,7 +97,7 @@ func TestApplyToMessage_ResponseNoAlgorithmOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := new(dns.Msg)
-	h.ApplyToMessage(msg, nil, false, "", nil, false, true, 0)
+	h.ApplyToMessage(msg, MessageOptions{ClientWantsPadding: true})
 
 	if msg.CompactAnswers {
 		t.Error("response must not set the CO bit")
@@ -119,7 +119,7 @@ func TestApplyToMessage_ECSClamp(t *testing.T) {
 	ecs := &ECSOption{Family: 1, SourcePrefix: 32, ScopePrefix: 0, Address: netip.MustParseAddr("203.0.113.77").AsSlice()}
 
 	out := new(dns.Msg)
-	h.ApplyToMessage(out, ecs, false, "", nil, true, false, 0)
+	h.ApplyToMessage(out, MessageOptions{ECS: ecs, IsRequest: true})
 	sub := ecsOf(out)
 	if sub == nil {
 		t.Fatal("no ECS option attached to the upstream query")
@@ -132,7 +132,7 @@ func TestApplyToMessage_ECSClamp(t *testing.T) {
 	}
 
 	echo := new(dns.Msg)
-	h.ApplyToMessage(echo, ecs, false, "", nil, false, false, 0)
+	h.ApplyToMessage(echo, MessageOptions{ECS: ecs})
 	if sub := ecsOf(echo); sub == nil || sub.Netmask != 32 {
 		t.Errorf("client echo must keep the client's /32, got %+v", sub)
 	}

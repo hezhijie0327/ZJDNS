@@ -198,7 +198,12 @@ func BuildQueryMsg(ednsH *edns.Handler, question Question, ecs *edns.ECSOption, 
 	msg.CheckingDisabled = true
 
 	if ednsH != nil {
-		ednsH.ApplyToMessage(msg, ecs, isSecureConnection, "", nil, true, true, 0)
+		ednsH.ApplyToMessage(msg, edns.MessageOptions{
+			ECS:                ecs,
+			IsSecure:           isSecureConnection,
+			IsRequest:          true,
+			ClientWantsPadding: true,
+		})
 	}
 
 	return msg

@@ -216,7 +216,7 @@ func (m *EDNS) buildBadCookieResponse(req *dns.Msg, clientIP net.IP, cookieOpt *
 	serverCookie := m.edns.GenerateServerCookie(clientIP, cookieOpt.ClientCookie)
 	cookieStr := edns.BuildCookieResponse(cookieOpt.ClientCookie, serverCookie)
 
-	m.edns.ApplyToMessage(msg, ecsOpt, false, cookieStr, nil, false, wantsPadding, keepalive)
+	m.edns.ApplyToMessage(msg, edns.MessageOptions{ECS: ecsOpt, Cookie: cookieStr, ClientWantsPadding: wantsPadding, TCPKeepalive: keepalive})
 	return msg
 }
 

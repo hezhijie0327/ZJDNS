@@ -145,7 +145,14 @@ func (m *Response) finalizeResponse(qctx *handler.QueryContext, st ednsState) {
 		// response built by the EDNS middleware applied its own
 		// SUBNET/COOKIE/padding, and re-applying would duplicate options
 		// inside a single OPT (RFC 7873: at most one COOKIE per message).
-		m.edns.ApplyToMessage(msg, st.ecsOpt, qctx.IsSecure, st.cookieStr, qctx.EDE, false, st.clientWantsPad, st.keepalive)
+		m.edns.ApplyToMessage(msg, edns.MessageOptions{
+			ECS:                st.ecsOpt,
+			IsSecure:           qctx.IsSecure,
+			Cookie:             st.cookieStr,
+			EDE:                qctx.EDE,
+			ClientWantsPadding: st.clientWantsPad,
+			TCPKeepalive:       st.keepalive,
+		})
 	}
 }
 

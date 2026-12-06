@@ -20,7 +20,7 @@ func BenchmarkHandler_ApplyToMessage(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		m := msg.Copy()
-		h.ApplyToMessage(m, ecs, false, "", nil, false, true, 0)
+		h.ApplyToMessage(m, MessageOptions{ECS: ecs, ClientWantsPadding: true})
 	}
 }
 

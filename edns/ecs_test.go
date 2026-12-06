@@ -163,7 +163,7 @@ func TestParseFromDNS_ClientSubnetRoundTrip(t *testing.T) {
 			// Apply the parsed ECS to a response message.
 			resp := new(dns.Msg)
 			zdnsutil.SetReply(resp, req)
-			h.ApplyToMessage(resp, parsed, false, "", nil, false, true, 0)
+			h.ApplyToMessage(resp, MessageOptions{ECS: parsed, ClientWantsPadding: true})
 
 			// Verify the response contains the client's SUBNET.
 			var found bool

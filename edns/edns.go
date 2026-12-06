@@ -34,6 +34,30 @@ type DNSHandler interface {
 	ServeDNS(req *dns.Msg, meta RequestMeta) *dns.Msg
 }
 
+// MessageOptions is what ApplyToMessage attaches to a DNS message.  The zero
+// value builds a plain response: no options, no padding.
+type MessageOptions struct {
+	// ECS is the Client-Subnet option to carry (nil = none).
+	ECS *ECSOption
+	// IsSecure marks a secure-transport peer — padding is sized for the
+	// transport (see addPadding).
+	IsSecure bool
+	// Cookie is the DNS Cookie value to echo ("" = none).
+	Cookie string
+	// EDE is the Extended DNS Error to attach (nil = none).
+	EDE *dns.EDE
+	// IsRequest selects the query semantics: DO + CO bits, the ECS source
+	// prefix clamp (RFC 7871 §7.1.1) and the request padding block size
+	// (RFC 8467).
+	IsRequest bool
+	// ClientWantsPadding, parsed via HasPaddingOption, lets the client opt
+	// out via +nopadding / +noalignment.
+	ClientWantsPadding bool
+	// TCPKeepalive, in 100 ms units (RFC 7828), is only included in
+	// TCP-server responses; zero omits it.
+	TCPKeepalive uint16
+}
+
 // Handler manages EDNS(0) options for outgoing DNS queries and response
 // parsing.
 type Handler struct {
@@ -92,17 +116,13 @@ func NewHandler(defaultECS config.ECSConfig) (*Handler, error) {
 	return h, nil
 }
 
-// ApplyToMessage adds EDNS(0) options (ECS, Cookie, EDE, Padding, TCP
-// Keepalive) to a DNS message. isRequest selects the padding block size:
-// DefaultPaddingRequestBlockSize for queries, DefaultPaddingResponseBlockSize
-// for responses (RFC 8467). clientWantsPadding, parsed via HasPaddingOption,
-// lets the client opt out via +nopadding / +noalignment. tcpKeepaliveTimeout,
-// in 100ms units (RFC 7828), is only included in TCP-server responses.
-func (h *Handler) ApplyToMessage(msg *dns.Msg, ecs *ECSOption, isSecureConnection bool, cookieStr string, ede *dns.EDE, isRequest, clientWantsPadding bool, tcpKeepaliveTimeout uint16) {
+// ApplyToMessage adds the EDNS(0) options described by opt (ECS, Cookie,
+// EDE, Padding, TCP Keepalive) to a DNS message.
+func (h *Handler) ApplyToMessage(msg *dns.Msg, opt MessageOptions) {
 	if msg == nil {
 		return
 	}
-
+	ecs := opt.ECS
 	// Set EDNS flags directly on the message header (v2 API).
 	// UDPSize = 1232 follows DNS Flag Day 2020 recommendation: all modern
 	// DNS servers and clients MUST support EDNS with at least 1232 bytes.
@@ -113,8 +133,8 @@ func (h *Handler) ApplyToMessage(msg *dns.Msg, ecs *ECSOption, isSecureConnectio
 	msg.UDPSize = pool.UDPBufferSize
 	// RFC 3225 §3 / RFC 6891 §6.1.3: the response DO bit must mirror the
 	// query's DO bit — a responder must not set DO when the query had it
-	// clear (responses are built with isRequest=false here).
-	if isRequest {
+	// clear (responses are built with IsRequest unset here).
+	if opt.IsRequest {
 		msg.Security = true
 		// RFC 9824 §3: the CO (Compact Answers OK) bit asks authoritative
 		// servers to return compact denial-of-existence (NODATA + NXNAME
@@ -135,7 +155,7 @@ func (h *Handler) ApplyToMessage(msg *dns.Msg, ecs *ECSOption, isSecureConnectio
 	if ecs != nil {
 		sourcePrefix := ecs.SourcePrefix
 		address := addrToNetip(ecs.Address)
-		if isRequest {
+		if opt.IsRequest {
 			// RFC 7871 §7.1.1: the outgoing SOURCE PREFIX-LENGTH is the
 			// shorter of the client's and the maximum the resolver caches
 			// (/24 v4, /56 v6) — forwarding /32//128 leaks the exact client
@@ -158,32 +178,32 @@ func (h *Handler) ApplyToMessage(msg *dns.Msg, ecs *ECSOption, isSecureConnectio
 		})
 	}
 
-	if cookieStr != "" {
-		msg.Pseudo = append(msg.Pseudo, &dns.COOKIE{Cookie: cookieStr})
+	if opt.Cookie != "" {
+		msg.Pseudo = append(msg.Pseudo, &dns.COOKIE{Cookie: opt.Cookie})
 	}
 
-	if ede != nil {
+	if opt.EDE != nil {
 		msg.Pseudo = append(msg.Pseudo, &dns.EDE{
-			InfoCode:  ede.InfoCode,
-			ExtraText: ede.ExtraText,
+			InfoCode:  opt.EDE.InfoCode,
+			ExtraText: opt.EDE.ExtraText,
 		})
 	}
 
-	if !isRequest && tcpKeepaliveTimeout > 0 {
+	if !opt.IsRequest && opt.TCPKeepalive > 0 {
 		msg.Pseudo = append(msg.Pseudo, &dns.TCPKEEPALIVE{
-			Timeout: tcpKeepaliveTimeout,
+			Timeout: opt.TCPKeepalive,
 		})
 	}
 
 	var paddingBytes int
 	paddingBlockSize := config.DefaultPaddingResponseBlockSize
-	if isRequest {
+	if opt.IsRequest {
 		paddingBlockSize = config.DefaultPaddingRequestBlockSize
 	}
-	paddingBytes = addPadding(msg, isSecureConnection, paddingBlockSize, clientWantsPadding)
+	paddingBytes = addPadding(msg, opt.IsSecure, paddingBlockSize, opt.ClientWantsPadding)
 
-	log.Debugf("EDNS: built OPT secure=%t ecs=%t cookie=%t ede=%t keepalive=%d padding=%d bytes block=%d req=%t wantPad=%t",
-		isSecureConnection, ecs != nil, cookieStr != "", ede != nil, tcpKeepaliveTimeout, paddingBytes, paddingBlockSize, isRequest, clientWantsPadding)
+	log.Debugf("EDNS: built OPT secure=%t ecs=%t cookie=%t opt.EDE=%t keepalive=%d padding=%d bytes block=%d req=%t wantPad=%t",
+		opt.IsSecure, ecs != nil, opt.Cookie != "", opt.EDE != nil, opt.TCPKeepalive, paddingBytes, paddingBlockSize, opt.IsRequest, opt.ClientWantsPadding)
 }
 
 // addrToNetip converts a net.IP to netip.Addr for v2 dns.SUBNET.Address.
