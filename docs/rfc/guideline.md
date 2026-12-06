@@ -37,12 +37,12 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 | Historic | 7 |
 | Internet-Draft | 4 (DNS Stamp, DNSCrypt, DELEG, DNS 0x20) |
 | 国密标准 | 1 (TLCP/DTLCP) |
-| **总计** | **115 RFC 条目 / 104 章节**（含 2065/2537、4033/4034/4035 等合并段；条目按 RFC 号出现次数计（合并段展开；RFC 6840、8499 兼有独立章节与合并段，双列计入）；97 个 RFC 编号章节 + 7 个非 RFC 章节：DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / SOCKS5 / TLCP / 已知偏离） |
+| **总计** | **117 RFC 条目 / 106 章节**（含 2065/2537、4033/4034/4035 等合并段；条目按 RFC 号出现次数计（合并段展开；RFC 6840、8499 兼有独立章节与合并段，双列计入）；99 个 RFC 编号章节 + 7 个非 RFC 章节：DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / SOCKS5 / TLCP / 已知偏离） |
 
 | 合规 | 数量 |
 |------|------|
-| ✅ 合规 | 83 |
-| ⚠️ 部分合规 | 8 (RFC 5001, 5011/9077, 6761, 6975, 8198, 8998, 9567) |
+| ✅ 合规 | 85 |
+| ⚠️ 部分合规 | 6 (RFC 5001, 5011, 6761, 6975, 8998, 9567) |
 | ⚪ 参考 | 24 |
 
 ---
@@ -234,9 +234,9 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 ### 我们的实现
 
-- TC 语义：`server/bridge.go:153` 严格遵循 §9
+- TC 语义：`server/bridge.go` 分级截断（§9——先剥 Additional、再剥 Authority，仅 Answer 放不下才 TC=1 回退 `TruncateWire` 保 OPT；RFC 8914 §3 的 EDE 取舍由构造保证）
 - RRSet 验证：`dnssec/crypto.go` 遵循 §5
-- 源地址选择：Go `net` 包默认行为
+- 源地址选择：多宿主主机按 §4.1 将应答源地址写为查询目的地址——listener 经 `ipv4.ReadBatch` + `FlagDst` 捕获 dst 入 `sess.OOB`，fork 的 `Msg.WriteTo` 内置 `udpoob.Source` 回写 Src=dst（单地址主机无差异；非 unix 平台回退内核默认）
 - §8 混合 TTL：`cache.cacheTTL` 取全段最低 TTL——任一零 TTL 记录（含 MSB 置位）钳制整条为 0、不缓存（`TestSet_ZeroTTLNotCached`）
 
 ## RFC 2308 — Negative Caching of DNS Queries (DNS NCACHE)  `[RFC 2308: Proposed Standard]`  ✅
@@ -461,7 +461,7 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ### 我们的实现
 
-- zone 规则支持 `*.` 通配符条目（`zone/zone.go`），`maxWildcardLabels` 批量查询；`restoreDomain` 处理通配符改写后的名字还原
+- zone 规则支持 `*.` 通配符条目（`zone/zone.go`），`zone/zone_match.go` 的 `lookupWildcard` 后缀游走匹配（显式名优先、通配符不自匹配）；`middleware/zone.go` 的 `rewriteOwnerNames` 把 `*.<domain>` owner 改写为查询名（RFC 4592 §4.3.3）
 
 ---
 
@@ -498,11 +498,21 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ---
 
-## RFC 5011/9077 — Trust Anchor 自动化  `[RFC 5011: Proposed Standard | RFC 9077: Proposed Standard]`  ⚠️ ⚠️
+## RFC 5011 — Trust Anchor 自动化  `[RFC 5011: Proposed Standard]`  ⚠️
 
-**DNSSEC 信任锚的自动化管理（RFC 9077 更新 5011）。**
+**DNSSEC 信任锚的自动化管理（Add Hold-Down、定时重查、REVOKE 状态机）。**
 
-- ⚠ **已知差距**：§4 状态机（Add Hold-Down 30 天 + 事件驱动）是实现大功能。当前 `named.root` 静态加载已满足基本需求，REVOKE 位检查已实现
+- ⚠ **已知差距**：§4 状态机（Add Hold-Down 30 天 + 事件驱动 + 持久化）是实现大功能。当前 `named.root` 静态加载已满足基本需求，REVOKE 位检查已实现（`dnssec/trust_anchor.go`）
+
+---
+
+## RFC 9077 — NSEC/NSEC3 TTLs and Aggressive Use  `[RFC 9077: Proposed Standard]`  ✅
+
+**Updates 4034/4035/5155/8198——NSEC/NSEC3 的 TTL 语义与验证器的激进否定缓存使用（与信任锚无关；旧条目误归入 5011，已拆分）。**
+
+- 验证器侧：NSEC/NSEC3 有效 TTL = min(SOA TTL, MINIMUM)（§3.2），负 TTL ≤ 10800 封顶（§3.4 RECOMMENDED）——`cache/nsec.go` 与负缓存条目实现 ✓
+- 激进使用：经 RFC 8198 缓存合成 NXDOMAIN/NODATA ✓（§3.3，见 RFC 8198 条目）
+- 权威侧 MUST（签名区 TTL 处理）与 ZJDNS 无关（非权威）
 
 ---
 
@@ -666,7 +676,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 | RFC      | 关键点                      | 引用位置             |
 | -------- | --------------------------- | -------------------- |
-| RFC 6604 | NXDOMAIN 可包含 CNAME/DNAME | `ns_concurrent.go`（CNAME/DNAME-in-NXDOMAIN 处理，191-216）   |
+| RFC 6604 | NXDOMAIN 可包含 CNAME/DNAME | `ns_concurrent.go`（CNAME/DNAME-in-NXDOMAIN 处理，206-233）   |
 | RFC 6840 | §4.1 祖先委托排除           | `dnssec/nsec.go:139`  |
 | RFC 7344 | CDS/CDNSKEY 自动化信任锚    | `dnssec_chain.go`    |
 
@@ -690,7 +700,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 - `x.example.com DNAME y.example.net` → `x.example.com` 的查询被重写为 `x.example.net`
 - DNAME 不重写 QNAME 本身，而是对查询名做后缀替换
-- **MUST**: DNAME 只出现在应答的 authority section（不在 answer section）
+- **MUST**: DNAME 与其合成的 CNAME 一并置于 answer section（RFC 6672 §3.2/§3.4；authority 说法属旧文 RFC 2672，6672 出版即改）
 - DNAME 与 CNAME 同时存在时，CNAME 优先
 
 ### 我们的实现
@@ -1148,7 +1158,7 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 
 ### 关键要求
 
-- **MUST**: 实现 Raw Public Keys (RFC 7250)
+- **MAY**: SPKI pin set / Raw Public Keys (RFC 7250)——原文非 MUST，Strict 档靠 ADN+PKIX 已满足 §9
 - **SHOULD**: 实现 TLS False Start (RFC 7918)
 - **SHOULD**: 实现 Cached Info Extension (RFC 7924)
 - **MUST**: TLS 1.2+，禁用压缩，支持会话复用
@@ -1202,7 +1212,7 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 
 ### 我们的实现
 
-- 服务端：`MinVersion = eTLS.VersionTLS13` ✓
+- 服务端：`MinVersion = eTLS.VersionTLS12`（DoT/DoH 双栈刻意兼容 1.2+，RFC 8310 要求 1.2+；QUIC 路径强制 1.3——RFC 9001 要求）✓
 - 客户端：`MinVersion = eTLS.VersionTLS12`（允许 TLS 1.2 兼容）
 
 ---
@@ -1276,7 +1286,7 @@ Body: [DNS 线格式消息]
 - `DefaultQueryPath = "/dns-query"`
 - **§5.1 缓存双向**：服务端 `Cache-Control: max-age` 由 `dnsutil.DOHCacheControl` 计算（TLS/TLCP DoH 共用）——Answer 最小 TTL（含 0，零 TTL 记录钳制 max-age=0，满足 §5.1 MUST），空 Answer 时取 Authority SOA 的 MINIMUM（RFC 2308 负缓存），否则 0；上游客户端（DoH/DoH3/TLCP DoH 共用 `ExecuteDoHRequest`）从 TTL 扣减 `Age` 头——本 fork 的 Unpack 会剥除 OPT RR 并把标志提升为消息字段（Security/Rcode），EDNS 元数据结构上不受扣减影响
 - 回归：`TestDOHCacheControl`（8 例含零 TTL 混合与 SOA MINIMUM）、`TestExecuteDoHRequestAgeTTL`（300−60=240 + DO 位存活）
-- `DefaultDOHMaxRequestSize = 8192`
+- `DefaultDOHMaxRequestSize = 65535`
 - 服务端：`server/protocol/tls/https.go`（HTTP/2+HTTP/3）
 - 客户端：`server/upstream/tls/https.go`（连接池 + 会话复用）
 
@@ -1519,6 +1529,43 @@ Body: [DNS 线格式消息]
 
 - `DefaultQnameMinimiseCount = 10`，`DefaultMinimiseOneLabel = 4` ✓
 - `qname_minimise.go:labelsToAdd()` 精确实现比例分配算法 ✓
+
+---
+
+## RFC 9230 — Oblivious DNS over HTTPS (oDoH)  `[RFC 9230: Proposed Standard]`  ✅
+
+**客户端与 target 之间的 HPKE 代理查询，配合 relay 隐藏客户端 IP——客户端对 target 不可见，明文对 relay 不可见。**
+
+### 关键常量
+
+- 配置版本: **0x0001**（§5；odoh-go 草案时代的 0xff06 是更早草案值）
+- 强制 HPKE 套件: **X25519 (0x0020) / HKDF-SHA256 (0x0001) / AES-128-GCM (0x0001)**（§9 MUST）
+- `key_id` = `Expand(Extract("", config), "odoh key id", Nh)`，不截断（§6.1）
+- 响应 nonce = `random(max(Nn, Nk))`——AES-128-GCM 下 16 字节纯随机（§8）
+- 媒体类型: `application/oblivious-dns-message`（§12 唯一注册）
+
+### 协议要点
+
+```
+Client --SealQuery(HPKE base, aad=0x01||len||key_id)--> Relay --重建转发--> Target
+Target --OpenQuery→ServeDNS→SealResponse(aad=0x02||len||resp_nonce)--> Relay --> Client
+```
+
+- 明文结构: `query/response tag(1B) || key_id/resp_nonce(2B len + bytes) || dns_message(2B len + bytes) || padding(2B len + 全零)`（§6.1；padding 非全零即拒）
+- 密钥派生: `secret = context.Export("odoh response", Nk)`；`derive_secrets` salt=`Q_plain||len||nonce`（§6.2）
+- HTTP 失败语义: DNS 失败（SERVFAIL/NXDOMAIN）留在加密 2xx 内；未知 key_id → 401；解密/解析失败 → 400；媒体类型错误 → 415；非 POST → 405（§4.3）
+- 发现机制（`/.well-known/odohconfigs`）**out of scope**（§3/§5）
+
+### 我们的实现
+
+- `internal/odoh/`（wire + HPKE）、`server/protocol/tls/odoh.go`（target+relay）、`server/upstream/tls/odoh.go`（客户端，协议名 `odoh`/`odoh-tlcp`/`odoh3`）
+- 全部 MUST 合规（2026-12 首轮逐条审计）: 套件钉死 §9、key_id/AAD/nonce 派生逐字节对齐 odoh-go/odoh-rs、§4.1 relay 无客户端头转发、§4.3 状态码路径、§6.1 padding 全零校验 ✓
+- `TestODOHGoInterop` + `TestCrossImplementationVectors`（odoh-go 与 odoh-rs 字节级相同向量）钉死全链路；`TestRefSealsQueryZJDNSOpens` 用 stdlib 独立重写 RFC 9180 双向钉住 ✓
+- **查询填充**（§11 SHOULD→RFC 8467）: 客户端将查询明文 pad 至 128B 倍数（padding 字段全零）；响应不做明文层填充（EDNS 层 128/468 块负责）✓
+- **模板校验**（§4.1 MUST）: relay URI template 结构校验——targethost/targetpath 各恰好一次、无其他变量、仅限 path/query 分量 ✓
+- **密钥轮换**（§5 RECOMMENDED 每日）: `key_rotation_period` 默认 24h（`"off"` 显式关闭），overlap 默认 24h ✓
+- 中继连接池（§11.2 RECOMMENDED）✓
+- 刻意偏离见"已知偏离"表（0xff06 别名、非 443 targethost、relay IP host、错误 body 丢弃、502、24h TTL）
 
 ---
 
@@ -1798,7 +1845,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 - ✓ 验证器 §5.1: `dnssec.HasCompactNXNAME` 检测 NSEC/NSEC3 bitmap 的 NXNAME 位 → 递归路径（`recursive.go`，仅在 NSEC 证明验证通过后）与转发路径（`forward.go`）均恢复 NXDOMAIN rcode
 - ✓ Validation 中间件拒绝 NXNAME(128) 显式查询（FORMERR + EDE 30，RFC 9824 §3.5 MUST；AXFR/IXFR 仍 REFUSED）
 - ✓ 附带修复: NXDOMAIN rcode 贯通 miss 路径与缓存 wire（`cache.Set` 新增 rcode 参数）——此前 NXDOMAIN 恒被服务为 NODATA
-  4. 核对现有 `matchesNSECDenial` 对紧凑 NODATA（owner=QNAME 匹配）的处理 ✓ 已兼容
+- ⚠ §5.1 部分实现: 恢复后的 NXDOMAIN 一旦入缓存即对所有下游服务（未记录上游应答的 CO 位）——"record the presence of this flag in associated cache data" 未做（见已知偏离表；可选机制的部分实现）
 
 ---
 
@@ -1939,14 +1986,20 @@ BinaryStamp = [protocol:1][props:8][addr_len:1][addr:N][hashes...][path...]
 4. PQ 模式：首次查询后获得 ticket，后续查询可复用（类似 TLS 会话恢复）
 ```
 
-### 连接复用（§5.4.4 澄清）
+### TCP 连接语义（§5.4.4 —— 2026-12 合规修正）
 
-- §5.4.4 **只规定帧格式**（2 字节长度前缀 + 加密包），**不禁止同一 TCP
-  连接上的多个事务** —— 服务端旧实现"一次一连接"是对草案的误读
-- 服务端 TCP 连接持久化（RFC 7766 §4 语义），单连接服务握手 + 全部后续查询
-- 客户端 UDP/TCP 均池化：nonce 前缀路由（UDP 池）+ 长度前缀帧复用
-  （`RawPool`，不解析 DNS）；证书获取（明文 DNS）共享同一池，按随机
-  消息 ID 路由（双态提取器：resolver magic → nonce 前缀，否则 → ID）
+- **draft-11 原文禁止同连接多事务**："After having received a response from
+  the resolver, the client and the resolver MUST close the TCP connection
+  ... which prohibits multiple transactions over the same TCP connection"。
+  旧文档把本节标为"§5.4.4 澄清、只规定帧格式"，该理由与 draft-11 原文矛盾
+  （11 版修订说明自述"this revision ... prohibits multiple transactions"）
+  —— 已按草案改为一次事务一连接
+- **服务端**：读一帧（中继 / 证书握手 / 解密三分支）→ 应答 → 半关闭
+  （`CloseWrite`）+ ≤2s drain 后关闭；shared-port demux 路径的
+  `bufferedConn` 不支持半关闭，drain 截止时间兜底
+- **客户端**：dial → 写帧 → 读帧 → close，每查询一连接；证书获取同理；
+  `RawPool`（长度前缀帧池）因失去唯一使用者而整体移除
+- 中继 TCP 分支与 UDP 共享同一校验/转发核心（见 AGENTS.md Anonymized 小节）
 - 查询 4096 上限对 TCP 同样适用（§5.4.7 MUST）—— 大响应在 TCP 上也截断 + TC
 
 ### 新增 §5.4.5 确定性响应填充
@@ -1959,39 +2012,63 @@ BinaryStamp = [protocol:1][props:8][addr_len:1][addr:N][hashes...][path...]
 ### 新增 §5.4.6-5.4.7 响应处理
 
 - **UDP**: 加密响应 ≤ 查询大小（反放大）。超预算 → 截断 DNS 响应 + TC，禁止静默丢弃
-- **TCP**: 无 UDP 反放大限制，但加密响应 < 4096 字节
-- TCP 连接按 RFC 7766 语义复用（多查询流水线）；§5.4.4 的单查询关闭不适用（与上方"连接复用"一致）
+- **TCP**: 无 UDP 反放大限制，但加密响应 < 4096 字节；TCP 连接语义见上节（一次事务即关）
 
 ### 防放大（§5.5 / §11.3）
 
 - UDP 证书响应 MUST NOT 大于请求
 - PQ 证书省略时 → 设置 TC=true，保留 Classical 证书
 - 客户端收到 TC → TCP 重试获取完整证书集
+- **客户端证书查询填充**（§11.3 MUST，2026-12 补齐）：直连路径填充至
+  `DefaultDNSCryptRelayCertProbePaddedLen`（3200B，覆盖 rollover 集）；
+  经中继路径扣减 `AnonymizedOverhead` 后同目标
+- **饱和路径一致性**（§11.3 SHOULD）：负载期证书响应超预算同样截断 + TC
+  （此前静默丢弃，与常规路径不一致）
 
 ### 客户端优化
 
 - **EWMA 自适应 sizing**: 每条响应喂入加密线尺寸（SimpleEWMA decay 2/31，对齐 dnscrypt-proxy estimators.go）；均值 < 预算一半时预算减半（≥512）；TC 翻倍并重置 EWMA，防止收缩撤销升级
-- **TC 翻倍升级**: 收到 TC 时 minQueryLen *= 2（O(log n) 收敛）
+- **TC → 立即 TCP**（§5.4.2 MUST 顺序，2026-12 修正）: 收到 TC 先更新未来 UDP
+  填充目标（minQueryLen *= 2，O(log n) 收敛），同一查询立即经 TCP 重试；
+  旧实现先 UDP 加码至多 7 轮、到 4096 上限才走 TCP（字面偏离 + 延迟放大）。
+  经中继的 TCP 重试保留内层 UDP 填充重封（§11.8 中继上游恒 UDP），
+  直连路径按 §5.4.3 随机 TCP 填充
+- **经中继 1232B 门槛**（§11.6 SHOULD，2026-12 补齐）: 中继 + PQ 场景
+  加密线（含 Anonymized 前缀）超 1232B 时走 TCP，内层保持 UDP 填充
 - **临时密钥**: `ephemeral_keys: true` 启用每查询新 X25519 密钥对（前向安全）
-- **PQ 降级保护**: `pqdnscrypt: true` 时拒绝 Classical 回退（§11.9 MUST）
+- **PQ 严格模式**（§11.9 MUST，2026-12 真正实现）: `pqdnscrypt: true`
+  （provisioned PQ knowledge）时证书响应缺可用 PQ 证书即报错，
+  **拒绝 Classical 回退**；默认 false（宽松偏好 PQ、可回退）——
+  旧实现 true 仅作偏好且静默回退，旧文档的"✓"声明失实
+- **网络切换弃票**（§11.7.3 SHOULD，2026-12 补齐）: 本机接口地址集快照
+  （≥60s 节流）变化即清除 pqTicket/pqResumeSecret（ticket 是可链接句柄）
 - **服务端共享密钥缓存**: client_pk → shared_key LRU 缓存（§8 SHOULD）
 
 ### 我们的实现
 
 - `DefaultDNSCryptPort = "443"` ✓
 - XWingPQ + XChacha20Poly1305 两种构造 ✓
-- 8h 轮换 / 24h 证书有效期 ✓
-- PQ Ticket 会话恢复 ✓
+- 8h 轮换 / 24h 证书有效期 ✓；证书 `Serial` = `ts_start`（§5.5 高 serial 轮换信号；
+  参考实现恒 1，ZJDNS 选择启用该信号）
+- PQ Ticket 会话恢复 ✓；**独立 TK 环**（当前+前代，随机 32B，
+  ticket-key-id = SHA-256(TK)[:4]）随证书续期节奏轮换、换代即弃（§11.7
+  erase-at-rotation；重启隐式轮换）
 - §5.4.5 确定性响应填充 ✓
-- §5.4.6 TC 截断（不静默丢弃）✓
+- §5.4.6 TC 截断（不静默丢弃）✓（饱和路径已一致）
 - §5.4.7 TCP 4096 字节限制 ✓
 - 证书 TC + Classical 保留 ✓
+- TCP 一次事务一连接（§5.4.4 draft-11 原文）✓
+- Anonymized 中继 UDP + TCP（§10.3-1）✓；special-use 目标段内置拒绝
+  （§10.3 MUST，`allow_private_targets` 不可绕过）✓
+- 客户端证书查询填充 3200B（直连 + 中继两路，§11.3）✓
 - EWMA 自适应 sizing ✓（SimpleEWMA decay 2/31；均值 < 预算一半 → 减半 ≥512；TC 翻倍 + EWMA 重置）
+- TC → 立即 TCP（§5.4.2）✓；经中继 1232B → TCP（§11.6）✓
 - 临时密钥 ✓
-- PQ 降级保护 ✓
+- PQ 严格模式（§11.9，`pqdnscrypt: true` 缺 PQ 即错）✓
+- 网络切换弃票（§11.7.3）✓
 - §8 共享密钥缓存（2048-entry LRU）✓
 - 弱密钥检查 ✓
-- 19/19 参考实现对齐
+- `key_rotation_period` 校验 1m ≤ renewal ≤ 24h（防签发过期证书）✓
 
 ---
 
@@ -2108,6 +2185,20 @@ Client ⇄ 数据透传 ⇄ Target
 | 偏离                                 | RFC           | 影响              | 原因                                          |
 | ------------------------------------ | ------------- | ----------------- | --------------------------------------------- |
 | DNSCrypt 查询缺少 ResolverMagic 前缀 | DNSCrypt §5.2 | 低 — 服务端用 ClientMagic 识别，查询中冗余 | 与 dnscrypt-proxy 一致；响应仍包含 ResolverMagic |
+| DNSCrypt 服务端 replay cache（同一 (magic,nonce,client-pk[:8]) 10s 窗口内第 4 次起丢弃，allow=3） | DNSCrypt（草案无此要求；§5.4.6 要求接受任意 client nonce） | 低 — 长超时多重传的客户端在 10s 内重传 >3 次会被吞 | 草案外的本地反重放策略（对齐参考实现的披露性立场）；UDPRE 重传场景由 allow=3 覆盖 |
+| `allow_private_targets: true` 显式解除中继目标的私网/环回拒绝 | DNSCrypt §10.3 MUST | 高（仅当启用）— 生产部署开启即违反 MUST | 刻意的实验室选项（RFC 1918/ULA/环回/链路本地可经其放行；special-use 段仍恒拒）；默认关闭，生产禁开 |
+| oDoH 客户端接受草案版 0xff06 配置版本字节为别名 | RFC 9230 §5（客户端 MUST 忽略不支持版本） | 低 — 对 RFC 合规目标无互通影响 | odoh-go 生态兼容（服务器侧恒发布 0x0001）；2026-12 审计记录 |
+| oDoH 非 443 端口时 targethost 携带 host:port | RFC 9230 §4.1（"hostname"，未定义非默认端口传递方式） | 低 — 仅影响非 443 目标 + 第三方中继组合 | routedns 只发主机名、无法表达非 443 目标；ZJDNS 自家中继可解析该形式 |
+| oDoH 中继转发 URL 的 host 使用解析后 IP 而非 targethost 字面量 | RFC 9230 §4.1（描述性句子，非 2119 关键字） | 低 — 依赖 Host 头虚拟主机路由的目标可见差异 | DNS-rebinding/SSRF 钉扎加固；SNI 与证书验证仍绑定 targethost |
+| oDoH 中继丢弃目标错误响应（非 2xx 且无 oDoH Content-Type）的 body | RFC 9230 §4.3 "without modifications"（非 2119 关键字） | 低 — 合规客户端不读取该 body | 防目标错误页/内部信息泄露；带 oDoH Content-Type 的错误响应原样转发 |
+| oDoH 中继对 2xx 但缺 oDoH Content-Type 的目标响应回 502 | RFC 9230（spec-silent，未定义代理此时行为） | 无 — 合规路径不受影响 | 将 §4.3 违规目标视为网关故障（`Proxy-Status: http_response_error`） |
+| oDoH 客户端 configs 缓存固定 24h TTL，不读目标 Cache-Control（服务器侧广播 1h） | RFC 9230 §3/§5（发现机制 out of scope） | 低 — 更快轮换的目标靠 401 → 重拉 + 重封兜底 | 与 routedns 的 24h 缓存一致 |
 | 递归上游查询 EDNS 载荷 4096 超 R5 推荐 1400 | RFC 9715 | 中 — 可能招致分片 | DNSSEC 签名引用/证明常超 1232，4096 是递归解析的实际需要；客户端侧仍用 1232 |
-| 无 EDNS 的客户端在加密传输上默认填充响应（附加 OPT+PADDING） | RFC 7830 §4 / RFC 6891 §6.1.1 | 低 — 极老客户端可能拒收带 OPT 的响应 | 刻意的隐私设计（加密流上对 legacy 客户端也做块对齐填充，`edns/HasPaddingOption`）；如需严格合规可改为跳过无 EDNS 客户端，2026-09 审计记录 |
+| ~~无 EDNS 客户端在加密传输上默认填充~~ **已解决（2026-12）** | RFC 7830 §4 / RFC 6891 §6.1.3 | — | 2026-09 曾刻意为 legacy 客户端附加 OPT+PADDING；2026-12 严格合规批次移除该行为（OPT 需请求携带 EDNS，`shouldAddEDNS = req.UDPSize != 0`），偏离不复存在 |
+| RFC 6147 §5.1.2/§5.1.3 刻意不遵循：上游错误 RCODE/超时不按"空回答"继续 DNS64 合成 | RFC 6147 §5.1.2（"Any other RCODE is treated as though the RCODE were 0 ... answer section were empty"） | 低 — 反遮蔽场景下合成会掩藏上游故障 | 刻意设计（错误透传优先，`middleware/dns64.go` 注释自认）；2026-12 审计裁决保留并登记 |
+| RFC 6672 §3.4.1 步骤 1 部分：仅对**应答中收到的** DNAME 合成 CNAME（MUST 已满足），缓存的 DNAME 不参与合成 | RFC 6672 §3.4.1 | 低 — 裸 DNAME 断链场景仅覆盖当次应答带 DNAME 的情况 | 解析器无 DNAME 缓存；建缓存属独立功能，2026-12 审计记录 |
+| RFC 9250 §4.3.1 处理期间不监视 STOP_SENDING/RESET_STREAM | RFC 9250 §4.3.1（SHOULD NOT continue processing） | 低 — 仅浪费处理，非协议违规 | 需要按流取消传播，成本/收益比差；2026-12 审计裁决保留 |
+| RFC 9824 §5.1 CO 位未记入缓存数据 | RFC 9824 §5.1（"record the presence of this flag in associated cache data"） | 低 — 恢复后的 NXDOMAIN 对未设 CO 的 DO 下游也以 NXDOMAIN 服务 | 可选机制的部分实现（恢复本身已做）；2026-12 审计记录 |
+| RFC 6840 §3.1 BAD cache 以查询级失败缓存近似（无 per-(zone,key) 粒度） | RFC 6840 §3.1（SHOULD） | 低 — 粒度粗于 SHOULD，功能方向一致 | `resolver/failure_cache.go` 现有结构；SHOULD 级部分满足，2026-12 审计记录 |
+| RFC 7958 §5 未验证 IANA 随附 CMS/PGP detached 签名 | RFC 7958 §5 | 低 — 仅 HTTPS + 内部一致性（KeyTag/摘要比对）兜底 | RFC 仅 SHOULD HTTPS（已做）；签名校验需 CMS 解析栈，2026-12 审计记录 |
 | ECS 响应回显 SCOPE 恒为 0 | RFC 7871 §7.3 | 低 — 客户端可能跨子网复用按 /24 存储的答案 | 缓存命中路径无权威 scope 可用（条目未存 scope）；修复需扩展 Entry 结构与命中键推导，暂记偏离（§7.3 scope=0 语义为"普遍适用"，与 /24 定制存在偏差） |

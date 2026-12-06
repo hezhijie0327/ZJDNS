@@ -1,6 +1,6 @@
 # ZJDNS
 
-[![Version](https://img.shields.io/badge/Version-5.1.2-informational)](https://github.com/hezhijie0327/ZJDNS/releases)
+[![Version](https://img.shields.io/badge/Version-5.1.3-informational)](https://github.com/hezhijie0327/ZJDNS/releases)
 [![License](https://img.shields.io/badge/License-Apache%202.0--Commons%20Clause-blue)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go)](https://go.dev/)
 
@@ -98,7 +98,7 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT         # DNSCrypt 证书
 |------|------|
 | `server_name` | TLS SNI / DNSCrypt provider name（安全协议必填） |
 | `public_key` | DNSCrypt 公钥（hex；stamp 形式自动填充） |
-| `pqdnscrypt` / `ephemeral_keys` | PQ 证书优先 / 每查询 X25519 前向安全（均默认 `true`） |
+| `pqdnscrypt` / `ephemeral_keys` | PQ 严格模式（`true` = 拒绝 Classical 回退，§11.9；默认 `false`） / 每查询 X25519 前向安全（默认 `true`） |
 | `relay` | oDoH relay URI 模板（`{?targethost,targetpath}`） |
 | `anonymized_relay` | 匿名 DNSCrypt relay：`IP:port` / `host:port` / `sdns://` relay stamp |
 | `proxy` | SOCKS5：`socks5://[user:pass@]host:port` |
