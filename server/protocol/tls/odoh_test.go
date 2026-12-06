@@ -20,7 +20,7 @@ import (
 // reply (same shape as ipCaptureHandler in https_test.go).
 type odohEchoHandler struct{}
 
-func (h *odohEchoHandler) ServeDNS(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
+func (h *odohEchoHandler) ServeDNS(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
 	resp := new(dns.Msg)
 	zdnsutil.SetReply(resp, req)
 	return resp

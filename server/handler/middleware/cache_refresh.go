@@ -211,6 +211,15 @@ func (c *refreshCoordinator) serveExpiredWithRefresh(qctx *handler.QueryContext,
 				// RFC 6840 §5.8: AD only for requesters that set DO or AD.
 				msg.AuthenticatedData = true
 			}
+			// RFC 7871 §7.3.2: the fresh answer replaces the stale one —
+			// re-derive the echo scope from the fresh result
+			// (buildCacheResponse cloned the stale entry's scope into
+			// qctx.ECSOpt for the stale response that stood here).
+			freshScope := uint8(0)
+			if qr.ECS != nil {
+				freshScope = qr.ECS.ScopePrefix
+			}
+			applyEchoScope(qctx, freshScope)
 			qctx.Res = msg
 			// Heal the cache: resolver.Query never writes entries, and the
 			// timer-path goroutine below only runs when the refresh outlasts

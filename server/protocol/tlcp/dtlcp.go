@@ -287,7 +287,7 @@ func (s *Server) serveDTLCPClient(cfg *dtlcp.Config, dc *shared.DemuxPacketConn,
 	shared.ServeDatagrams(conn, s.handler, &shared.DatagramConfig{
 		Prefix: "TLCP",
 		Name:   "DTLCP",
-		Meta: edns.RequestMeta{
+		Meta: &edns.RequestMeta{
 			ClientName: zdnsutil.ClientNameFromSNI(conn.ConnectionState().ServerName, s.domain),
 			IsSecure:   true,
 			Protocol:   config.ProtoDTLCP,

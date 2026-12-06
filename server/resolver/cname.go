@@ -80,6 +80,29 @@ func findChainStep(answer []dns.RR, question Question) (nextCNAME *dns.CNAME, ha
 	return nextCNAME, hasTargetType, yxdomain
 }
 
+// synthesizeFromDNAME performs the RFC 6672 §2.2 substitution of one DNAME
+// for qname: the qname's labels before the matched owner suffix are
+// prepended to the DNAME's target (Table 1: a.example.com. + owner
+// example.com. + target example.net. → a.example.net.), TTL from the DNAME
+// record.  yxdomain reports the RFC 6672 §2.4 overflow case: the
+// substituted name would exceed the RFC 1035 §2.3.4 limit and the query
+// must fail with YXDOMAIN.  The caller guarantees owner is a proper
+// ancestor of qname (whole labels, owner != qname).
+func synthesizeFromDNAME(owner, target string, class uint16, ttl uint32, qname string) (*dns.CNAME, bool) {
+	suffix := dnsutil.Fqdn(owner)
+	// §2.2 substitution: the qname's labels before the matched suffix are
+	// prepended to the DNAME's target.
+	substituted := qname[:len(qname)-len(suffix)] + dnsutil.Fqdn(target)
+	// Wire length = string length + the root label byte (RFC 1035 §2.3.4).
+	if len(substituted)+1 > maxSynthesizedNameLength {
+		return nil, true
+	}
+	return &dns.CNAME{
+		Hdr:    dns.Header{Name: qname, Class: class, TTL: ttl},
+		Target: substituted,
+	}, false
+}
+
 // synthesizeDNAMECNAME implements RFC 6672 §2.2/§3.4 CNAME synthesis on
 // behalf of clients: when the response carries a bare DNAME whose owner is a
 // proper suffix of the queried name (some authorities emit the TTL-0
@@ -110,19 +133,7 @@ func synthesizeDNAMECNAME(answer []dns.RR, question Question) (*dns.CNAME, bool)
 	if best == nil {
 		return nil, false
 	}
-	owner := dnsutil.Fqdn(best.Header().Name)
-	// §2.2 substitution: the qname's labels before the matched suffix are
-	// prepended to the DNAME's target (Table 1: a.example.com. + owner
-	// example.com. + target example.net. → a.example.net.).
-	target := qname[:len(qname)-len(owner)] + dnsutil.Fqdn(best.Target)
-	// Wire length = string length + the root label byte (RFC 1035 §2.3.4).
-	if len(target)+1 > maxSynthesizedNameLength {
-		return nil, true
-	}
-	return &dns.CNAME{
-		Hdr:    dns.Header{Name: qname, Class: best.Hdr.Class, TTL: best.Hdr.TTL},
-		Target: target,
-	}, false
+	return synthesizeFromDNAME(best.Header().Name, best.Target, best.Hdr.Class, best.Hdr.TTL, qname)
 }
 
 // dnameProof collects the answer's DNAME RRsets with their paired RRSIGs —
@@ -292,6 +303,15 @@ func (c *CNAME) resolveInner(ctx context.Context, question Question, ecs *edns.E
 	allCryptoValidated := true
 	var finalRcode uint16
 	var allDNSSECEDE uint16
+	// RFC 6840 §3.1: the failing (signer zone, key tag) of the DNSSEC
+	// validation failure rides the chain like the EDE — Resolver.Query's
+	// recordFailure keys the bad cache on it.
+	var allDNSSECSigner string
+	var allDNSSECKeyTag uint16
+	// RFC 9824 §5.1: a restored NXDOMAIN rides the chain — only the terminal
+	// hop can carry an NXDOMAIN rcode (the chain breaks there), so OR-ing the
+	// hop flags keeps the CO-bit contract intact through the final result.
+	chainCompactRestored := false
 	truncated := false
 	var finalDenialProof []dns.RR
 	// A single no-cache hop (a cascaded fallback mark) poisons the whole
@@ -348,7 +368,9 @@ func (c *CNAME) resolveInner(ctx context.Context, question Question, ecs *edns.E
 		if !served {
 			qr = c.resolver.recursive.resolve(ctx, currentQuestion, ecs, 0, forceTCP, false)
 			if qr.Err != nil {
-				return QueryResult{Cacheable: true, Err: qr.Err}
+				// The failing hop's DNSSEC EDE and RFC 6840 §3.1 identity must
+				// reach Resolver.Query's failure recording — drop neither.
+				return QueryResult{Cacheable: true, Err: qr.Err, DNSSECEDE: qr.DNSSECEDE, DNSSECSigner: qr.DNSSECSigner, DNSSECKeyTag: qr.DNSSECKeyTag}
 			}
 		}
 		if qr.Truncated {
@@ -362,6 +384,8 @@ func (c *CNAME) resolveInner(ctx context.Context, question Question, ecs *edns.E
 		}
 		if qr.DNSSECEDE != 0 {
 			allDNSSECEDE = qr.DNSSECEDE
+			allDNSSECSigner = qr.DNSSECSigner
+			allDNSSECKeyTag = qr.DNSSECKeyTag
 		}
 		if qr.UpstreamEDE != nil && noCacheEDE == nil && edns.IsZJDNSNoCacheEDE(qr.UpstreamEDE) {
 			noCacheEDE = qr.UpstreamEDE
@@ -382,6 +406,9 @@ func (c *CNAME) resolveInner(ctx context.Context, question Question, ecs *edns.E
 			finalECSResponse = qr.ECS
 		}
 		finalRcode = qr.Rcode
+		if qr.CompactRestored {
+			chainCompactRestored = true
+		}
 
 		for _, rr := range qr.Answer {
 			h := rr.Header()
@@ -424,6 +451,20 @@ func (c *CNAME) resolveInner(ctx context.Context, question Question, ecs *edns.E
 
 		nextCNAME, hasTargetType, yxdomain := findChainStep(qr.Answer, currentQuestion)
 
+		// RFC 6672 §3.4.1 step 1: when the current answer neither carries a
+		// CNAME nor redirects through one of its own DNAMEs, a previously
+		// harvested CACHED DNAME whose owner is the qname's closest ancestor
+		// still redirects — the same §2.2 substitution as the in-answer path.
+		var cachedDNAMEProof []dns.RR
+		if nextCNAME == nil && !hasTargetType && !yxdomain {
+			if synth, proof, yx := c.resolver.recursive.cachedDNAMECNAME(currentQuestion); yx {
+				yxdomain = true
+				cachedDNAMEProof = proof
+			} else if synth != nil {
+				nextCNAME = synth
+			}
+		}
+
 		// RFC 6672 §2.4: the DNAME substitution would exceed the 255-octet
 		// name limit — fail the chain with YXDOMAIN, carrying the DNAME and
 		// its signature as the proof.  Never cached: the result is a
@@ -432,7 +473,11 @@ func (c *CNAME) resolveInner(ctx context.Context, question Question, ecs *edns.E
 			if log.IsDebug() {
 				log.Debugf("RECURSION: DNAME substitution for %s exceeds the 255-octet name limit — YXDOMAIN (RFC 6672 §2.4)", currentName)
 			}
-			return QueryResult{Cacheable: false, Answer: dnameProof(qr.Answer), Authority: finalAuthority, Additional: finalAdditional, Rcode: dns.RcodeYXDomain, Validated: allValidated, CryptoValidated: allCryptoValidated, ECS: finalECSResponse, Server: usedServer, Poisoned: poisonOccurred, UpstreamEDE: noCacheEDE, DNSSECEDE: allDNSSECEDE, Truncated: truncated}
+			proof := dnameProof(qr.Answer)
+			if len(proof) == 0 {
+				proof = cachedDNAMEProof // synthesis came from the cached DNAME
+			}
+			return QueryResult{Cacheable: false, Answer: proof, Authority: finalAuthority, Additional: finalAdditional, Rcode: dns.RcodeYXDomain, Validated: allValidated, CryptoValidated: allCryptoValidated, ECS: finalECSResponse, Server: usedServer, Poisoned: poisonOccurred, UpstreamEDE: noCacheEDE, DNSSECEDE: allDNSSECEDE, Truncated: truncated}
 		}
 
 		// RFC 6672 §3.4: a synthesized CNAME is client-visible — append it
@@ -464,5 +509,5 @@ func (c *CNAME) resolveInner(ctx context.Context, question Question, ecs *edns.E
 			log.Debugf("RECURSION: CNAME chain exhausted (max=%d) for %s", config.DefaultMaxCNAMEChain, zdnsutil.Canonical(question.Name))
 		}
 	}
-	return QueryResult{Cacheable: allCacheable, Answer: allAnswers, Authority: finalAuthority, Additional: finalAdditional, Rcode: finalRcode, Validated: allValidated, CryptoValidated: allCryptoValidated, ECS: finalECSResponse, Server: usedServer, Poisoned: poisonOccurred, UpstreamEDE: noCacheEDE, DNSSECEDE: allDNSSECEDE, Truncated: truncated, DenialProof: finalDenialProof}
+	return QueryResult{Cacheable: allCacheable, Answer: allAnswers, Authority: finalAuthority, Additional: finalAdditional, Rcode: finalRcode, Validated: allValidated, CryptoValidated: allCryptoValidated, ECS: finalECSResponse, Server: usedServer, Poisoned: poisonOccurred, UpstreamEDE: noCacheEDE, DNSSECEDE: allDNSSECEDE, DNSSECSigner: allDNSSECSigner, DNSSECKeyTag: allDNSSECKeyTag, Truncated: truncated, DenialProof: finalDenialProof, CompactRestored: chainCompactRestored}
 }

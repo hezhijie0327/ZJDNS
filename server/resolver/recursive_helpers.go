@@ -9,6 +9,7 @@ import (
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
+	"zjdns/server/resolver/dnssec"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -226,6 +227,22 @@ func (r *Recursive) validateNODATAWithNSEC(ctx context.Context, response *dns.Ms
 	return validated, nil
 }
 
+// restoreCompactNXNAME applies the RFC 9824 §5.1 rcode restoration: a
+// cryptographically validated NODATA whose authority carries the NXNAME bit
+// in an NSEC/NSEC3 type bitmap is rewritten to NXDOMAIN in place.  Reports
+// whether the restoration happened so the terminal result carries
+// CompactRestored and the cache honours the CO-bit contract downstream.
+func (r *Recursive) restoreCompactNXNAME(response *dns.Msg, validated bool, currentDomain string) bool {
+	if !validated || !dnssec.HasCompactNXNAME(response) {
+		return false
+	}
+	if log.IsDebug() {
+		log.Debugf("RECURSION: compact NODATA with NXNAME signal for %s — restoring NXDOMAIN", currentDomain)
+	}
+	response.Rcode = dns.RcodeNameError
+	return true
+}
+
 // shouldRetryMinimisedQname checks RFC 9156 §2.3: if a minimised QNAME query
 // returns answer records for a different owner name, expose the full QNAME
 // and retry with the same nameservers.
@@ -271,7 +288,7 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 					log.Debugf("SECURITY: DNSSEC validation failed for %s — zone cut child has DS but RRSIG verification failed", question.Name)
 				}
 				pool.DefaultMessage.Put(response)
-				return &QueryResult{Cacheable: true, Server: config.ProtoRecursive, ECS: ecsResponse, Err: err, DNSSECEDE: chain.lastEDECode}
+				return &QueryResult{Cacheable: true, Server: config.ProtoRecursive, ECS: ecsResponse, Err: err, DNSSECEDE: chain.lastEDECode, DNSSECSigner: chain.lastSigner, DNSSECKeyTag: chain.lastKeyTag}
 			}
 		} else {
 			if log.IsDebug() {
@@ -280,6 +297,7 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 			*validated = false
 		}
 		answer := stripCrossZoneRecords(response.Answer, response.Extra, currentDomain)
+		r.harvestDNAMEs(answer, currentDomain, *validated)
 		auth := make([]dns.RR, len(response.Ns))
 		copy(auth, response.Ns)
 		extra := make([]dns.RR, len(response.Extra))
@@ -290,7 +308,7 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 			Answer:    answer,
 			Authority: auth, Additional: extra,
 			Validated: *validated, CryptoValidated: *validated, ECS: ecsResponse, Server: config.ProtoRecursive,
-			DNSSECEDE: chain.lastEDECode,
+			DNSSECEDE: chain.lastEDECode, DNSSECSigner: chain.lastSigner, DNSSECKeyTag: chain.lastKeyTag,
 		}
 	}
 
@@ -308,12 +326,14 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 			return &QueryResult{
 				Cacheable: true,
 				Server:    config.ProtoRecursive, ECS: ecsResponse,
-				Err:       fmt.Errorf("DNSSEC validation failed: bogus delegation for %s", question.Name),
-				DNSSECEDE: chain.lastEDECode,
+				Err:          fmt.Errorf("DNSSEC validation failed: bogus delegation for %s", question.Name),
+				DNSSECEDE:    chain.lastEDECode,
+				DNSSECSigner: chain.lastSigner, DNSSECKeyTag: chain.lastKeyTag,
 			}
 		}
 	}
 	answer := stripCrossZoneRecords(response.Answer, response.Extra, currentDomain)
+	r.harvestDNAMEs(answer, currentDomain, *validated)
 	auth := make([]dns.RR, len(response.Ns))
 	copy(auth, response.Ns)
 	extra := make([]dns.RR, len(response.Extra))
@@ -324,7 +344,7 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 		Answer:    answer,
 		Authority: auth, Additional: extra,
 		Validated: *validated, CryptoValidated: *validated, ECS: ecsResponse, Server: config.ProtoRecursive,
-		DNSSECEDE: chain.lastEDECode,
+		DNSSECEDE: chain.lastEDECode, DNSSECSigner: chain.lastSigner, DNSSECKeyTag: chain.lastKeyTag,
 	}
 }
 

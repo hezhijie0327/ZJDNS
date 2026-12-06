@@ -21,7 +21,7 @@ type ipCaptureHandler struct {
 	name string
 }
 
-func (h *ipCaptureHandler) ServeDNS(req *dns.Msg, meta edns.RequestMeta) *dns.Msg {
+func (h *ipCaptureHandler) ServeDNS(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg {
 	h.got = meta.ClientIP
 	h.name = meta.ClientName
 	resp := new(dns.Msg)

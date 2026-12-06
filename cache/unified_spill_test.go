@@ -144,8 +144,9 @@ func TestSpillStaleWindow(t *testing.T) {
 		if err := msg.Pack(); err != nil {
 			t.Fatal(err)
 		}
-		// Pre-packed BLOB with an empty TTL offset table ([0x02][0x00 0x00][wire]).
-		blob := append([]byte{cacheFormatPrePacked, 0x00, 0x00}, msg.Data...)
+		// Pre-packed BLOB (format 0x03) with an empty TTL offset table:
+		// [0x03][scope 0][flags 0][0x00 0x00][wire].
+		blob := append([]byte{cacheFormatPrePacked, 0x00, 0x00, 0x00, 0x00}, msg.Data...)
 		if err := entriesNS.Put(key.encode(), ts, 300, false, blob); err != nil {
 			t.Fatal(err)
 		}

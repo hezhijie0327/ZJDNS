@@ -180,6 +180,28 @@ func (m *CacheLookup) serveSynthesized(ctx context.Context, qctx *handler.QueryC
 func buildCacheResponse(qctx *handler.QueryContext, entry *cache.Entry, isExpired bool) *dns.Msg {
 	qctx.ResHasDNSSEC = entry.HasDNSSEC
 	msg := handler.BuildCacheEntryResponse(qctx.Req, entry, qctx.ClientRequestedDNSSEC, isExpired)
+
+	// RFC 9824 §5.1: EDNS is a hop-by-hop signal — a cached NXDOMAIN whose
+	// rcode was restored from a compact answer's NXNAME signal may be shown
+	// as NXDOMAIN only to downstream clients that signaled CO; everyone
+	// else (no EDNS included) gets the rcode reset to NOERROR (NODATA — the
+	// entry's SOA authority is intact).  The patch hits both the msg field
+	// (stats journal, unpack path) and the pre-packed wire nibble (the
+	// direct-wire fast path serves the wire verbatim).
+	if entry.CompactRestored && !qctx.Req.CompactAnswers && msg.Rcode == dns.RcodeNameError {
+		msg.Rcode = dns.RcodeSuccess
+		msg.Data[dns.MsgPrefixSize+3] &^= 0x0F
+		if log.IsDebug() {
+			log.Debugf("CACHE: RFC 9824 §5.1 rcode restoration reset for %s — non-CO client served NODATA", qctx.Qname)
+		}
+	}
+
+	// RFC 7871 §7.3.2: answering from cache echoes the entry's stored
+	// authoritative scope, not the client's hint and not a blanket 0.
+	// Scope 0 is echoed too — the §7.3.1 authoritative-silent case, where
+	// 0 is the CORRECT value.
+	applyEchoScope(qctx, entry.Scope)
+
 	if isExpired {
 		qctx.EDE = &dns.EDE{InfoCode: dns.ExtendedErrorStaleAnswer, ExtraText: ""}
 	}

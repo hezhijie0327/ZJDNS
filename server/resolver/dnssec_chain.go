@@ -5,6 +5,7 @@ import (
 	"errors"
 	"zjdns/config"
 	"zjdns/edns"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
 	"zjdns/server/resolver/dnssec"
@@ -17,11 +18,17 @@ import (
 // resolution. At each delegation level, verified parent DNSKEYs and child DS
 // records are used to authenticate the child zone's DNSKEYs.
 type dnssecChain struct {
-	childDS                []*dns.DS
-	zoneDNSKEYs            []*dns.DNSKEY
-	lastEDECode            uint16 // EDE code for the most recent validation failure
-	zoneCutDetected        bool   // set when answer RRSIGs are signed by a child zone's keys
-	dsPresentButUnverified bool   // DS records found but RRSIG verification failed
+	childDS     []*dns.DS
+	zoneDNSKEYs []*dns.DNSKEY
+	lastEDECode uint16 // EDE code for the most recent validation failure
+	// lastSigner / lastKeyTag mirror lastEDECode with the RFC 6840 §3.1
+	// failure identity: the RRSIG signer zone and failing key tag of the most
+	// recent validation failure ("" / 0 when the failure had no RRSIG
+	// context).  Cleared together with lastEDECode on a clean validation.
+	lastSigner             string
+	lastKeyTag             uint16
+	zoneCutDetected        bool // set when answer RRSIGs are signed by a child zone's keys
+	dsPresentButUnverified bool // DS records found but RRSIG verification failed
 
 	// verifyMemo caches the IsResponseValid outcome for the response of the
 	// CURRENT delegation level: isValidWithDNSSEC runs at the level gate
@@ -50,6 +57,23 @@ type dnssecVerifyMemo struct {
 // it (CryptoValidator.IsResponseValid accepts any key in the slice).
 var errDNSKEYSelfSign = errors.New("DNSKEY RRset not signed by DS-matched key")
 
+// dnssecFailureIdentity extracts the RFC 6840 §3.1 bad-cache identity — the
+// signer zone (RRSIG Signer Name) and failing key tag — from the response at
+// validation-failure time.  The answer's RRSIGs covering the questioned
+// RRset name the signer that CLAIMED it; when the response carries no RRSIG
+// for the question (missing signatures), the identity degrades to the zone
+// the walk expected to sign it, with no key tag.
+func dnssecFailureIdentity(response *dns.Msg, question Question, currentDomain string) (signer string, keyTag uint16) {
+	if response != nil && len(response.Answer) > 0 {
+		allSigs := dnssec.CollectRRSIGs(response.Answer)
+		if sigs := dnssec.FindRRSIGs(allSigs, question.Name, question.Qtype); len(sigs) > 0 {
+			sig := sigs[0]
+			return dnsutil.Canonical(dnsutil.Fqdn(sig.SignerName)), sig.KeyTag
+		}
+	}
+	return zdnsutil.Canonical(dnsutil.Fqdn(currentDomain)), 0
+}
+
 func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, chain *dnssecChain) bool {
 	crypto := r.resolver.validator.Crypto
 	if crypto == nil {
@@ -65,6 +89,7 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 		if validated {
 			// Clear any EDE a previous delegation level left behind.
 			chain.lastEDECode = 0
+			chain.lastSigner, chain.lastKeyTag = "", 0
 			return true
 		}
 		if valErr != nil {
@@ -186,6 +211,7 @@ func (r *Recursive) isDNSSECValid(ctx context.Context, response *dns.Msg, namese
 		// proven no-DS → insecure.
 		if (len(chain.childDS) > 0 || chain.dsPresentButUnverified) && chain.lastEDECode == 0 {
 			chain.lastEDECode = dns.ExtendedErrorDNSBogus
+			chain.lastSigner, chain.lastKeyTag = zdnsutil.Canonical(dnsutil.Fqdn(currentDomain)), 0
 		}
 		return false
 	}
@@ -232,11 +258,16 @@ func (r *Recursive) validateOrRetry(ctx context.Context, response *dns.Msg, name
 	// client — clear it before the success return below.
 	if err == nil && validated {
 		chain.lastEDECode = 0
+		chain.lastSigner, chain.lastKeyTag = "", 0
 	}
 	if err != nil {
 		if log.IsDebug() {
 			log.Debugf("SECURITY: answer RRSIG verification failed for %s: %v", question.Name, err)
 		}
+
+		// RFC 6840 §3.1: record the failing (signer zone, key tag) alongside
+		// the EDE — the bad-cache identity the failure is keyed by.
+		chain.lastSigner, chain.lastKeyTag = dnssecFailureIdentity(response, question, currentDomain)
 
 		if errors.Is(err, dnssec.ErrMissingRRSIG) {
 			if r.tryRRSIGRetry(ctx, response, nameservers, question, currentDomain, ecs, forceTCP, verifiedKeys) {
@@ -273,6 +304,7 @@ func (r *Recursive) validateOrRetry(ctx context.Context, response *dns.Msg, name
 	}
 	if !validated {
 		chain.lastEDECode = dns.ExtendedErrorRRSIGsMissing
+		chain.lastSigner, chain.lastKeyTag = dnssecFailureIdentity(response, question, currentDomain)
 	}
 	return validated
 }

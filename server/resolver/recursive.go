@@ -103,6 +103,11 @@ type Recursive struct {
 	// inside the underlying records' stale window.
 	nsAddrFmt *lrumap.Map[string, *nsAddrFmtEntry]
 
+	// dnames caches validated DNAME RRsets harvested from walk answers —
+	// the RFC 6672 §3.4.1 step 1 source for chain-step synthesis when the
+	// current answer carries no DNAME of its own.  See dname_cache.go.
+	dnames *lrumap.Map[dnameCacheKey, *dnameEntry]
+
 	// inFlightQueries counts recursive fan-out queries currently in flight
 	// across all walks.  queryNameserversConcurrent drops new queries above
 	// config.DefaultMaxRecursiveInflightQueries — the last-line amplifier
@@ -410,13 +415,9 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		// RFC 9824 §5.1: a cryptographically valid compact NODATA proof
 		// (NSEC/NSEC3 carrying the NXNAME bit) signals a nonexistent name —
 		// restore the NXDOMAIN semantic for the client, the negative cache
-		// and the minimisation logic below.
-		if validated && dnssec.HasCompactNXNAME(response) {
-			if log.IsDebug() {
-				log.Debugf("RECURSION: compact NODATA with NXNAME signal for %s — restoring NXDOMAIN", currentDomain)
-			}
-			response.Rcode = dns.RcodeNameError
-		}
+		// and the minimisation logic below.  compactRestored rides on the
+		// terminal result so the cache honours the CO-bit contract.
+		compactRestored := r.restoreCompactNXNAME(response, validated, currentDomain)
 
 		// An authoritative NODATA whose SOA owner is the minimised qname
 		// proves the qname is a zone apex — a parent server that also hosts
@@ -431,6 +432,9 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 
 		bestMatch, bestNSRecords, cont, termRes := r.collectBestNSMatch(response, normalizedQname, queryQuestion.Name, qname, qnameMinimise, validated, ecsResponse)
 		if termRes != nil {
+			if compactRestored {
+				termRes.CompactRestored = true
+			}
 			termRes.DenialProof = denialProof
 			return *termRes
 		}

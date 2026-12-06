@@ -54,7 +54,7 @@ func testDatagramConfig() *DatagramConfig {
 	return &DatagramConfig{
 		Prefix:      "TEST",
 		Name:        "DATAGRAM",
-		Meta:        edns.RequestMeta{Protocol: config.ProtoDTLS},
+		Meta:        &edns.RequestMeta{Protocol: config.ProtoDTLS},
 		IdleTimeout: 5 * time.Second,
 		Write:       writePlainFrame,
 	}
@@ -159,13 +159,13 @@ func waitForWorkers(tb testing.TB, entered *atomic.Int32, n int) {
 // TestServeDatagrams_Query pins the single round trip and the metadata the
 // handler sees.
 func TestServeDatagrams_Query(t *testing.T) {
-	metas := make(chan edns.RequestMeta, 1)
-	handler := streamHandlerFunc(func(req *dns.Msg, meta edns.RequestMeta) *dns.Msg {
+	metas := make(chan *edns.RequestMeta, 1)
+	handler := streamHandlerFunc(func(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg {
 		metas <- meta
 		return zdnsutil.SetReply(new(dns.Msg), req)
 	})
 	cfg := testDatagramConfig()
-	cfg.Meta = edns.RequestMeta{Protocol: config.ProtoDTLCP, IsSecure: true, ClientName: "alice"}
+	cfg.Meta = &edns.RequestMeta{Protocol: config.ProtoDTLCP, IsSecure: true, ClientName: "alice"}
 	client, _ := startDatagramServer(t, handler, cfg)
 
 	writeDatagrams(t, client, 1)
@@ -185,7 +185,7 @@ func TestServeDatagrams_ConcurrentWorkers(t *testing.T) {
 	const queries = 3
 	var entered atomic.Int32
 	gate := make(chan struct{})
-	handler := streamHandlerFunc(func(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
+	handler := streamHandlerFunc(func(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
 		if entered.Add(1) == queries {
 			close(gate)
 		}
@@ -214,7 +214,7 @@ func TestServeDatagrams_ConcurrentWorkers(t *testing.T) {
 func TestServeDatagrams_SaturationDrops(t *testing.T) {
 	var entered atomic.Int32
 	release := make(chan struct{})
-	handler := streamHandlerFunc(func(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
+	handler := streamHandlerFunc(func(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
 		entered.Add(1)
 		<-release
 		return zdnsutil.SetReply(new(dns.Msg), req)
@@ -257,7 +257,7 @@ func TestServeDatagrams_SaturationDrops(t *testing.T) {
 func TestServeDatagrams_SlotFreedBeforeWrite(t *testing.T) {
 	var served atomic.Int32
 	writeGate := make(chan struct{})
-	handler := streamHandlerFunc(func(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
+	handler := streamHandlerFunc(func(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
 		served.Add(1)
 		return zdnsutil.SetReply(new(dns.Msg), req)
 	})

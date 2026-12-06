@@ -145,7 +145,7 @@ func (c *CryptoValidator) CacheZoneKeys(zone string, keys []*dns.DNSKEY, sigs []
 			continue
 		}
 		ttl := k.Hdr.TTL
-		if t := sigValidityCap(sigs); t < ttl {
+		if t := SigValidityCap(sigs); t < ttl {
 			ttl = t
 		}
 		stored := *k
@@ -164,10 +164,10 @@ func (c *CryptoValidator) CacheZoneKeys(zone string, keys []*dns.DNSKEY, sigs []
 	}
 }
 
-// sigValidityCap returns the largest TTL allowed for a key by the remaining
+// SigValidityCap returns the largest TTL allowed for a key by the remaining
 // validity of the RRSIGs covering it (RFC 4035 §5.3.3). Unbounded when no
 // signature covers the key.
-func sigValidityCap(sigs []*dns.RRSIG) uint32 {
+func SigValidityCap(sigs []*dns.RRSIG) uint32 {
 	now := uint32(log.NowUnix()) //nolint:gosec // G115: DNSSEC timestamp — protocol-bounded uint32
 	minRemaining := ^uint32(0)
 	for _, sig := range sigs {

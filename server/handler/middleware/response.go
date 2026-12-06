@@ -25,6 +25,7 @@ type ednsState struct {
 	clientWantsPad bool
 	shouldAddEDNS  bool
 	keepalive      uint16 // RFC 7828: >0 when the query negotiated and the transport is a stream
+	nsid           bool   // RFC 5001: the query carried the NSID option
 }
 
 // Wrap implements Wrapper.
@@ -133,12 +134,18 @@ func (m *Response) ednsStateFor(qctx *handler.QueryContext) ednsState {
 	if edns.QueryTCPKeepalive(qctx.Req) {
 		keepalive = edns.TCPKeepaliveTimeout(qctx.Protocol)
 	}
+	// RFC 5001 §2.2: option-in → option-out — NSID is emitted only for
+	// queries that carried the option (any query payload ignored per
+	// §2.2); emission additionally rides shouldAddEDNS (the RFC 6891
+	// §6.1.3 OPT gate): a legacy client without an OPT never receives one.
+	nsid := edns.QueryNSID(qctx.Req)
 	return ednsState{
 		ecsOpt:         ecsOpt,
 		cookieStr:      qctx.CookieStr,
 		clientWantsPad: qctx.ClientWantsPadding,
 		shouldAddEDNS:  hasEDNS,
 		keepalive:      keepalive,
+		nsid:           nsid,
 	}
 }
 
@@ -172,6 +179,7 @@ func (m *Response) finalizeResponse(qctx *handler.QueryContext, st ednsState) {
 			Security:           qctx.ClientRequestedDNSSEC, // RFC 3225 §3: DO echo (pre-packed cache wire carries none)
 			ClientWantsPadding: st.clientWantsPad,
 			TCPKeepalive:       st.keepalive,
+			NSID:               st.nsid,
 		})
 	}
 }

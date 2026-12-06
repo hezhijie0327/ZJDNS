@@ -210,6 +210,17 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 		return
 	}
 	defer zdnsutil.HandlePanic("DoQ stream handler")
+
+	// RFC 9250 §4.3.1 cancellation signal: quic-go cancels the stream's
+	// send-side context as soon as the peer stops reading (STOP_SENDING) or
+	// the stream dies — the client cancelling an outstanding transaction.
+	// Checked before serving and before the response write below, and the
+	// stream context is passed to the handler chain (RequestMeta.Ctx), so an
+	// in-flight upstream resolution is cancelled outright — the write-skip
+	// below is the belt-and-braces guard for the window between resolution
+	// finishing and the write.
+	streamCtx := stream.Context()
+
 	buf := pool.DefaultBuffer.Get()
 	defer pool.DefaultBuffer.Put(buf)
 
@@ -316,17 +327,48 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 		return
 	}
 
-	// RFC 9250 §4.3.1: abort on client STOP_SENDING / RESET_STREAM.  The
-	// pooled request must be returned before the early exit.
+	// RFC 9250 §4.3.1: abort on client STOP_SENDING / RESET_STREAM — a
+	// transaction abandoned before serving must not be processed ("servers
+	// SHOULD NOT continue processing a DNS transaction").  The pooled
+	// request must be returned before the early exit.
 	select {
 	case <-conn.Context().Done():
 		pool.DefaultMessage.Put(req)
 		return
+	case <-streamCtx.Done():
+		if log.IsDebug() {
+			log.Debugf("TLS: DoQ client cancelled the stream before serving — abandoning the query per RFC 9250 §4.3.1 (client=%s)", conn.RemoteAddr())
+		}
+		// §4.3.1: the server MUST issue a RESET_STREAM to mark the
+		// transaction abandoned — DOQ_REQUEST_CANCELLED.
+		stream.CancelWrite(quic.StreamErrorCode(doq.QUICCodeRequestCancelled))
+		pool.DefaultMessage.Put(req)
+		return
 	default:
 	}
-	response := s.handler.ServeDNS(req, edns.RequestMeta{ClientIP: clientIP, ClientName: clientName, IsSecure: true, Protocol: config.ProtoQUIC})
+	response := s.handler.ServeDNS(req, &edns.RequestMeta{ClientIP: clientIP, ClientName: clientName, IsSecure: true, Protocol: config.ProtoQUIC, Ctx: streamCtx})
 	if response == req { //nolint:revive // identity guard: ServeDNS must never return the request
 		response = nil
+	}
+
+	// RFC 9250 §4.3.1: a cancellation that arrived mid-resolution abandons
+	// the transaction — skip the response write entirely (no write to a
+	// reset stream) and signal the abandonment with DOQ_REQUEST_CANCELLED.
+	select {
+	case <-streamCtx.Done():
+		if log.IsDebug() {
+			log.Debugf("TLS: DoQ client cancelled the stream mid-resolution — discarding the response per RFC 9250 §4.3.1 (client=%s)", conn.RemoteAddr())
+		}
+		stream.CancelWrite(quic.StreamErrorCode(doq.QUICCodeRequestCancelled))
+		// Pool returns mirror the normal path's guards below.
+		if response != nil && response != req {
+			pool.DefaultMessage.Put(response)
+		}
+		if response != req {
+			pool.DefaultMessage.Put(req)
+		}
+		return
+	default:
 	}
 
 	if err := s.respondQUIC(stream, response); err != nil {

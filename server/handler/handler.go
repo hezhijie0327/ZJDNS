@@ -71,7 +71,7 @@ func (h *Handler) MarkClosed() { h.closed.Store(1) }
 
 // ServeDNS handles an incoming DNS query from any protocol listener.
 // It creates a QueryContext and delegates to the middleware chain.
-func (h *Handler) ServeDNS(req *dns.Msg, meta edns.RequestMeta) *dns.Msg {
+func (h *Handler) ServeDNS(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg {
 	if h.closed.Load() != 0 {
 		msg := BuildResponseMsg(req)
 		msg.Rcode = dns.RcodeServerFailure
@@ -138,7 +138,11 @@ func (h *Handler) ServeDNS(req *dns.Msg, meta edns.RequestMeta) *dns.Msg {
 	}
 	defer qctxPool.Put(qctx)
 
-	err := h.chain.ServeDNS(h.ctx, qctx)
+	queryCtx := h.ctx
+	if meta.Ctx != nil {
+		queryCtx = meta.Ctx
+	}
+	err := h.chain.ServeDNS(queryCtx, qctx)
 
 	if err != nil && qctx.Res == nil {
 		// The chain broke before building a response (the Stats middleware

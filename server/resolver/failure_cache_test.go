@@ -10,6 +10,7 @@ import (
 	"zjdns/cache"
 	"zjdns/config"
 	"zjdns/edns"
+	"zjdns/server/resolver/dnssec"
 	"zjdns/server/upstream"
 
 	"codeberg.org/miekg/dns"
@@ -195,5 +196,177 @@ func TestFailureCache_LRUBound(t *testing.T) {
 	}
 	if r.failures.Len() > config.DefaultResolutionFailureCache {
 		t.Fatalf("failure cache grew to %d, cap is %d", r.failures.Len(), config.DefaultResolutionFailureCache)
+	}
+}
+
+// ── RFC 6840 §3.1: DNSSEC failures carry (zone, key) identity ────────────────
+
+// newIdentityCacheResolver wires a failure cache whose crypto validator owns
+// a real zone-key cache — the trust context the RFC 6840 §3.1 applicability
+// gate measures entries against.
+func newIdentityCacheResolver(t *testing.T) *Resolver {
+	t.Helper()
+	r := newFailureCacheResolver(t, &countingErrClient{})
+	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	t.Cleanup(func() { _ = store.Close() })
+	r.validator = &Validator{Crypto: dnssec.NewCryptoValidator(store)}
+	return r
+}
+
+// seedZoneKeys caches a freshly generated (unverified — tag computation only)
+// key for zone, mirroring what a walk leaves behind via CacheZoneKeys.
+func seedZoneKeys(t *testing.T, r *Resolver, zone string) *dns.DNSKEY {
+	t.Helper()
+	key, _ := genTestKey(zone, dns.FlagZONE)
+	r.validator.Crypto.CacheZoneKeys(zone, []*dns.DNSKEY{key}, nil)
+	return key
+}
+
+// TestFailureCache_DNSSECIdentity_SameZoneKeyShortCircuits pins the RFC 6840
+// §3.1 core: a DNSSEC failure attributed to (zone A, key K1) still
+// short-circuits while the resolver's trust context for zone A still
+// presents key K1.
+func TestFailureCache_DNSSECIdentity_SameZoneKeyShortCircuits(t *testing.T) {
+	r := newIdentityCacheResolver(t)
+	q := Question{Name: "bogus.example.test.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
+	key := seedZoneKeys(t, r, "a.example.test.")
+
+	r.recordFailure(q, &QueryResult{
+		Err:          errors.New("DNSSEC validation failed: bogus"),
+		DNSSECEDE:    dns.ExtendedErrorDNSBogus,
+		DNSSECSigner: "a.example.test.",
+		DNSSECKeyTag: key.KeyTag(),
+	})
+
+	if qr := r.lookupCachedFailure(q); qr == nil {
+		t.Fatal("same (zone, key) failure must short-circuit (RFC 6840 §3.1)")
+	}
+}
+
+// TestFailureCache_DNSSECIdentity_KeyRolloverRequeries pins the deviation
+// fix: after the signer zone's key set changes (rollover — K1 replaced by
+// K2), the recorded failure must NOT short-circuit a query whose failing
+// context is the new key.
+func TestFailureCache_DNSSECIdentity_KeyRolloverRequeries(t *testing.T) {
+	r := newIdentityCacheResolver(t)
+	q := Question{Name: "bogus.example.test.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
+	oldKey := seedZoneKeys(t, r, "a.example.test.")
+	r.recordFailure(q, &QueryResult{
+		Err:          errors.New("DNSSEC validation failed: bogus"),
+		DNSSECEDE:    dns.ExtendedErrorDNSBogus,
+		DNSSECSigner: "a.example.test.",
+		DNSSECKeyTag: oldKey.KeyTag(),
+	})
+
+	// Rollover: the zone now presents a different key set.
+	_ = seedZoneKeys(t, r, "a.example.test.")
+	if qr := r.lookupCachedFailure(q); qr != nil {
+		t.Fatal("failure of key K1 must not short-circuit a query whose context is key K2 (RFC 6840 §3.1)")
+	}
+}
+
+// TestFailureCache_DNSSECIdentity_UnrelatedZoneRequeries pins the zone half
+// of the granularity: a failure attributed to zone B does not apply to a
+// query whose trust context is zone B's absent key state, and starts
+// applying once the zone's context matches.
+func TestFailureCache_DNSSECIdentity_UnrelatedZoneRequeries(t *testing.T) {
+	r := newIdentityCacheResolver(t)
+	q := Question{Name: "other.example.test.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
+
+	// Failure in zone B, no key context recorded for B yet: the entry does
+	// not apply to the current (empty) trust context of B.
+	keyB, _ := genTestKey("b.example.test.", dns.FlagZONE)
+	r.recordFailure(q, &QueryResult{
+		Err:          errors.New("DNSSEC validation failed: bogus"),
+		DNSSECEDE:    dns.ExtendedErrorDNSBogus,
+		DNSSECSigner: "b.example.test.",
+		DNSSECKeyTag: keyB.KeyTag(),
+	})
+	if qr := r.lookupCachedFailure(q); qr != nil {
+		t.Fatal("failure keyed to zone B must not short-circuit while zone B has no cached keys")
+	}
+
+	// Zone B's walk caches its verified keys — the failing context is now
+	// the live one, and the entry applies again.
+	r.validator.Crypto.CacheZoneKeys("b.example.test.", []*dns.DNSKEY{keyB}, nil)
+	if qr := r.lookupCachedFailure(q); qr == nil {
+		t.Fatal("same (zone, key) entry must short-circuit once the zone's key set matches")
+	}
+}
+
+// TestFailureCache_DNSSECIdentity_ZoneLevel pins the key-tag-less DNSSEC
+// failure (missing RRSIGs / zone-level bogus): the identity is the zone, and
+// the entry applies while the zone's key-set presence is unchanged.
+func TestFailureCache_DNSSECIdentity_ZoneLevel(t *testing.T) {
+	r := newIdentityCacheResolver(t)
+	q := Question{Name: "unsigned-rr.example.test.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
+
+	// Missing-RRSIG failure with the zone's keys cached at record time.
+	seedZoneKeys(t, r, "c.example.test.")
+	r.recordFailure(q, &QueryResult{
+		Err:          errors.New("missing RRSIG"),
+		DNSSECEDE:    dns.ExtendedErrorRRSIGsMissing,
+		DNSSECSigner: "c.example.test.",
+	})
+	if qr := r.lookupCachedFailure(q); qr == nil {
+		t.Fatal("zone-level failure applies while the zone's key-set presence is unchanged")
+	}
+}
+
+// TestFailureCache_BackoffResetsOnDifferentIdentity pins the RFC 6840 §3.1
+// backoff rule: the exponential growth tracks repeats of the SAME (zone,
+// key) failure — an unrelated failure restarts from step 0 instead of
+// inheriting the unrelated entry's backoff.
+func TestFailureCache_BackoffResetsOnDifferentIdentity(t *testing.T) {
+	r := newIdentityCacheResolver(t)
+	q := Question{Name: "flaky-bogus.example.test.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
+	key := seedZoneKeys(t, r, "a.example.test.")
+	other, _ := genTestKey("z.example.test.", dns.FlagZONE)
+
+	bogusA := &QueryResult{Err: errors.New("bogus"), DNSSECEDE: dns.ExtendedErrorDNSBogus, DNSSECSigner: "a.example.test.", DNSSECKeyTag: key.KeyTag()}
+	bogusZ := &QueryResult{Err: errors.New("bogus"), DNSSECEDE: dns.ExtendedErrorDNSBogus, DNSSECSigner: "z.example.test.", DNSSECKeyTag: other.KeyTag()}
+
+	r.recordFailure(q, bogusA)
+	r.recordFailure(q, bogusA)
+	e, _ := r.failures.Get(failureKey{qname: q.Name, qtype: q.Qtype, qclass: q.Qclass})
+	if e.attempt != 1 {
+		t.Fatalf("attempt = %d after two same-identity failures, want 1", e.attempt)
+	}
+
+	// A different (zone, key) fails the same question: fresh failure, step 0.
+	r.recordFailure(q, bogusZ)
+	e, _ = r.failures.Get(failureKey{qname: q.Name, qtype: q.Qtype, qclass: q.Qclass})
+	if e.attempt != 0 {
+		t.Fatalf("attempt = %d after an unrelated failure, want 0 (RFC 6840 §3.1: unrelated failures are not repeats)", e.attempt)
+	}
+	if e.signer != "z.example.test." || e.keyTag != other.KeyTag() {
+		t.Fatalf("entry identity = (%s, %d), want the new failure's (z.example.test., %d)", e.signer, e.keyTag, other.KeyTag())
+	}
+}
+
+// TestDNSSECFailureIdentity_FromRRSIG pins the identity extraction at the
+// validation-failure site: the answer RRSIG names the signer zone and the
+// failing key tag; with no RRSIG for the question, the identity degrades to
+// the zone the walk expected to sign it.
+func TestDNSSECFailureIdentity_FromRRSIG(t *testing.T) {
+	zsk, zskPriv := genTestKey("signed.example.test.", dns.FlagZONE)
+	a := aRec("www.signed.example.test.", "192.0.2.10")
+	sig := signRRset([]dns.RR{a}, "signed.example.test.", zskPriv, zsk.KeyTag())
+	resp := &dns.Msg{Answer: []dns.RR{a, sig}}
+	q := Question{Name: "www.signed.example.test.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
+
+	signer, tag := dnssecFailureIdentity(resp, q, "example.test.")
+	if signer != "signed.example.test." {
+		t.Fatalf("signer = %s, want the RRSIG signer zone", signer)
+	}
+	if tag != zsk.KeyTag() {
+		t.Fatalf("key tag = %d, want the RRSIG key tag %d", tag, zsk.KeyTag())
+	}
+
+	// No RRSIG for the question (missing signatures): zone-level identity.
+	empty := &dns.Msg{Answer: []dns.RR{a}}
+	signer, tag = dnssecFailureIdentity(empty, q, "example.test.")
+	if signer != "example.test." || tag != 0 {
+		t.Fatalf("identity = (%s, %d), want the walked zone with no key tag", signer, tag)
 	}
 }

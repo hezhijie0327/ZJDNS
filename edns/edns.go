@@ -3,6 +3,8 @@
 package edns
 
 import (
+	"context"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/netip"
@@ -19,6 +21,10 @@ import (
 // listener into the query pipeline.
 type RequestMeta struct {
 	ClientIP net.IP
+	// Ctx is the per-request context for cancellation-aware transports
+	// (DoQ passes the QUIC stream context so RFC 9250 §4.3.1 abandonment
+	// cancels in-flight resolution).  nil = the handler's lifecycle context.
+	Ctx context.Context
 	// ClientName is the client-name credential ("" = not presented):
 	// the "{endpoint}/{name}" path segment on HTTP-based listeners or the
 	// "{name}.{domain}" SNI on TLS/QUIC listeners.
@@ -31,7 +37,7 @@ type RequestMeta struct {
 // DNS queries. Defined in the producer package (edns) to avoid import cycles;
 // consumers accept this via dependency injection.
 type DNSHandler interface {
-	ServeDNS(req *dns.Msg, meta RequestMeta) *dns.Msg
+	ServeDNS(req *dns.Msg, meta *RequestMeta) *dns.Msg
 }
 
 // MessageOptions is what ApplyToMessage attaches to a DNS message.  The zero
@@ -60,6 +66,11 @@ type MessageOptions struct {
 	// TCPKeepalive, in 100 ms units (RFC 7828), is only included in
 	// TCP-server responses; zero omits it.
 	TCPKeepalive uint16
+	// NSID attaches this server's identifier option (RFC 5001 §2.2) —
+	// the caller gates it on the query having carried NSID (QueryNSID):
+	// a name server MUST NOT send NSID to a resolver which did not
+	// request it.
+	NSID bool
 }
 
 // Handler manages EDNS(0) options for outgoing DNS queries and response
@@ -74,6 +85,9 @@ type Handler struct {
 
 // NewHandler creates a Handler with the given default ECS configuration.
 func NewHandler(defaultECS config.ECSConfig) (*Handler, error) {
+	// RFC 5001: resolve the NSID identifier once at handler init (the OS
+	// hostname; ServerNSID's sync.Once keeps later calls free).
+	ServerNSID()
 	cg, err := NewCookieGenerator()
 	if err != nil {
 		return nil, err
@@ -166,6 +180,19 @@ func (h *Handler) ApplyToMessage(msg *dns.Msg, opt MessageOptions) {
 	if ecs != nil {
 		sourcePrefix := ecs.SourcePrefix
 		address := addrToNetip(ecs.Address)
+		// RFC 7871 §6: a query's SCOPE PREFIX-LENGTH is 0.  §7.3.2: a
+		// response echoes the authoritative's scope — the caller sets
+		// ecs.ScopePrefix to it (upstream echo / cached entry) — masked
+		// here to the family's bit width so the scope never claims bits
+		// beyond the serialized address.
+		scope := uint8(DefaultECSScope)
+		if !opt.IsRequest {
+			scopeBits := uint8(128)
+			if address.Is4() || address.Is4In6() {
+				scopeBits = 32
+			}
+			scope = min(ecs.ScopePrefix, scopeBits)
+		}
 		if opt.IsRequest {
 			// RFC 7871 §7.1.1: the outgoing SOURCE PREFIX-LENGTH is the
 			// shorter of the client's and the maximum the resolver caches
@@ -180,7 +207,7 @@ func (h *Handler) ApplyToMessage(msg *dns.Msg, opt MessageOptions) {
 		msg.Pseudo = append(msg.Pseudo, &dns.SUBNET{
 			Family:  ecs.Family,
 			Netmask: sourcePrefix,
-			Scope:   DefaultECSScope,
+			Scope:   scope,
 			Address: address,
 		})
 	}
@@ -200,6 +227,13 @@ func (h *Handler) ApplyToMessage(msg *dns.Msg, opt MessageOptions) {
 		msg.Pseudo = append(msg.Pseudo, &dns.TCPKEEPALIVE{
 			Timeout: opt.TCPKeepalive,
 		})
+	}
+
+	if opt.NSID {
+		// RFC 5001 §2.3: the response NSID payload is opaque bytes — the
+		// fork's NSID struct holds it hex-encoded (packed two digits per
+		// octet).
+		msg.Pseudo = append(msg.Pseudo, &dns.NSID{Nsid: hex.EncodeToString([]byte(ServerNSID()))})
 	}
 
 	var paddingBytes int

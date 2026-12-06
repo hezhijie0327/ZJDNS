@@ -84,13 +84,17 @@ const (
 	decompressBufCap    = 4096
 
 	// cacheFormatPrePacked is the BLOB format marker for pre-packed response
-	// wire with TTL offset table (format 0x02).
-	cacheFormatPrePacked = 0x02
+	// wire with TTL offset table (format 0x03: [0x03][scope][flags][2:
+	// num_offsets][offsets][wire]).  0x02 rows written by older versions are
+	// rejected as corrupt on read — single-version formats, never migrated.
+	cacheFormatPrePacked = 0x03
 
-	// dnssecFlagMask is the top bit of the 2-byte num_offsets field in the
-	// pre-packed BLOB (bit 7 of msgWire[1]): set when the wire carries
-	// DNSSEC record types.  The remaining 15 bits hold the offset count.
-	dnssecFlagMask = 0x8000
+	// blobFlagCompact / blobFlagDNSSEC are the flags byte of the 0x03 BLOB
+	// header: bit 7 marks an NXDOMAIN restored from a compact answer's
+	// NXNAME signal (RFC 9824 §5.1), bit 6 set when the wire carries DNSSEC
+	// record types (precomputed so the DO=0 serve gate skips the wire scan).
+	blobFlagCompact = 0x80
+	blobFlagDNSSEC  = 0x40
 
 	// maxSortedWireCache bounds the per-entry latency-sorted wire cache:
 	// responses above this size skip caching (a second copy would double

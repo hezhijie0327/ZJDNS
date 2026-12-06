@@ -24,9 +24,9 @@ import (
 )
 
 // streamHandlerFunc adapts a function to edns.DNSHandler.
-type streamHandlerFunc func(req *dns.Msg, meta edns.RequestMeta) *dns.Msg
+type streamHandlerFunc func(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg
 
-func (f streamHandlerFunc) ServeDNS(req *dns.Msg, meta edns.RequestMeta) *dns.Msg {
+func (f streamHandlerFunc) ServeDNS(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg {
 	return f(req, meta)
 }
 
@@ -67,7 +67,7 @@ func startStreamServer(tb testing.TB, handler edns.DNSHandler, cfg *StreamConfig
 func testStreamConfig() *StreamConfig {
 	return &StreamConfig{
 		Prefix:      "TEST",
-		Meta:        edns.RequestMeta{Protocol: config.ProtoTCP},
+		Meta:        &edns.RequestMeta{Protocol: config.ProtoTCP},
 		IdleTimeout: 5 * time.Second,
 	}
 }
@@ -132,7 +132,7 @@ func readResponses(tb testing.TB, conn net.Conn, count int) map[uint16]bool {
 
 // echoHandler answers every query with an empty NOERROR reply.
 func echoHandler() edns.DNSHandler {
-	return streamHandlerFunc(func(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
+	return streamHandlerFunc(func(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
 		return zdnsutil.SetReply(new(dns.Msg), req)
 	})
 }
@@ -140,13 +140,13 @@ func echoHandler() edns.DNSHandler {
 // TestServeStream_Query pins the single round trip: the response echoes the
 // query and the handler sees the connection's request metadata.
 func TestServeStream_Query(t *testing.T) {
-	metas := make(chan edns.RequestMeta, 1)
-	handler := streamHandlerFunc(func(req *dns.Msg, meta edns.RequestMeta) *dns.Msg {
+	metas := make(chan *edns.RequestMeta, 1)
+	handler := streamHandlerFunc(func(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg {
 		metas <- meta
 		return zdnsutil.SetReply(new(dns.Msg), req)
 	})
 	cfg := testStreamConfig()
-	cfg.Meta = edns.RequestMeta{Protocol: config.ProtoTLS, IsSecure: true}
+	cfg.Meta = &edns.RequestMeta{Protocol: config.ProtoTLS, IsSecure: true}
 	client := startStreamServer(t, handler, cfg)
 
 	writeBurst(t, client, 1)
@@ -165,7 +165,7 @@ func TestServeStream_Query(t *testing.T) {
 // serial loop would answer the first query first.
 func TestServeStream_PipelinedOutOfOrder(t *testing.T) {
 	const queries = 8
-	handler := streamHandlerFunc(func(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
+	handler := streamHandlerFunc(func(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
 		time.Sleep(time.Duration(queries-int(req.ID)) * 30 * time.Millisecond) // earlier queries answer last
 		return zdnsutil.SetReply(new(dns.Msg), req)
 	})
@@ -183,7 +183,7 @@ func TestServeStream_PipelinedOutOfOrder(t *testing.T) {
 // TestServeStream_HalfCloseFlushes pins the readClean path: a client that
 // sends a query and half-closes still receives the response.
 func TestServeStream_HalfCloseFlushes(t *testing.T) {
-	handler := streamHandlerFunc(func(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
+	handler := streamHandlerFunc(func(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
 		time.Sleep(100 * time.Millisecond)
 		return zdnsutil.SetReply(new(dns.Msg), req)
 	})
@@ -207,7 +207,7 @@ func TestServeStream_HalfCloseFlushes(t *testing.T) {
 // writes nothing and the connection stays in frame sync for later queries.
 func TestServeStream_NilResponseKeepsServing(t *testing.T) {
 	// Drop by query, not by call order: pipelined workers run concurrently.
-	handler := streamHandlerFunc(func(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
+	handler := streamHandlerFunc(func(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
 		if req.Question[0].Header().Name == "drop.example.org." {
 			return nil
 		}
@@ -303,7 +303,7 @@ func TestServeStream_IdleTimeoutCoversWholeMessage(t *testing.T) {
 	const idle = 200 * time.Millisecond
 	client := startStreamServer(t, echoHandler(), &StreamConfig{
 		Prefix:      "TEST",
-		Meta:        edns.RequestMeta{Protocol: config.ProtoTCP},
+		Meta:        &edns.RequestMeta{Protocol: config.ProtoTCP},
 		IdleTimeout: idle,
 	})
 	// Prefix announcing a 64-byte body, then stall — the body never comes.
@@ -326,7 +326,7 @@ func TestServeStream_WorkerCap(t *testing.T) {
 	const queries = 4 * config.DefaultMaxPipe
 	var entered atomic.Int32
 	release := make(chan struct{})
-	handler := streamHandlerFunc(func(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
+	handler := streamHandlerFunc(func(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
 		entered.Add(1)
 		<-release
 		return zdnsutil.SetReply(new(dns.Msg), req)
@@ -358,8 +358,8 @@ func TestServeStream_WorkerCap(t *testing.T) {
 func TestServeStream_ClientNameHook(t *testing.T) {
 	const queries = 3
 	var calls atomic.Int32
-	metas := make(chan edns.RequestMeta, queries)
-	handler := streamHandlerFunc(func(req *dns.Msg, meta edns.RequestMeta) *dns.Msg {
+	metas := make(chan *edns.RequestMeta, queries)
+	handler := streamHandlerFunc(func(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg {
 		metas <- meta
 		return zdnsutil.SetReply(new(dns.Msg), req)
 	})

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"zjdns/edns"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
 	"zjdns/server/resolver/dnssec"
@@ -297,6 +298,7 @@ func (r *Recursive) resolveZoneCut(ctx context.Context, response *dns.Msg, names
 			log.Debugf("SECURITY: zone cut — DS→DNSKEY verification failed for %s: %v", childZone, dsMatchErr)
 		}
 		chain.lastEDECode = dns.ExtendedErrorDNSBogus
+		chain.lastSigner, chain.lastKeyTag = zdnsutil.Canonical(dnsutil.Fqdn(childZone)), 0
 		return false, nil
 	}
 
@@ -312,10 +314,12 @@ func (r *Recursive) resolveZoneCut(ctx context.Context, response *dns.Msg, names
 			log.Debugf("SECURITY: zone cut — answer RRSIG verification failed for %s: %v", question.Name, valErr)
 		}
 		chain.lastEDECode = dns.ExtendedErrorDNSBogus
+		chain.lastSigner, chain.lastKeyTag = dnssecFailureIdentity(response, question, childZone)
 		return false, nil
 	}
 	if !validated {
 		chain.lastEDECode = dns.ExtendedErrorRRSIGsMissing
+		chain.lastSigner, chain.lastKeyTag = dnssecFailureIdentity(response, question, childZone)
 		return false, nil
 	}
 	return true, nil

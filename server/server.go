@@ -149,7 +149,7 @@ func New(cfg *config.ServerConfig) (*Server, error) {
 	return s, nil
 }
 
-func (s *Server) ServeDNS(req *dns.Msg, meta edns.RequestMeta) *dns.Msg {
+func (s *Server) ServeDNS(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg {
 	return s.handler.ServeDNS(req, meta)
 }
 

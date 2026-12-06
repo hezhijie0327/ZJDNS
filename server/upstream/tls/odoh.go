@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"zjdns/config"
@@ -54,17 +55,31 @@ type odohTransport struct {
 	retryable  func(error) bool
 }
 
-// odohConfigEntry is a cached target key config with its fetch time.  The
-// HPKE artifacts are prepared once — sealing per query then skips the suite
-// assembly, KEM key parse, and key_id derivation.
+// odohConfigEntry is a cached target key config with its fetch time and the
+// freshness lifetime the target advertised via Cache-Control (the discovery
+// endpoint is out of RFC 9230 scope, so honoring its caching semantics is
+// how faster-rotating targets stay coherent without waiting out a fixed
+// TTL).  The HPKE artifacts are prepared once — sealing per query then
+// skips the suite assembly, KEM key parse, and key_id derivation.
 type odohConfigEntry struct {
 	prepared odoh.PreparedConfig
 	fetched  time.Time
+	ttl      time.Duration
 }
 
 // errODoHKeyRejected marks the RFC 9230 §8 unknown-key_id rejection (HTTP
 // 401): the cached target config is stale and must be refetched.
 var errODoHKeyRejected = errors.New("target rejected key id (401)")
+
+// expiry reports when the entry must be refetched: the target's advertised
+// max-age clamped to sane bounds, falling back to DefaultODoHConfigTTL when
+// the target sent no (parseable) Cache-Control.
+func (e *odohConfigEntry) expiry() time.Duration {
+	if e.ttl <= 0 {
+		return config.DefaultODoHConfigTTL
+	}
+	return min(max(e.ttl, config.DefaultODoHConfigTTLMin), config.DefaultODoHConfigTTLMax)
+}
 
 // shouldRetry reports whether err is a transport failure worth a fresh
 // client.
@@ -288,7 +303,7 @@ func (c *Client) decodeODoHResponse(qctx *odoh.QueryContext, httpResp *http.Resp
 func (c *Client) odohConfigFor(ctx context.Context, ep *odohEndpoint, server *config.UpstreamServer, transport odohTransport) (*odoh.PreparedConfig, error) {
 	key := ep.url.Host
 	if c.odohConfigs != nil {
-		if e, ok := c.odohConfigs.Get(key); ok && time.Since(e.fetched) < config.DefaultODoHConfigTTL {
+		if e, ok := c.odohConfigs.Get(key); ok && time.Since(e.fetched) < e.expiry() {
 			return &e.prepared, nil
 		}
 	}
@@ -337,7 +352,7 @@ func (c *Client) fetchODoHConfig(ctx context.Context, ep *odohEndpoint, server *
 	if err != nil {
 		return nil, fmt.Errorf("prepare configs from %s: %w", cfgURL.String(), err)
 	}
-	entry := &odohConfigEntry{prepared: prepared, fetched: time.Now()}
+	entry := &odohConfigEntry{prepared: prepared, fetched: time.Now(), ttl: parseMaxAge(httpResp.Header.Get("Cache-Control"))}
 	if c.odohConfigs != nil {
 		c.odohConfigs.Set(ep.url.Host, entry)
 	}
@@ -529,4 +544,24 @@ func validateODoHRelayTemplate(tmpl string) error {
 		return errors.New("template must contain targethost and targetpath exactly once each")
 	}
 	return nil
+}
+
+// parseMaxAge extracts the max-age directive from a Cache-Control header
+// (RFC 9111 §4.2.1 — seconds, case-insensitive directive).  Returns 0 when
+// the header is absent or malformed; the caller falls back to
+// DefaultODoHConfigTTL for that.
+func parseMaxAge(cacheControl string) time.Duration {
+	for v := range strings.SplitSeq(cacheControl, ",") {
+		directive := strings.TrimSpace(v)
+		value, ok := strings.CutPrefix(directive, "max-age=")
+		if !ok {
+			continue
+		}
+		seconds, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || seconds < 0 {
+			return 0
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	return 0
 }

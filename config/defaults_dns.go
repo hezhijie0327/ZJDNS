@@ -91,6 +91,13 @@ const (
 	DefaultNSAddrFmtTTL       = 30 * time.Second
 	DefaultNSAddrFmtCacheSize = 4096
 
+	// DefaultDNAMECacheSize bounds the resolver's cache of validated DNAME
+	// RRsets (Recursive.dnames) used for RFC 6672 §3.4.1 step 1 synthesis —
+	// chain steps redirected by a previously seen DNAME when the current
+	// answer carries none.  Entries live at most their own capped TTL; the
+	// bound is the resource-exhaustion guard only.
+	DefaultDNAMECacheSize = 1024
+
 	// DefaultNSAddrFlightTimeout is the intrinsic wall-clock budget of every
 	// NS-address flight leader (resolveNSAddrFlight).  Leadership is sticky
 	// and runs under the FIRST caller's context, so a leader started by a

@@ -137,6 +137,16 @@ func (m *CacheStore) buildSuccess(qctx *handler.QueryContext) *dns.Msg {
 		}
 	}
 
+	// RFC 7871 §7.3.2: the fresh-answer echo carries the authoritative's
+	// SCOPE (qr.ECS is the verified upstream echo; nil = authoritative
+	// silent → scope 0, the §7.3.1 implicitly-general case), never the
+	// client's own hint.
+	scope := uint8(0)
+	if qr.ECS != nil {
+		scope = qr.ECS.ScopePrefix
+	}
+	applyEchoScope(qctx, scope)
+
 	// Cache population — the single cacheability gate (bogus results never
 	// cached; validated RRsets TTL-capped per RFC 4035 §5.3.3).
 	if handler.StoreIfCacheable(m.store, qname, qtype, qclass, ecsOpt, qr) && log.IsDebug() {
@@ -175,6 +185,25 @@ func (m *CacheStore) buildSuccess(qctx *handler.QueryContext) *dns.Msg {
 	}
 
 	return msg
+}
+
+// applyEchoScope sets the response-echo ECS scope for the answer about to be
+// served (RFC 7871 §7.3.2: echo the authoritative's scope, never the
+// client's hint; 0 when the upstream sent none — §7.3.1's correct use of 0).
+// The clone keeps shared default-ECS pointers untouched and is safe for
+// everything downstream: cache keying and outbound queries key on
+// SourcePrefix/Address only, and the Response middleware reads qctx.ECSOpt
+// solely for the echo.
+func applyEchoScope(qctx *handler.QueryContext, scope uint8) {
+	if !qctx.ECSFromClient || qctx.ECSOpt == nil {
+		return
+	}
+	qctx.ECSOpt = &edns.ECSOption{
+		Family:       qctx.ECSOpt.Family,
+		SourcePrefix: qctx.ECSOpt.SourcePrefix,
+		ScopePrefix:  scope,
+		Address:      slices.Clone(qctx.ECSOpt.Address),
+	}
 }
 
 func (m *CacheStore) buildError(qctx *handler.QueryContext) *dns.Msg {

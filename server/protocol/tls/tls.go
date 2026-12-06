@@ -134,7 +134,7 @@ func (s *Server) handleDOTConnection(conn net.Conn) {
 
 	shared.ServeStream(tlsConn, s.ctx, s.handler, &shared.StreamConfig{
 		Prefix:           "TLS",
-		Meta:             edns.RequestMeta{IsSecure: true, Protocol: config.ProtoTLS},
+		Meta:             &edns.RequestMeta{IsSecure: true, Protocol: config.ProtoTLS},
 		IdleTimeout:      config.DefaultTCPPoolIdleTimeout,
 		HandshakeTimeout: config.DefaultTLSHandshakeTimeout,
 		// Client-name credential: "{name}.{domain}" SNI ("" when absent) —

@@ -34,25 +34,16 @@ func (m *DNS64) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		if qctx.Qtype != dns.TypeAAAA {
 			return err
 		}
-		// RFC 6147 §5.1.5: synthesis is needed when the AAAA response
-		// carries no AAAA record — including CNAME/DNAME chains without a
-		// terminating AAAA (the common CDN/ALIAS shape); skipping those
-		// leaves IPv6-only clients with NODATA.  A real
-		// AAAA answer needs no synthesis; §5.1.2's "treat other rcodes as
-		// empty answer" is left alone — SERVFAIL/timeout synthesis from a
-		// failed lookup would mask genuine outages.
-		if qr.Err != nil {
-			return err
-		}
 		// RFC 6147 §5.1.2: NXDOMAIN is handled by normal DNS operation —
 		// the name does not exist, synthesis must not turn it into an
 		// answer-carrying NXDOMAIN (invalid per RFC 1035).
 		if qr.Rcode == dns.RcodeNameError {
 			return err
 		}
-		// RFC 6147 §5.1.4: the default exclude list treats IPv4-mapped
-		// AAAA (::ffff:0:0/96) as excluded — an answer consisting solely of
-		// them must be treated as empty so synthesis proceeds.
+		// RFC 6147 §5.1.1/§5.1.4: a real AAAA answer needs no synthesis;
+		// the default exclude list treats IPv4-mapped AAAA (::ffff:0:0/96)
+		// as excluded — an answer consisting solely of them must be treated
+		// as empty so synthesis proceeds.
 		if hasUsableAAAA(qr.Answer) {
 			return err
 		}
@@ -61,12 +52,30 @@ func (m *DNS64) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		// validate and synthesize on its own — vDNS64 MUST NOT perform
 		// synthesis (synthesized AAAA would fail the client's validation
 		// anyway, §5.3 case 7).  Real AAAA answers above are passed through
-		// untouched: the gate applies to synthesis only.
+		// untouched: the gate applies to synthesis only.  Failed upstream
+		// exchanges are likewise served as received for such clients.
 		if qctx.Req.CheckingDisabled && qctx.ClientRequestedDNSSEC {
 			if log.IsDebug() {
 				log.Debugf("DNS64: skipping synthesis for %s — CD+DO query (RFC 6147 §5.5)", qctx.Qname)
 			}
 			return err
+		}
+
+		// RFC 6147 §5.1.2/§5.1.3: any rcode other than NXDOMAIN — and a
+		// failed or timed-out upstream exchange, which §5.1.3 treats as
+		// SERVFAIL — is processed as though the rcode were 0 with an EMPTY
+		// answer section: synthesis proceeds from the A lookup.  (Deployed
+		// authorities answer AAAA queries for A-only names with every kind
+		// of error — RFC 4074.)  Only the answer section is cleared, RFC-
+		// literally: an authority-section SOA, where one exists, keeps
+		// capping the synthesized TTL.
+		if qr.Err != nil || qr.Rcode != dns.RcodeSuccess {
+			if log.IsDebug() {
+				log.Debugf("DNS64: treating failed AAAA lookup for %s as empty answer (RFC 6147 §5.1.2/§5.1.3)", qctx.Qname)
+			}
+			qr.Err = nil
+			qr.Rcode = dns.RcodeSuccess
+			qr.Answer = nil
 		}
 
 		// qctx.Qname is canonical (the form cache keys require) — cache.Get

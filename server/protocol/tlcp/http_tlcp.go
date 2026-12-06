@@ -159,7 +159,7 @@ func (s *Server) serveDOH(w http.ResponseWriter, r *http.Request) {
 
 	clientIP := zdnsutil.ClientIPFromRequest(r.RemoteAddr, s.trustedProxies, r.Header)
 
-	resp := s.handler.ServeDNS(msg, edns.RequestMeta{ClientIP: clientIP, ClientName: clientName, IsSecure: true, Protocol: config.ProtoHTTPTLCP})
+	resp := s.handler.ServeDNS(msg, &edns.RequestMeta{ClientIP: clientIP, ClientName: clientName, IsSecure: true, Protocol: config.ProtoHTTPTLCP})
 	if resp == msg { //nolint:revive // identity guard: ServeDNS must never return the request
 		resp = nil
 	}

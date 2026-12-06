@@ -17,6 +17,17 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+// dnssecFailureCapture carries a recursive walk's DNSSEC validation-failure
+// identity out of the fan-out goroutine to the all-failed result builder.
+// RFC 6840 §3.1: Resolver.Query's recordFailure keys the bad cache on
+// (signer zone, key tag) — the fan-out drops failed recursive results, so
+// the identity would never reach it without this per-query hand-off.
+type dnssecFailureCapture struct {
+	ede    uint16
+	signer string
+	keyTag uint16
+}
+
 func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *edns.ECSOption, servers []*config.UpstreamServer) QueryResult {
 	if len(servers) == 0 {
 		return QueryResult{Err: errors.New("no upstream servers")}
@@ -24,6 +35,9 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 
 	// Per-query EDE capture — avoids cross-query data race on the resolver.
 	var lastUpstreamEDE atomic.Pointer[dns.EDE]
+	// Per-query capture of a recursive walk's DNSSEC failure identity (same
+	// cross-goroutine pattern as lastUpstreamEDE; last writer wins).
+	var dnssecFailure atomic.Pointer[dnssecFailureCapture]
 
 	if log.Default.Level() >= log.Debug {
 		serverAddrs := make([]string, 0, len(servers))
@@ -167,7 +181,7 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 
 			switch {
 			case server.IsRecursive():
-				if handled := r.handleRecursiveQuery(execCtx, server, question, ecs, resultChan, cancel, &cidrFilterRefused, coord); handled {
+				if handled := r.handleRecursiveQuery(execCtx, server, question, ecs, resultChan, cancel, &cidrFilterRefused, coord, &dnssecFailure); handled {
 					return nil
 				}
 
@@ -429,15 +443,26 @@ waitLoop:
 			return *fb
 		}
 	}
+	// RFC 6840 §3.1: a recursive walk's DNSSEC failure identity rides the
+	// all-failed result so recordFailure keys the bad cache by (zone, key).
+	captured := dnssecFailure.Load()
 	// Propagate any EDE code captured from upstream SERVFAIL.
 	if opt := lastUpstreamEDE.Load(); opt != nil {
 		if log.IsDebug() {
 			log.Debugf("UPSTREAM: all %d servers failed for %s, propagating EDE %d (RFC 8914)", len(servers), question.Name, opt.InfoCode)
 		}
-		return QueryResult{Err: dnssecEDEError(uint64(opt.InfoCode)), UpstreamEDE: opt}
+		qr := QueryResult{Err: dnssecEDEError(uint64(opt.InfoCode)), UpstreamEDE: opt}
+		if captured != nil {
+			qr.DNSSECEDE, qr.DNSSECSigner, qr.DNSSECKeyTag = captured.ede, captured.signer, captured.keyTag
+		}
+		return qr
 	}
 	if log.IsDebug() {
 		log.Debugf("UPSTREAM: all %d servers failed for %s", len(servers), question.Name)
 	}
-	return QueryResult{Err: errors.New("all upstream queries failed")}
+	qr := QueryResult{Err: errors.New("all upstream queries failed")}
+	if captured != nil {
+		qr.DNSSECEDE, qr.DNSSECSigner, qr.DNSSECKeyTag = captured.ede, captured.signer, captured.keyTag
+	}
+	return qr
 }

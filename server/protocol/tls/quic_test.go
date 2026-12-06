@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 	"zjdns/config"
@@ -23,7 +24,20 @@ import (
 // doqEchoHandler answers every query with an empty NOERROR reply.
 type doqEchoHandler struct{}
 
-func (doqEchoHandler) ServeDNS(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
+// doqSlowCountingHandler blocks for delay before answering and counts the
+// invocations — the slow "upstream resolution" a cancelling client abandons.
+type doqSlowCountingHandler struct {
+	calls atomic.Int64
+	delay time.Duration
+}
+
+func (doqEchoHandler) ServeDNS(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
+	return zdnsutil.SetReply(new(dns.Msg), req)
+}
+
+func (h *doqSlowCountingHandler) ServeDNS(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
+	h.calls.Add(1)
+	time.Sleep(h.delay)
 	return zdnsutil.SetReply(new(dns.Msg), req)
 }
 
@@ -330,5 +344,66 @@ func TestDOQ0RTTNonReplayableRefusedWithTooEarlyEDE(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("response OPT carries no EDE Too Early (%d): pseudo = %v", dns.ExtendedErrorTooEarly, resp.Pseudo)
+	}
+}
+
+// TestDOQStreamCancelMidResolutionDiscardsResponse pins RFC 9250 §4.3.1: a
+// client STOP_SENDING that arrives while the query is processing abandons
+// the transaction — no response is written to the dead stream (the server
+// signals the abandonment with RESET_STREAM / DOQ_REQUEST_CANCELLED), and
+// the connection stays healthy for later transactions.
+func TestDOQStreamCancelMidResolutionDiscardsResponse(t *testing.T) {
+	handler := &doqSlowCountingHandler{delay: 400 * time.Millisecond}
+	addr := startDOQTestServer(t, handler)
+	_, conn := dialDOQ(t, addr, doqTLSConfig(nil), false)
+
+	stream, err := conn.OpenStream()
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	if _, err := stream.Write(doqQueryFrame(t, 0, dns.OpcodeQuery)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	// Let the server enter the slow query processing first, then cancel
+	// (RFC 9250 §4.3.1: the client cancels via STOP_SENDING).
+	time.Sleep(100 * time.Millisecond)
+	stream.CancelRead(quic.StreamErrorCode(doq.QUICCodeRequestCancelled))
+
+	// The handler did run — the cancellation arrived mid-resolution, not
+	// before serving.
+	deadline := time.Now().Add(2 * time.Second)
+	for handler.calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := handler.calls.Load(); got != 1 {
+		t.Fatalf("handler calls = %d, want 1 (cancel must land mid-resolution)", got)
+	}
+
+	// No DNS response reaches the client: the reads abort on the stream
+	// reset (locally from CancelRead, or from the server's RESET_STREAM) —
+	// never a framed DNS message.
+	_ = stream.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 512)
+	if n, rerr := stream.Read(buf); rerr == nil && n >= zdnsutil.DNSFramePrefixLen {
+		t.Fatalf("read %d bytes after cancellation — a response was written to the cancelled stream", n)
+	}
+
+	// Give the server's discard path time to run, then verify the
+	// connection (and its pools/semaphores) stayed healthy: a fresh stream
+	// on the SAME connection is served normally.
+	time.Sleep(500 * time.Millisecond)
+	s2, err := conn.OpenStream()
+	if err != nil {
+		t.Fatalf("open stream after cancellation: %v", err)
+	}
+	if _, err := s2.Write(doqQueryFrame(t, 0, dns.OpcodeQuery)); err != nil {
+		t.Fatalf("write after cancellation: %v", err)
+	}
+	_ = s2.Close()
+	_ = s2.SetReadDeadline(time.Now().Add(3 * time.Second))
+	resp := doqReadResponse(t, s2)
+	if resp.Rcode != dns.RcodeSuccess {
+		t.Fatalf("post-cancel query rcode = %d, want NOERROR — connection unhealthy after stream cancellation", resp.Rcode)
 	}
 }

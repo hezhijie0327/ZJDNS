@@ -28,7 +28,7 @@ type StreamConfig struct {
 	Prefix string
 	// Meta is the request metadata every query of the connection carries;
 	// ServeStream fills in ClientIP and ClientName.
-	Meta edns.RequestMeta
+	Meta *edns.RequestMeta
 	// IdleTimeout bounds the wait for a frame (RFC 7766 §6.2.3), measured
 	// from the previous frame's arrival.
 	IdleTimeout time.Duration
@@ -230,7 +230,7 @@ func ServeStream(conn net.Conn, parent context.Context, handler edns.DNSHandler,
 		}
 
 		wg.Add(1)
-		go func(query *dns.Msg, meta edns.RequestMeta, pooledBuf []byte, isPooled bool) {
+		go func(query *dns.Msg, meta *edns.RequestMeta, pooledBuf []byte, isPooled bool) {
 			defer func() { <-workerCap }()
 			defer zdnsutil.HandlePanic(workerLabel)
 			defer wg.Done()

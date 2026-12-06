@@ -28,7 +28,7 @@ type DatagramConfig struct {
 	Name string
 	// Meta is the request metadata every query of the connection carries;
 	// ServeDatagrams fills in ClientIP.
-	Meta edns.RequestMeta
+	Meta *edns.RequestMeta
 	// IdleTimeout bounds the wait for a datagram (RFC 8094 §3.3): an idle
 	// connection is closed instead of holding its goroutine forever.
 	IdleTimeout time.Duration

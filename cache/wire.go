@@ -44,7 +44,7 @@ func ReleaseTTLOffsets(s []uint16) {
 // isZstdCompressed reports whether data starts with the zstd frame magic
 // (0x28 0xB5 0x2F 0xFD).  The BLOB's wire portion is stored raw below the
 // compression threshold and zstd-compressed above it — this distinguishes
-// the two within format 0x02 without a prefix byte.
+// the two within format 0x03 without a prefix byte.
 func isZstdCompressed(data []byte) bool {
 	return len(data) >= 4 &&
 		data[0] == 0x28 && data[1] == 0xB5 && data[2] == 0x2F && data[3] == 0xFD

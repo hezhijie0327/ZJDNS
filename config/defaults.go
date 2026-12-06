@@ -217,8 +217,17 @@ const (
 )
 
 // DefaultODoHConfigTTL bounds how long the upstream client caches a target's
-// ObliviousDoHConfigs before re-fetching (matches routedns's 24h cache).
+// ObliviousDoHConfigs before re-fetching when the target sends no parseable
+// Cache-Control (matches routedns's 24h cache).
 const DefaultODoHConfigTTL = 24 * time.Hour
+
+// DefaultODoHConfigTTLMin / DefaultODoHConfigTTLMax clamp a target's
+// advertised Cache-Control max-age so a broken or hostile header can neither
+// pin stale configs forever nor thrash the discovery endpoint.
+const (
+	DefaultODoHConfigTTLMin = time.Minute
+	DefaultODoHConfigTTLMax = 7 * 24 * time.Hour
+)
 
 // =============================================================================
 // DNSCrypt — DNSCrypt v2 protocol defaults.

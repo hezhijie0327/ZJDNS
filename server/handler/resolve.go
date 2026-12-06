@@ -9,7 +9,19 @@ import (
 	"zjdns/internal/ttl"
 	"zjdns/server/resolver"
 	"zjdns/server/resolver/dnssec"
+
+	"codeberg.org/miekg/dns"
 )
+
+// metaStore is the optional cache.Store extension carrying response
+// metadata into the entry (RFC 7871 §7.3.1 authoritative ECS scope, RFC
+// 9824 §5.1 compact-restored mark).  Defined here — the consumer package —
+// per the consumer-side interface convention; the plain Set path remains
+// the fallback for stores that do not implement it.
+type metaStore interface {
+	SetWithMeta(qname string, qtype, qclass uint16, ecs *edns.ECSOption,
+		answer, authority, additional []dns.RR, validated bool, rcode uint16, meta cache.EntryMeta)
+}
 
 // Secondary resolves an additional QTYPE for an in-flight query: cache
 // first (fresh entries only — stale secondary data would be served with its
@@ -90,7 +102,21 @@ func StoreIfCacheable(store cache.Store, qname string, qtype, qclass uint16, ecs
 	if qr.Validated {
 		dnssec.CapValidatedTTL(qr.Answer, qr.Authority, qr.Additional)
 	}
-	store.Set(qname, qtype, qclass, ecsOpt, qr.Answer, qr.Authority, qr.Additional, qr.Validated, qr.Rcode)
+	// qr.ECS is the upstream response's ECS echo — its ScopePrefix is the
+	// authoritative's scope (RFC 7871 §7.3.1); a nil ECS means the
+	// authoritative was silent (implicitly general within the queried
+	// prefix).  CompactRestored marks an NXDOMAIN restored from a compact
+	// answer's NXNAME signal (RFC 9824 §5.1).
+	var meta cache.EntryMeta
+	if qr.ECS != nil {
+		meta.Scope = qr.ECS.ScopePrefix
+	}
+	meta.CompactRestored = qr.CompactRestored
+	if mw, ok := store.(metaStore); ok {
+		mw.SetWithMeta(qname, qtype, qclass, ecsOpt, qr.Answer, qr.Authority, qr.Additional, qr.Validated, qr.Rcode, meta)
+	} else {
+		store.Set(qname, qtype, qclass, ecsOpt, qr.Answer, qr.Authority, qr.Additional, qr.Validated, qr.Rcode)
+	}
 	// RFC 8198: a validated denial's signature-verified NSEC/NSEC3 records
 	// feed the aggressive-negative index (memory-only, no spill).  DenialProof
 	// is only populated on the recursive path, where validation is

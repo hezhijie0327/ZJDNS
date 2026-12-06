@@ -56,7 +56,13 @@ type QueryResult struct {
 	Poisoned      bool
 	UpstreamEDE   *dns.EDE // EDE code captured from upstream response (per-query, no data race)
 	DNSSECEDE     uint16   // DNSSEC EDE from recursive validation (per-query, no cross-query race)
-	Truncated     bool     // TC bit from upstream response
+	// DNSSECSigner / DNSSECKeyTag carry the RFC 6840 §3.1 bad-cache failure
+	// identity alongside DNSSECEDE — the signer zone (RRSIG Signer Name) and
+	// failing key tag that caused a DNSSEC validation failure (per-query, no
+	// cross-query race; both zero for non-DNSSEC failures).
+	DNSSECSigner string
+	DNSSECKeyTag uint16
+	Truncated    bool // TC bit from upstream response
 	// DenialProof carries the RRSIG-verified NSEC/NSEC3 records behind a
 	// validated negative answer (recursive mode only).  RFC 8198 aggressive
 	// negative caching indexes exactly these records — the raw authority
@@ -69,6 +75,11 @@ type QueryResult struct {
 	// forwarded AD=1 answer is not authenticated data, and synthesizing
 	// positives from it would assert a trust it never had.
 	CryptoValidated bool
+	// CompactRestored marks an NXDOMAIN result whose rcode was restored
+	// from a compact answer's NXNAME signal (RFC 9824 §5.1).  Downstream
+	// serving of the cached entry must honor the CO-bit contract: clients
+	// that did not signal CO get the entry as NODATA, not NXDOMAIN.
+	CompactRestored bool
 	Err             error
 }
 
@@ -216,6 +227,7 @@ func New(cfg *Config) (*Resolver, error) {
 		cache:         cfg.Cache,
 		delegations:   lrumap.NewSharded[string, *delegationEntry](delegationMax),
 		nsAddrFmt:     lrumap.New[string, *nsAddrFmtEntry](config.DefaultNSAddrFmtCacheSize),
+		dnames:        newDNAMECache(),
 		ctx:           cfg.Ctx,
 		addressFamily: cfg.AddressFamily,
 	}

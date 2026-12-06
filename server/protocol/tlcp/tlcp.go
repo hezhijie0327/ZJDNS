@@ -115,7 +115,7 @@ func (s *Server) handleDOTConn(conn net.Conn) {
 	domain := s.domain
 	shared.ServeStream(conn, s.ctx, s.handler, &shared.StreamConfig{
 		Prefix:           "TLCP",
-		Meta:             edns.RequestMeta{IsSecure: true, Protocol: config.ProtoTLCP},
+		Meta:             &edns.RequestMeta{IsSecure: true, Protocol: config.ProtoTLCP},
 		IdleTimeout:      config.DefaultTCPPoolIdleTimeout,
 		HandshakeTimeout: config.DefaultTLSHandshakeTimeout,
 		// gotlcp's listener hands over the conn with a lazy handshake —

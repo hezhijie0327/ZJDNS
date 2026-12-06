@@ -109,7 +109,7 @@ func (s *Server) handleDTLSConnections(listener net.Listener) {
 			shared.ServeDatagrams(conn, s.handler, &shared.DatagramConfig{
 				Prefix:      "TLS",
 				Name:        "DTLS",
-				Meta:        edns.RequestMeta{IsSecure: true, Protocol: config.ProtoDTLS},
+				Meta:        &edns.RequestMeta{IsSecure: true, Protocol: config.ProtoDTLS},
 				IdleTimeout: config.DefaultDTLSIdleTimeout,
 				Write:       s.sendDTLSResponse,
 			})

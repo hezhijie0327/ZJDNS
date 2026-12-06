@@ -191,13 +191,16 @@ func (r *Resolver) processUpstreamResponse(queryResult *upstream.Result, server 
 		// RFC 9824 §5.1: the upstream may answer with a compact NODATA
 		// (NOERROR + NSEC/NSEC3 NXNAME signal) for a nonexistent name — we
 		// set the CO bit on upstream queries, so restore the NXDOMAIN
-		// semantic before serving.
+		// semantic before serving.  CompactRestored rides on the result so
+		// the cache honours the CO-bit contract when serving the entry.
 		rcode := uint16(dns.RcodeSuccess)
+		compactRestored := false
 		if dnssec.HasCompactNXNAME(queryResult.Response) {
 			if log.IsDebug() {
 				log.Debugf("UPSTREAM: compact NODATA with NXNAME signal for %s via %s — restoring NXDOMAIN", question.Name, server.Address)
 			}
 			rcode = dns.RcodeNameError
+			compactRestored = true
 		}
 
 		// Fallback upstreams never win the race directly: their result is
@@ -205,17 +208,18 @@ func (r *Resolver) processUpstreamResponse(queryResult *upstream.Result, server 
 		// cacheable, always marked with the ZJDNS fallback EDE.
 		if server.Fallback {
 			coord.stash(&QueryResult{
-				Answer:        queryResult.Response.Answer,
-				Authority:     queryResult.Response.Ns,
-				Additional:    queryResult.Response.Extra,
-				Validated:     queryResult.Validated,
-				Authoritative: queryResult.Response.Authoritative,
-				Cacheable:     false,
-				ECS:           ecsResponse,
-				Server:        server.Address,
-				UpstreamEDE:   fallbackMarkEDE(),
-				Truncated:     queryResult.Response.Truncated,
-				Rcode:         rcode,
+				Answer:          queryResult.Response.Answer,
+				Authority:       queryResult.Response.Ns,
+				Additional:      queryResult.Response.Extra,
+				Validated:       queryResult.Validated,
+				Authoritative:   queryResult.Response.Authoritative,
+				Cacheable:       false,
+				ECS:             ecsResponse,
+				Server:          server.Address,
+				UpstreamEDE:     fallbackMarkEDE(),
+				Truncated:       queryResult.Response.Truncated,
+				Rcode:           rcode,
+				CompactRestored: compactRestored,
 			})
 			pool.DefaultMessage.Put(queryResult.Response)
 			return true
@@ -230,7 +234,7 @@ func (r *Resolver) processUpstreamResponse(queryResult *upstream.Result, server 
 			queryResult.Response.Answer = stripMQBundled(queryResult.Response.Answer, mqr.Types)
 		}
 
-		res := QueryResult{Answer: queryResult.Response.Answer, Authority: queryResult.Response.Ns, Additional: queryResult.Response.Extra, Validated: queryResult.Validated, Authoritative: queryResult.Response.Authoritative, Cacheable: !server.SkipCache && !fallbackMarked, ECS: ecsResponse, Server: server.Address, UpstreamEDE: noCacheEDE, Truncated: queryResult.Response.Truncated, Rcode: rcode}
+		res := QueryResult{Answer: queryResult.Response.Answer, Authority: queryResult.Response.Ns, Additional: queryResult.Response.Extra, Validated: queryResult.Validated, Authoritative: queryResult.Response.Authoritative, Cacheable: !server.SkipCache && !fallbackMarked, ECS: ecsResponse, Server: server.Address, UpstreamEDE: noCacheEDE, Truncated: queryResult.Response.Truncated, Rcode: rcode, CompactRestored: compactRestored}
 		select {
 		case resultChan <- res:
 			remaining := activeConnections.Load() - 1
@@ -302,7 +306,12 @@ func (r *Resolver) processUpstreamResponse(queryResult *upstream.Result, server 
 
 // handleRecursiveQuery dispatches a single query to the built-in recursive
 // resolver with CIDR filtering. Returns true if a successful result was sent.
-func (r *Resolver) handleRecursiveQuery(recursiveParentCtx context.Context, server *config.UpstreamServer, question Question, ecs *edns.ECSOption, resultChan chan<- QueryResult, cancel context.CancelCauseFunc, cidrFilterRefused *atomic.Bool, coord *fallbackCoord) bool {
+// dnssecFailure captures the RFC 6840 §3.1 validation-failure identity of a
+// failed walk for the all-failed result path (failed recursive results are
+// otherwise dropped — Resolver.Query would record a plain, unattributed
+// failure and a wrong-context short-circuit could penalize an unrelated
+// zone/key).
+func (r *Resolver) handleRecursiveQuery(recursiveParentCtx context.Context, server *config.UpstreamServer, question Question, ecs *edns.ECSOption, resultChan chan<- QueryResult, cancel context.CancelCauseFunc, cidrFilterRefused *atomic.Bool, coord *fallbackCoord, dnssecFailure *atomic.Pointer[dnssecFailureCapture]) bool {
 	recursiveCtx, recursiveCancel := context.WithTimeout(recursiveParentCtx, config.DefaultRecursiveResolveTimeout)
 	defer recursiveCancel()
 
@@ -311,6 +320,9 @@ func (r *Resolver) handleRecursiveQuery(recursiveParentCtx context.Context, serv
 	// 65281) — only AND the user's skip-cache preference in, never reset it.
 	qr.Cacheable = qr.Cacheable && !server.SkipCache
 	if qr.Err != nil {
+		if qr.DNSSECEDE != 0 && qr.DNSSECSigner != "" {
+			dnssecFailure.Store(&dnssecFailureCapture{ede: qr.DNSSECEDE, signer: qr.DNSSECSigner, keyTag: qr.DNSSECKeyTag})
+		}
 		return false
 	}
 	// Empty response (no Answer AND no Authority): nothing to forward as a

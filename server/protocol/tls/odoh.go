@@ -224,7 +224,7 @@ func (s *Server) serveODoHQuery(w http.ResponseWriter, r *http.Request) {
 	}
 
 	clientIP := zdnsutil.ClientIPFromRequest(r.RemoteAddr, s.trustedProxies, r.Header)
-	response := s.handler.ServeDNS(req, edns.RequestMeta{ClientIP: clientIP, IsSecure: true, Protocol: config.ProtoODOH})
+	response := s.handler.ServeDNS(req, &edns.RequestMeta{ClientIP: clientIP, IsSecure: true, Protocol: config.ProtoODOH})
 	if response == req { //nolint:revive // identity guard: ServeDNS must never return the request
 		response = nil
 	}

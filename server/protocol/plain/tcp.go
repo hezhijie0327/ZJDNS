@@ -99,7 +99,7 @@ func (s *Server) acceptTCP(ctx context.Context, listener net.Listener, handler e
 			}()
 			shared.ServeStream(conn, ctx, handler, &shared.StreamConfig{
 				Prefix:      "PLAIN",
-				Meta:        edns.RequestMeta{Protocol: config.ProtoTCP},
+				Meta:        &edns.RequestMeta{Protocol: config.ProtoTCP},
 				IdleTimeout: config.DefaultTCPIdleTimeout,
 			})
 		}()

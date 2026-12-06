@@ -16,18 +16,39 @@ import (
 )
 
 // cacheEntry is one cached DNS response.  msgWire is the pre-packed response
-// (format 0x02) with TTL-offset table.  TTL expiry is checked lazily on read.
+// (format 0x03) with TTL-offset table.  TTL expiry is checked lazily on read.
 type cacheEntry struct {
 	msgWire   []byte
 	ts        int64 // log.NowUnix() at store
 	ttl       int
 	validated bool
+	// scope is the authoritative ECS scope prefix (RFC 7871 §7.3.1), masked
+	// to the entry's address family; 0 = authoritative silent (general
+	// within the queried prefix).
+	scope uint8
+	// compact marks an NXDOMAIN restored from a compact answer's NXNAME
+	// signal (RFC 9824 §5.1) — non-CO clients get it as NODATA.
+	compact bool
 
 	// sorted caches the latency-sorted wire for A/AAAA entries so every
 	// cache hit skips the Unpack + sort + maps; rebuilt whenever the
 	// latency-table generation moves.  The offsets copy is NOT pool-owned —
 	// readers clone into the TTL-offset pool per hit.
 	sorted atomic.Pointer[latencySortedWire]
+}
+
+// servesBucket reports the RFC 7871 §7.3.1/§7.3.2 serve tolerance for a hit
+// on cache key bucket `bucket` (the key's ECS prefix).  An exact-key hit
+// (same SOURCE PREFIX-LENGTH after the §7.1.1 cap) may always serve: §7.3.1
+// cases 1/2 mark the entry valid across the bucket, case 3 (SCOPE longer
+// than SOURCE) restricts the entry to queries with exactly the same source
+// prefix — which an exact hit is.  A coarser fallback hit serves only when
+// the stored scope is not finer than the bucket: the scope block then
+// contains the whole matched bucket, so the answer is valid for any client
+// address inside it.  A scope of 0 (authoritative silent, §7.3.1) never
+// blocks — matching the implicit "valid within the queried prefix" rule.
+func (ce *cacheEntry) servesBucket(bucket uint8, exact bool) bool {
+	return exact || ce.scope <= bucket
 }
 
 // Get retrieves a cached DNS response by decompressing and unpacking the stored
@@ -67,7 +88,14 @@ func (s *Cache) Get(qname string, qtype, qclass uint16, ecs *config.ECSOption) (
 	for i := range n {
 		key := cand[i]
 		key.qname, key.qtype, key.qclass = qname, qtype, qclass
+		exact := i == 0
 		if ce, ok := s.entries.Get(key); ok {
+			// RFC 7871 §7.3.1/§7.3.2 serve tolerance (servesBucket): a
+			// scoped entry must not answer a coarser-bucket lookup whose
+			// client subnet the authoritative scope does not cover.
+			if !ce.servesBucket(key.ecsPref, exact) {
+				continue
+			}
 			entry, found, expired := s.buildEntry(ce, ce.ts, ce.ttl, ce.validated, ce.msgWire, qname, qtype)
 			if !found {
 				// Corrupt BLOB — self-heal instead of warn-per-read: the
@@ -78,6 +106,9 @@ func (s *Cache) Get(qname string, qtype, qclass uint16, ecs *config.ECSOption) (
 		}
 		if s.spill != nil {
 			if entry, found := s.getFromSpill(key); found {
+				if !entry.servesBucket(key.ecsPref, exact) {
+					continue
+				}
 				e, ok2, expired := s.buildEntry(entry, entry.ts, entry.ttl, entry.validated, entry.msgWire, qname, qtype)
 				if !ok2 {
 					s.spill.Delete(key.encode())
@@ -129,19 +160,23 @@ func (s *Cache) buildEntry(ce *cacheEntry, ts int64, entryTTL int, validated boo
 		return nil, false, false
 	}
 
-	// Single live format: [0x02] [2:num_offsets|hasDNSSEC flag] [2 each:
-	// TTL offset] [wire].  No legacy compatibility is kept — a foreign or
-	// corrupt BLOB is treated as a miss.  The marker byte plus the
-	// structural checks (table fit; every offset addressing a full TTL
-	// field inside the FINAL wire, post-decompression) reject
+	// Single live format:
+	//   [0x03] [1:scope] [1:flags] [2:num_offsets] [2 each: TTL offset] [wire]
+	// flags bit 7 = compact-restored NXDOMAIN (RFC 9824 §5.1), bit 6 =
+	// has-DNSSEC.  No legacy compatibility is kept — a foreign or corrupt
+	// BLOB (format 0x02 rows included) is treated as a miss.  The marker
+	// byte plus the structural checks (table fit; every offset addressing a
+	// full TTL field inside the FINAL wire, post-decompression) reject
 	// raw/misparsed wires and accept the writer's full domain, including
 	// entries with more than 255 RRs.
 	if msgWire[0] != cacheFormatPrePacked {
 		return nil, false, false
 	}
-	entryHasDNSSEC := msgWire[1]&0x80 != 0
-	numOffsets := int(binary.BigEndian.Uint16(msgWire[1:3]) &^ dnssecFlagMask)
-	wireStart := 3 + numOffsets*2
+	entryScope := msgWire[1]
+	entryCompact := msgWire[2]&blobFlagCompact != 0
+	entryHasDNSSEC := msgWire[2]&blobFlagDNSSEC != 0
+	numOffsets := int(binary.BigEndian.Uint16(msgWire[3:5]))
+	wireStart := 5 + numOffsets*2
 	if wireStart > len(msgWire) {
 		log.Debugf("CACHE: corrupt entry (name=%s type=%d) — %d offsets do not fit %d bytes", qname, qtype, numOffsets, len(msgWire))
 		return nil, false, false
@@ -150,7 +185,7 @@ func (s *Cache) buildEntry(ce *cacheEntry, ts int64, entryTTL int, validated boo
 	if numOffsets > 0 {
 		offsets = AcquireTTLOffsets(numOffsets)
 		for i := range numOffsets {
-			offsets[i] = binary.BigEndian.Uint16(msgWire[3+i*2:])
+			offsets[i] = binary.BigEndian.Uint16(msgWire[5+i*2:])
 		}
 	}
 	wire := msgWire[wireStart:]
@@ -212,11 +247,13 @@ func (s *Cache) buildEntry(ce *cacheEntry, ts int64, entryTTL int, validated boo
 		}
 	}
 	entry := &Entry{
-		Timestamp:    ts,
-		TTL:          entryTTL,
-		Validated:    validated,
-		ResponseWire: owned,
-		TTLOffsets:   offsets,
+		Timestamp:       ts,
+		TTL:             entryTTL,
+		Validated:       validated,
+		Scope:           entryScope,
+		CompactRestored: entryCompact,
+		ResponseWire:    owned,
+		TTLOffsets:      offsets,
 	}
 	entry.HasDNSSEC = entryHasDNSSEC
 	// When latency data is available, sort A/AAAA records and
@@ -243,11 +280,13 @@ func (s *Cache) buildEntry(ce *cacheEntry, ts int64, entryTTL int, validated boo
 				fastWire := pool.AcquireWire(len(blob.wire))
 				copy(fastWire, blob.wire)
 				fast := &Entry{
-					Timestamp:    ts,
-					TTL:          entryTTL,
-					Validated:    validated,
-					ResponseWire: fastWire,
-					TTLOffsets:   clonePooledOffsets(blob.offsets),
+					Timestamp:       ts,
+					TTL:             entryTTL,
+					Validated:       validated,
+					Scope:           entryScope,
+					CompactRestored: entryCompact,
+					ResponseWire:    fastWire,
+					TTLOffsets:      clonePooledOffsets(blob.offsets),
 				}
 				fast.HasDNSSEC = entryHasDNSSEC
 				return fast, true, ttl.IsExpired(ts, entryTTL)
@@ -275,10 +314,33 @@ func (s *Cache) buildEntry(ce *cacheEntry, ts int64, entryTTL int, validated boo
 
 // Set stores a DNS response in the cache.  Wire format is zstd-compressed
 // above the threshold.  Prep work (TTL calculation, wire packing, zstd
-// compression) runs before the synchronous in-memory write.
+// compression) runs before the synchronous in-memory write.  Entries stored
+// through Set carry no response metadata (EntryMeta zero value) — producers
+// holding the upstream response's ECS scope / compact-restored mark call
+// SetWithMeta.
 func (s *Cache) Set(qname string, qtype, qclass uint16, ecs *config.ECSOption,
 	answer, authority, additional []dns.RR, validated bool, rcode uint16,
 ) {
+	s.SetWithMeta(qname, qtype, qclass, ecs, answer, authority, additional, validated, rcode, EntryMeta{})
+}
+
+// SetWithMeta stores a DNS response like Set and additionally records the
+// response metadata: the authoritative's ECS SCOPE prefix (RFC 7871 §7.3.1 —
+// masked to the entry's address family; 0 when the upstream sent no ECS
+// option, the implicitly-general-within-the-queried-prefix case) and the
+// compact-restored NXDOMAIN mark (RFC 9824 §5.1).
+func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSOption,
+	answer, authority, additional []dns.RR, validated bool, rcode uint16, meta EntryMeta,
+) {
+	// RFC 7871 §7.3.1: tie the entry to the authoritative scope per address
+	// family, masked to the family's bit width.  A scope without a keyed ECS
+	// prefix (no client ECS, or no address) is meaningless — record 0 (the
+	// §7.3.1 authoritative-silent case: general within the queried prefix).
+	scope := uint8(0)
+	if meta.Scope > 0 && ecs != nil && len(ecs.Address) > 0 {
+		scope = min(meta.Scope, uint8(len(ecs.Address)*8)) //nolint:gosec // G115: 4/16-byte address → 32/128 bits, fits uint8
+	}
+
 	// ── Prep work ────────────────────────────────────────────────────────
 	now := log.NowUnix()
 	entryTTL := cacheTTL(answer, authority, additional)
@@ -300,7 +362,11 @@ func (s *Cache) Set(qname string, qtype, qclass uint16, ecs *config.ECSOption,
 	// RFC 8020: a cacheable NXDOMAIN cuts the name's whole subtree.  Pure
 	// negatives only — a CNAME chain's NXDOMAIN belongs to the chain's final
 	// target (RFC 6604), so the original qname (which exists) must not cut.
-	if rcode == dns.RcodeNameError && len(answer) == 0 && qclass == dns.ClassINET && s.nxNames != nil {
+	// Compact-restored NXDOMAINs (RFC 9824 §5.1) are excluded: §6 of that
+	// RFC precludes RFC 8020 synthesis from compact answers, and serving a
+	// compact-restored denial as an NXDOMAIN cut would hand the compact
+	// rcode to clients that never signaled CO.
+	if rcode == dns.RcodeNameError && len(answer) == 0 && qclass == dns.ClassINET && s.nxNames != nil && !meta.CompactRestored {
 		s.indexNXDOMAIN(qname, entryTTL, authority, now, validated)
 	}
 
@@ -399,7 +465,7 @@ func (s *Cache) Set(qname string, qtype, qclass uint16, ecs *config.ECSOption,
 	hasDNSSEC := WireHasDNSSEC(msg.Data[dns.MsgPrefixSize:])
 
 	// Build the pre-packed BLOB:
-	//   [0x02] [2:num_offsets] [2 each:offset] [wire]
+	//   [0x03] [1:scope] [1:flags] [2:num_offsets] [2 each:offset] [wire]
 	// The wire portion may be zstd-compressed if above threshold.
 	wire := msg.Data
 	if len(wire) > config.DefaultCompressionThreshold {
@@ -408,18 +474,23 @@ func (s *Cache) Set(qname string, qtype, qclass uint16, ecs *config.ECSOption,
 	pool.DefaultMessage.Put(msg)
 
 	// Build the BLOB with exact-size preallocation — a bytes.Buffer would
-	// grow geometrically and copy.  [0x02] [2:num_offsets|flag] [2 each:offset] [wire]
-	// The num_offsets field's top bit (bit 7 of msgWire[1]) is the
-	// has-DNSSEC flag, precomputed here so the DO=0 serve gate never
-	// re-scans the wire per hit; the offset count itself is bounded by
-	// (wire size / min RR size) ≈ 5.4k, far below the 2^15 the mask leaves.
-	field := uint16(len(ttlOffsets)) //nolint:gosec // G115: offset count bounded by wire size / min RR size (< 2^15)
-	msgWire := make([]byte, 0, 3+2*len(ttlOffsets)+len(wire))
-	msgWire = append(msgWire, cacheFormatPrePacked)
-	var lenBuf [2]byte
-	if hasDNSSEC {
-		field |= dnssecFlagMask
+	// grow geometrically and copy.  [0x03] [1:scope] [1:flags] [2:num_offsets] [2 each:offset] [wire]
+	// The flags byte carries the compact-restored mark (RFC 9824 §5.1) and
+	// the has-DNSSEC flag, precomputed here so the DO=0 serve gate never
+	// re-scans the wire per hit; the offset count is bounded by
+	// (wire size / min RR size) ≈ 5.4k, far below 2^16.
+	field := uint16(len(ttlOffsets)) //nolint:gosec // G115: offset count bounded by wire size / min RR size (< 2^16)
+	msgWire := make([]byte, 0, 5+2*len(ttlOffsets)+len(wire))
+	msgWire = append(msgWire, cacheFormatPrePacked, scope)
+	var flags byte
+	if meta.CompactRestored {
+		flags |= blobFlagCompact
 	}
+	if hasDNSSEC {
+		flags |= blobFlagDNSSEC
+	}
+	msgWire = append(msgWire, flags)
+	var lenBuf [2]byte
 	binary.BigEndian.PutUint16(lenBuf[:], field) //nolint:gosec // G115: offset count bounded by RR count
 	msgWire = append(msgWire, lenBuf[:]...)
 	for _, off := range ttlOffsets {
@@ -431,7 +502,7 @@ func (s *Cache) Set(qname string, qtype, qclass uint16, ecs *config.ECSOption,
 
 	// ── Synchronous memory write ───────────────────────────────────────────
 	// Set is immediately visible to Get — no async layer needed.
-	s.entries.Set(key, &cacheEntry{msgWire: msgWire, ts: now, ttl: entryTTL, validated: validated})
+	s.entries.Set(key, &cacheEntry{msgWire: msgWire, ts: now, ttl: entryTTL, validated: validated, scope: scope, compact: meta.CompactRestored})
 }
 
 // ── Set-path helpers ──────────────────────────────────────────────────────

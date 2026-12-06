@@ -86,7 +86,20 @@ type Entry struct {
 	TTL        int      `json:"ttl"`
 	Validated  bool     `json:"validated"`
 
-	// Pre-packed response (format 0x02): complete DNS response message as
+	// Scope is the authoritative ECS scope prefix recorded at cache time
+	// (RFC 7871 §7.3.1), already masked to the entry's address family.
+	// 0 means the authoritative sent no ECS option: the answer is implicitly
+	// general within the queried prefix and §7.3.2 echoes scope 0 — that is
+	// the CORRECT use of 0, never an over-claim.
+	Scope uint8 `json:"scope"`
+
+	// CompactRestored marks an NXDOMAIN entry whose rcode was restored from
+	// a compact answer's NXNAME signal (RFC 9824 §5.1).  Serving must honor
+	// the CO-bit contract: a downstream client that did not signal CO gets
+	// the entry as NODATA (NOERROR), not NXDOMAIN.
+	CompactRestored bool `json:"compact_restored"`
+
+	// Pre-packed response (format 0x03): complete DNS response message as
 	// wire format, with TTLs at their original values.  TTLOffsets contains
 	// the byte offsets of each TTL field within ResponseWire.
 	ResponseWire []byte
@@ -96,6 +109,21 @@ type Entry struct {
 	// (RRSIG/NSEC/NSEC3/DNSKEY/DS) — precomputed at Set() time (BLOB header
 	// flag bit) so the DO=0 serve gate skips the per-hit wire scan.
 	HasDNSSEC bool
+}
+
+// EntryMeta carries response metadata that rides alongside the RR sections
+// into a cache entry.  Set stores entries without it (zero value); producers
+// that hold the upstream response's metadata call SetWithMeta.
+type EntryMeta struct {
+	// Scope is the authoritative's ECS SCOPE prefix as received in the
+	// response (RFC 7871 §7.3.1).  SetWithMeta masks it to the entry's
+	// address family; 0 = the authoritative sent no ECS option (§7.3.1:
+	// answer implicitly general within the queried prefix — echo 0 on serve).
+	Scope uint8
+	// CompactRestored marks an NXDOMAIN result whose rcode was restored from
+	// a compact answer's NXNAME signal (RFC 9824 §5.1); serving must give
+	// non-CO clients the entry as NODATA.
+	CompactRestored bool
 }
 
 // Unpack populates Answer, Authority and Additional by unpacking the
