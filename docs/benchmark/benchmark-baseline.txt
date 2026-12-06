@@ -16,6 +16,7 @@ BenchmarkCompress-16                       	  760297	       722.6 ns/op	    1408
 BenchmarkCompressDNSWire-16                	  195721	      3090 ns/op	     208 B/op	       1 allocs/op
 BenchmarkCompressDecompressRoundTrip-16    	  660072	       827.7 ns/op	    1984 B/op	       3 allocs/op
 BenchmarkCompressSmall-16                  	 2628318	       226.9 ns/op	     192 B/op	       2 allocs/op
+BenchmarkConfigKeyID-16          	 1000000	       509.0 ns/op	    1488 B/op	      21 allocs/op
 BenchmarkCookieGenerator_GenerateServerCookie-16    	29054691	        20.92 ns/op	      16 B/op	       1 allocs/op
 BenchmarkCookieGenerator_IsServerCookieValid-16     	29370432	        20.62 ns/op	       0 B/op	       0 allocs/op
 BenchmarkCryptoValidator_VerifyDelegationDS-16    	 1000000	       551.3 ns/op	    4482 B/op	       9 allocs/op
@@ -39,6 +40,7 @@ BenchmarkEvaluator_EvaluateExact-16       	11252164	        53.04 ns/op	      64
 BenchmarkEvaluator_EvaluateMiss-16        	10931010	        54.72 ns/op	       0 B/op	       0 allocs/op
 BenchmarkEvaluator_EvaluateWildcard-16    	 7635230	        77.62 ns/op	      64 B/op	       2 allocs/op
 BenchmarkEvaluator_LoadRules-16           	  745564	       710.0 ns/op	    2416 B/op	      30 allocs/op
+BenchmarkExchange-16             	    8296	     73356 ns/op	   0.59 MB/s	   27248 B/op	     336 allocs/op
 BenchmarkExtractIP-16                      	100000000	         5.885 ns/op	       4 B/op	       1 allocs/op
 BenchmarkExtractIPString-16                	49126135	        12.52 ns/op	      16 B/op	       1 allocs/op
 BenchmarkFoldCaseMixed-16                  	 8533050	        69.59 ns/op	     152 B/op	       5 allocs/op
@@ -63,6 +65,7 @@ BenchmarkIsResponseValid-16                       	187152135	         3.259 ns/o
 BenchmarkIsSecureProtocol-16               	66256245	         9.813 ns/op	       0 B/op	       0 allocs/op
 BenchmarkIsTemporaryError-16               	55383333	        10.60 ns/op	       0 B/op	       0 allocs/op
 BenchmarkIsZoneCut-16           	 9848409	        63.43 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKeyPairFromSeed-16      	   31921	     17078 ns/op	    3360 B/op	      50 allocs/op
 BenchmarkLogHandshake-16                   	363918033	         1.649 ns/op	       0 B/op	       0 allocs/op
 BenchmarkMapDelete-16              	12764169	        46.38 ns/op	      48 B/op	       1 allocs/op
 BenchmarkMapGet-16                 	88658664	         6.741 ns/op	       0 B/op	       0 allocs/op
@@ -82,6 +85,8 @@ BenchmarkNegativeAncestor_Hit-16          	20794252	        28.33 ns/op	      80
 BenchmarkNegativeAncestor_Miss-16         	17583361	        34.28 ns/op	       0 B/op	       0 allocs/op
 BenchmarkNew-16                       	16880604	        34.94 ns/op	      64 B/op	       1 allocs/op
 BenchmarkOpen-16         	     657	    899144 ns/op	 3387648 B/op	   10092 allocs/op
+BenchmarkOpenQuery-16            	   21720	     27975 ns/op	   1.54 MB/s	    8576 B/op	     109 allocs/op
+BenchmarkOpenResponse-16         	  574533	      1060 ns/op	  40.55 MB/s	    3400 B/op	      35 allocs/op
 BenchmarkParseDNSCrypt-16           	 5240096	       114.7 ns/op	     320 B/op	       5 allocs/op
 BenchmarkParseDNSCryptRelay-16      	 8241192	        72.96 ns/op	     176 B/op	       3 allocs/op
 BenchmarkParseDoH-16                	 4085623	       146.3 ns/op	     328 B/op	       7 allocs/op
@@ -110,6 +115,8 @@ BenchmarkResponseServePrePacked/direct-wire-16         	70867417	         8.329 
 BenchmarkResponseServePrePacked/unpack-EDNS-16         	 4313199	       138.3 ns/op	     208 B/op	       9 allocs/op
 BenchmarkRoundTripDNSCrypt-16       	 2793274	       211.4 ns/op	     672 B/op	       8 allocs/op
 BenchmarkRoundTripDoH-16            	 2321755	       258.9 ns/op	     664 B/op	      10 allocs/op
+BenchmarkSealQueryPrepared-16    	   13848	     43357 ns/op	   0.99 MB/s	   10160 B/op	     132 allocs/op
+BenchmarkSealResponse-16         	  478474	      1236 ns/op	  34.80 MB/s	    3448 B/op	      36 allocs/op
 BenchmarkServeDatagrams-16          	   19455	     28228 ns/op	    2424 B/op	      15 allocs/op
 BenchmarkServeStream-16             	   26515	     22696 ns/op	     977 B/op	      15 allocs/op
 BenchmarkServerCacheHit-16                    	 2183595	       273.4 ns/op	      64 B/op	       2 allocs/op

@@ -93,13 +93,13 @@ dig @127.0.0.1 -p 10533 www.bench.test A +short   # should print 1.2.3.4
 
 ```text
 Usage:
-  -proto string      Protocol: udp tcp tls quic https http3 odoh dtls tlcp http-tlcp dtlcp dnscrypt dnscrypt-tcp
-  -addr string       Server address (full URL for https/http3/odoh/http-tlcp)
+  -proto string      Protocol: udp tcp tls quic https http3 odoh odoh-tlcp odoh-http3 dtls tlcp http-tlcp dtlcp dnscrypt dnscrypt-tcp
+  -addr string       Server address (full URL for https/http3/odoh*/http-tlcp)
   -servername string TLS ServerName (provider name for DNSCrypt)
   -public-key string DNSCrypt provider public key (hex)
-  -odoh-relay string ODoH relay URI template for -proto odoh, e.g.
-                     https://127.0.0.1:10445/proxy{?targethost,targetpath}
-                     (empty = direct to the target)
+  -odoh-relay string ODoH relay URI template for the odoh protocols, e.g.
+                     https://127.0.0.1:11446/proxy{?targethost,targetpath}
+                     (empty = direct to target)
   -workers int       Concurrency (default 32)
   -seconds int       Duration in seconds (default 30)
   -qname string      Query name (default www.bench.test., must match a zone rule)
@@ -118,7 +118,7 @@ Per-protocol address reference (matching the server config above):
 | QUIC | `quic` | `127.0.0.1:10784` | |
 | HTTPS | `https` | `https://127.0.0.1:10443/dns-query` | |
 | HTTP3 | `http3` | `https://127.0.0.1:10444/dns-query` | |
-| ODoH | `odoh` | `https://127.0.0.1:10445/dns-query` | RFC 9230; add `-odoh-relay https://127.0.0.1:10445/proxy{?targethost,targetpath}` for the relay chain |
+| ODoH | `odoh` | `https://127.0.0.1:10445/dns-query` | RFC 9230; `-odoh-relay` needs a relay instance — see [oDoH over TLCP / HTTP/3](#odoh-over-tlcp--http3-and-the-shared-web-port) |
 | DTLS | `dtls` | `127.0.0.1:10434` | |
 | TLCP | `tlcp` | `127.0.0.1:10850` | |
 | HTTP-TLCP | `http-tlcp` | `https://127.0.0.1:10440/dns-query` | |
@@ -195,6 +195,107 @@ done
 > so it is a handshake property of the address validation, not a pool or
 > pipeline regression. To attribute a latency outlier, cross the server and
 > client binaries (four combinations) before reading the diff.
+### oDoH over TLCP / HTTP/3 and the shared web port
+
+`odoh-tlcp` and `odoh-http3` carry every client hop over TLCP (HTTP/1.1) and
+QUIC respectively, so the target must be reachable on those record layers —
+`http_tlcp.port` and `http3.port` equal to `odoh.port`.  That is the shared
+web-port shape: one port with HTTPS + HTTPoverTLCP on TCP, HTTP3 on UDP, and
+oDoH riding all three.  The relay rows need a relay instance, because a
+dual-mode target answers `508` to a relay request naming itself.
+
+```bash
+mkdir -p /tmp/zjdns-bench
+cat > /tmp/zjdns-bench/server-odoh.json << 'EOF'
+{
+  "server": {
+    "pprof": "6060",
+    "log_level": "error",
+    "protocol": {
+      "udp": "11533",
+      "https": { "port": "11443", "endpoint": "/dns-query" },
+      "http_tlcp": { "port": "11443", "endpoint": "/dns-query" },
+      "http3": { "port": "11443", "endpoint": "/dns-query" },
+      "odoh": { "port": "11443", "endpoint": "/dns-query", "mode": "dual" }
+    },
+    "certificate": {
+      "domain": "zjdns-test.local",
+      "tls": { "self_signed": true },
+      "tlcp": { "self_signed": true }
+    },
+    "features": { "cache": {} }
+  },
+  "upstream": [{ "address": "223.5.5.5:53", "protocol": "udp" }],
+  "zone": [
+    { "name": "www.bench.test", "answer": [ { "type": 1, "ttl": 3600, "content": "1.2.3.4" } ] }
+  ]
+}
+EOF
+cat > /tmp/zjdns-bench/server-relay.json << 'EOF'
+{
+  "server": {
+    "log_level": "error",
+    "protocol": {
+      "https": { "port": "11446", "endpoint": "/dns-query" },
+      "http_tlcp": { "port": "11446", "endpoint": "/dns-query" },
+      "odoh": { "port": "11446", "mode": "relay",
+                "relay_allow_private": true, "relay_skip_tls_verify": true }
+    },
+    "certificate": {
+      "domain": "zjdns-relay.local",
+      "tls": { "self_signed": true },
+      "tlcp": { "self_signed": true }
+    }
+  },
+  "upstream": [{ "address": "223.5.5.5:53", "protocol": "udp" }]
+}
+EOF
+chmod 600 /tmp/zjdns-bench/server-odoh.json /tmp/zjdns-bench/server-relay.json
+/tmp/zjdns-server -config /tmp/zjdns-bench/server-odoh.json &
+/tmp/zjdns-server -config /tmp/zjdns-bench/server-relay.json &
+
+U=https://127.0.0.1:11443/dns-query
+R="https://127.0.0.1:11446/proxy{?targethost,targetpath}"
+for proto in https http-tlcp http3 odoh odoh-tlcp odoh-http3; do
+  /tmp/benchclient -proto "$proto" -addr "$U" -workers 32 -seconds 5 \
+    -o docs/benchmark/loadtest-baseline.txt
+  sleep 20
+done
+for proto in odoh odoh-tlcp; do
+  /tmp/benchclient -proto "$proto" -addr "$U" -odoh-relay "$R" -workers 32 -seconds 5
+  sleep 20
+done
+```
+
+The relay rows land in the baseline as `odoh-relay` / `odoh-tlcp-relay`.  Run
+this section only once the box is quiet: another load generator on the same
+machine moves the oDoH rows far more than the DoH ones.
+
+#### oDoH cost
+
+oDoH sits at roughly 45% of DoH throughput in this single-box loop, and
+that is the protocol, not the transport:
+
+- **HPKE dominates the per-query CPU.**  A profile of an `odoh` run shows
+  the handler work under `circl/hpke` almost entirely: one exchange is six
+  X25519 operations (client: encap ×2, decap; target: decap, encap ×2) plus
+  the HKDF and AES-GCM contexts, about 45 µs of CPU across both peers and
+  27 KB / 336 allocations (`BenchmarkExchange` in `internal/odoh`).  circl has
+  no arm64 assembly for X25519; the standard library's `crypto/ecdh` is only
+  ~14% faster per operation, not worth a custom KEM.
+- **The client is in the loop.**  benchclient is the sealing peer, so client
+  and server compete for the same cores: ~9 cores burned for `odoh` against
+  ~5.6 for `https`, most of it Go scheduler churn rather than handler work
+  (the server's `serveODoHQuery` accounts for under half a core).
+- **GOMAXPROCS matters more than any code change.**  With server and client
+  both at `GOMAXPROCS=8` on a 16-core machine, `odoh` went from 27–34k to
+  37–43k QPS while `https` stayed flat (66–73k).
+- **Expect ±20% run-to-run variance on the oDoH rows** (25.3k on a dedicated
+  port vs 30.3k on the shared port, same build); the DoH rows repeat within a
+  few percent.
+
+A server-side capacity estimate should therefore use the relay-free target
+path with the load generator on another machine.
 
 
 dnsperf comparison (UDP/TCP high concurrency; the client cannot expose pprof — it is a C program):

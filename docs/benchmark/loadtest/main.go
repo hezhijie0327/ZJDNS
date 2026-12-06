@@ -48,11 +48,11 @@ type counters struct {
 func (c *counters) init() { c.latMin.Store(1 << 62) }
 
 func main() {
-	proto := flag.String("proto", "udp", "protocol: udp tcp tls quic https http3 odoh dtls tlcp http-tlcp dtlcp dnscrypt dnscrypt-tcp")
-	addr := flag.String("addr", "127.0.0.1:10533", "server address (full URL for https/http3/odoh/http-tlcp)")
+	proto := flag.String("proto", "udp", "protocol: udp tcp tls quic https http3 odoh odoh-tlcp odoh-http3 dtls tlcp http-tlcp dtlcp dnscrypt dnscrypt-tcp")
+	addr := flag.String("addr", "127.0.0.1:10533", "server address (full URL for https/http3/odoh*/http-tlcp)")
 	serverName := flag.String("servername", "zjdns-test.local", "TLS ServerName (DNSCrypt: provider name)")
 	publicKey := flag.String("public-key", "", "DNSCrypt provider public key (hex)")
-	odohRelay := flag.String("odoh-relay", "", "oDoH relay URI template for -proto odoh, e.g. https://127.0.0.1:10445/proxy{?targethost,targetpath} (empty = direct to target)")
+	odohRelay := flag.String("odoh-relay", "", "oDoH relay URI template for the odoh protocols, e.g. https://127.0.0.1:11446/proxy{?targethost,targetpath} (empty = direct to target)")
 	workers := flag.Int("workers", 32, "concurrency")
 	seconds := flag.Int("seconds", 30, "duration")
 	qname := flag.String("qname", "www.bench.test.", "query name (must match a zone rule)")
