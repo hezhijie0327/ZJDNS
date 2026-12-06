@@ -12,7 +12,7 @@
 ### DNS 解析
 - **递归解析**：从 IANA 根服务器逐步解析至权威服务器，完整 DNSSEC 信任链（根提示 + 延迟排序缓存 + 委派缓存）
 - **上游转发**：主/备服务器并发查询 + 首胜策略；支持 `protocol: "recursive"` 纯递归模式
-- **Oblivious DoH（RFC 9230）**：服务端 target/relay 双角色（`/.well-known/odohconfigs` 密钥发现，`key_seed` 固定密钥），同一端口可同时经 TLS / TLCP（国密）/ HTTP/3 承载，并与 DoH、DoH-TLCP、DNSCrypt、DoH3 共享 443；上游 `protocol` 支持 `odoh` / `odoh3` / `odoh-tlcp`，可经 relay 转发
+- **Oblivious DoH（RFC 9230）**：服务端 target/relay 双角色（`/.well-known/odohconfigs` 密钥发现，`key_seed` 固定密钥），同一端口可同时经 TLS / TLCP（国密）/ HTTP/3 承载，并与 DoH、DoH-TLCP、DNSCrypt、DoH3 共享 443；上游 `protocol` 支持 `odoh` / `odoh3` / `odoh-tlcp`，可经 relay 转发；target 密钥可选周期轮换（`key_rotation_period` / `key_rotation_overlap`，DNSCrypt 侧对应 `certificate.dnscrypt.key_rotation_period`）
 - **CNAME 追踪**：最大 16 级，防循环检测
 - **QNAME 最小化**：[RFC 9156](docs/rfc/rfc9156.txt)，默认启用
 - **委派缓存**：zone-cut 委派记录（NS 名称 + DS）内存 LRU + 快照文件，后续同域子域名查询直接跳过已知层级
