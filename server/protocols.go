@@ -109,6 +109,7 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 
 			ODoHRelayAllowPrivate:  cfg.Server.Protocol.ODOH.RelayAllowPrivate,
 			ODoHRelaySkipTLSVerify: cfg.Server.Protocol.ODOH.RelaySkipTLSVerify,
+			ODoHRelayAllowPorts:    cfg.Server.Protocol.ODOH.RelayAllowPorts,
 			SelfSigned:             cfg.Server.Certificate.TLS.SelfSigned,
 			CertFile:               cfg.Server.Certificate.TLS.CertFile,
 			KeyFile:                cfg.Server.Certificate.TLS.KeyFile,

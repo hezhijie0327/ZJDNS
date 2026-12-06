@@ -308,6 +308,7 @@ All layers share a mutable `QueryContext`. Any layer may short-circuit by settin
 - **TCP and UDP both accepted** (draft-denis-dprive-dnscrypt §10.3-1): a length-prefixed TCP frame with anon-magic flows through the same validation/forwarding core (`anonymized.go` `relayExchange`, shared with UDP); the upstream hop is always UDP even for TCP clients; the anti-amplification cap applies on both transports
 - The global gate rejects special-use ranges outright — documentation (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32), benchmarking (198.18.0.0/15, 2001:2::/48), CGN shared (100.64.0.0/10), reserved (240.0.0.0/4) — **even under `allow_private_targets`** (that opt-in admits RFC 1918/ULA lab nets only)
 - Responses only from the exact target source and **≤ the encapsulated query** (anti-amplification — covers PQ certificates); relayed certificate responses cached (1000 entries / 600s, tid re-stamp, TC never cached, cache-first)
+- Target-port policy (fail-closed): the relay dials TLS to the client-named port, so the default allowlist is 443 only (`relay_allow_ports` replaces it) — an unrestricted relay doubles as a public-internet port prober (the DNSCrypt anonymized relay's allowed_ports, mirrored)
 - Disabled by default; the worker-saturation path drops relay queries (a full upstream round trip is never inline "cheap work"); live interop: dnscrypt-proxy `routes` via ZJDNS relay → Quad9 (docs/debug/dnscrypt/)
 
 ### Unified State File (`features.state_file`)

@@ -41,10 +41,22 @@ func newODoHRelayTestServer(roots *x509.CertPool, allowPrivate, skipVerify bool)
 		odohMode:              config.ODoHModeRelay,
 		odohQueryPath:         config.DefaultODoHQueryPath,
 		odohRelayAllowPrivate: allowPrivate,
+		odohRelayPorts:        map[int]struct{}{config.DefaultODoHRelayAllowPorts[0]: {}},
 	}
 	s.odohRelayClient = s.newODoHRelayClient()
 	odohTestTrust(s.odohRelayClient, roots)
 	return s
+}
+
+// odohTestAllowTargetPort admits the ephemeral target's port on the relay's
+// default policy map (production resolves relay_allow_ports at init; tests
+// construct Server fields directly).
+func odohTestAllowTargetPort(t *testing.T, s *Server, hopHost string) {
+	t.Helper()
+	if s.odohRelayPorts == nil {
+		s.odohRelayPorts = map[int]struct{}{}
+	}
+	s.odohRelayPorts[odohTargetPortNum(hopHost)] = struct{}{}
 }
 
 // odohTestTrust makes the forwarding client trust the given roots.  The
@@ -296,6 +308,7 @@ func TestServeODoHRelayForward(t *testing.T) {
 	targetHost := odohHopHost(target)
 
 	relay := newODoHRelayTestServer(odohTestRoots(target), true, false)
+	odohTestAllowTargetPort(t, relay, targetHost)
 	r, qctx := odohSealedRequest(t, nil, kp, odohRelayPath(targetHost))
 	// Media types are case and parameter insensitive.
 	r.Header.Set("Content-Type", "Application/Oblivious-Dns-Message; charset=binary")
@@ -365,6 +378,7 @@ func TestServeODoHRelayResponseGate(t *testing.T) {
 			const secret = "target-internal-detail"
 			stub := odohTargetStub(t, tc.status, tc.contentType, secret, nil)
 			relay := newODoHRelayTestServer(odohTestRoots(stub), true, false)
+			odohTestAllowTargetPort(t, relay, odohHopHost(stub))
 			r, _ := odohSealedRequest(t, nil, kp, odohRelayPath(odohHopHost(stub)))
 			w := httptest.NewRecorder()
 			relay.serveODoHRelay(w, r)
@@ -406,6 +420,7 @@ func TestServeODoHRelayDestinationPolicy(t *testing.T) {
 	}
 
 	open := newODoHRelayTestServer(roots, true, false)
+	odohTestAllowTargetPort(t, open, odohHopHost(stub))
 	r, _ = odohSealedRequest(t, nil, kp, odohRelayPath(odohHopHost(stub)))
 	w = httptest.NewRecorder()
 	open.serveODoHRelay(w, r)
@@ -423,6 +438,7 @@ func TestServeODoHRelayVerifiesTargetTLS(t *testing.T) {
 	path := odohRelayPath(odohHopHost(stub))
 
 	verifying := newODoHRelayTestServer(nil, true, false)
+	odohTestAllowTargetPort(t, verifying, odohHopHost(stub))
 	r, _ := odohSealedRequest(t, nil, kp, path)
 	w := httptest.NewRecorder()
 	verifying.serveODoHRelay(w, r)
@@ -434,6 +450,7 @@ func TestServeODoHRelayVerifiesTargetTLS(t *testing.T) {
 	}
 
 	skipping := newODoHRelayTestServer(nil, true, true)
+	odohTestAllowTargetPort(t, skipping, odohHopHost(stub))
 	r, _ = odohSealedRequest(t, nil, kp, path)
 	w = httptest.NewRecorder()
 	skipping.serveODoHRelay(w, r)
@@ -479,5 +496,36 @@ func TestServeODoHRelayRejects(t *testing.T) {
 				t.Fatalf("proxy-status = %q, want %q", ps, tc.wantStatus)
 			}
 		})
+	}
+}
+
+// TestServeODoHRelayPortPolicy pins the fail-closed target-port gate: the
+// default policy admits 443 only, an explicit relay_allow_ports replaces it,
+// and a denied port never reaches the destination (the relay dials TLS to
+// whatever port the client names — unrestricted, it doubles as a
+// public-internet port prober).
+func TestServeODoHRelayPortPolicy(t *testing.T) {
+	_, kp := newODoHTestServer(t)
+	stub := odohTargetStub(t, http.StatusOK, config.MimeTypeODOH, "ciphertext", nil)
+	path := odohRelayPath(odohHopHost(stub))
+
+	// Default policy (443 only): the ephemeral stub port is denied without
+	// even resolving the host.
+	denied := newODoHRelayTestServer(nil, true, false)
+	r, _ := odohSealedRequest(t, nil, kp, path)
+	w := httptest.NewRecorder()
+	denied.serveODoHRelay(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("default policy: status = %d, want 403 for a non-443 target port", w.Code)
+	}
+
+	// An explicit allowlist replaces the default and admits the port.
+	allowed := newODoHRelayTestServer(odohTestRoots(stub), true, false)
+	odohTestAllowTargetPort(t, allowed, odohHopHost(stub))
+	r, _ = odohSealedRequest(t, nil, kp, path)
+	w = httptest.NewRecorder()
+	allowed.serveODoHRelay(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("explicit allowlist: status = %d, want 200 once the stub port is admitted", w.Code)
 	}
 }

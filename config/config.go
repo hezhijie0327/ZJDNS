@@ -99,6 +99,12 @@ type ODoHEndpoint struct {
 	// certificates.  Client privacy is unaffected either way — the relay
 	// only ever carries HPKE ciphertext.
 	RelaySkipTLSVerify bool `json:"relay_skip_tls_verify,omitzero"`
+	// RelayAllowPorts restricts the target ports a relay may forward to.
+	// Empty means the default (443 only): oDoH targets are HTTPS endpoints,
+	// and an unrestricted relay doubles as a public-internet TLS port
+	// prober.  Explicit entries replace the default (fail-closed, mirroring
+	// the DNSCrypt anonymized relay's allowed_ports).
+	RelayAllowPorts []int `json:"relay_allow_ports,omitzero"`
 }
 
 // CertificateSettings holds the unified TLS, TLCP, and DNSCrypt certificate and key

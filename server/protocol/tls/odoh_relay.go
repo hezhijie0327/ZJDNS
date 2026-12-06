@@ -69,6 +69,25 @@ var (
 	errODoHTargetDenied = errors.New("target denied by relay policy")
 )
 
+// odohTargetPortNum extracts the target port of a parsed routing host
+// (odohParseHopHost guarantees the shape): default 443 when the host carries
+// no port.
+func odohTargetPortNum(host string) int {
+	if _, p, err := net.SplitHostPort(host); err == nil {
+		if n, err := strconv.Atoi(p); err == nil {
+			return n
+		}
+	}
+	return config.DefaultODoHRelayAllowPorts[0]
+}
+
+// odohRelayPortAllowed reports whether port is on the relay's target-port
+// allowlist.
+func (s *Server) odohRelayPortAllowed(port int) bool {
+	_, ok := s.odohRelayPorts[port]
+	return ok
+}
+
 // portString returns the host's port, defaulting to 443 — the relay always
 // forwards over TLS (RFC 9230 §4.1).
 func (t odohTarget) portString() string {
@@ -103,6 +122,15 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request) {
 			status, msg = http.StatusLoopDetected, "routing loop detected"
 		}
 		s.rejectODoHRelay(w, status, odohProxyStatusRequestError, msg)
+		return
+	}
+	// Target-port policy: the relay dials TLS to whatever port the client
+	// names, so an unrestricted list doubles as a public-internet port
+	// prober — the same gap the DNSCrypt anonymized relay closes with
+	// allowed_ports.  Fail-closed: DefaultODoHRelayAllowPorts (443) unless
+	// the operator configures relay_allow_ports.
+	if !s.odohRelayPortAllowed(odohTargetPortNum(target.host)) {
+		s.rejectODoHRelay(w, http.StatusForbidden, odohProxyStatusRequestDenied, "target port denied by relay policy")
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, config.DefaultDOHMaxRequestSize))

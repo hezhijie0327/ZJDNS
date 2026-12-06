@@ -60,11 +60,14 @@ type Config struct {
 	// ODoHRelaySkipTLSVerify disables target certificate verification on
 	// the relay-to-target hop (relay/dual modes).
 	ODoHRelaySkipTLSVerify bool
-	SelfSigned             bool
-	CertFile               string
-	KeyFile                string
-	Domain                 string
-	KTLS                   *KTLSSettings
+	// ODoHRelayAllowPorts is the target-port allowlist of the relay
+	// (relay/dual modes); empty means DefaultODoHRelayAllowPorts.
+	ODoHRelayAllowPorts []int
+	SelfSigned          bool
+	CertFile            string
+	KeyFile             string
+	Domain              string
+	KTLS                *KTLSSettings
 	// TrustedProxies gates proxy-header client-IP extraction on the HTTP
 	// listeners (DoH, DoH3): CF-Connecting-IP / X-Forwarded-For are honoured
 	// only when the socket peer falls inside one of these networks.  Nil
@@ -145,6 +148,8 @@ type Server struct {
 	// odohRelayAllowPrivate records the relay destination policy: false =
 	// only public targets (the dial-time gate in dialODoHRelay).
 	odohRelayAllowPrivate bool
+	// odohRelayPorts is the resolved target-port allowlist (fail-closed).
+	odohRelayPorts map[int]struct{}
 	// odohOnDOH: protocol.odoh.port equals protocol.https.port (and
 	// odohOnDOH3: equals protocol.http3.port).  The DoH listeners own the
 	// port and ServeHTTP routes oDoH requests to the oDoH handlers, so no
@@ -361,6 +366,15 @@ func (s *Server) initODoH() error {
 		// strict by default: public targets only, private ones by explicit
 		// opt-in (otherwise a door into the operator's own network).
 		s.odohRelayAllowPrivate = s.cfg.ODoHRelayAllowPrivate
+		ports := s.cfg.ODoHRelayAllowPorts
+		if len(ports) == 0 {
+			ports = config.DefaultODoHRelayAllowPorts
+		}
+		s.odohRelayPorts = make(map[int]struct{}, len(ports))
+		for _, p := range ports {
+			s.odohRelayPorts[p] = struct{}{}
+		}
+		log.Infof("TLS: oDoH relay target ports: %v", ports)
 		s.odohRelayClient = s.newODoHRelayClient()
 		if s.odohRelayAllowPrivate {
 			log.Warnf("TLS: oDoH relay allows private targets (relay_allow_private) — reachable by any client")

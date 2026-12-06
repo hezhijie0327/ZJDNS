@@ -315,3 +315,7 @@ var (
 	// build-time value (set via ldflags) takes effect.
 	DefaultVersion = "dev"
 )
+
+// DefaultODoHRelayAllowPorts is the fail-closed default target-port policy
+// of the oDoH relay (RFC 9230 targets are HTTPS endpoints).
+var DefaultODoHRelayAllowPorts = []int{443}
