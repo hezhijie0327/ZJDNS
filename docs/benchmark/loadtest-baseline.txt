@@ -22,6 +22,6 @@ proto=http-tlcp  ok=362805   fail=0      qps=72556.8    avg=0.44    ms min=0.22 
 proto=http3      ok=330633   fail=0      qps=66124.5    avg=0.48    ms min=0.07    ms max=11.34   ms
 proto=odoh       ok=153493   fail=0      qps=30693.6    avg=1.04    ms min=0.18    ms max=5.59    ms
 proto=odoh-tlcp  ok=167660   fail=0      qps=33524.9    avg=0.95    ms min=0.42    ms max=5.77    ms
-proto=odoh3 ok=199932   fail=0      qps=39982.0    avg=0.79    ms min=0.17    ms max=8.87    ms
-proto=odoh-relay ok=109262   fail=0      qps=21847.1    avg=1.46    ms min=0.26    ms max=11.07   ms
-proto=odoh-tlcp-relay ok=99457   fail=0      qps=19887.0    avg=1.61    ms min=0.88    ms max=5.78    ms
+proto=odoh3      ok=194534   fail=0      qps=38902.0    avg=0.82    ms min=0.17    ms max=5.04    ms
+proto=odoh-relay  ok=109262   fail=0      qps=21847.1    avg=1.46    ms min=0.26    ms max=11.07   ms
+proto=odoh-tlcp-relay ok=99457     fail=0      qps=19887.0    avg=1.61    ms min=0.88    ms max=5.78    ms
