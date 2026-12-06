@@ -53,7 +53,7 @@ func (r *Recursive) collectBestNSMatch(response *dns.Msg, normalizedQname, query
 		return "", nil, false, &QueryResult{
 			Cacheable: true,
 			Answer:    nil, Authority: nsSlice, Additional: extraSlice,
-			Rcode: rcode, Validated: validated, ECS: ecsResponse,
+			Rcode: rcode, Validated: validated, CryptoValidated: validated, ECS: ecsResponse,
 			Server: config.ProtoRecursive, Poisoned: false, Err: nil,
 		}
 	}
@@ -186,7 +186,7 @@ func (r *Recursive) checkLameDelegation(response *dns.Msg, currentDomain, bestMa
 	return &QueryResult{
 		Cacheable: true,
 		Authority: nsSlice, Additional: extraSlice,
-		Validated: validated, ECS: ecsResponse,
+		Validated: validated, CryptoValidated: validated, ECS: ecsResponse,
 		Server: config.ProtoRecursive,
 	}
 }
@@ -261,7 +261,11 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 
 		if cutValidated, cutErr := r.resolveZoneCut(ctx, response, nameservers, question, currentDomain, ecs, forceTCP, chain, depth); cutErr == nil {
 			*validated = cutValidated
-			if err := r.recordDNSSECFailure(chain, *validated,
+			// RFC 4035 §5.5: with CD=1 the full response is served even on
+			// a bogus zone-cut delegation — recordDNSSECFailure's CD gate
+			// turns the enforce error off and the bogus-class DNSSECEDE
+			// below keeps the result out of every cache.
+			if err := r.recordDNSSECFailure(chain, *validated, question.CD,
 				"bogus zone cut delegation for "+question.Name); err != nil {
 				if log.IsDebug() {
 					log.Debugf("SECURITY: DNSSEC validation failed for %s — zone cut child has DS but RRSIG verification failed", question.Name)
@@ -285,7 +289,7 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 			Cacheable: true,
 			Answer:    answer,
 			Authority: auth, Additional: extra,
-			Validated: *validated, ECS: ecsResponse, Server: config.ProtoRecursive,
+			Validated: *validated, CryptoValidated: *validated, ECS: ecsResponse, Server: config.ProtoRecursive,
 			DNSSECEDE: chain.lastEDECode,
 		}
 	}
@@ -295,7 +299,11 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 		// zone has verified DNSKEYs but the individual records aren't
 		// signed (e.g. Cloudflare challenge subdomains).  Treat as
 		// insecure, not bogus — same behaviour as 1.1.1.1.
-		if r.resolver.DNSSECEnforce && chain.lastEDECode != dns.ExtendedErrorRRSIGsMissing {
+		// RFC 4035 §5.5: with CD=1 the full response is served even when
+		// validation failed — no AD assertion (Validated stays false), and
+		// the bogus-class DNSSECEDE on the served result keeps it out of
+		// every cache (resolver.DNSSECCacheable).  CD=0 fails closed.
+		if r.resolver.DNSSECEnforce && chain.lastEDECode != dns.ExtendedErrorRRSIGsMissing && !question.CD {
 			pool.DefaultMessage.Put(response)
 			return &QueryResult{
 				Cacheable: true,
@@ -315,7 +323,7 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 		Cacheable: true,
 		Answer:    answer,
 		Authority: auth, Additional: extra,
-		Validated: *validated, ECS: ecsResponse, Server: config.ProtoRecursive,
+		Validated: *validated, CryptoValidated: *validated, ECS: ecsResponse, Server: config.ProtoRecursive,
 		DNSSECEDE: chain.lastEDECode,
 	}
 }

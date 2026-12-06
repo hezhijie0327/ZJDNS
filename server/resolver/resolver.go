@@ -28,6 +28,11 @@ type Question struct {
 	Name   string
 	Qtype  uint16
 	Qclass uint16
+	// CD carries the client's RFC 4035 §5.5 Checking-Disabled bit into
+	// resolution: with dnssec_enforce on, a CD=1 query receives the full
+	// response even when validation failed (no AD assertion, never cached),
+	// while CD=0 still fails closed (SERVFAIL).
+	CD bool
 }
 
 // DNSSECError wraps a DNSSEC validation failure with the RFC 8914 EDE code.
@@ -57,7 +62,14 @@ type QueryResult struct {
 	// negative caching indexes exactly these records — the raw authority
 	// section may hold unverified extras that must never drive synthesis.
 	DenialProof []dns.RR
-	Err         error
+	// CryptoValidated reports that Validated rests on cryptographic
+	// verification (the recursive walk's chain of trust), never on the
+	// forwarding AD-flag heuristic (dnssec.IsResponseValid).  RFC 8198
+	// wildcard indexing may only consume results validated this way — a
+	// forwarded AD=1 answer is not authenticated data, and synthesizing
+	// positives from it would assert a trust it never had.
+	CryptoValidated bool
+	Err             error
 }
 
 // BuildQueryFunc is a function type that constructs a DNS query message from a

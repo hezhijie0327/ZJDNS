@@ -117,13 +117,10 @@ func labelsToAdd(originalQname, currentZone string, stepsTaken, minimisationCoun
 	if stepsInPhase > remainingSteps-remainder {
 		cumPhase += stepsInPhase - (remainingSteps - remainder)
 	}
-	// Hold back one label so the full QNAME is only exposed once
-	// stepsTaken >= minimisationCount (the early-return branch) — exposing
-	// all remaining labels a step early would weaken the RFC 9156 §2.3
-	// growth schedule.
-	if cumPhase >= labelsLeft {
-		cumPhase = labelsLeft - 1
-	}
+	// No hold-back: at the last proportional step perStep*remainingSteps +
+	// remainder == labelsLeft exactly, so the full QNAME goes out within the
+	// RFC 9156 §2.3 MAX_MINIMISE_COUNT budget (its 18-label example — 1,1,1,
+	// 1,2,2,2,2,3,3 — fully exposes at iteration 10, not on an 11th query).
 
 	return minimiseOneLabel + cumPhase
 }

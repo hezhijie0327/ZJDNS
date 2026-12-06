@@ -191,8 +191,16 @@ func findClosestEncloser(verified []*dns.NSEC3, qname string, hashAlg uint8, ite
 			return "", false
 		}
 
-		if matchNSEC3(verified, h) != nil {
+		if matched := matchNSEC3(verified, h); matched != nil {
 			if covered {
+				// RFC 6840 §4.1: an NSEC3 with the DNAME bit set must not
+				// prove the nonexistence of subdomains of its owner — the
+				// closest encloser's DNAME redirects every name below it,
+				// so this proof cannot assert qname's absence (RFC 6672
+				// §5.3.4: the DNAME bit signals redirection, not emptiness).
+				if slices.Contains(matched.TypeBitMap, dns.TypeDNAME) {
+					return "", false
+				}
 				return sname, true
 			}
 			// Matched without prior cover — bogus (RFC 5155 §8.3).

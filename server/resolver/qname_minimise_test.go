@@ -166,6 +166,53 @@ func TestMinimiseQNAME_Sequence_Apple(t *testing.T) {
 	}
 }
 
+// TestLabelsToAdd_DeepNameCompletesWithinBudget pins the RFC 9156 §2.3
+// query budget (its 18-label worked example targets full exposure by the
+// last allowed iteration, 1,1,1,1,2,2,2,2,3,3): a deep QNAME must complete
+// minimisation within MAX_MINIMISE_COUNT queries with the final query
+// carrying the full QNAME — the old hold-back forced an extra (11th) query.
+func TestLabelsToAdd_DeepNameCompletesWithinBudget(t *testing.T) {
+	for _, orig := range []string{
+		"a.b.c.d.e.f.g.h.i.j.k.l.",                             // 12 labels
+		"a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.",                 // 18 labels (RFC example)
+		"a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s.t.u.v.w.x.y.z.", // 26 labels
+	} {
+		added, exposed := minimisationSchedule(t, orig)
+		if exposed != dnsutil.Labels(orig) {
+			t.Errorf("%q: exposed %d labels after %d iterations, want the full %d",
+				orig, exposed, len(added), dnsutil.Labels(orig))
+		}
+		if len(added) > config.DefaultQnameMinimiseCount {
+			t.Errorf("%q: minimisation took %d iterations, budget is %d",
+				orig, len(added), config.DefaultQnameMinimiseCount)
+		}
+	}
+}
+
+// minimisationSchedule simulates the walk's minimisation loop for a QNAME:
+// each iteration queries the minimised name (the zone advances to it, as a
+// referral would) and returns the labels added per iteration plus the total
+// exposed when the full QNAME is reached.
+func minimisationSchedule(t *testing.T, orig string) (added []int, exposed int) {
+	t.Helper()
+	zone := "."
+	for step := range config.DefaultQnameMinimiseCount {
+		add := labelsToAdd(orig, zone, step, config.DefaultQnameMinimiseCount, config.DefaultMinimiseOneLabel)
+		name := minimiseQNAME(orig, zone, add)
+		labels := dnsutil.Labels(name)
+		if labels == exposed {
+			t.Fatalf("iteration %d made no progress (name %q)", step+1, name)
+		}
+		added = append(added, labels-exposed)
+		exposed = labels
+		zone = name
+		if dnsutil.Labels(name) == dnsutil.Labels(orig) {
+			return added, exposed
+		}
+	}
+	return added, exposed
+}
+
 // ── minimisationQtype ───────────────────────────────────────────────────────
 
 func TestMinimisationQtype_Normal(t *testing.T) {

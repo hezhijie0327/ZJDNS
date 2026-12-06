@@ -320,11 +320,16 @@ func (r *Recursive) tryRRSIGRetry(ctx context.Context, response *dns.Msg, namese
 	return true
 }
 
-func (r *Recursive) recordDNSSECFailure(chain *dnssecChain, validated bool, msg string) error {
+// recordDNSSECFailure builds the enforce-mode failure for a bogus validated
+// answer.  cd is the RFC 4035 §5.5 Checking-Disabled bit of the original
+// query: "MUST return the full response if and only if the original query had
+// the CD bit set" — a CD=1 query gets the served result (no AD, DNSSECEDE
+// keeps it uncached) instead of the error/SERVFAIL.
+func (r *Recursive) recordDNSSECFailure(chain *dnssecChain, validated, cd bool, msg string) error {
 	if len(chain.childDS) == 0 || validated {
 		return nil
 	}
-	if !r.resolver.DNSSECEnforce {
+	if !r.resolver.DNSSECEnforce || cd {
 		return nil
 	}
 	return &DNSSECError{EDECode: chain.lastEDECode, Message: msg}

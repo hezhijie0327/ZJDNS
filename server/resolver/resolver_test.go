@@ -68,7 +68,10 @@ func TestFindChainStep_BundledMultiHopChain(t *testing.T) {
 		cnameRec("static.cdn.example.com", "ipv6-static.dns.example.com"),
 		aRec("ipv6-static.dns.example.com", "192.0.2.9"),
 	}
-	next, hasTarget := findChainStep(answer, Question{Name: "www.example.com.", Qtype: dns.TypeA})
+	next, hasTarget, yx := findChainStep(answer, Question{Name: "www.example.com.", Qtype: dns.TypeA})
+	if yx {
+		t.Fatal("ordinary CNAME chain must not signal YXDOMAIN")
+	}
 	if next == nil || !strings.EqualFold(next.Target, "static.cdn.example.com.") {
 		t.Fatalf("nextCNAME = %v, want www → static.cdn", next)
 	}
@@ -79,9 +82,9 @@ func TestFindChainStep_BundledMultiHopChain(t *testing.T) {
 
 func TestFindChainStep_CurrentNameHasTerminal(t *testing.T) {
 	answer := []dns.RR{aRec("www.example.com", "192.0.2.1")}
-	next, hasTarget := findChainStep(answer, Question{Name: "www.example.com.", Qtype: dns.TypeA})
-	if next != nil {
-		t.Fatalf("nextCNAME = %v, want nil (chain ends here)", next)
+	next, hasTarget, yx := findChainStep(answer, Question{Name: "www.example.com.", Qtype: dns.TypeA})
+	if next != nil || yx {
+		t.Fatalf("nextCNAME = %v yx=%t, want nil/false (chain ends here)", next, yx)
 	}
 	if !hasTarget {
 		t.Error("A record owned by the queried name should end the chain")
@@ -93,7 +96,10 @@ func TestFindChainStep_SingleHopBundled(t *testing.T) {
 		cnameRec("www.example.com", "cdn.example.com"),
 		aRec("cdn.example.com", "192.0.2.5"),
 	}
-	next, hasTarget := findChainStep(answer, Question{Name: "www.example.com.", Qtype: dns.TypeA})
+	next, hasTarget, yx := findChainStep(answer, Question{Name: "www.example.com.", Qtype: dns.TypeA})
+	if yx {
+		t.Fatal("ordinary CNAME chain must not signal YXDOMAIN")
+	}
 	if next == nil || !strings.EqualFold(next.Target, "cdn.example.com.") {
 		t.Fatalf("nextCNAME = %v, want www → cdn", next)
 	}
@@ -109,7 +115,10 @@ func TestFindChainStep_UnrelatedOwnerTerminal(t *testing.T) {
 		cnameRec("www.example.com", "cdn.example.com"),
 		aRec("other.example.net", "192.0.2.7"),
 	}
-	next, hasTarget := findChainStep(answer, Question{Name: "www.example.com.", Qtype: dns.TypeA})
+	next, hasTarget, yx := findChainStep(answer, Question{Name: "www.example.com.", Qtype: dns.TypeA})
+	if yx {
+		t.Fatal("ordinary CNAME chain must not signal YXDOMAIN")
+	}
 	if next == nil || !strings.EqualFold(next.Target, "cdn.example.com.") {
 		t.Fatalf("nextCNAME = %v, want www → cdn", next)
 	}
@@ -120,9 +129,9 @@ func TestFindChainStep_UnrelatedOwnerTerminal(t *testing.T) {
 
 func TestFindChainStep_WrongType(t *testing.T) {
 	answer := []dns.RR{aaaaRec("www.example.com", "2001:db8::1")}
-	next, hasTarget := findChainStep(answer, Question{Name: "www.example.com.", Qtype: dns.TypeA})
-	if next != nil || hasTarget {
-		t.Fatalf("AAAA records must not count for an A query: next=%v hasTarget=%t", next, hasTarget)
+	next, hasTarget, yx := findChainStep(answer, Question{Name: "www.example.com.", Qtype: dns.TypeA})
+	if next != nil || hasTarget || yx {
+		t.Fatalf("AAAA records must not count for an A query: next=%v hasTarget=%t yx=%t", next, hasTarget, yx)
 	}
 }
 

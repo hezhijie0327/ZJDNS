@@ -47,12 +47,62 @@ func (c *CryptoValidator) verifyNSEC(authSigs []*dns.RRSIG, nsecs []*dns.NSEC, v
 	if denialType == "NXDOMAIN" {
 		return verified, nsecProvesNXDOMAIN(verified, normalizedQname)
 	}
+	return verified, nsecProvesNODATA(verified, normalizedQname, qtype)
+}
+
+// nsecProvesNODATA implements the RFC 4035 §5.4 NODATA checks over the whole
+// verified NSEC set: an NSEC matching the qname whose bitmap lacks QTYPE (§5.4
+// first bullet), or the wildcard-expanded form — the "*.ancestor" record whose
+// bitmap lacks QTYPE/CNAME AND an NSEC covering the literal qname, since the
+// wildcard record alone says nothing about whether qname itself exists (§5.4
+// second bullet: both parts of the proof MUST be validated).
+func nsecProvesNODATA(verified []*dns.NSEC, normalizedQname string, qtype uint16) bool {
 	for _, nsec := range verified {
-		if matchesNSECDenial(nsec, normalizedQname, qtype, denialType) {
-			return verified, true
+		if !matchesNSECDenial(nsec, normalizedQname, qtype, "NODATA") {
+			continue
+		}
+		// RFC 4035 §5.4: the wildcard NODATA proof requires an NSEC covering
+		// the literal qname in addition to the wildcard record — the
+		// wildcard record itself never doubles as the covering proof, so a
+		// lone replayed wildcard NSEC validates nothing.
+		if isWildcardDenialOwner(nsec, normalizedQname) && !hasNSECCovering(verified, normalizedQname, nsec) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// isWildcardDenialOwner reports whether the NSEC is the wildcard-owner record
+// of the RFC 4035 §5.4 wildcard NODATA proof: owner "*.ancestor" with qname
+// below the ancestor (never the qname itself).
+func isWildcardDenialOwner(nsec *dns.NSEC, normalizedQname string) bool {
+	owner := nsec.Header().Name
+	return strings.HasPrefix(owner, "*.") && dnsutil.IsBelow(owner[2:], normalizedQname) &&
+		!dns.EqualName(owner, normalizedQname)
+}
+
+// hasNSECCovering reports whether a verified NSEC covers qname — qname
+// strictly inside (owner, next) proves the name itself does not exist
+// (RFC 4035 §5.4).  skip (the wildcard record of a NODATA proof) and any
+// identical interval never count: §5.4 needs both proofs from distinct
+// records.  DNAME-bit owners are also skipped: RFC 6840 §4.1 bars an NSEC
+// with the DNAME bit set from proving the nonexistence of subdomains of its
+// owner, and a DNAME at the covering record's owner occludes qname.
+func hasNSECCovering(verified []*dns.NSEC, qname string, skip *dns.NSEC) bool {
+	for _, nsec := range verified {
+		if skip != nil && dns.EqualName(nsec.Header().Name, skip.Header().Name) &&
+			dns.EqualName(nsec.NextDomain, skip.NextDomain) {
+			continue
+		}
+		if nsecDeniesNothingBelow(nsec, qname) {
+			continue
+		}
+		if isDomainInRange(qname, nsec.Header().Name, nsec.NextDomain) {
+			return true
 		}
 	}
-	return verified, false
+	return false
 }
 
 // nsecProvesNXDOMAIN implements RFC 4035 §5.4 over the whole verified NSEC
@@ -68,11 +118,21 @@ func nsecProvesNXDOMAIN(verified []*dns.NSEC, qname string) bool {
 		if !isDomainInRange(qname, owner, next) {
 			continue
 		}
+		// RFC 6840 §4.1: a DNAME at the covering record's owner occludes
+		// everything below it — this NSEC proves nothing about qname.
+		if nsecDeniesNothingBelow(nsec, qname) {
+			continue
+		}
 		wildcard := wildcardAtEncloser(commonAncestor(owner, next))
-		if isDomainInRange(wildcard, owner, next) {
+		// The same DNAME bar applies when the covering NSEC spans the
+		// wildcard: the wildcard name is a subdomain of its owner.
+		if isDomainInRange(wildcard, owner, next) && !nsecDeniesNothingBelow(nsec, wildcard) {
 			return true
 		}
 		for _, other := range verified {
+			if nsecDeniesNothingBelow(other, wildcard) {
+				continue
+			}
 			if isDomainInRange(wildcard, other.Header().Name, other.NextDomain) {
 				return true
 			}
@@ -202,6 +262,15 @@ func matchesNSECDenial(nsec *dns.NSEC, normalizedQname string, qtype uint16, den
 	}
 	owner := nsec.Header().Name
 	if dns.EqualName(owner, normalizedQname) {
+		// RFC 6840 §4.1: an ancestor-delegation bitmap (NS set, SOA clear) at
+		// the qname proves NODATA only for DS — all other RRs at the
+		// delegation name belong to the child zone, which this parent-side
+		// record says nothing about.  DS is the one type the parent is
+		// authoritative for (RFC 4035 §5.2), so its absence in the bitmap IS
+		// the authenticated no-DS proof.
+		if isAncestorDelegationBitmap(nsec) {
+			return qtype == dns.TypeDS && !slices.Contains(nsec.TypeBitMap, dns.TypeDS)
+		}
 		// RFC 6840 §4.3: CNAME bit set means a CNAME exists
 		// at this name — NODATA is false.
 		if slices.Contains(nsec.TypeBitMap, dns.TypeCNAME) {
@@ -213,6 +282,11 @@ func matchesNSECDenial(nsec *dns.NSEC, normalizedQname string, qtype uint16, den
 	// exist, *.zone exists without QTYPE) is proven by the NSEC at the
 	// wildcard owner *.ancestor whose bitmap lacks QTYPE and CNAME.
 	if strings.HasPrefix(owner, "*.") && dnsutil.IsBelow(owner[2:], normalizedQname) {
+		// RFC 6840 §4.1: a DNAME at the wildcard's parent occludes the
+		// subdomain space — this record proves nothing about qname.
+		if slices.Contains(nsec.TypeBitMap, dns.TypeDNAME) {
+			return false
+		}
 		if slices.Contains(nsec.TypeBitMap, dns.TypeCNAME) {
 			return false
 		}
@@ -376,6 +450,20 @@ func isAncestorDelegationBitmap(nsec *dns.NSEC) bool {
 	hasNS := slices.Contains(nsec.TypeBitMap, dns.TypeNS)
 	hasSOA := slices.Contains(nsec.TypeBitMap, dns.TypeSOA)
 	return hasNS && !hasSOA
+}
+
+// nsecDeniesNothingBelow reports whether the NSEC's type bitmap forbids using
+// the record to prove the nonexistence of names strictly below its owner —
+// the RFC 6840 §4.1 DNAME rule: a DNAME at the owner redirects (occludes) the
+// whole subdomain space, so the record proves nothing about subnames.  An
+// exact match at the owner itself is unaffected (RFC 6672 §5.3.2 — the DNAME
+// bit only asserts the DNAME RRset exists).
+func nsecDeniesNothingBelow(nsec *dns.NSEC, name string) bool {
+	if !slices.Contains(nsec.TypeBitMap, dns.TypeDNAME) {
+		return false
+	}
+	owner := dnsutil.Fqdn(nsec.Header().Name)
+	return dnsutil.IsBelow(owner, name) && !dns.EqualName(owner, name)
 }
 
 // nsecRRsetKey builds a canonical RRset identity for TTL capping. Mirror of

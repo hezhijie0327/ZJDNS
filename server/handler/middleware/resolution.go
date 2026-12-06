@@ -41,16 +41,23 @@ func (m *Resolution) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		qclass := qctx.Qclass
 		ecsOpt := qctx.ECSOpt
 		dnssecOK := qctx.ClientRequestedDNSSEC
+		// RFC 4035 §5.5: the client's CD bit rides into resolution on the
+		// question — with dnssec_enforce on, CD=1 must receive the full
+		// response even when validation failed, CD=0 still SERVFAILs.
+		cd := qctx.Req.CheckingDisabled
 
-		question := handler.Question{Name: qname, Qtype: qtype, Qclass: qclass}
+		question := handler.Question{Name: qname, Qtype: qtype, Qclass: qclass, CD: cd}
 
 		// Singleflight dedup: if another goroutine is already resolving the
-		// same query, wait for its result.
+		// same query, wait for its result.  dnssecOK never reaches the
+		// resolver — it exists purely as a key differentiator, so CD folds
+		// into it: a CD=0 enforce-SERVFAIL and a CD=1 full response for the
+		// same name must never share one dedup result.
 		if m.pending != nil {
 			if log.IsDebug() {
 				log.Debugf("RECURSION: resolving %s %s", qname, dns.TypeToString[qtype])
 			}
-			qr := m.pending.DoJoin(qname, qtype, qclass, ecsOpt, dnssecOK, func() *resolver.QueryResult {
+			qr := m.pending.DoJoin(qname, qtype, qclass, ecsOpt, dnssecOK || cd, func() *resolver.QueryResult {
 				return m.resolver.Query(ctx, question, ecsOpt)
 			})
 			if qr == nil {

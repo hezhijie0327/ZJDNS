@@ -773,10 +773,17 @@ func nsecAppendixB(r *nsecRange, qname string) (*nsecRange, bool, bool) {
 	// is present and the SOA bit is absent, then discard — the NSEC is from a
 	// parent zone" (delegation intervals prove nothing below the cut).
 	if dnsutil.IsBelow(owner, qname) {
-		if nsec, _ := r.rrset[0].(*dns.NSEC); nsec != nil &&
-			slices.Contains(nsec.TypeBitMap, dns.TypeNS) &&
-			!slices.Contains(nsec.TypeBitMap, dns.TypeSOA) {
-			return nil, false, false
+		if nsec, _ := r.rrset[0].(*dns.NSEC); nsec != nil {
+			// RFC 6840 §4.1: the same subtree bar applies to a DNAME-bit
+			// owner — the DNAME redirects (occludes) everything below, so
+			// this interval proves nothing about qname.
+			if slices.Contains(nsec.TypeBitMap, dns.TypeDNAME) {
+				return nil, false, false
+			}
+			if slices.Contains(nsec.TypeBitMap, dns.TypeNS) &&
+				!slices.Contains(nsec.TypeBitMap, dns.TypeSOA) {
+				return nil, false, false
+			}
 		}
 	}
 	// Interval membership, split by wrap-around shape.
