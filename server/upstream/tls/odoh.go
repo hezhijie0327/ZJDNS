@@ -292,7 +292,20 @@ func (c *Client) odohConfigFor(ctx context.Context, ep *odohEndpoint, server *co
 			return &e.prepared, nil
 		}
 	}
+	// Singleflight: concurrent misses share one fetch; the leader's result
+	// (or error) serves the whole batch.
+	entry, err, _ := c.odohConfigGroup.Do(ctx, key, func(fetchCtx context.Context) (*odohConfigEntry, error) {
+		return c.fetchODoHConfig(fetchCtx, ep, server, transport)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &entry.prepared, nil
+}
 
+// fetchODoHConfig performs one /.well-known/odohconfigs GET and caches the
+// prepared config.  Runs inside odohConfigFor's singleflight.
+func (c *Client) fetchODoHConfig(ctx context.Context, ep *odohEndpoint, server *config.UpstreamServer, transport odohTransport) (*odohConfigEntry, error) {
 	cfgURL := *ep.url
 	cfgURL.Path = config.DefaultODoHConfigPath
 	cfgURL.RawQuery = ""
@@ -300,7 +313,7 @@ func (c *Client) odohConfigFor(ctx context.Context, ep *odohEndpoint, server *co
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/ohttp-keys")
+	req.Header.Set("Accept", config.MimeTypeODOHConfigs)
 	req.Header.Set("User-Agent", "")
 
 	client := transport.newClient(ep.url.Host, ep.name)
@@ -326,10 +339,10 @@ func (c *Client) odohConfigFor(ctx context.Context, ep *odohEndpoint, server *co
 	}
 	entry := &odohConfigEntry{prepared: prepared, fetched: time.Now()}
 	if c.odohConfigs != nil {
-		c.odohConfigs.Set(key, entry)
+		c.odohConfigs.Set(ep.url.Host, entry)
 	}
 	log.Debugf("UPSTREAM: fetched oDoH configs from %s (key_id %x)", cfgURL.String(), entry.prepared.KeyID())
-	return &entry.prepared, nil
+	return entry, nil
 }
 
 // odohEndpointFor returns the cached endpoint for server, building it on

@@ -15,14 +15,6 @@
         "port": "443",
         "endpoint": "/dns-query"
       },
-      "odoh": {
-        "port": "443",
-        "endpoint": "/dns-query",
-        "mode": "dual",
-        "key_seed": "",
-        "relay_allow_private": false,
-        "relay_skip_tls_verify": false
-      },
       "tlcp": "853",
       "http_tlcp": {
         "port": "443",
@@ -30,7 +22,12 @@
       },
       "dtls": "853",
       "dtlcp": "853",
-      "dnscrypt": "443"
+      "dnscrypt": "443",
+      "odoh": {
+        "port": "443",
+        "endpoint": "/dns-query",
+        "mode": "dual"
+      }
     },
     "certificate": {
       "domain": "dns.example.com",
@@ -39,14 +36,23 @@
       },
       "dnscrypt": {
         "private_key": "34E2546B6F4C1FCE695E0C62DD3D74D39CEA52C70A283E7615EF4B67F82178D51A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074",
-        "public_key": "1A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074"
+        "public_key": "1A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074",
+        "anonymized_dns": {
+          "enabled": true,
+          "allowed_ports": [
+            443,
+            53
+          ],
+          "blacklisted_ips": [
+            "100.64.0.0/10"
+          ]
+        }
       }
     },
     "features": {
       "ktls": {
         "kernel_tx": true
       },
-      "state_file": "./zjdns.state",
       "dnssec_enforce": true,
       "address_family": "dual",
       "ddr": {
@@ -79,6 +85,7 @@
           }
         }
       },
+      "state_file": "./zjdns.state",
       "latency_probe": [
         {
           "protocol": "ping",
@@ -159,6 +166,82 @@
     },
     {
       "address": "sdns://AgMAAAAAAAAABzkuOS45LjkgKhX11qy258CQGt5Ou8dDsszUiQMrRuFkLwaTaDABJYoSZG5zOS5xdWFkOS5uZXQ6NDQzCi9kbnMtcXVlcnk"
+    },
+    {
+      "address": "223.5.5.5:853",
+      "protocol": "tlcp",
+      "server_name": "dns.alidns.com"
+    },
+    {
+      "address": "https://223.5.5.5:443/dns-query",
+      "protocol": "http-tlcp",
+      "server_name": "dns.alidns.com"
+    },
+    {
+      "address": "223.6.6.6:853",
+      "protocol": "dtlcp",
+      "server_name": "dns.alidns.com"
+    },
+    {
+      "address": "223.6.6.6:853",
+      "protocol": "dtls",
+      "server_name": "dns.alidns.com"
+    },
+    {
+      "address": "https://odoh.example.com/dns-query",
+      "protocol": "odoh",
+      "server_name": "odoh.example.com"
+    },
+    {
+      "address": "https://odoh.example.com/dns-query",
+      "protocol": "odoh-tlcp",
+      "server_name": "odoh.example.com"
+    },
+    {
+      "address": "https://odoh.example.com/dns-query",
+      "protocol": "odoh3",
+      "server_name": "odoh.example.com",
+      "relay": "https://odoh-proxy.example.com/proxy{?targethost,targetpath}"
+    },
+    {
+      "address": "203.0.113.10:8443",
+      "protocol": "dnscrypt",
+      "server_name": "2.dnscrypt-cert.example.com",
+      "public_key": "1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53",
+      "pqdnscrypt": true,
+      "ephemeral_keys": true,
+      "anonymized_relay": "203.0.113.7:443"
+    },
+    {
+      "address": "203.0.113.10:8443",
+      "protocol": "dnscrypt-tcp",
+      "server_name": "2.dnscrypt-cert.example.com",
+      "public_key": "1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53"
+    },
+    {
+      "address": "sdns://gQ8yMDMuMC4xMTMuNzo0NDM/AQMAAAAAAAAADDkuOS45Ljk6ODQ0MyBnyEe4yHWM0SAkVUO-dWdG3zTfHYTAC4xHA2jfgh2GPhkyLmRuc2NyeXB0LWNlcnQucXVhZDkubmV0"
+    },
+    {
+      "address": "9.9.9.9:53",
+      "protocol": "udp",
+      "privacy_profile": "strict",
+      "skip_cache": true,
+      "poisonguard": true,
+      "spoofguard": true,
+      "hopguard": true,
+      "capsguard": true,
+      "mqtype": [
+        1,
+        28
+      ]
+    },
+    {
+      "address": "9.9.9.9:53",
+      "protocol": "tcp",
+      "splitguard": true
+    },
+    {
+      "protocol": "recursive"
     },
     {
       "address": "https://1.1.1.1/dns-query",

@@ -14,6 +14,7 @@ import (
 	"zjdns/internal/ktls"
 	"zjdns/internal/log"
 	"zjdns/internal/lrumap"
+	"zjdns/internal/pending"
 	"zjdns/server/upstream/pool"
 	socks5 "zjdns/server/upstream/socks5"
 
@@ -49,6 +50,10 @@ type Client struct {
 	// odohEndpoints caches the per-upstream oDoH target/relay pair keyed by
 	// *UpstreamServer identity — see odohEndpoint.
 	odohEndpoints *lrumap.Map[*config.UpstreamServer, *odohEndpoint]
+	// odohConfigGroup singleflights target key-config fetches: a burst of
+	// first queries against one target must produce one GET
+	// /.well-known/odohconfigs, not one per goroutine.
+	odohConfigGroup *pending.ResultGroup[string, *odohConfigEntry]
 	// odohConfigs caches fetched target key configs (RFC 9230 §5) by target
 	// host, refreshed on expiry or a 401 rejection.
 	odohConfigs *lrumap.Map[string, *odohConfigEntry]
@@ -86,6 +91,7 @@ func New(
 		doh3Transports:   lrumap.New[string, *http.Client](config.DefaultTransportMax),
 		dohEndpoints:     lrumap.New[*config.UpstreamServer, *dohEndpoint](config.DefaultTransportMax * 2),
 		odohEndpoints:    lrumap.New[*config.UpstreamServer, *odohEndpoint](config.DefaultTransportMax * 2),
+		odohConfigGroup:  pending.NewResultGroup[string, *odohConfigEntry](),
 		odohConfigs:      lrumap.New[string, *odohConfigEntry](config.DefaultTransportMax),
 		getProxy:         getProxy,
 		timeout:          timeout,

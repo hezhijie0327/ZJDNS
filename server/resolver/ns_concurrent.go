@@ -26,10 +26,6 @@ import (
 // defense-provenance flag.
 type nsResponse struct {
 	msg *dns.Msg
-	// uncertain marks a response served without a positive UDP defense
-	// verification (Result.Uncertain) — the walk's terminal result must
-	// inherit it so the answer is marked no-cache.
-	uncertain bool
 }
 
 // withEarlierTimeout derives a timeout context only when it tightens the
@@ -44,9 +40,9 @@ func withEarlierTimeout(ctx context.Context, d time.Duration) (context.Context, 
 	return context.WithTimeout(ctx, d)
 }
 
-func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers []string, question Question, ecs *edns.ECSOption, forceTCP bool, currentDomain string, detector defense.Detector, narrow bool) (*dns.Msg, defense.Verdict, bool, error) {
+func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers []string, question Question, ecs *edns.ECSOption, forceTCP bool, currentDomain string, detector defense.Detector, narrow bool) (*dns.Msg, defense.Verdict, error) {
 	if len(nameservers) == 0 {
-		return nil, defense.VerdictClean, false, errors.New("no nameservers")
+		return nil, defense.VerdictClean, errors.New("no nameservers")
 	}
 
 	// Drop the address family this host cannot reach (probed once at
@@ -55,7 +51,7 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 	// the per-query error log noise.  Ordering (latency-sorted) is kept.
 	nameservers = filterByFamily(nameservers, r.addressFamily)
 	if len(nameservers) == 0 {
-		return nil, defense.VerdictClean, false, errors.New("no nameservers")
+		return nil, defense.VerdictClean, errors.New("no nameservers")
 	}
 
 	deadlineCtx, deadlineCancel := withEarlierTimeout(ctx, config.DefaultRecursiveQueryTimeout)
@@ -256,7 +252,7 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 					}
 
 					select {
-					case resultChan <- nsResponse{msg: result.Response, uncertain: result.Uncertain}:
+					case resultChan <- nsResponse{msg: result.Response}:
 						cancel()
 						return nil
 					case <-queryCtx.Done():
@@ -283,7 +279,7 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 						}
 					}
 
-					nxReply0 := &nsResponse{msg: result.Response, uncertain: result.Uncertain}
+					nxReply0 := &nsResponse{msg: result.Response}
 					if !nxdomainMsg.CompareAndSwap(nil, nxReply0) {
 						pool.DefaultMessage.Put(result.Response)
 					} else {
@@ -381,7 +377,7 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 	// NXDOMAIN (if any) to the pool, carries the poison verdict, and drains
 	// orphan responses that slipped into the buffer between the winner's
 	// send and cancel() propagation.
-	serveWinner := func(won nsResponse) (*dns.Msg, defense.Verdict, bool, error) {
+	serveWinner := func(won nsResponse) (*dns.Msg, defense.Verdict, error) {
 		if nx := nxdomainMsg.Load(); nx != nil {
 			pool.DefaultMessage.Put(nx.msg)
 		}
@@ -393,7 +389,7 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 			case m := <-resultChan:
 				pool.DefaultMessage.Put(m.msg)
 			default:
-				return won.msg, verdict, won.uncertain, nil
+				return won.msg, verdict, nil
 			}
 		}
 	}
@@ -443,13 +439,13 @@ waitLoop:
 					if poisonRejected.Load() {
 						verdict = defense.VerdictPoisoned
 					}
-					return won.msg, verdict, won.uncertain, nil
+					return won.msg, verdict, nil
 				default:
 				}
 				if poisonRejected.Load() {
 					verdict = defense.VerdictPoisoned
 				}
-				return nx.msg, verdict, nx.uncertain, nil
+				return nx.msg, verdict, nil
 			}
 			if deferralTimer == nil {
 				deferralTimer = time.NewTimer(config.DefaultNXDOMAINDeferralWindow)
@@ -458,7 +454,7 @@ waitLoop:
 		case <-deferralCh:
 			nx := nxdomainMsg.Load()
 			if nx == nil { // unreachable: the channel only fires after a store
-				return nil, verdict, false, errors.New("no successful response")
+				return nil, verdict, errors.New("no successful response")
 			}
 			// Mirror serveWinner's drain: a NOERROR winner can enter the
 			// buffered channel concurrently with this timer fire, and the
@@ -469,13 +465,13 @@ waitLoop:
 				if poisonRejected.Load() {
 					verdict = defense.VerdictPoisoned
 				}
-				return won.msg, verdict, won.uncertain, nil
+				return won.msg, verdict, nil
 			default:
 			}
 			if poisonRejected.Load() {
 				verdict = defense.VerdictPoisoned
 			}
-			return nx.msg, verdict, nx.uncertain, nil
+			return nx.msg, verdict, nil
 		case <-errgroupDone:
 			break waitLoop
 		case <-ctx.Done():
@@ -496,7 +492,7 @@ waitLoop:
 		if poisonRejected.Load() {
 			verdict = defense.VerdictPoisoned
 		}
-		return won.msg, verdict, won.uncertain, nil
+		return won.msg, verdict, nil
 	default:
 	}
 
@@ -505,23 +501,23 @@ waitLoop:
 		if poisonRejected.Load() {
 			verdict = defense.VerdictPoisoned
 		}
-		return nx.msg, verdict, nx.uncertain, nil
+		return nx.msg, verdict, nil
 	}
 
 	if poisonRejected.Load() {
 		verdict = defense.VerdictPoisoned
 	}
 	if waitErr != nil {
-		return nil, verdict, false, waitErr
+		return nil, verdict, waitErr
 	}
 	// The level deadline can expire while the parent ctx has none — surface
 	// DeadlineExceeded instead of a generic failure so callers can tell a
 	// timeout from an all-servers refusal.
 	if err := deadlineCtx.Err(); err != nil {
-		return nil, verdict, false, err
+		return nil, verdict, err
 	}
 	log.Debugf("RECURSION: all %d nameservers failed for %s (zone=%s)", len(nameservers), question.Name, currentDomain)
-	return nil, verdict, false, errors.New("no successful response")
+	return nil, verdict, errors.New("no successful response")
 }
 
 // retryWithoutEDNS attempts a query without EDNS options and sends the result
@@ -572,7 +568,7 @@ func (r *Recursive) retryWithoutEDNS(ctx context.Context, resultChan chan<- nsRe
 	}
 
 	select {
-	case resultChan <- nsResponse{msg: retryResult.Response, uncertain: retryResult.Uncertain}:
+	case resultChan <- nsResponse{msg: retryResult.Response}:
 		cancel()
 	case <-ctx.Done():
 		pool.DefaultMessage.Put(retryResult.Response)

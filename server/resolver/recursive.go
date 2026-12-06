@@ -38,10 +38,6 @@ type pendingChainUpdate struct {
 	nsNames  []*dns.NS
 	addrs    []string
 	verdict  defense.Verdict
-	// uncertain marks the referral answer that produced this delegation as
-	// defense-uncertain (no positive UDP verification) — its join must not
-	// seed the delegation cache, same gate as the MQ warm.
-	uncertain bool
 }
 
 // Recursive performs iterative DNS resolution by walking the root, TLD, and
@@ -176,7 +172,7 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 
 	// Root-domain query (normalizedQname is empty for the root zone ".").
 	if normalizedQname == "." {
-		response, verdict, hopUncertain, err := r.queryNameserversConcurrent(ctx, nameservers, question, ecs, forceTCP, currentDomain, r.resolver.validator.Poisonguard, infra)
+		response, verdict, err := r.queryNameserversConcurrent(ctx, nameservers, question, ecs, forceTCP, currentDomain, r.resolver.validator.Poisonguard, infra)
 		if verdict == defense.VerdictPoisoned {
 			poisonSeen = true
 			// A successful-but-poisoned UDP response for the root zone must
@@ -208,7 +204,6 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		answer, authority, additional := response.Answer, response.Ns, response.Extra
 		pool.DefaultMessage.Put(response)
 		qr := QueryResult{Cacheable: true, Answer: answer, Authority: authority, Additional: additional, Rcode: rcode, Validated: cryptoValidated, ECS: ecsResponse, Server: config.ProtoRecursive, Poisoned: poisonSeen, DNSSECEDE: chain.lastEDECode, Truncated: truncated}
-		applyDefenseUncertainty(&qr, hopUncertain)
 		return qr
 	}
 
@@ -287,7 +282,7 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 			}()
 		}
 
-		response, verdict, hopUncertain, err := r.queryNameserversConcurrent(ctx, nameservers, queryQuestion, ecs, forceTCP, currentDomain, r.resolver.validator.Poisonguard, infra)
+		response, verdict, err := r.queryNameserversConcurrent(ctx, nameservers, queryQuestion, ecs, forceTCP, currentDomain, r.resolver.validator.Poisonguard, infra)
 		// The verify memo deduplicates verifications of ONE response — clear
 		// it as each new response arrives: a Put-and-continue at a later
 		// level recycles the pointer, and a pool Get may hand it back with
@@ -306,9 +301,7 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		// level's query instead of serializing before the walk continued.
 		if pendingChain != nil {
 			<-pendingChain.done
-			// A defense-uncertain referral (no positive UDP verification)
-			// must not seed the delegation cache — same gate as the MQ warm.
-			if len(pendingChain.addrs) > 0 && !pendingChain.uncertain {
+			if len(pendingChain.addrs) > 0 {
 				r.storeDelegation(pendingChain.zone, pendingChain.parent, pendingChain.nsNames, pendingChain.addrs, chain, pendingChain.verdict)
 			}
 			pool.DefaultMessage.Put(pendingChain.response)
@@ -365,7 +358,7 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		// defense-uncertain level (hopguard learning / capsguard
 		// unverified) must not warm the cache — the forwarding path applies
 		// the same gate to its MQ warm.
-		if len(r.mqtype) > 0 && !hopUncertain {
+		if len(r.mqtype) > 0 {
 			if mqr, invalid := parseMQResponse(response); mqr != nil && !invalid {
 				r.resolver.warmFromMQResponse(response, queryQuestion.Name, queryQuestion.Qclass, mqr, ecsResponse, cryptoValidated)
 				response.Answer = stripMQBundled(response.Answer, mqr.Types)
@@ -397,7 +390,6 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		}
 
 		if termRes := r.processAnswerWithDNSSEC(ctx, response, nameservers, question, currentDomain, ecs, forceTCP, chain, &validated, ecsResponse, depth); termRes != nil {
-			applyDefenseUncertainty(termRes, hopUncertain)
 			return *termRes
 		}
 
@@ -426,7 +418,6 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		bestMatch, bestNSRecords, cont, termRes := r.collectBestNSMatch(response, normalizedQname, queryQuestion.Name, qname, qnameMinimise, validated, ecsResponse)
 		if termRes != nil {
 			termRes.DenialProof = denialProof
-			applyDefenseUncertainty(termRes, hopUncertain)
 			return *termRes
 		}
 		if cont {
@@ -449,7 +440,6 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 			continue
 		}
 		if termRes := r.checkLameDelegation(response, currentDomain, bestMatch, validated, ecsResponse); termRes != nil {
-			applyDefenseUncertainty(termRes, hopUncertain)
 			return *termRes
 		}
 
@@ -512,14 +502,13 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 			}()
 			<-nsDone
 			pendingChain = &pendingChainUpdate{
-				done:      chainDone,
-				response:  response, // still read by the background update — Put after the join
-				zone:      currentDomain,
-				parent:    parentDomain,
-				nsNames:   bestNSRecords,
-				addrs:     nsResult.addrs,
-				verdict:   verdict,
-				uncertain: hopUncertain,
+				done:     chainDone,
+				response: response, // still read by the background update — Put after the join
+				zone:     currentDomain,
+				parent:   parentDomain,
+				nsNames:  bestNSRecords,
+				addrs:    nsResult.addrs,
+				verdict:  verdict,
 			}
 		} else {
 			var wg sync.WaitGroup
@@ -547,11 +536,7 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 			// moves to pendingChain (Put after the join).  The empty-address
 			// failure is reported by the next iteration's query attempt after
 			// the join, so the walk fails instead of stalling here.
-			// Defense-uncertain referral glue is not cached — same gate as
-			// the MQ warm.
-			if !hopUncertain {
-				r.cacheGlueRecords(nsResult.glue)
-			}
+			r.cacheGlueRecords(nsResult.glue)
 			nameservers = nsResult.addrs
 			if dnsutil.Labels(dnsutil.Fqdn(currentDomain)) == 1 {
 				tldServers = nameservers
@@ -564,13 +549,8 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 			return QueryResult{Cacheable: true, Poisoned: poisonSeen, Err: fmt.Errorf("could not resolve nameservers for %s", bestMatch)}
 		}
 
-		// A defense-uncertain referral (no positive UDP verification) must
-		// not seed the glue or delegation caches — same gate as the MQ warm
-		// above.
-		if !hopUncertain {
-			r.cacheGlueRecords(nsResult.glue)
-			r.storeDelegation(currentDomain, parentDomain, bestNSRecords, nsResult.addrs, chain, verdict)
-		}
+		r.cacheGlueRecords(nsResult.glue)
+		r.storeDelegation(currentDomain, parentDomain, bestNSRecords, nsResult.addrs, chain, verdict)
 
 		pool.DefaultMessage.Put(response)
 		nameservers = nsResult.addrs
@@ -579,22 +559,5 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		if dnsutil.Labels(dnsutil.Fqdn(currentDomain)) == 1 {
 			tldServers = nameservers
 		}
-	}
-}
-
-// applyDefenseUncertainty marks a terminal walk result that was served
-// without a positive UDP defense verification (hopguard baseline still
-// learning or TTL capture unavailable; capsguard unrandomized retry or
-// downgraded address): the answer is served to the client but never
-// cached, and the ZJDNS-private EDE 65281 tells downstream instances to
-// refuse it too — a poisoned answer's blast radius is one query, not its
-// TTL.
-func applyDefenseUncertainty(qr *QueryResult, uncertain bool) {
-	if qr == nil || !uncertain {
-		return
-	}
-	qr.Cacheable = false
-	if qr.UpstreamEDE == nil {
-		qr.UpstreamEDE = edns.DefenseUncertainEDE()
 	}
 }

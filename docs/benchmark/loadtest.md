@@ -93,7 +93,7 @@ dig @127.0.0.1 -p 10533 www.bench.test A +short   # should print 1.2.3.4
 
 ```text
 Usage:
-  -proto string      Protocol: udp tcp tls quic https http3 odoh odoh-tlcp odoh-http3 dtls tlcp http-tlcp dtlcp dnscrypt dnscrypt-tcp
+  -proto string      Protocol: udp tcp tls quic https http3 odoh odoh-tlcp odoh3 dtls tlcp http-tlcp dtlcp dnscrypt dnscrypt-tcp
   -addr string       Server address (full URL for https/http3/odoh*/http-tlcp)
   -servername string TLS ServerName (provider name for DNSCrypt)
   -public-key string DNSCrypt provider public key (hex)
@@ -197,7 +197,7 @@ done
 > client binaries (four combinations) before reading the diff.
 ### oDoH over TLCP / HTTP/3 and the shared web port
 
-`odoh-tlcp` and `odoh-http3` carry every client hop over TLCP (HTTP/1.1) and
+`odoh-tlcp` and `odoh3` carry every client hop over TLCP (HTTP/1.1) and
 QUIC respectively, so the target must be reachable on those record layers —
 `http_tlcp.port` and `http3.port` equal to `odoh.port`.  That is the shared
 web-port shape: one port with HTTPS + HTTPoverTLCP on TCP, HTTP3 on UDP, and
@@ -256,7 +256,7 @@ chmod 600 /tmp/zjdns-bench/server-odoh.json /tmp/zjdns-bench/server-relay.json
 
 U=https://127.0.0.1:11443/dns-query
 R="https://127.0.0.1:11446/proxy{?targethost,targetpath}"
-for proto in https http-tlcp http3 odoh odoh-tlcp odoh-http3; do
+for proto in https http-tlcp http3 odoh odoh-tlcp odoh3; do
   /tmp/benchclient -proto "$proto" -addr "$U" -workers 32 -seconds 5 \
     -o docs/benchmark/loadtest-baseline.txt
   sleep 20

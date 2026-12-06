@@ -20,7 +20,7 @@ import (
 
 // odohProtocols are the oDoH transports — the only upstream protocols a
 // relay URI template applies to.
-var odohProtocols = map[string]bool{ProtoODOH: true, ProtoODOHTLCP: true, ProtoODOHHTTP3: true}
+var odohProtocols = map[string]bool{ProtoODOH: true, ProtoODOHTLCP: true, ProtoODOH3: true}
 
 func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) error {
 	validProtocols := map[string]bool{
@@ -32,13 +32,13 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 		ProtoTCP: true,
 
 		// TLS-based
-		ProtoTLS:       true,
-		ProtoQUIC:      true,
-		ProtoHTTPS:     true,
-		ProtoHTTP3:     true,
-		ProtoDTLS:      true,
-		ProtoODOH:      true,
-		ProtoODOHHTTP3: true,
+		ProtoTLS:   true,
+		ProtoQUIC:  true,
+		ProtoHTTPS: true,
+		ProtoHTTP3: true,
+		ProtoDTLS:  true,
+		ProtoODOH:  true,
+		ProtoODOH3: true,
 
 		// DNSCrypt
 		ProtoDNSCrypt:    true,
@@ -65,7 +65,7 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 			// sdns:// string is not a valid host:port or URL.
 			if !strings.HasPrefix(server.Address, "sdns://") {
 				switch protocol {
-				case ProtoHTTPS, ProtoHTTP3, ProtoHTTPTLCP, ProtoODOH, ProtoODOHTLCP, ProtoODOHHTTP3:
+				case ProtoHTTPS, ProtoHTTP3, ProtoHTTPTLCP, ProtoODOH, ProtoODOHTLCP, ProtoODOH3:
 					// URL-form addresses.  net.SplitHostPort is useless
 					// here (it happily splits "http://host/path" into host
 					// "http"), so parse the URL form directly: an https
@@ -142,7 +142,7 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 		}
 		if server.Relay != "" {
 			if !odohProtocols[protocol] {
-				return fmt.Errorf("upstream server %d: relay is only valid for the oDoH protocols %s, %s, %s", i, ProtoODOH, ProtoODOHTLCP, ProtoODOHHTTP3)
+				return fmt.Errorf("upstream server %d: relay is only valid for the oDoH protocols %s, %s, %s", i, ProtoODOH, ProtoODOHTLCP, ProtoODOH3)
 			}
 			if err := validateODoHRelayTemplate(server.Relay); err != nil {
 				return fmt.Errorf("upstream server %d: relay invalid: %w", i, err)

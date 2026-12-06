@@ -6,7 +6,7 @@
   "upstream": [
     {
       "address": "https://127.0.0.1:20443/dns-query",
-      "protocol": "odoh-http3",
+      "protocol": "odoh3",
       "server_name": "zjdns-test.local",
       "skip_tls_verify": true
     }

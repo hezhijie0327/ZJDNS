@@ -185,7 +185,7 @@ func protocolMatchesStamp(userProto string, stampProto zstamp.ProtoType) bool {
 		return userProto == ProtoQUIC
 	case zstamp.ProtoODoHTarget:
 		// The target is reached over whichever oDoH transport is chosen.
-		return userProto == ProtoODOH || userProto == ProtoODOHTLCP || userProto == ProtoODOHHTTP3
+		return userProto == ProtoODOH || userProto == ProtoODOHTLCP || userProto == ProtoODOH3
 	default:
 		return false
 	}

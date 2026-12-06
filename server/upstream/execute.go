@@ -175,7 +175,7 @@ func (c *Client) executeSecureQuery(ctx context.Context, msg *dns.Msg, server *c
 		return c.tlsClient.ExecuteHTTP3(ctx, msg, server)
 	case config.ProtoODOH:
 		return c.tlsClient.ExecuteODoH(ctx, msg, server)
-	case config.ProtoODOHHTTP3:
+	case config.ProtoODOH3:
 		// Same seal/open and discovery logic; every client hop rides QUIC.
 		return c.tlsClient.ExecuteODoHHTTP3(ctx, msg, server)
 	case config.ProtoODOHTLCP:

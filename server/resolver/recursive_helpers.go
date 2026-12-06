@@ -103,7 +103,7 @@ func isApexSOANODATA(response *dns.Msg, queryName string) bool {
 // established and the caller should keep exposing labels.
 func (r *Recursive) advanceApexZoneCut(ctx context.Context, queryName string, nameservers []string, currentDomain string, ecs *edns.ECSOption, chain *dnssecChain, depth int, forceTCP bool, qname string) (nextNS []string, nextZone string, ok bool) {
 	nsQuestion := Question{Name: dnsutil.Fqdn(queryName), Qtype: dns.TypeNS, Qclass: dns.ClassINET}
-	nsResp, nsVerdict, nsUncertain, err := r.queryNameserversConcurrent(ctx, nameservers, nsQuestion, ecs, forceTCP, currentDomain, r.resolver.validator.Poisonguard, false)
+	nsResp, nsVerdict, err := r.queryNameserversConcurrent(ctx, nameservers, nsQuestion, ecs, forceTCP, currentDomain, r.resolver.validator.Poisonguard, false)
 	if err != nil || nsResp == nil {
 		log.Debugf("RECURSION: NS query for zone-cut candidate %s failed: %v", queryName, err)
 		return nil, "", false
@@ -136,13 +136,8 @@ func (r *Recursive) advanceApexZoneCut(ctx context.Context, queryName string, na
 	// iteration validate parent responses against the candidate zone's
 	// keys or treat a would-be-insecure delegation as unverifiable.
 	r.updateDNSSECChain(ctx, nsResp, currentDomain, queryName, nameservers, chain)
-	// A defense-uncertain NS answer (no positive UDP verification) must not
-	// seed the glue or delegation caches — same gate as the walk's referral
-	// path.
-	if !nsUncertain {
-		r.cacheGlueRecords(nsResult.glue)
-		r.storeDelegation(zdnsutil.Canonical(queryName), currentDomain, nsRecords, nsResult.addrs, chain, nsVerdict)
-	}
+	r.cacheGlueRecords(nsResult.glue)
+	r.storeDelegation(zdnsutil.Canonical(queryName), currentDomain, nsRecords, nsResult.addrs, chain, nsVerdict)
 	log.Debugf("RECURSION: zone=%s via authoritative-NODATA zone cut, %d NS names -> %d addresses (source=%s): %v",
 		queryName, len(nsRecords), len(nsResult.addrs), nsResult.source, nsResult.addrs)
 	return nsResult.addrs, zdnsutil.Canonical(queryName), true

@@ -791,17 +791,16 @@ func TestMQTYPE_Chain_MissPath_RecursivePseudoServer(t *testing.T) {
 	}
 }
 
-// TestMQTYPE_Merge_SkipNoCacheEDE verifies the merge gate for ZJDNS
-// no-cache marks: a QTx result carrying EDE 65280 (fallback provenance) or
-// 65281 (defense-uncertain) must not merge its records into the client
-// response — the per-query mark is the only thing bounding that data's
-// blast radius, and a merge would strip it.
+// TestMQTYPE_Merge_SkipNoCacheEDE verifies the merge gate for the ZJDNS
+// fallback mark: a QTx result carrying EDE 65280 must not merge its records
+// into the client response — the per-query mark is the only thing bounding
+// that data's blast radius, and a merge would strip it.
 func TestMQTYPE_Merge_SkipNoCacheEDE(t *testing.T) {
 	store := mqTestStore(t)
 	defer func() { _ = store.Close() }()
 
 	fake := &fakeMQResolver{results: map[uint16]*resolver.QueryResult{
-		dns.TypeAAAA: {Answer: []dns.RR{aaaaRecord("2001:db8::bad")}, Rcode: 0, Cacheable: false, UpstreamEDE: edns.DefenseUncertainEDE()},
+		dns.TypeAAAA: {Answer: []dns.RR{aaaaRecord("2001:db8::bad")}, Rcode: 0, Cacheable: false, UpstreamEDE: &dns.EDE{InfoCode: edns.EDEZJDNSFallback}},
 	}}
 	m := &MQTYPE{store: store, secondary: handler.NewSecondary(store, fake, nil)}
 	chain := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
@@ -820,7 +819,7 @@ func TestMQTYPE_Merge_SkipNoCacheEDE(t *testing.T) {
 	}
 	for _, rr := range qctx.Res.Answer {
 		if a, ok := rr.(*dns.AAAA); ok && a.Addr.String() == "2001:db8::bad" {
-			t.Error("defense-uncertain AAAA leaked into the merged response")
+			t.Error("fallback-marked AAAA leaked into the merged response")
 		}
 	}
 	// §3.4: the option stays present with an empty completed list.

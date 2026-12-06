@@ -966,7 +966,7 @@ func TestResolveStamp_ODoHRelayTarget(t *testing.T) {
 
 func TestResolveStamp_ODoHTransportChoice(t *testing.T) {
 	stamp := &zstamp.DNSStamp{Proto: zstamp.ProtoODoHTarget, ProviderName: "odoh.example.com"}
-	for _, proto := range []string{ProtoODOHTLCP, ProtoODOHHTTP3} {
+	for _, proto := range []string{ProtoODOHTLCP, ProtoODOH3} {
 		server := &UpstreamServer{Address: stamp.String(), Protocol: proto}
 		if err := resolveStamp(server, 0, "upstream"); err != nil {
 			t.Fatalf("protocol %q: resolveStamp: %v", proto, err)

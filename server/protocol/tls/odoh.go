@@ -141,8 +141,8 @@ func (s *Server) ODoHRouter(next http.Handler) http.Handler {
 // key discovery (RFC 9230 §5 — the discovery mechanism itself is out of
 // scope there; routedns clients GET this exact path).
 func (s *Server) serveODoHConfigs(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "application/ohttp-keys")
-	w.Header().Set("Cache-Control", "max-age=3600")
+	w.Header().Set("Content-Type", config.MimeTypeODOHConfigs)
+	w.Header().Set("Cache-Control", config.ODoHConfigsCacheControl)
 	//nolint:gosec // G705: HPKE key-config wire format, not user-facing HTML
 	_, _ = w.Write(s.odohConfigs)
 }

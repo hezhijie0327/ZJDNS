@@ -63,7 +63,7 @@ PROBES=(
   "doh-tlcp|$((BASE+2))|http-tlcp"
   "odoh-tls|$((BASE+3))|odoh"
   "odoh-tlcp|$((BASE+4))|odoh-tlcp"
-  "odoh-h3|$((BASE+5))|odoh-http3"
+  "odoh-h3|$((BASE+5))|odoh3"
   "doh3|$((BASE+6))|http3"
   "dnscrypt|$((BASE+7))|dnscrypt"
 )

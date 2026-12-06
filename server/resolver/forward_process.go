@@ -155,12 +155,10 @@ func (r *Resolver) processUpstreamResponse(queryResult *upstream.Result, server 
 	// positively verify (hopguard baseline learning, capsguard unrandomized
 	// retry).  Both are adopted as ordinary results but never cached — the
 	// EDE keeps propagating to our own clients.
+	// A cascaded ZJDNS's fallback mark adopts the result but keeps it out
+	// of every cache.
 	fallbackMarked := edns.IsZJDNSNoCacheEDE(upstreamEDE)
 	noCacheEDE := upstreamEDE
-	if !fallbackMarked && queryResult.Uncertain {
-		noCacheEDE = edns.DefenseUncertainEDE()
-		fallbackMarked = true
-	}
 
 	// RFC 10029: the configured mqtype list warms the cache with the
 	// upstream's merged records and strips them from the client-facing

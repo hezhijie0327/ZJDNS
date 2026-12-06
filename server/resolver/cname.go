@@ -202,9 +202,9 @@ func (c *CNAME) resolveInner(ctx context.Context, question Question, ecs *edns.E
 	var allDNSSECEDE uint16
 	truncated := false
 	var finalDenialProof []dns.RR
-	// A single defense-uncertain hop poisons the whole chain: propagate the
-	// first no-cache EDE and drop aggregate cacheability so the merged
-	// answer keeps the one-query blast radius of its least-verified hop.
+	// A single no-cache hop (a cascaded fallback mark) poisons the whole
+	// chain: propagate the first no-cache EDE and drop aggregate
+	// cacheability so the merged answer inherits it.
 	var noCacheEDE *dns.EDE
 	allCacheable := true
 

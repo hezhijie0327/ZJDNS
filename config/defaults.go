@@ -168,9 +168,9 @@ const (
 	ProtoDTLS     = "dtls"      // DNS-over-DTLS (RFC 8094, matches config protocol.dtls)
 	ProtoDTLCP    = "dtlcp"     // DNS-over-DTLCP (GM/T 0128-2023)
 
-	ProtoODOH      = "odoh"       // Oblivious DoH (RFC 9230, matches config protocol.odoh)
-	ProtoODOHTLCP  = "odoh-tlcp"  // oDoH over TLCP: the client hops ride the GB/T 38636 record layer
-	ProtoODOHHTTP3 = "odoh-http3" // oDoH over HTTP/3: the client hops ride QUIC
+	ProtoODOH     = "odoh"      // Oblivious DoH (RFC 9230, matches config protocol.odoh)
+	ProtoODOHTLCP = "odoh-tlcp" // oDoH over TLCP: the client hops ride the GB/T 38636 record layer
+	ProtoODOH3    = "odoh3"     // oDoH over HTTP/3: the client hops ride QUIC (named after http3)
 
 	ProtoSOCKS5 = "socks5" // SOCKS5 proxy URL scheme (RFC 1928)
 )
@@ -188,6 +188,13 @@ const (
 	DefaultODoHConfigPath = "/.well-known/odohconfigs"
 	// MimeTypeODOH is the RFC 9230 §12.1 media type.
 	MimeTypeODOH = "application/oblivious-dns-message"
+	// MimeTypeODOHConfigs is the RFC 9230 §5 media type of the
+	// ObliviousDoHConfigs blob served at /.well-known/odohconfigs.
+	MimeTypeODOHConfigs = "application/octet-stream"
+	// ODoHConfigsCacheControl tells clients how long they may cache the
+	// key-config blob (RFC 9230 §5: the format carries no TTL, so the
+	// HTTP header is the only freshness signal).
+	ODoHConfigsCacheControl = "max-age=3600"
 	// oDoH listener modes (protocol.odoh.mode).
 	ODoHModeTarget = "target"
 	ODoHModeRelay  = "relay"

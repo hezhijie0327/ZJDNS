@@ -41,7 +41,7 @@ docs/debug/
 │   ├── client-shared-http-tlcp.json    # client: HTTPoverTLCP → shared port 20443 (HTTPS+HTTPoverTLCP)
 │   ├── client-shared-odoh.json         # client: ODoH over TLS → shared port 20443
 │   ├── client-shared-odoh-tlcp.json    # client: ODoH over TLCP → shared port 20443
-│   └── client-shared-odoh-http3.json   # client: ODoH over HTTP/3 → shared port 20443
+│   └── client-shared-odoh3.json   # client: ODoH over HTTP/3 → shared port 20443
 ├── routedns/               # ZJDNS ↔ RouteDNS tests
 │   └── dtls-client.toml    # RouteDNS DTLS client → ZJDNS DTLS server
 │                            #   Prerequisite: generate cert with the openssl
@@ -222,7 +222,7 @@ client) — point `client-mqtype.json` at it via `sed 's/10533/13733/'`.
 | `client-shared-http-tlcp.json` | 21554 | HTTPoverTLCP | 20443 (HTTPS+HTTPoverTLCP) |
 | `client-shared-odoh.json` | 21955 | ODoH over TLS | 20443 |
 | `client-shared-odoh-tlcp.json` | 21956 | ODoH over TLCP | 20443 |
-| `client-shared-odoh-http3.json` | 21957 | ODoH over HTTP/3 | 20443 |
+| `client-shared-odoh3.json` | 21957 | ODoH over HTTP/3 | 20443 |
 
 > [!NOTE]
 > Forwarding client configs set `tcp` to the same port as `udp`. Without it,
@@ -731,23 +731,6 @@ dig @127.0.0.1 -p 10533 www.google.com A +short
 pkill -f "poisonguard"
 ```
 
-### No-Cache Marking (EDE 65281, defense-uncertain)
-
-UDP responses served while a guard cannot positively verify them (hopguard
-baseline still learning / TTL capture unavailable; capsguard unrandomized
-retry or downgraded address) carry the ZJDNS-private EDE 65281 and are
-served but never cached — a poisoned answer cannot persist past one query.
-Once hopguard arms (32 corroborated samples), responses lose the mark and
-cache normally.
-
-```bash
-/tmp/zjdns -config docs/debug/defense/hopguard.json &
-sleep 2
-dig @127.0.0.1 -p 10533 warm.test A +edns +comments   # expect "EDE 65281" while learning
-dig @127.0.0.1 -p 15353 zjdns.stats CH TXT +short | grep entries   # stays 0 while learning
-grep -c "defense-uncertain" /tmp/zjdns.log             # mark decisions (debug:UPSTREAM)
-```
-
 ### Recursive Defense (recursive, all five layers)
 
 ```bash
@@ -810,7 +793,7 @@ relay endpoints) and, on a shared query path, by media type
 |---------------------|-------------|---------------------------------|
 | `odoh` | TLS | served over TLS |
 | `odoh-tlcp` | TLCP | served over TLCP (`http_tlcp.port` = `odoh.port`) |
-| `odoh-http3` | QUIC | served over HTTP/3 (`http3.port` = `odoh.port`) |
+| `odoh3` | QUIC | served over HTTP/3 (`http3.port` = `odoh.port`) |
 
 The client hops are the key-config fetch from the target and the POST to the
 relay (or target); a ZJDNS relay's own hop to the target is always TLS.  The
@@ -885,7 +868,7 @@ pkill -f "loopback/server-odoh-relay.json"; pkill -f "loopback/server.json"
 sleep 3
 /tmp/zjdns -config docs/debug/loopback/client-shared-odoh.json &        # TLS
 /tmp/zjdns -config docs/debug/loopback/client-shared-odoh-tlcp.json &   # TLCP
-/tmp/zjdns -config docs/debug/loopback/client-shared-odoh-http3.json &  # HTTP/3
+/tmp/zjdns -config docs/debug/loopback/client-shared-odoh3.json &  # HTTP/3
 /tmp/zjdns -config docs/debug/loopback/client-odoh-tlcp-relay.json &    # TLCP -> relay -> TLS -> target
 sleep 2
 dig @127.0.0.1 -p 21955 www.baidu.com A +short
@@ -949,7 +932,7 @@ pkill -f "relay-strict.json"; pkill -f "loopback/server-odoh-relay.json"
 An oDoH upstream may be written as a stamp instead of a URL.  A target stamp
 (0x05) is the target URL; the relay form `sdns://<relay>/<target>` pairs an
 ODoH relay stamp (0x85) with it and becomes the `relay` template.  `protocol`
-stays optional — `odoh-tlcp` / `odoh-http3` pick the record layer of the
+stays optional — `odoh-tlcp` / `odoh3` pick the record layer of the
 client hops, exactly as for a URL.
 
 ```bash

@@ -29,13 +29,8 @@ func TestStoreIfCacheableNoCacheEDE(t *testing.T) {
 		Cacheable:   true,
 		Answer:      []dns.RR{rr},
 		Rcode:       dns.RcodeSuccess,
-		UpstreamEDE: &dns.EDE{InfoCode: edns.EDEZJDNSDefenseUncertain},
+		UpstreamEDE: &dns.EDE{InfoCode: edns.EDEZJDNSFallback},
 	}
-	if StoreIfCacheable(store, "example.com", dns.TypeA, dns.ClassINET, nil, qr) {
-		t.Fatal("defense-uncertain result must not be cached")
-	}
-
-	qr.UpstreamEDE = &dns.EDE{InfoCode: edns.EDEZJDNSFallback}
 	if StoreIfCacheable(store, "example.com", dns.TypeA, dns.ClassINET, nil, qr) {
 		t.Fatal("fallback result must not be cached")
 	}
