@@ -1,6 +1,7 @@
 package dnscrypt
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -85,6 +86,10 @@ type State struct {
 // Mirrors dnscrypt-proxy's VividCortex/ewma DECAY = 2/(age+1) with the
 // default 30-sample window (estimators.go).
 const ewmaDecay = 2.0 / 31.0
+
+// errCacheClosed is returned by cachedState when the certificate cache is
+// gone — the Client is shutting down.
+var errCacheClosed = errors.New("dnscrypt client shutting down")
 
 // adjustQuerySize feeds the observed encrypted response wire size into the
 // EWMA and shrinks minQueryLen when responses stay well below the padded
@@ -204,6 +209,37 @@ func (c *Client) resolveStamp(server *config.UpstreamServer) (addr, providerName
 	return addr, providerName, publicKey, nil
 }
 
+// cachedState returns the cached State for cacheKey when it is fresh AND was
+// built under the caller's current provider pin (publicKey).  A pin mismatch
+// (the operator switched the configured pin, e.g. rotating after a suspected
+// compromise) must not keep serving the old identity: the stale entry is
+// deleted — so the singleflight second lookup cannot re-serve it either —
+// and ok=false is reported so the fetch re-verifies certificates against
+// the NEW pin (CWE-298).  err is non-nil only when the client is shutting
+// down.
+func (c *Client) cachedState(cacheKey string, publicKey []byte) (state *State, ok bool, err error) {
+	c.cacheMu.Lock()
+	defer c.cacheMu.Unlock()
+	if c.cache == nil {
+		return nil, false, errCacheClosed
+	}
+	state, ok = c.cache.Get(cacheKey)
+	if ok && !bytes.Equal(state.serverPK, publicKey) {
+		c.cache.Delete(cacheKey)
+		ok = false
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: DNSCrypt cached certificate pin mismatch for %s — refetching against the new pin", cacheKey)
+		}
+	}
+	if ok {
+		ok = time.Now().Before(state.expires)
+	}
+	if !ok {
+		state = nil
+	}
+	return state, ok, nil
+}
+
 // state fetches and caches the DNSCrypt certificate and shared key for the
 // given resolver.
 func (c *Client) state(
@@ -218,14 +254,11 @@ func (c *Client) state(
 	providerName = dnsutil.Fqdn(providerName)
 	cacheKey := addr + "|" + providerName
 
-	c.cacheMu.Lock()
-	if c.cache == nil {
-		c.cacheMu.Unlock()
-		return nil, errors.New("dnscrypt client shutting down")
+	state, ok, err := c.cachedState(cacheKey, publicKey)
+	if err != nil {
+		return nil, err
 	}
-	state, ok := c.cache.Get(cacheKey)
-	c.cacheMu.Unlock()
-	if ok && time.Now().Before(state.expires) {
+	if ok {
 		if log.IsDebug() {
 			log.Debugf("UPSTREAM: DNSCrypt cert cache hit for %s", cacheKey)
 		}
@@ -239,12 +272,15 @@ func (c *Client) state(
 	// certificate independently (2 RTTs each — UDP then TCP).  One in-flight
 	// fetch serves the whole batch; failures are not cached, so the next
 	// query retries naturally.
-	state, err, _ := c.stateGroup.Do(ctx, cacheKey, func(workCtx context.Context) (*State, error) {
+	state, err, _ = c.stateGroup.Do(ctx, cacheKey, func(workCtx context.Context) (*State, error) {
 		// Another goroutine may have populated the cache while we queued.
-		c.cacheMu.Lock()
-		state, ok := c.cache.Get(cacheKey)
-		c.cacheMu.Unlock()
-		if ok && time.Now().Before(state.expires) {
+		// cachedState re-checks the pin (CWE-298): a queued follower whose
+		// caller carries a NEWER pin never accepts the pre-switch entry.
+		state, hit, lookupErr := c.cachedState(cacheKey, publicKey)
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		if hit {
 			return state, nil
 		}
 		// Hard budget for the fetch itself: a promoted follower's workCtx is
@@ -382,6 +418,22 @@ func (c *Client) buildState(
 		}
 	}
 
+	// A certificate already past NotAfter at selection time (race between
+	// parseCert's IsDateValid snapshot and here) must fail the fetch, not
+	// seed the cache.
+	if dnscryptcrypto.NowUnix32() > selectedCert.NotAfter {
+		return nil, fmt.Errorf("selected dnscrypt certificate for %q expired (not_after=%d)", providerName, selectedCert.NotAfter)
+	}
+	// Cap the cache lifetime by the selected certificate's window: the policy
+	// TTL alone let a state fetched just before expiry serve past NotAfter
+	// with a stale client magic and shared key.  NotAfter is inclusive
+	// (IsDateValid serves while now ≤ NotAfter), so the entry dies one
+	// second past it.
+	expires := time.Now().Add(config.DefaultDNSCryptCertificateCacheTTL)
+	if certEnd := time.Unix(int64(selectedCert.NotAfter)+1, 0); certEnd.Before(expires) {
+		expires = certEnd
+	}
+
 	state := &State{
 		serverAddress: addr,
 		sharedKey:     sharedKey,
@@ -390,7 +442,7 @@ func (c *Client) buildState(
 		serverPK:      publicKey,
 		clientMagic:   selectedCert.ClientMagic,
 		esVersion:     esVersion,
-		expires:       time.Now().Add(config.DefaultDNSCryptCertificateCacheTTL),
+		expires:       expires,
 		listAddrs:     net.InterfaceAddrs,
 	}
 	state.minQueryLen.Store(int32(config.DefaultDNSCryptMinQueryLen))

@@ -205,9 +205,8 @@ func New(certificateCfg *config.DNSCryptCertificate, port, providerName string, 
 	if len(entries) == 0 {
 		// Mint a fresh window from a random seed; the seed chain extends it
 		// forward on each renewal.  Generate the resolver keys explicitly:
-		// NewCertPair derives PQ keys from rc.ResolverSk, so an empty rc
-		// would silently produce a PQ cert derived from nothing (classical
-		// keys random, PQ keys unrelated).
+		// the classical cert carries rc.ResolverSk verbatim, so an empty rc
+		// would silently produce a cert keyed to all zeros.
 		sk, pk, err := dnscryptcrypto.GenerateRandomKeyPair()
 		if err != nil {
 			return nil, fmt.Errorf("generating resolver keys: %w", err)
@@ -516,7 +515,7 @@ func (s *Server) serveDNS(ctx context.Context, rw responseWriter, m *dns.Msg, pr
 	}
 
 	clientIP := zdnsutil.ClientIPFromAddr(rw.RemoteAddr())
-	resp := s.handler.ServeDNS(m, edns.RequestMeta{ClientIP: clientIP, Protocol: protocol})
+	resp := s.handler.ServeDNS(m, &edns.RequestMeta{ClientIP: clientIP, Protocol: protocol})
 	if resp == m { //nolint:revive // identity guard: ServeDNS must never return the request
 		resp = nil
 	}

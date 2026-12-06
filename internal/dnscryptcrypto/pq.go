@@ -24,6 +24,10 @@ type TicketPlaintext struct {
 	ProfileExtHash [32]byte
 }
 
+// pqSeedLabelV2 is the domain-separation label of the v2 PQ seed derivation
+// used by DerivePQKeysFromSigningSeed.
+const pqSeedLabelV2 = "DNSCrypt-PQ-seed-v2"
+
 // pqProfileExt is the pre-built, immutable PQ profile extension payload.
 // Content is invariant — allocated once to avoid per-certificate heap alloc.
 var pqProfileExt = func() []byte {
@@ -159,17 +163,29 @@ func PQDecapsulate(ct, sk []byte) (kemSS []byte, err error) {
 	return xwing.Decapsulate(ct, sk), nil
 }
 
-// DerivePQKeys deterministically derives an X-Wing keypair from an X25519
-// secret key seed, matching the official encrypted-dns-server derivation:
+// DerivePQKeysFromSigningSeed deterministically derives an X-Wing keypair for
+// one certificate window from the provider Ed25519 SIGNING seed and the
+// certificate window start (ts_start):
 //
-//	pq_seed = SHA-256("DNSCrypt-PQ-seed-v1" || resolver_sk_seed)
+//	pq_seed = SHA-256("DNSCrypt-PQ-seed-v2" || provider_signing_seed || ts_start_u32_be)
 //	xwing_sk, xwing_pk = xwing.DeriveKeyPairPacked(pq_seed)
 //
-// DerivePQKeys expands a classical X25519 secret key into the X-Wing PQ public/secret keypair.
-func DerivePQKeys(classicalSk []byte) (pk, sk []byte) {
-	input := make([]byte, 0, 25+len(classicalSk))
-	input = append(input, "DNSCrypt-PQ-seed-v1"...)
-	input = append(input, classicalSk...)
+// The PQ component deliberately does NOT derive from the classical X25519
+// secret (the reference encrypted-dns-server's stateless convenience
+// derivation, SHA-256("DNSCrypt-PQ-seed-v1" || resolver_sk)).  Under that
+// scheme a quantum break of X25519 — recovering the classical secret from
+// the public key — exposes the PQ seed too, both X-Wing components fall,
+// and the hybrid provides zero post-quantum protection, defeating its
+// purpose.  The signing seed is the trust anchor whose compromise is
+// game-over regardless, so independence from the classical key is preserved;
+// binding ts_start keeps the derivation deterministic per (identity,
+// window), so a restart re-derives the same PQ keys matching the persisted
+// certificate without any on-disk format change.
+func DerivePQKeysFromSigningSeed(signingSeed []byte, tsStart uint32) (pk, sk []byte) {
+	input := make([]byte, 0, len(pqSeedLabelV2)+len(signingSeed)+4)
+	input = append(input, pqSeedLabelV2...)
+	input = append(input, signingSeed...)
+	input = binary.BigEndian.AppendUint32(input, tsStart)
 	seed := sha256.Sum256(input)
 	sk, pk = xwing.DeriveKeyPairPacked(seed[:])
 	return pk, sk

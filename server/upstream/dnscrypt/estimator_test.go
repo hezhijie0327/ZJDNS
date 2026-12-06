@@ -151,14 +151,14 @@ func cachedState(t *testing.T, c *Client) *State {
 	return st
 }
 
-func (h *toggleHandler) ServeDNS(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
+func (h *toggleHandler) ServeDNS(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
 	h.mu.Lock()
 	big := h.big
 	h.mu.Unlock()
 	if big {
-		return (&bigResponseHandler{n: 40}).ServeDNS(req, edns.RequestMeta{})
+		return (&bigResponseHandler{n: 40}).ServeDNS(req, &edns.RequestMeta{})
 	}
-	return (&testDNSHandler{}).ServeDNS(req, edns.RequestMeta{})
+	return (&testDNSHandler{}).ServeDNS(req, &edns.RequestMeta{})
 }
 
 // TestDNSCrypt_EstimatorShrink_E2E drives the full client pipeline through

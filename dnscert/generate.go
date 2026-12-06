@@ -19,7 +19,8 @@ import (
 
 // ResolverConfig holds the DNSCrypt resolver configuration including keys and
 // provider identity.  ResolverSk/ResolverPk are always X25519 keys; PQ keys
-// are derived deterministically from them via DerivePQKeys.
+// are derived deterministically from the Ed25519 signing seed (PrivateKey)
+// and the certificate window start via DerivePQKeysFromSigningSeed.
 type ResolverConfig struct {
 	ProviderName string
 	PublicKey    string // Ed25519 public key (hex)
@@ -46,7 +47,8 @@ type FullConfig struct {
 
 // GenerateResolverConfig generates a new resolver configuration.  If
 // privateKey is nil, a new Ed25519 keypair is generated.  An X25519 short-term
-// keypair is always generated; PQ keys are derived deterministically from it.
+// keypair is always generated; PQ keys derive from the signing seed and the
+// certificate window start (see NewPQCert).
 func GenerateResolverConfig(providerName string, privateKey ed25519.PrivateKey) (ResolverConfig, error) {
 	cfg := ResolverConfig{}
 	if !strings.HasPrefix(providerName, config.DNSCryptV2Prefix) {
@@ -119,17 +121,20 @@ func (rc *ResolverConfig) NewCert(notBefore, notAfter uint32) (cert *dnscryptcry
 	return cert, nil
 }
 
-// NewPQCert generates a signed PQ X-Wing certificate deterministically derived
-// from the same X25519 seed as the classical cert.  The serial is the
-// certificate's ts_start (§5.5 — see NewCert) and timestamps are provided by
-// the caller to guarantee alignment.
+// NewPQCert generates a signed PQ X-Wing certificate.  The PQ keypair derives
+// from the provider Ed25519 signing seed + the window start (ts_start =
+// notBefore) — NOT from the classical X25519 secret, so a quantum break of
+// X25519 cannot expose the PQ component (see
+// DerivePQKeysFromSigningSeed).  ts_start is caller-provided (it is also the
+// serial, §5.5 — see NewCert) to guarantee alignment with the paired
+// classical cert and reproducibility across restarts.
 func (rc *ResolverConfig) NewPQCert(notBefore, notAfter uint32) (cert *dnscryptcrypto.Certificate, err error) {
-	resolverSk, err := dnscryptcrypto.HexDecodeKey(rc.ResolverSk)
+	privateKey, err := dnscryptcrypto.HexDecodeKey(rc.PrivateKey)
 	if err != nil {
-		return nil, fmt.Errorf("decoding resolver secret key: %w", err)
+		return nil, fmt.Errorf("decoding private key: %w", err)
 	}
 
-	pk, sk := dnscryptcrypto.DerivePQKeys(resolverSk)
+	pk, sk := dnscryptcrypto.DerivePQKeysFromSigningSeed(ed25519.PrivateKey(privateKey).Seed(), notBefore)
 
 	cert = &dnscryptcrypto.Certificate{
 		Serial:       notBefore,
@@ -151,10 +156,6 @@ func (rc *ResolverConfig) NewPQCert(notBefore, notAfter uint32) (cert *dnscryptc
 	}
 	cert.PqCertContext = dnscryptcrypto.PQCertContext(binCert)
 
-	privateKey, err := dnscryptcrypto.HexDecodeKey(rc.PrivateKey)
-	if err != nil {
-		return nil, fmt.Errorf("decoding private key: %w", err)
-	}
 	cert.Sign(privateKey)
 	return cert, nil
 }

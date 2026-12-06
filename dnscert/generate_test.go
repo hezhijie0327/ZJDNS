@@ -1,6 +1,7 @@
 package dnscert
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
@@ -92,5 +93,74 @@ func TestNewCertSerialMonotonicAcrossWindows(t *testing.T) {
 	}
 	if cur.Serial <= old.Serial {
 		t.Fatalf("serial not monotonic: old=%d current=%d", old.Serial, cur.Serial)
+	}
+}
+
+// TestNewPQCertDerivesFromSigningSeed pins the v2 derivation inputs: the PQ
+// keypair depends on the provider Ed25519 signing seed and the window start
+// only — flipping the classical X25519 secret must not move it, while either
+// signing input does.  Independence from classical X25519 compromise is the
+// hybrid's threat model; determinism per (identity, window) is what lets a
+// restart re-derive the persisted certificate's PQ keys.
+func TestNewPQCertDerivesFromSigningSeed(t *testing.T) {
+	rc, err := GenerateResolverConfig("example.com", nil)
+	if err != nil {
+		t.Fatalf("GenerateResolverConfig: %v", err)
+	}
+	otherSigning, err := GenerateResolverConfig("example.com", nil)
+	if err != nil {
+		t.Fatalf("GenerateResolverConfig (second identity): %v", err)
+	}
+	now := uint32(time.Now().Unix()) //nolint:gosec // G115: Unix timestamps fit uint32 until 2106 — certificate windows are unsigned by protocol definition
+	notBefore, notAfter := now-3600, now+3600
+
+	skA, pkA, err := dnscryptcrypto.GenerateRandomKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateRandomKeyPair (A): %v", err)
+	}
+	skB, pkB, err := dnscryptcrypto.GenerateRandomKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateRandomKeyPair (B): %v", err)
+	}
+
+	rcA := rc // signing key A, classical secret A
+	rcA.ResolverSk = dnscryptcrypto.HexEncodeKey(skA[:])
+	rcA.ResolverPk = dnscryptcrypto.HexEncodeKey(pkA[:])
+	// Same signing seed, different classical secret: the PQ key must not move.
+	rcSameSigning := rc
+	rcSameSigning.ResolverSk = dnscryptcrypto.HexEncodeKey(skB[:])
+	rcSameSigning.ResolverPk = dnscryptcrypto.HexEncodeKey(pkB[:])
+	// Different signing seed, same classical secret as rcA.
+	rcOtherSigning := otherSigning
+	rcOtherSigning.ResolverSk = rcA.ResolverSk
+	rcOtherSigning.ResolverPk = rcA.ResolverPk
+
+	pqA, err := rcA.NewPQCert(notBefore, notAfter)
+	if err != nil {
+		t.Fatalf("NewPQCert (A): %v", err)
+	}
+	pqSameSigning, err := rcSameSigning.NewPQCert(notBefore, notAfter)
+	if err != nil {
+		t.Fatalf("NewPQCert (same signing, other classical): %v", err)
+	}
+	if !bytes.Equal(pqA.PqPublicKey, pqSameSigning.PqPublicKey) ||
+		!bytes.Equal(pqA.PqPrivateKey, pqSameSigning.PqPrivateKey) {
+		t.Fatal("the classical X25519 secret must not influence the PQ keypair")
+	}
+
+	pqOtherSigning, err := rcOtherSigning.NewPQCert(notBefore, notAfter)
+	if err != nil {
+		t.Fatalf("NewPQCert (other signing): %v", err)
+	}
+	if bytes.Equal(pqA.PqPublicKey, pqOtherSigning.PqPublicKey) {
+		t.Fatal("a different signing seed must derive a different PQ keypair")
+	}
+
+	pqLaterWindow, err := rcA.NewPQCert(notBefore+3600, notAfter+3600)
+	if err != nil {
+		t.Fatalf("NewPQCert (later window): %v", err)
+	}
+	if bytes.Equal(pqA.PqPublicKey, pqLaterWindow.PqPublicKey) {
+		t.Fatal("a different ts_start must derive a different PQ keypair")
 	}
 }

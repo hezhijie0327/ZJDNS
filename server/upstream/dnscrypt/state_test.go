@@ -139,6 +139,13 @@ func startCertUDPServer(t *testing.T, answer []dns.RR) *certUDPServer {
 
 func (s *certUDPServer) addr() string { return s.pc.LocalAddr().String() }
 
+// setAnswer swaps the served TXT answer set under the mutex (pin-switch tests).
+func (s *certUDPServer) setAnswer(answer []dns.RR) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answer = answer
+}
+
 func (s *certUDPServer) receivedLens() []int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -154,6 +161,7 @@ func (s *certUDPServer) serve() {
 		}
 		s.mu.Lock()
 		s.lens = append(s.lens, n)
+		answer := s.answer
 		s.mu.Unlock()
 		if n < 2 {
 			continue
@@ -161,7 +169,7 @@ func (s *certUDPServer) serve() {
 		resp := &dns.Msg{}
 		resp.RecursionDesired = true
 		resp.ID = binary.BigEndian.Uint16(buf[:2])
-		resp.Answer = s.answer
+		resp.Answer = answer
 		if packErr := resp.Pack(); packErr != nil {
 			continue
 		}
@@ -331,5 +339,181 @@ func TestPrepareQuery_RefreshEncapsulatesAfterWipe(t *testing.T) {
 	}
 	if bytes.Equal(enc, enc2) {
 		t.Fatal("fresh encapsulation must differ from the resumed query")
+	}
+}
+
+// certAnswerFor wraps one certificate into the TXT answer set the cert UDP
+// server serves.
+func certAnswerFor(t *testing.T, providerName string, cert *dnscryptcrypto.Certificate) []dns.RR {
+	t.Helper()
+	return []dns.RR{
+		&dns.TXT{Hdr: dns.Header{Name: providerName, Class: dns.ClassINET}, Txt: certTXTChunks(t, cert)},
+	}
+}
+
+// TestStatePinSwitchInvalidatesCache pins the CWE-298 fix: a cached state
+// built under provider pin A is never served once the caller pins a NEW
+// provider key B (rotation after a suspected compromise).  Both the outer
+// cache path and the singleflight second lookup (cachedState) treat the
+// stale entry as a miss and delete it — the queued re-check can never
+// re-serve the old identity — and the fetch re-validates certificates
+// against the NEW pin.
+func TestStatePinSwitchInvalidatesCache(t *testing.T) {
+	rcA := testResolverConfig(t)
+	rcB := testResolverConfig(t)
+	now := uint32(time.Now().Unix()) //nolint:gosec // G115: Unix fits uint32 until 2106; cert windows are unsigned by protocol
+	certA, err := rcA.NewCert(now-60, now+3600)
+	if err != nil {
+		t.Fatalf("NewCert (A): %v", err)
+	}
+	certB, err := rcB.NewCert(now-60, now+3600)
+	if err != nil {
+		t.Fatalf("NewCert (B): %v", err)
+	}
+	// Both identities share the provider name — only the pin differs, so the
+	// cache key (addr|provider) stays identical across the switch.
+	provider := dnsutil.Fqdn(rcA.ProviderName)
+
+	pinA, err := dnscryptcrypto.HexDecodeKey(rcA.PublicKey)
+	if err != nil {
+		t.Fatalf("HexDecodeKey (A): %v", err)
+	}
+	pinB, err := dnscryptcrypto.HexDecodeKey(rcB.PublicKey)
+	if err != nil {
+		t.Fatalf("HexDecodeKey (B): %v", err)
+	}
+
+	srv := startCertUDPServer(t, certAnswerFor(t, provider, certA))
+	c := New(nil)
+	addr := srv.addr()
+	serverCfg := &config.UpstreamServer{Address: addr}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	stA, err := c.state(ctx, addr, provider, pinA, serverCfg, false, nil)
+	if err != nil {
+		t.Fatalf("state under pin A: %v", err)
+	}
+	if n := len(srv.receivedLens()); n != 1 {
+		t.Fatalf("cert fetches under pin A = %d, want 1", n)
+	}
+	hit, err := c.state(ctx, addr, provider, pinA, serverCfg, false, nil)
+	if err != nil {
+		t.Fatalf("cached state under pin A: %v", err)
+	}
+	if hit != stA {
+		t.Fatal("the same pin must be served from cache")
+	}
+
+	// Switch the configured pin to B while the server now serves B's cert.
+	srv.setAnswer(certAnswerFor(t, provider, certB))
+	cacheKey := addr + "|" + provider
+	// The singleflight second lookup (cachedState) must not serve the
+	// stale entry either: the first pin-mismatch lookup deletes it, and a
+	// queued re-check with either pin misses from then on.
+	if st, hit, lookupErr := c.cachedState(cacheKey, pinB); lookupErr != nil || hit || st != nil {
+		t.Fatalf("pin B lookup must miss the pin A entry (state=%v err=%v)", st, lookupErr)
+	}
+	if st, hit, lookupErr := c.cachedState(cacheKey, pinA); lookupErr != nil || hit || st != nil {
+		t.Fatalf("stale pin A entry must stay deleted after the pin-mismatch miss (state=%v err=%v)", st, lookupErr)
+	}
+
+	stB, err := c.state(ctx, addr, provider, pinB, serverCfg, false, nil)
+	if err != nil {
+		t.Fatalf("state under pin B: %v", err)
+	}
+	if stB == stA {
+		t.Fatal("pin switch must not serve the cached pin A state")
+	}
+	if !bytes.Equal(stB.serverPK, pinB) {
+		t.Fatal("the fresh state must be pinned to the NEW provider key")
+	}
+	if n := len(srv.receivedLens()); n != 2 {
+		t.Fatalf("cert fetches after the pin switch = %d, want 2 (fresh validation required)", n)
+	}
+}
+
+// TestStatePinSwitchRejectsForeignCert completes the reporter's rotation
+// scenario: with the caller pinned to the NEW key B but the server still
+// serving certificates under the OLD identity A, the fetch fails outright —
+// nothing from the old identity is served or cached.
+func TestStatePinSwitchRejectsForeignCert(t *testing.T) {
+	rcA := testResolverConfig(t)
+	rcB := testResolverConfig(t)
+	now := uint32(time.Now().Unix()) //nolint:gosec // G115: Unix fits uint32 until 2106; cert windows are unsigned by protocol
+	certA, err := rcA.NewCert(now-60, now+3600)
+	if err != nil {
+		t.Fatalf("NewCert (A): %v", err)
+	}
+	provider := dnsutil.Fqdn(rcA.ProviderName)
+	pinB, err := dnscryptcrypto.HexDecodeKey(rcB.PublicKey)
+	if err != nil {
+		t.Fatalf("HexDecodeKey (B): %v", err)
+	}
+
+	srv := startCertUDPServer(t, certAnswerFor(t, provider, certA))
+	c := New(nil)
+	serverCfg := &config.UpstreamServer{Address: srv.addr()}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err = c.state(ctx, srv.addr(), provider, pinB, serverCfg, false, nil)
+	if err == nil || !strings.Contains(err.Error(), "no valid dnscrypt certificate") {
+		t.Fatalf("a certificate not verifying under the active pin must fail the fetch, got %v", err)
+	}
+}
+
+// TestBuildStateExpiryCappedByCertNotAfter pins the cache-lifetime cap: a
+// cached state never outlives the certificate it was built from — a
+// short-lived certificate cached near its end forces revalidation after
+// NotAfter even though the policy TTL is far from expired — and a
+// certificate already past NotAfter at selection time fails the fetch.
+func TestBuildStateExpiryCappedByCertNotAfter(t *testing.T) {
+	rc := testResolverConfig(t)
+	now := uint32(time.Now().Unix()) //nolint:gosec // G115: Unix fits uint32 until 2106; cert windows are unsigned by protocol
+	const addr = "127.0.0.1:8443"
+	provider := dnsutil.Fqdn(rc.ProviderName)
+
+	// Short-lived certificate: the cap binds — the policy TTL (1h) must not
+	// extend the state past NotAfter.
+	c1 := New(nil)
+	short, err := rc.NewCert(now-60, now+120)
+	if err != nil {
+		t.Fatalf("NewCert (short): %v", err)
+	}
+	st, err := c1.buildState(addr, provider, []byte{}, &certPair{classical: short}, false)
+	if err != nil {
+		t.Fatalf("buildState (short): %v", err)
+	}
+	wantEnd := time.Unix(int64(short.NotAfter)+1, 0)
+	if !st.expires.Equal(wantEnd) {
+		t.Fatalf("expires = %v, want the certificate deadline %v (policy TTL must not serve past NotAfter)", st.expires, wantEnd)
+	}
+
+	// Long-lived certificate: the policy TTL stays the binding limit
+	// (unchanged behavior).
+	c2 := New(nil)
+	long, err := rc.NewCert(now-60, now+6*3600)
+	if err != nil {
+		t.Fatalf("NewCert (long): %v", err)
+	}
+	before := time.Now()
+	st, err = c2.buildState(addr, provider, []byte{}, &certPair{classical: long}, false)
+	if err != nil {
+		t.Fatalf("buildState (long): %v", err)
+	}
+	if !st.expires.After(before.Add(config.DefaultDNSCryptCertificateCacheTTL)) {
+		t.Fatalf("expires = %v, want the uncapped policy TTL (beyond %v)", st.expires, before.Add(config.DefaultDNSCryptCertificateCacheTTL))
+	}
+
+	// Certificate already past NotAfter at selection: fail, never cache.
+	c3 := New(nil)
+	expired, err := rc.NewCert(now-3600, now-1)
+	if err != nil {
+		t.Fatalf("NewCert (expired): %v", err)
+	}
+	_, err = c3.buildState(addr, provider, []byte{}, &certPair{classical: expired}, false)
+	if err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("a certificate past NotAfter must fail buildState, got %v", err)
 	}
 }

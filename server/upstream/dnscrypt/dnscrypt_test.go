@@ -27,7 +27,7 @@ type testDNSHandler struct{}
 // bigResponseHandler returns many A records to force TC truncation.
 type bigResponseHandler struct{ n int }
 
-func (h *testDNSHandler) ServeDNS(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
+func (h *testDNSHandler) ServeDNS(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
 	reply := zdnsutil.SetReply(new(dns.Msg), req)
 	reply.Authoritative = true
 	q := req.Question[0]
@@ -410,7 +410,7 @@ func TestCertCacheRetainedOnTimeout(t *testing.T) {
 	}
 }
 
-func (h *bigResponseHandler) ServeDNS(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
+func (h *bigResponseHandler) ServeDNS(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
 	reply := zdnsutil.SetReply(new(dns.Msg), req)
 	reply.Authoritative = true
 	qname := req.Question[0].Header().Name
@@ -428,7 +428,7 @@ func (h *bigResponseHandler) ServeDNS(req *dns.Msg, _ edns.RequestMeta) *dns.Msg
 // startTestDNSCryptServerWithHandler starts a loopback DNSCrypt test server
 // serving handler and returns its address and stamp.
 func startTestDNSCryptServerWithHandler(t *testing.T, handler interface {
-	ServeDNS(*dns.Msg, edns.RequestMeta) *dns.Msg
+	ServeDNS(*dns.Msg, *edns.RequestMeta) *dns.Msg
 },
 ) (addr, stamp string) {
 	t.Helper()
