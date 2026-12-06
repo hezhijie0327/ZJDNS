@@ -2,6 +2,7 @@ package edns
 
 import (
 	"testing"
+	"zjdns/config"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -49,6 +50,40 @@ func TestAddPadding_NotSecure(t *testing.T) {
 	n := addPadding(msg, false, 128, true)
 	if n != 0 {
 		t.Errorf("insecure connection should not add padding, got %d bytes", n)
+	}
+}
+
+// TestPadResponse_SecureAligned pins the short-circuit-response padding rule
+// (P1): on a secure transport with the client opted in, the message is
+// block-aligned to the RFC 8467 §4.1 response block (468); on plaintext a
+// zero-length PADDING carrier is attached instead (RFC 7830 §4).
+func TestPadResponse_SecureAligned(t *testing.T) {
+	secure := paddedMsg("example.com.")
+	if n := PadResponse(secure, true, true); n <= 0 {
+		t.Fatalf("secure opt-in response padding = %d bytes, want block alignment", n)
+	}
+	if (len(secure.Data)-dns.MsgPrefixSize)%config.DefaultPaddingResponseBlockSize != 0 {
+		t.Errorf("secure response wire length %d not aligned to %d (RFC 8467 §4.1)",
+			len(secure.Data)-dns.MsgPrefixSize, config.DefaultPaddingResponseBlockSize)
+	}
+
+	plain := paddedMsg("example.com.")
+	if n := PadResponse(plain, false, true); n != 0 {
+		t.Errorf("plaintext response padding = %d bytes, want the zero-length carrier", n)
+	}
+	foundCarrier := false
+	for _, o := range plain.Pseudo {
+		if p, ok := o.(*dns.PADDING); ok && p.Padding == "" {
+			foundCarrier = true
+		}
+	}
+	if !foundCarrier {
+		t.Error("plaintext response must keep the zero-length PADDING carrier")
+	}
+
+	optOut := paddedMsg("example.com.")
+	if n := PadResponse(optOut, true, false); n != 0 {
+		t.Errorf("client opted out — got %d padding bytes, want the zero-length carrier", n)
 	}
 }
 

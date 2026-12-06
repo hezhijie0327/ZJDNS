@@ -148,6 +148,9 @@ func UnpackPrePackedForModify(qctx *QueryContext) error {
 	}
 	msg.ID = qctx.Req.ID
 	msg.RecursionDesired = qctx.Req.RecursionDesired
+	// The stored wire's CD comes from the synthetic cache query — copy the
+	// requester's CD like dnsutil.SetReply does on the miss path.
+	msg.CheckingDisabled = qctx.Req.CheckingDisabled
 	msg.AuthenticatedData = ad
 	if !DNSSECIncluded(qctx) {
 		msg.Answer = zdnsutil.ProcessRecords(msg.Answer, 0, false, false)

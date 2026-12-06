@@ -8,6 +8,10 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
+// wildcardResolverARPA is the wildcard zone rule matching every subdomain of
+// the RFC 9462 §6.1 special-use name.
+const wildcardResolverARPA = "*.resolver.arpa"
+
 // resinfoKeys builds the RFC 9606 §5 key/value pairs this resolver advertises.
 // Each key/value pair is one TXT character-string (RFC 6763 §6.3 format).
 func resinfoKeys(cfg *ServerConfig) []string {
@@ -16,14 +20,17 @@ func resinfoKeys(cfg *ServerConfig) []string {
 	keys := []string{"qnamemin"}
 
 	// exterr: the EDE codes ZJDNS can actually return (RFC 9606 §5) —
-	// derived from the ExtendedError* constants used across the middleware
-	// chain and the DNSSEC validator: Other(0), UnsupportedDNSKEYAlgorithm(1),
-	// StaleAnswer(3), ForgedAnswer(4), DNSBogus(6), SignatureExpired(7),
-	// SignatureNotYetValid(8), RRSIGsMissing(10), NSECMissing(12),
-	// Blocked(15), NoReachableAuthority(22), NetworkError(23),
-	// InvalidQueryType(30).  The list must not advertise codes the codebase
-	// never emits.
-	keys = append(keys, "exterr=0,1,3,4,6,7,8,10,12,15,22,23,30")
+	// derived from every ExtendedError* emission site across the middleware
+	// chain, the DNSSEC validator and the protocol listeners: Other(0),
+	// UnsupportedDNSKEYAlgorithm(1), StaleAnswer(3), DNSBogus(6),
+	// SignatureExpired(7), SignatureNotYetValid(8), RRSIGsMissing(10),
+	// NSECMissing(12), Blocked(15), Prohibited(18), NoReachableAuthority(22),
+	// NetworkError(23), TooEarly(26, DoQ early-data refusal),
+	// InvalidQueryType(30), plus the ZJDNS-private fallback mark 65280 that
+	// cascaded instances consume.  ForgedAnswer(4) is deliberately absent:
+	// zone-rule blocks emit Blocked(15) — the list must not advertise codes
+	// the codebase never emits.
+	keys = append(keys, "exterr=0,1,3,6,7,8,10,12,15,18,22,23,26,30,65280")
 
 	if cfg != nil && cfg.Server.Features.DDR.InfoURL != "" {
 		// RFC 9606 §5 requires an https:// URI; RFC 6763 §6.1 caps a TXT
@@ -46,10 +53,26 @@ func resinfoKeys(cfg *ServerConfig) []string {
 // RESINFO is a property of the resolver, answered authoritatively from the
 // zone rules — never resolved recursively (RFC 9606 §3).
 //
+// With the feature DISABLED the resolver.arpa special-use still applies
+// (RFC 9462 §6.1: a forwarder SHOULD NOT forward resolver.arpa queries —
+// or any subdomains — upstream): the records-less rules below serve
+// authoritative NODATA for the exact name and every descendant instead of
+// forwarding the SUDN.  With the feature enabled the RESINFO rules take
+// over the exact name; descendant handling is left unchanged.
+//
 // The content is static (qnamemin + exterr + optional infourl), following the
 // same ZoneRule injection pattern as addChaosRecord/addDDRRecords.
 func addResolverInfoRecords(cfg *ServerConfig) {
 	if !shouldEnableDDR(cfg) {
+		// Operator rules win: any existing resolver.arpa (or descendant
+		// wildcard) rule suppresses the local-served injection entirely.
+		if hasZoneRule(cfg, "resolver.arpa") || hasZoneRule(cfg, wildcardResolverARPA) {
+			return
+		}
+		// RFC 9462 §6.1: the exact name and ALL subdomains are answered
+		// locally — records-less Rcode=0 rules are authoritative NODATA
+		// (see loadInline's sentinel entries).
+		cfg.Zone = append(cfg.Zone, ZoneRule{Name: "resolver.arpa"}, ZoneRule{Name: wildcardResolverARPA})
 		return
 	}
 
@@ -58,12 +81,9 @@ func addResolverInfoRecords(cfg *ServerConfig) {
 		names = append(names, cfg.Server.Certificate.Domain)
 	}
 
-	// RFC 9462 §6.4: resolver.arpa MUST be treated as a locally served
-	// zone — the records-less rule below serves authoritative NODATA for
-	// every non-RESINFO type (A/AAAA/…) instead of forwarding the SUDN
-	// upstream.  The guard must be evaluated BEFORE the loop appends the
-	// RESINFO rule, or it is always false and the sentinel never loads.
-	hadResolverARPARule := hasZoneRule(cfg, "resolver.arpa")
+	// The guard must be evaluated BEFORE the loop appends the RESINFO rule,
+	// or it is always false and the sentinel never loads.
+	hadExactRule := hasZoneRule(cfg, "resolver.arpa")
 
 	keys := resinfoKeys(cfg)
 	content := make([]string, 0, len(keys))
@@ -85,7 +105,7 @@ func addResolverInfoRecords(cfg *ServerConfig) {
 			}},
 		})
 	}
-	if !hadResolverARPARule {
+	if !hadExactRule {
 		cfg.Zone = append(cfg.Zone, ZoneRule{Name: "resolver.arpa"})
 	}
 }

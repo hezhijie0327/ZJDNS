@@ -252,3 +252,132 @@ func TestCacheLookup_NXDOMAINCut_SiblingResolves(t *testing.T) {
 		t.Fatalf("sibling: nextRan=%v err=%v, want normal resolution", nextRan, err)
 	}
 }
+
+// cutProofFixture caches a VALIDATED NXDOMAIN with its NSEC denial proof the
+// way StoreIfCacheable does for a signed zone: SOA + NSEC + covering RRSIG
+// in the authority, validated=true.
+func cutProofFixture(t *testing.T, store cache.Store) {
+	t.Helper()
+	soa := &dns.SOA{
+		Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 3600},
+		Ns:  "ns1.example.com.", Mbox: "hostmaster.example.com.", Serial: 1, Minttl: 900,
+	}
+	nsec := &dns.NSEC{
+		Hdr:        dns.Header{Name: "apple.example.com.", Class: dns.ClassINET, TTL: 86400},
+		NextDomain: "zebra.example.com.",
+		TypeBitMap: []uint16{dns.TypeA, dns.TypeRRSIG},
+	}
+	rrsig := &dns.RRSIG{Hdr: dns.Header{Name: "apple.example.com.", Class: dns.ClassINET, TTL: 86400}, TypeCovered: dns.TypeNSEC}
+	store.Set("gone.example.com.", dns.TypeA, dns.ClassINET, nil, nil,
+		[]dns.RR{soa, nsec, rrsig}, nil, true, dns.RcodeNameError)
+}
+
+// RFC 8020 §2 + RFC 6840 §5.8 (F1/F3): a cut backed by a validated ancestor
+// denial must carry the NSEC proof to DO=1 clients and be cached as a
+// validated entry — the AD=1 assertion is backed by a signature-verified
+// proof.
+func TestCacheLookup_NXDOMAINCut_ProofCarriedAndValidated(t *testing.T) {
+	store := testStore(t)
+	defer func() { _ = store.Close() }()
+	cutProofFixture(t, store)
+
+	req := testQuery(t)
+	req.Question[0].Header().Name = "deep.gone.example.com."
+	req.Security = true // DO=1 client
+	qctx, nextRan, err := runCacheLookup(t, store, false, false, req, "deep.gone.example.com.", dns.TypeA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nextRan {
+		t.Fatal("next chain invoked despite the RFC 8020 cut")
+	}
+	if qctx.Res == nil {
+		t.Fatal("no response served")
+	}
+	// F1: a proof-backed cut IS validated — the AD assertion is legitimate.
+	// Read the struct AD BEFORE Unpack(): the cached wire never carries AD
+	// (buildFromPrePacked applies the gated decision as a struct field, and
+	// the production UnpackPrePackedForModify re-derives sections while
+	// preserving it).
+	ad := qctx.Res.AuthenticatedData
+	// Unpack to inspect the served sections (the proof rides the wire).
+	if err := qctx.Res.Unpack(); err != nil {
+		t.Fatal(err)
+	}
+	foundSOA, foundProof := false, false
+	for _, rr := range qctx.Res.Ns {
+		switch dns.RRToType(rr) {
+		case dns.TypeSOA:
+			foundSOA = true
+		case dns.TypeNSEC, dns.TypeRRSIG:
+			foundProof = true // RFC 8020 §2: the denial proof MUST be returned to DO=1 clients
+		}
+	}
+	if !foundSOA || !foundProof {
+		t.Fatalf("authority = %v, want SOA + NSEC/RRSIG proof (RFC 8020 §2)", qctx.Res.Ns)
+	}
+	if !ad {
+		t.Error("validated RFC 8020 cut must assert AD to a DO=1 client (RFC 6840 §5.8)")
+	}
+	// The synthesized entry persisted as validated — the plain hit path
+	// inherits the proof-backed AD eligibility.
+	if entry, found, expired := store.Get("deep.gone.example.com.", dns.TypeA, dns.ClassINET, nil); !found || expired {
+		t.Fatalf("cut NXDOMAIN not persisted: found=%v expired=%v", found, expired)
+	} else if !entry.Validated {
+		t.Error("proof-backed cut entry must be cached with Validated=true")
+	} else {
+		entry.ReleaseOffsets()
+	}
+}
+
+// F1: an UNVALIDATED rcode-semantics cut (plain NXDOMAIN, no cryptographic
+// validation) serves SOA only — no proof, no AD assertion — and is cached
+// with Validated=false.
+func TestCacheLookup_NXDOMAINCut_UnvalidatedServesSOAOnly(t *testing.T) {
+	store := testStore(t)
+	defer func() { _ = store.Close() }()
+
+	soa := &dns.SOA{
+		Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 3600},
+		Ns:  "ns1.example.com.", Mbox: "hostmaster.example.com.", Serial: 1, Minttl: 900,
+	}
+	nsec := &dns.NSEC{
+		Hdr:        dns.Header{Name: "apple.example.com.", Class: dns.ClassINET, TTL: 86400},
+		NextDomain: "zebra.example.com.",
+		TypeBitMap: []uint16{dns.TypeA, dns.TypeRRSIG},
+	}
+	// A negative response carrying NSEC records but NOT validated (e.g. an
+	// insecure delegation): the unproven NSEC must not feed the cut's proof.
+	store.Set("plain.example.com.", dns.TypeA, dns.ClassINET, nil, nil,
+		[]dns.RR{soa, nsec}, nil, false, dns.RcodeNameError)
+
+	req := testQuery(t)
+	req.Question[0].Header().Name = "deep.plain.example.com."
+	req.Security = true
+	qctx, nextRan, err := runCacheLookup(t, store, false, false, req, "deep.plain.example.com.", dns.TypeA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nextRan {
+		t.Fatal("next chain invoked despite the RFC 8020 cut")
+	}
+	ad := qctx.Res.AuthenticatedData // struct AD — see the validated-cut test
+	if err := qctx.Res.Unpack(); err != nil {
+		t.Fatal(err)
+	}
+	for _, rr := range qctx.Res.Ns {
+		if rrt := dns.RRToType(rr); rrt == dns.TypeNSEC || rrt == dns.TypeRRSIG {
+			t.Errorf("unvalidated cut leaked denial record %s — no proof was validated", dns.TypeToString[rrt])
+		}
+	}
+	if ad {
+		t.Error("unvalidated cut must NOT assert AD (RFC 6840 §5.8, F1)")
+	}
+	if entry, found, expired := store.Get("deep.plain.example.com.", dns.TypeA, dns.ClassINET, nil); !found || expired {
+		t.Fatalf("cut NXDOMAIN not persisted: found=%v expired=%v", found, expired)
+	} else if entry.Validated {
+		t.Error("unvalidated cut entry must be cached with Validated=false")
+	} else {
+		entry.ReleaseOffsets()
+	}
+}

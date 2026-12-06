@@ -301,7 +301,7 @@ func (s *Cache) Set(qname string, qtype, qclass uint16, ecs *config.ECSOption,
 	// negatives only — a CNAME chain's NXDOMAIN belongs to the chain's final
 	// target (RFC 6604), so the original qname (which exists) must not cut.
 	if rcode == dns.RcodeNameError && len(answer) == 0 && qclass == dns.ClassINET && s.nxNames != nil {
-		s.indexNXDOMAIN(qname, entryTTL, authority, now)
+		s.indexNXDOMAIN(qname, entryTTL, authority, now, validated)
 	}
 
 	// Strip EDNS OPT pseudo-record from additional before caching

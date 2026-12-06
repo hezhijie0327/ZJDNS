@@ -19,12 +19,12 @@ func TestNegativeAncestor_Cut(t *testing.T) {
 	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	s.Set("foo.example.com.", dns.TypeA, dns.ClassINET, nil, nil, []dns.RR{nxdomainSOA()}, nil, false, dns.RcodeNameError)
 
-	soa, ttl, ok := s.NegativeAncestor("deep.bar.foo.example.com.")
-	if !ok || soa == nil || ttl <= 0 || ttl > 900 {
-		t.Fatalf("NegativeAncestor = ok=%v ttl=%d, want the cached cut with remaining TTL ≤ 900", ok, ttl)
+	anc, ok := s.NegativeAncestor("deep.bar.foo.example.com.")
+	if !ok || anc.SOA == nil || anc.TTL <= 0 || anc.TTL > 900 {
+		t.Fatalf("NegativeAncestor = ok=%v ttl=%d, want the cached cut with remaining TTL ≤ 900", ok, anc.TTL)
 	}
-	if soa.Header().Name != "example.com." {
-		t.Fatalf("SOA owner = %s", soa.Header().Name)
+	if anc.SOA.Header().Name != "example.com." {
+		t.Fatalf("SOA owner = %s", anc.SOA.Header().Name)
 	}
 }
 
@@ -34,11 +34,11 @@ func TestNegativeAncestor_NoSiblingLeak(t *testing.T) {
 	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	s.Set("bar.foo.example.com.", dns.TypeA, dns.ClassINET, nil, nil, []dns.RR{nxdomainSOA()}, nil, false, dns.RcodeNameError)
 
-	if _, _, ok := s.NegativeAncestor("baz.foo.example.com."); ok {
+	if _, ok := s.NegativeAncestor("baz.foo.example.com."); ok {
 		t.Fatal("sibling cut leaked (RFC 8020 §2: only the subtree is denied)")
 	}
 	// Deeper descendant cuts.
-	if _, _, ok := s.NegativeAncestor("x.bar.foo.example.com."); !ok {
+	if _, ok := s.NegativeAncestor("x.bar.foo.example.com."); !ok {
 		t.Fatal("descendant of the denied name not cut")
 	}
 }
@@ -50,7 +50,7 @@ func TestNegativeAncestor_CNAMEChainNotIndexed(t *testing.T) {
 	cname := &dns.CNAME{Hdr: dns.Header{Name: "alias.example.com.", Class: dns.ClassINET, TTL: 300}, Target: "gone.example.net."}
 	s.Set("alias.example.com.", dns.TypeA, dns.ClassINET, nil, []dns.RR{cname}, []dns.RR{nxdomainSOA()}, nil, false, dns.RcodeNameError)
 
-	if _, _, ok := s.NegativeAncestor("sub.alias.example.com."); ok {
+	if _, ok := s.NegativeAncestor("sub.alias.example.com."); ok {
 		t.Fatal("CNAME-chain response cut the (existing) chain-head subtree")
 	}
 }
@@ -60,7 +60,7 @@ func TestNegativeAncestor_NoSOANotIndexed(t *testing.T) {
 	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	s.Set("noSoa.example.com.", dns.TypeA, dns.ClassINET, nil, nil, nil, nil, false, dns.RcodeNameError)
 
-	if _, _, ok := s.NegativeAncestor("x.noSoa.example.com."); ok {
+	if _, ok := s.NegativeAncestor("x.noSoa.example.com."); ok {
 		t.Fatal("indexed an NXDOMAIN that was never cached (no SOA, RFC 2308 §6.1)")
 	}
 }

@@ -1081,7 +1081,9 @@ func TestValidateConfig_DNSCryptKeyRotation(t *testing.T) {
 	}{
 		{"default", "", ""},
 		{"ok", "4h", ""},
+		{"at the certificate validity", "24h", ""},
 		{"below the floor", "10s", "at least 1m0s"},
+		{"above the certificate validity", "25h", "must not exceed the certificate validity 24h0m0s"},
 		{"not a duration", "tomorrow", "must be a duration"},
 	}
 	for _, tc := range tests {

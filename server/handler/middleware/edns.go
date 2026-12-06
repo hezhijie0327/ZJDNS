@@ -40,6 +40,9 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 
 		qctx.ClientRequestedDNSSEC = req.Security
 		qctx.ECSOpt = m.edns.ParseFromDNS(req)
+		// RFC 7871 §7.3: the response carries ECS only when the query did —
+		// the default-ECS injection below flows to upstream queries only.
+		qctx.ECSFromClient = qctx.ECSOpt != nil
 		if qctx.ECSOpt != nil {
 			if log.IsDebug() {
 				log.Debugf("EDNS: client ECS parsed: family=%d addr=%s/%d scope=%d",
@@ -57,9 +60,12 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		// RFC 6891 §6.1.3 MUST: a request carrying an unsupported EDNS
 		// version is answered with RCODE=BADVERS and an OPT that carries the
 		// version this responder supports (0). Unpack folds the OPT version
-		// into req.Version. The PADDING option is a zero-byte carrier: it
+		// into req.Version. The PADDING option is the zero-byte carrier: it
 		// forces OPT generation at pack time, where Rcode=16 (extended
-		// rcode) and UDPSize are folded into the OPT.
+		// rcode) and UDPSize are folded into the OPT — RFC 8467 §4.1 sizes
+		// it to the 468-byte response block on secure transports when the
+		// query included PADDING, plaintext keeps the zero-length carrier
+		// (RFC 7830 §4).
 		if req.Version != 0 {
 			if log.IsDebug() {
 				log.Debugf("EDNS: unsupported EDNS version %d from %s, returning BADVERS", req.Version, qctx.ClientIP)
@@ -67,7 +73,13 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			msg := handler.BuildResponseMsg(req)
 			msg.Rcode = dns.RcodeBadVers
 			msg.UDPSize = pool.UDPBufferSize
-			msg.Pseudo = append(msg.Pseudo, &dns.PADDING{})
+			edns.PadResponse(msg, qctx.IsSecure, qctx.ClientWantsPadding)
+			// PadResponse packs to size the alignment — but a populated Data
+			// would make the Response middleware treat the message as a
+			// pre-packed cache wire and unpack it.  The PADDING bytes live on
+			// in msg.Pseudo, so the bridge's re-pack reproduces the exact
+			// (aligned) wire size.
+			msg.Data = nil
 			qctx.Res = msg
 			return nil
 		}
@@ -130,7 +142,7 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 					log.Debugf("EDNS: bad server cookie length %d (expected %d) from %s, returning BADCOOKIE", len(cookieOpt.ServerCookie), edns.DefaultCookieServerLen, qctx.ClientIP)
 				}
 				qctx.Result = "badcookie"
-				qctx.Res = m.buildBadCookieResponse(req, qctx.ClientIP, cookieOpt, qctx.ECSOpt, qctx.ClientWantsPadding, m.keepaliveFor(qctx))
+				qctx.Res = m.buildBadCookieResponse(req, qctx.ClientIP, cookieOpt, qctx.ECSOpt, qctx.ClientWantsPadding, m.keepaliveFor(qctx), qctx.ClientRequestedDNSSEC)
 				return nil
 			}
 		}
@@ -154,7 +166,7 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 						log.Debugf("EDNS: bad server cookie (status=%d) from %s, returning BADCOOKIE", cookieStatus, qctx.ClientIP)
 					}
 					qctx.Result = "badcookie"
-					qctx.Res = m.buildBadCookieResponse(req, qctx.ClientIP, cookieOpt, qctx.ECSOpt, qctx.ClientWantsPadding, m.keepaliveFor(qctx))
+					qctx.Res = m.buildBadCookieResponse(req, qctx.ClientIP, cookieOpt, qctx.ECSOpt, qctx.ClientWantsPadding, m.keepaliveFor(qctx), qctx.ClientRequestedDNSSEC)
 					return nil
 				}
 			}
@@ -178,6 +190,13 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			}
 		}
 
+		// RFC 7871 §7.1.1: keep the clamped ECS actually sent upstream —
+		// CacheStore verifies the upstream's echo against THIS copy (§7.3:
+		// the "query" is the query we sent), never the client's wider
+		// original, or a §7.2.2-compliant authority echoing the clamped /24
+		// would false-fail against a client /32.
+		qctx.ECSOutbound = edns.OutboundECS(qctx.ECSOpt)
+
 		return next.ServeDNS(ctx, qctx)
 	})
 }
@@ -191,7 +210,7 @@ func (m *EDNS) keepaliveFor(qctx *handler.QueryContext) uint16 {
 	return 0
 }
 
-func (m *EDNS) buildBadCookieResponse(req *dns.Msg, clientIP net.IP, cookieOpt *edns.CookieOption, ecsOpt *edns.ECSOption, wantsPadding bool, keepalive uint16) *dns.Msg {
+func (m *EDNS) buildBadCookieResponse(req *dns.Msg, clientIP net.IP, cookieOpt *edns.CookieOption, ecsOpt *edns.ECSOption, wantsPadding bool, keepalive uint16, dnssecOK bool) *dns.Msg {
 	msg := handler.BuildResponseMsg(req)
 	msg.Rcode = dns.RcodeBadCookie
 	if cookieOpt == nil {
@@ -216,7 +235,10 @@ func (m *EDNS) buildBadCookieResponse(req *dns.Msg, clientIP net.IP, cookieOpt *
 	serverCookie := m.edns.GenerateServerCookie(clientIP, cookieOpt.ClientCookie)
 	cookieStr := edns.BuildCookieResponse(cookieOpt.ClientCookie, serverCookie)
 
-	m.edns.ApplyToMessage(msg, edns.MessageOptions{ECS: ecsOpt, Cookie: cookieStr, ClientWantsPadding: wantsPadding, TCPKeepalive: keepalive})
+	// dnssecOK echoes the query's DO bit (RFC 3225 §3): the Response
+	// middleware skips this message (COOKIE already present), so the echo
+	// must ride the apply here.
+	m.edns.ApplyToMessage(msg, edns.MessageOptions{ECS: ecsOpt, Cookie: cookieStr, Security: dnssecOK, ClientWantsPadding: wantsPadding, TCPKeepalive: keepalive})
 	return msg
 }
 

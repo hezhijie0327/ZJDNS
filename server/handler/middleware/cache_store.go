@@ -105,10 +105,15 @@ func (m *CacheStore) buildSuccess(qctx *handler.QueryContext) *dns.Msg {
 
 	// ECS for the response.
 	responseECS := qr.ECS
-	// RFC 7871 §7.3/§11.2: verify response ECS matches query — a mismatched
-	// family/prefix/address means the response is not for the queried subnet
-	// (spoofed or misrouted); serving it would poison the client's cache.
-	if ecsOpt != nil && responseECS != nil && !edns.VerifyECSResponse(ecsOpt, responseECS) {
+	// RFC 7871 §7.3/§11.2: verify the upstream's echo against the ECS
+	// actually sent upstream — the §7.1.1-clamped copy (qctx.ECSOutbound),
+	// not the client's original wider prefix: an ECS-aware authority MUST
+	// echo the clamped /24//56, and verifying against a client /32//128
+	// would drop every legitimate response (→ SERVFAIL).  A mismatched
+	// family/prefix/address means the response is not for the queried
+	// subnet (spoofed or misrouted); serving it would poison the client's
+	// cache.  VerifyECSResponse treats a nil side as "nothing to verify".
+	if !edns.VerifyECSResponse(qctx.ECSOutbound, responseECS) {
 		// Security-relevant event (spoofed or misrouted response) — sampled
 		// Warn, not per-query: an upstream that consistently rewrites ECS
 		// (or a spoofer) hits this branch at full query rate and would

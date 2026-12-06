@@ -84,8 +84,11 @@ func TestAddResolverInfoRecords_NoInfoURL(t *testing.T) {
 	t.Fatal("resolver.arpa RESINFO rule not injected")
 }
 
-// TestAddResolverInfoRecords_DDRDisabled verifies RESINFO is not injected
-// when DDR is disabled (no certificate domain / no encrypted listener).
+// TestAddResolverInfoRecords_DDRDisabled verifies the RFC 9462 §6.1/§6.4
+// local-served behavior when the resolver-information feature is disabled:
+// no RESINFO records are injected, but the exact name AND every subdomain of
+// resolver.arpa get records-less NODATA rules instead of being forwarded
+// upstream.
 func TestAddResolverInfoRecords_DDRDisabled(t *testing.T) {
 	cfg := &ServerConfig{
 		Server: ServerSettings{
@@ -93,9 +96,48 @@ func TestAddResolverInfoRecords_DDRDisabled(t *testing.T) {
 		},
 	}
 	addResolverInfoRecords(cfg)
+
+	sentinel, wildcard := false, false
 	for _, rule := range cfg.Zone {
-		if rule.Name == "resolver.arpa" {
-			t.Fatal("RESINFO must not be injected when DDR is disabled")
+		switch rule.Name {
+		case "resolver.arpa":
+			if len(rule.Answer) > 0 {
+				t.Fatal("RESINFO must not be injected when DDR is disabled")
+			}
+			sentinel = true
+		case wildcardResolverARPA:
+			if len(rule.Answer) > 0 {
+				t.Fatalf("%s must be a records-less NODATA rule", wildcardResolverARPA)
+			}
+			wildcard = true
 		}
+	}
+	if !sentinel {
+		t.Fatal("resolver.arpa NODATA sentinel rule not injected (RFC 9462 §6.1)")
+	}
+	if !wildcard {
+		t.Fatal("*.resolver.arpa NODATA rule not injected — subdomains would be forwarded upstream (RFC 9462 §6.1)")
+	}
+}
+
+// TestResinfoKeys_ExterrMatchesEmitted pins RFC 9606 §5 truthfulness: the
+// advertised exterr list is exactly the EDE code set the codebase emits
+// (grep ExtendedError* emission sites) — no unemitted codes (e.g. the old
+// ForgedAnswer(4) — zone blocks emit Blocked(15)), no missing ones (the ACL
+// Prohibited(18) was unlisted).
+func TestResinfoKeys_ExterrMatchesEmitted(t *testing.T) {
+	keys := resinfoKeys(testDDRConfig(""))
+	var exterr string
+	for _, k := range keys {
+		if strings.HasPrefix(k, "exterr=") {
+			exterr = k
+		}
+	}
+	if exterr == "" {
+		t.Fatal("resinfo keys missing the exterr entry (RFC 9606 §5)")
+	}
+	want := "exterr=0,1,3,6,7,8,10,12,15,18,22,23,26,30,65280"
+	if exterr != want {
+		t.Errorf("exterr = %q, want %q", exterr, want)
 	}
 }

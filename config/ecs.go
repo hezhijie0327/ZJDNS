@@ -173,7 +173,6 @@ func (e *ECSOption) IsValid() bool {
 	if e.Family == 0 {
 		return e.SourcePrefix == 0 && len(e.Address) == 0
 	}
-	expectedLen := (int(e.SourcePrefix) + 7) / 8
 	// RFC 7871 §6: a family-1 address is 4 octets — a 16-byte v4-mapped
 	// representation (net.ParseIP of an IPv4 literal) is malformed, and a
 	// 5-15 byte prefix roundup is not a valid IPv4 address either.  A /0
@@ -182,5 +181,10 @@ func (e *ECSOption) IsValid() bool {
 		return len(e.Address) == net.IPv4len ||
 			(e.SourcePrefix == 0 && len(e.Address) == 0)
 	}
-	return len(e.Address) >= expectedLen
+	// RFC 7871 §6: a family-2 address is 16 octets — the wire parser pads
+	// the ADDRESS to the family width, so anything longer (e.g. 18 bytes of
+	// trailing junk for a /124) is malformed exactly like a 5-byte family-1
+	// address.  A /0 source prefix carries no address bytes at all.
+	return len(e.Address) == net.IPv6len ||
+		(e.SourcePrefix == 0 && len(e.Address) == 0)
 }

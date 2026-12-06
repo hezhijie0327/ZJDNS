@@ -44,12 +44,13 @@ func (m *Response) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			// (bytes 0..1; the pre-packed wire carries the ID from cache
 			// Set() time).  In debug mode the RESULT log reads RR fields, so
 			// unpack for accurate counts.
-			// DO=1 clients always take the unpack path (shouldAddEDNS includes
-			// ClientRequestedDNSSEC — the response OPT must echo DO), so this
-			// gate only runs for DO=0 clients: the wire must be free of DNSSEC
-			// proofs (upstream queries always carry DO=1, so the raw cached
-			// wire may contain RRSIG/NSEC/NSEC3/DNSKEY/DS) — otherwise the
-			// unpack+filter path below runs.
+			// RFC 6891 §6.1.3 (shouldAddEDNS = request had EDNS): every EDNS
+			// client takes the unpack path — the response must carry an OPT.
+			// The wire fast path therefore only serves legacy (no-EDNS)
+			// clients: the wire must be free of DNSSEC proofs (upstream
+			// queries always carry DO=1, so the raw cached wire may contain
+			// RRSIG/NSEC/NSEC3/DNSKEY/DS) — otherwise the unpack+filter path
+			// below runs.
 			if !st.shouldAddEDNS && !log.IsDebug() &&
 				!qctx.ResHasDNSSEC {
 				// Header bytes sit behind Msg.Data's 2-byte length prefix.
@@ -68,6 +69,14 @@ func (m *Response) Wrap(next handler.QueryHandler) handler.QueryHandler {
 					qctx.Res.Data[dns.MsgPrefixSize+3] |= 0x20
 				} else {
 					qctx.Res.Data[dns.MsgPrefixSize+3] &^= 0x20
+				}
+				// The stored wire's CD comes from the synthetic cache query —
+				// copy the requester's CD like dnsutil.SetReply does on the
+				// miss path.
+				if qctx.Req.CheckingDisabled {
+					qctx.Res.Data[dns.MsgPrefixSize+3] |= 0x10
+				} else {
+					qctx.Res.Data[dns.MsgPrefixSize+3] &^= 0x10
 				}
 				return err
 			}
@@ -93,33 +102,43 @@ func (m *Response) Wrap(next handler.QueryHandler) handler.QueryHandler {
 // runs before every short-circuit — see EDNS.Wrap).  Response never re-parses
 // the request.
 func (m *Response) ednsStateFor(qctx *handler.QueryContext) ednsState {
-	// qctx.IsSecure is deliberately NOT part of shouldAddEDNS — including it
-	// forced every TLS-family listener (DoT/DoQ/DoH/DoH3/DTLS/TLCP/DTLCP)
-	// onto the unpack+re-Pack path, silently disabling the pre-packed
-	// direct-wire fast path on 7 of 8 protocol families.  Padding —
-	// the only consumer of IsSecure — is added exactly when
-	// (isSecure && clientWantsPadding): legacy no-EDNS clients on secure
-	// transports get padded by default (HasPaddingOption returns true for
-	// them), EDNS clients that send no PADDING option opt out explicitly and
-	// can take the fast path, and plain transports never pad.
+	// RFC 6891 §6.1.3: an OPT is embedded in a response if and only if the
+	// request carried one.  The fork folds the OPT into the header fields on
+	// Unpack — a request with EDNS always has UDPSize >= MinMsgSize (512,
+	// RFC 6891 §6.2.3) and a legacy request keeps UDPSize == 0 (see
+	// edns.HasPaddingOption).  This is both the E2 gate (a bare-EDNS query
+	// MUST get an OPT-bearing answer — §6.1.1) and the E3 gate: EDE (RFC
+	// 8914) rides the OPT, so legacy clients never receive it, and the
+	// legacy-client default padding is gone (padding needs an OPT, and
+	// §6.1.3 forbids OPT to a request with none).  PADDING is attached only
+	// for EDNS clients that opted in via the PADDING option.
 	// RFC 7828 §3.2: a TCP client that includes the keepalive option is
 	// answered with the server's current session idle timeout — only on
 	// stream transports (elsewhere TCPKeepaliveTimeout is 0 and the option
 	// is silently dropped, §3.3.1). The query necessarily carried an OPT to
-	// hold the option, so shouldAddEDNS is already true and the fast path
-	// cannot skip it.
+	// hold the option.
+	//
+	// qctx.IsSecure is deliberately NOT part of shouldAddEDNS — including it
+	// forced every TLS-family listener onto the unpack+re-Pack path
+	// (R3-M1); padding is now gated on the client's own PADDING option.
+	hasEDNS := qctx.Req.UDPSize != 0
+	// RFC 7871 §7.3: the response MUST NOT contain an ECS option when the
+	// query had none — an injected default (EDNS.Wrap) flows to upstream
+	// queries only, never to the client echo.
+	var ecsOpt *edns.ECSOption
+	if qctx.ECSFromClient {
+		ecsOpt = qctx.ECSOpt
+	}
 	var keepalive uint16
 	if edns.QueryTCPKeepalive(qctx.Req) {
 		keepalive = edns.TCPKeepaliveTimeout(qctx.Protocol)
 	}
 	return ednsState{
-		ecsOpt:         qctx.ECSOpt,
+		ecsOpt:         ecsOpt,
 		cookieStr:      qctx.CookieStr,
 		clientWantsPad: qctx.ClientWantsPadding,
-		shouldAddEDNS: qctx.ECSOpt != nil || qctx.ClientRequestedDNSSEC || qctx.CookieStr != "" ||
-			qctx.EDE != nil || (qctx.IsSecure && qctx.ClientWantsPadding) ||
-			len(qctx.Req.Pseudo) > 0,
-		keepalive: keepalive,
+		shouldAddEDNS:  hasEDNS,
+		keepalive:      keepalive,
 	}
 }
 
@@ -150,6 +169,7 @@ func (m *Response) finalizeResponse(qctx *handler.QueryContext, st ednsState) {
 			IsSecure:           qctx.IsSecure,
 			Cookie:             st.cookieStr,
 			EDE:                qctx.EDE,
+			Security:           qctx.ClientRequestedDNSSEC, // RFC 3225 §3: DO echo (pre-packed cache wire carries none)
 			ClientWantsPadding: st.clientWantsPad,
 			TCPKeepalive:       st.keepalive,
 		})

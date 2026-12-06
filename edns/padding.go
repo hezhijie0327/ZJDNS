@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"math/rand/v2"
+	"zjdns/config"
 
 	"codeberg.org/miekg/dns"
 )
@@ -32,6 +33,20 @@ func HasPaddingOption(req *dns.Msg) bool {
 	// No EDNS: legacy client, pad by default. EDNS without a PADDING option
 	// is an explicit opt-out.
 	return !hasEDNS
+}
+
+// PadResponse attaches the response PADDING option for a short-circuit
+// response that must carry an OPT outside the ApplyToMessage pipeline: on a
+// secure transport with the client opted in, the message is block-aligned to
+// the RFC 8467 §4.1 response block size; otherwise a zero-length PADDING
+// keeps the carrier without padding (RFC 7830 §4).  Returns the padding
+// byte count (0 for the carrier).
+func PadResponse(msg *dns.Msg, isSecure, clientWantsPadding bool) int {
+	if !isSecure || !clientWantsPadding {
+		msg.Pseudo = append(msg.Pseudo, &dns.PADDING{})
+		return 0
+	}
+	return addPadding(msg, true, config.DefaultPaddingResponseBlockSize, true)
 }
 
 func addPadding(msg *dns.Msg, isSecureConnection bool, blockSize int, clientWantsPadding bool) int {

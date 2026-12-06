@@ -146,3 +146,67 @@ func ecsOf(msg *dns.Msg) *dns.SUBNET {
 	}
 	return nil
 }
+
+// TestOutboundECS pins the clamped copy (RFC 7871 §7.1.1) the response
+// verification is keyed on (§7.3): the client's original option is never
+// mutated, the copy carries the capped prefix with the masked address, and
+// an invalid address degrades to nil — exactly the condition under which
+// ApplyToMessage omits the option.
+func TestOutboundECS(t *testing.T) {
+	if got := OutboundECS(nil); got != nil {
+		t.Errorf("OutboundECS(nil) = %+v, want nil", got)
+	}
+
+	client := &ECSOption{Family: 1, SourcePrefix: 32, Address: netip.MustParseAddr("203.0.113.77").AsSlice()}
+	out := OutboundECS(client)
+	if client.SourcePrefix != 32 {
+		t.Error("the client's original option must be untouched")
+	}
+	if out == nil || out.SourcePrefix != DefaultECSv4Len {
+		t.Fatalf("outbound prefix = %+v, want %d", out, DefaultECSv4Len)
+	}
+	if want := netip.MustParseAddr("203.0.113.0").AsSlice(); string(out.Address) != string(want) {
+		t.Errorf("outbound address = %v, want %v (masked)", out.Address, want)
+	}
+
+	// A prefix already within the cap is copied unchanged (masked address
+	// preserved for verification).
+	inner := &ECSOption{Family: 1, SourcePrefix: 24, Address: netip.MustParseAddr("203.0.113.0").AsSlice()}
+	if got := OutboundECS(inner); got == nil || got.SourcePrefix != 24 {
+		t.Errorf("OutboundECS(/24) = %+v, want an unchanged /24 copy", got)
+	}
+
+	if got := OutboundECS(&ECSOption{Family: 1, SourcePrefix: 24, Address: nil}); got != nil {
+		t.Errorf("OutboundECS(invalid address) = %+v, want nil", got)
+	}
+}
+
+// TestApplyToMessage_ResponseDOEcho pins RFC 3225 §3 (D1): the response OPT
+// mirrors the query's DO bit — pre-packed cache wire never carries it, so
+// the echo is applied at re-pack time.  A DO=0 response keeps DO clear.
+func TestApplyToMessage_ResponseDOEcho(t *testing.T) {
+	h := &Handler{}
+
+	doMsg := new(dns.Msg)
+	h.ApplyToMessage(doMsg, MessageOptions{Security: true})
+	if !doMsg.Security {
+		t.Error("response OPT must echo the query's DO bit (RFC 3225 §3)")
+	}
+	if err := doMsg.Pack(); err != nil {
+		t.Fatal(err)
+	}
+	unpacked := new(dns.Msg)
+	unpacked.Data = doMsg.Data
+	if err := unpacked.Unpack(); err != nil {
+		t.Fatal(err)
+	}
+	if !unpacked.Security {
+		t.Error("packed wire OPT DO bit not set")
+	}
+
+	plainMsg := new(dns.Msg)
+	h.ApplyToMessage(plainMsg, MessageOptions{})
+	if plainMsg.Security {
+		t.Error("DO=0 query must get a DO=0 response (RFC 3225 §3)")
+	}
+}

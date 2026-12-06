@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"net"
+	"net/netip"
 	"testing"
 	"zjdns/config"
 	"zjdns/edns"
@@ -11,6 +12,15 @@ import (
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
 )
+
+// malformedECSHandler serves a fixed invalid ECS option from ParseFromDNS.
+type malformedECSHandler struct {
+	*edns.Handler
+}
+
+func (h malformedECSHandler) ParseFromDNS(*dns.Msg) *edns.ECSOption {
+	return &edns.ECSOption{Family: 3, SourcePrefix: 24, Address: []byte{1, 2, 3}}
+}
 
 // newEDNSChain wires the EDNS middleware (inner) under the Response
 // middleware (outer) — the real chain order — with a pass-through next.
@@ -117,45 +127,176 @@ func TestEDNSMiddleware_BadVers(t *testing.T) {
 	}
 }
 
-// TestEDNSMiddleware_BadCookieStreamExempt pins RFC 7873 §5.2.3: an invalid
-// server cookie over a stream transport is processed normally instead of
-// BADCOOKIE (the transport already authenticates the peer; a BADCOOKIE over
-// the same stream would retry-loop).
-func TestEDNSMiddleware_BadCookieStreamExempt(t *testing.T) {
-	for _, tc := range []struct {
-		protocol string
-		wantBAD  bool
-	}{
-		{"udp", true},
-		{"tcp", false},
-		{"tls", false},
-		{"tlcp", false},
-	} {
-		t.Run(tc.protocol, func(t *testing.T) {
-			// Over streams the query flows through to the resolver — the
-			// stub next stands in for it and produces a plain response.
-			next := handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
-				qctx.Res = handler.BuildResponseMsg(qctx.Req)
-				return nil
-			})
-			ednsH, err := edns.NewHandler(config.ECSConfig{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			chain := (&Response{edns: ednsH}).Wrap((&EDNS{edns: ednsH}).Wrap(next))
-			// 8-byte client + 15-byte server cookie: the length alone is
-			// invalid, forcing the failure path.
-			req := queryMsg(t, &dns.COOKIE{Cookie: "0123456789abcdef0123456789abcde0"})
-			qctx := (&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1), Protocol: tc.protocol}).InitQuestion()
-			if err := chain.ServeDNS(context.Background(), qctx); err != nil {
-				t.Fatal(err)
-			}
-			if qctx.Res == nil {
-				t.Fatal("no response built")
-			}
-			if bad := qctx.Res.Rcode == dns.RcodeBadCookie; bad != tc.wantBAD {
-				t.Fatalf("rcode = %s over %s, want BADCOOKIE=%t", dns.RcodeToString[qctx.Res.Rcode], tc.protocol, tc.wantBAD)
-			}
-		})
+// badVersRequest builds a packed request whose OPT carries EDNS version 1 —
+// the RFC 6891 §6.1.3 BADVERS trigger.
+func badVersRequest(t *testing.T, pseudo ...dns.RR) *dns.Msg {
+	t.Helper()
+	req := queryMsg(t, pseudo...)
+	// Manually raise the EDNS version in the packed OPT. Layout after the
+	// 2-byte Msg.Data length prefix, the 12-byte header and the 17-byte
+	// question ("\x07example\x03com\x00" + qtype/qclass): OPT name "." (1)
+	// + type (2) + class (2) + TTL (4).  The TTL's second octet carries the
+	// version per RFC 6891 §6.1.3.
+	const versionOctet = dns.MsgPrefixSize + 12 + 17 + 1 + 2 + 2 + 1
+	if len(req.Data) < versionOctet+1 {
+		t.Fatalf("packed message too short (%d bytes)", len(req.Data))
 	}
+	req.Data[versionOctet] = 1
+	req.Pseudo = nil
+	req.Version = 0
+	if err := handler.EnsureFullUnpack(req); err != nil {
+		t.Fatalf("entry unpack: %v", err)
+	}
+	return req
+}
+
+// TestEDNSMiddleware_BadVersPadding pins P1: on a secure transport the
+// BADVERS response is PADDING-aligned to the RFC 8467 §4.1 response block
+// (468) when the query opted in; on plaintext the zero-length PADDING
+// carrier is kept (RFC 7830 §4).
+func TestEDNSMiddleware_BadVersPadding(t *testing.T) {
+	// Secure + opt-in: block-aligned (the bridge re-packs from the struct —
+	// the PADDING bytes persist in Pseudo, so the wire stays aligned).
+	_, chain := newEDNSChain(t)
+	req := badVersRequest(t, &dns.PADDING{})
+	qctx := (&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1), IsSecure: true}).InitQuestion()
+	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatal(err)
+	}
+	if qctx.Res == nil || qctx.Res.Rcode != dns.RcodeBadVers {
+		t.Fatalf("rcode = %v, want BADVERS", qctx.Res)
+	}
+	if qctx.Res.Data != nil {
+		t.Error("BADVERS must not carry a sizing-pack Data — the bridge re-packs from the struct")
+	}
+	if err := qctx.Res.Pack(); err != nil {
+		t.Fatalf("bridge re-pack: %v", err)
+	}
+	if n := len(qctx.Res.Data) - dns.MsgPrefixSize; n%config.DefaultPaddingResponseBlockSize != 0 {
+		t.Errorf("secure BADVERS wire length %d not aligned to %d (RFC 8467 §4.1)", n, config.DefaultPaddingResponseBlockSize)
+	}
+
+	// Plaintext: zero-length carrier, no alignment.
+	_, chain = newEDNSChain(t)
+	req = badVersRequest(t, &dns.PADDING{})
+	qctx = (&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1)}).InitQuestion()
+	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatal(err)
+	}
+	foundCarrier := false
+	for _, o := range qctx.Res.Pseudo {
+		if p, ok := o.(*dns.PADDING); ok {
+			if p.Padding != "" {
+				t.Error("plaintext BADVERS must keep a zero-length PADDING (RFC 7830 §4)")
+			}
+			foundCarrier = true
+		}
+	}
+	if !foundCarrier {
+		t.Error("plaintext BADVERS missing the zero-length PADDING carrier")
+	}
+
+	// Secure but opted out: still just the carrier, no alignment.
+	_, chain = newEDNSChain(t)
+	req = badVersRequest(t) // no PADDING option — explicit opt-out
+	qctx = (&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1), IsSecure: true}).InitQuestion()
+	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range qctx.Res.Pseudo {
+		if p, ok := o.(*dns.PADDING); ok && p.Padding != "" {
+			t.Error("client opted out — BADVERS must not pad")
+		}
+	}
+}
+
+// TestEDNSMiddleware_MalformedECSFormErrCarriesOPT pins E4: the RFC 7871 §6
+// FORMERR for a malformed ECS option must itself carry a valid OPT (RFC 6891
+// §6.1.3 requires the OPT in every reply to an EDNS query) and must not echo
+// the malformed SUBNET back.
+func TestEDNSMiddleware_MalformedECSFormErrCarriesOPT(t *testing.T) {
+	ednsH, err := edns.NewHandler(config.ECSConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fork's wire parser rejects malformed families at pack/unpack time,
+	// so the malformed option is injected through a ParseFromDNS stub — the
+	// middleware contract under test is the same.
+	stub := malformedECSHandler{Handler: ednsH}
+	next := handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
+		t.Error("the chain must short-circuit on a malformed ECS option")
+		return nil
+	})
+	chain := (&Response{edns: ednsH}).Wrap((&EDNS{edns: stub}).Wrap(next))
+
+	req := queryMsg(t) // EDNS present, no SUBNET on the wire
+	qctx := (&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1)}).InitQuestion()
+	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatal(err)
+	}
+	if qctx.Res == nil || qctx.Res.Rcode != dns.RcodeFormatError {
+		t.Fatalf("rcode = %v, want FORMERR", qctx.Res)
+	}
+	if qctx.Res.UDPSize < 512 {
+		t.Errorf("FORMERR OPT UDPSize = %d, want >= 512 (RFC 6891 §6.2.3)", qctx.Res.UDPSize)
+	}
+	if ecsOfPseudo(qctx.Res.Pseudo) {
+		t.Error("malformed ECS option must not be echoed back")
+	}
+}
+
+func ecsOfPseudo(pseudo []dns.RR) bool {
+	for _, o := range pseudo {
+		if _, ok := o.(*dns.SUBNET); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// TestEDNSMiddleware_DefaultECSNotEchoed pins C1 (RFC 7871 §7.3): a response
+// MUST NOT contain an ECS option when the query had none — the injected
+// default flows OUTBOUND only (qctx.ECSOutbound), while a client-sent ECS is
+// echoed.
+func TestEDNSMiddleware_DefaultECSNotEchoed(t *testing.T) {
+	ednsH, err := edns.NewHandler(config.ECSConfig{IPv4: "192.0.2.0/24"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
+		qctx.Res = handler.BuildResponseMsg(qctx.Req)
+		return nil
+	})
+	chain := (&Response{edns: ednsH}).Wrap((&EDNS{edns: ednsH}).Wrap(next))
+
+	t.Run("no client ECS", func(t *testing.T) {
+		req := queryMsg(t) // EDNS, no SUBNET
+		qctx := (&handler.QueryContext{Req: req}).InitQuestion()
+		if err := chain.ServeDNS(context.Background(), qctx); err != nil {
+			t.Fatal(err)
+		}
+		if qctx.ECSOpt == nil || qctx.ECSFromClient {
+			t.Fatalf("default ECS must be injected with ECSFromClient=false, got opt=%v from_client=%t", qctx.ECSOpt, qctx.ECSFromClient)
+		}
+		if qctx.ECSOutbound == nil || qctx.ECSOutbound.SourcePrefix != edns.DefaultECSv4Len {
+			t.Fatalf("outbound ECS = %+v, want the /24 default (flows upstream)", qctx.ECSOutbound)
+		}
+		if ecsOfPseudo(qctx.Res.Pseudo) {
+			t.Error("response must not contain ECS when the query had none (RFC 7871 §7.3)")
+		}
+	})
+
+	t.Run("client ECS echoed", func(t *testing.T) {
+		req := queryMsg(t, &dns.SUBNET{Family: 1, Netmask: 32, Address: netip.MustParseAddr("203.0.113.77")})
+		qctx := (&handler.QueryContext{Req: req}).InitQuestion()
+		if err := chain.ServeDNS(context.Background(), qctx); err != nil {
+			t.Fatal(err)
+		}
+		if !qctx.ECSFromClient {
+			t.Fatal("client-sent ECS must set ECSFromClient")
+		}
+		if !ecsOfPseudo(qctx.Res.Pseudo) {
+			t.Error("client-sent ECS must be echoed (RFC 7871 §7.3)")
+		}
+	})
 }

@@ -75,9 +75,12 @@ func TestResponseMiddleware_PrePackedFastPath(t *testing.T) {
 
 // TestResponseMiddleware_PrePackedEDNSPath verifies that an EDE (stale-answer
 // or error) forces the unpack path: Data is cleared, RRs are parsed, and the
-// EDE option is appended for bridge.go to re-pack.
+// EDE option is appended for bridge.go to re-pack.  The request must carry
+// EDNS — RFC 6891 §6.1.3 / RFC 8914 §3: EDE rides the OPT and is never sent
+// to a legacy client.
 func TestResponseMiddleware_PrePackedEDNSPath(t *testing.T) {
 	chain, req := newResponseChain(t, false)
+	req.UDPSize = 1232
 
 	qctx := (&handler.QueryContext{Req: req, EDE: &dns.EDE{InfoCode: dns.ExtendedErrorNetworkError}}).InitQuestion()
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
@@ -135,7 +138,9 @@ func TestResponseMiddleware_PrePackedUnpackFailure(t *testing.T) {
 	})
 	chain := (&Response{edns: ednsH}).Wrap(next)
 
-	// An EDE forces shouldAddEDNS, driving the unpack-for-modify path.
+	// An EDE forces shouldAddEDNS (the request carries EDNS), driving the
+	// unpack-for-modify path.
+	req.UDPSize = 1232
 	qctx := (&handler.QueryContext{Req: req, EDE: &dns.EDE{InfoCode: dns.ExtendedErrorNetworkError}}).InitQuestion()
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
@@ -161,10 +166,13 @@ func TestResponseMiddleware_PrePackedUnpackFailure(t *testing.T) {
 }
 
 // TestResponseMiddleware_SecurePaddingSinglePack verifies the padding
-// single-pack contract: a secure response gets its PADDING option and the
-// final pack leaves Data populated so bridge.go skips its own packSafe.
+// single-pack contract: a secure response to a client that opted in via the
+// EDNS PADDING option gets its PADDING option and the final pack leaves Data
+// populated so bridge.go skips its own packSafe.
 func TestResponseMiddleware_SecurePaddingSinglePack(t *testing.T) {
 	chain, req := newResponseChain(t, true)
+	req.UDPSize = 1232
+	req.Pseudo = append(req.Pseudo, &dns.PADDING{}) // explicit opt-in
 
 	qctx := (&handler.QueryContext{Req: req, IsSecure: true}).InitQuestion()
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
@@ -258,6 +266,7 @@ func TestResponseMiddleware_DNSSECFilterDO1(t *testing.T) {
 		t.Fatal(err)
 	}
 	req, packed := prePackedWithNSEC(t)
+	req.UDPSize = 1232 // DO lives in the OPT — a DO=1 query necessarily carries EDNS
 	next := handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
 		qctx.Res = packed
 		return nil
@@ -282,15 +291,154 @@ func TestResponseMiddleware_DNSSECFilterDO1(t *testing.T) {
 	}
 }
 
-// TestResponseMiddleware_PrePackedFastPath_SecureTransport (R3-M1): a
-// TLS-family client (isSecure=true) that sends EDNS without a PADDING option
-// has opted out of padding — the pre-packed direct-wire fast path must be
-// taken.  Previously qctx.IsSecure was part of shouldAddEDNS, forcing the
-// unpack+re-Pack path on every secure-listener cache hit.
-func TestResponseMiddleware_PrePackedFastPath_SecureTransport(t *testing.T) {
+// TestResponseMiddleware_EDENeedsRequestEDNS (E3, RFC 6891 §6.1.3 / RFC 8914
+// §3): EDE rides the OPT — a legacy (no-EDNS) client refused by the ACL (or
+// any other error-producing middleware) must get a bare REFUSED without
+// OPT/EDE, while an EDNS client on the same path gets EDE 18.
+func TestResponseMiddleware_EDENeedsRequestEDNS(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		udpSize uint16
+		wantEDE bool
+	}{
+		{"legacy client", 0, false},
+		{"EDNS client", 1232, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, req := newResponseChain(t, false)
+			req.UDPSize = tc.udpSize
+
+			// The ACL refusal shape: plain REFUSED response + EDE 18 on qctx.
+			next := handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
+				qctx.Res = handler.BuildResponseMsg(qctx.Req)
+				qctx.Res.Rcode = dns.RcodeRefused
+				qctx.EDE = &dns.EDE{InfoCode: dns.ExtendedErrorProhibited}
+				return nil
+			})
+			ednsH, err := edns.NewHandler(config.ECSConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			full := (&Response{edns: ednsH}).Wrap((&EDNS{edns: ednsH}).Wrap(next))
+			qctx := (&handler.QueryContext{Req: req}).InitQuestion()
+			if err := full.ServeDNS(context.Background(), qctx); err != nil {
+				t.Fatal(err)
+			}
+			if qctx.Res.Rcode != dns.RcodeRefused {
+				t.Fatalf("rcode = %s, want REFUSED", dns.RcodeToString[qctx.Res.Rcode])
+			}
+			foundEDE := false
+			for _, o := range qctx.Res.Pseudo {
+				if ede, ok := o.(*dns.EDE); ok && ede.InfoCode == dns.ExtendedErrorProhibited {
+					foundEDE = true
+				}
+			}
+			if foundEDE != tc.wantEDE {
+				t.Errorf("EDE 18 present = %t, want %t (RFC 6891 §6.1.3: no OPT to a request with none)", foundEDE, tc.wantEDE)
+			}
+			if !tc.wantEDE && (len(qctx.Res.Pseudo) != 0 || qctx.Res.UDPSize != 0) {
+				t.Errorf("legacy client got an OPT (pseudo=%d udp=%d)", len(qctx.Res.Pseudo), qctx.Res.UDPSize)
+			}
+		})
+	}
+}
+
+// TestResponseMiddleware_CacheHitDOEcho (D1, RFC 3225 §3): a DO=1 cache hit
+// echoes DO in the response OPT — the stored wire never carries it (the
+// cache packs a synthetic query); a DO=0 hit keeps DO clear.
+func TestResponseMiddleware_CacheHitDOEcho(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		do     bool
+		wantDO bool
+	}{
+		{"DO=1 hit", true, true},
+		{"DO=0 hit", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chain, req := newResponseChain(t, false)
+			req.UDPSize = 1232
+			req.Security = tc.do
+
+			qctx := (&handler.QueryContext{Req: req}).InitQuestion()
+			if err := chain.ServeDNS(context.Background(), qctx); err != nil {
+				t.Fatal(err)
+			}
+			if qctx.Res.Security != tc.wantDO {
+				t.Errorf("response DO = %t, want %t (RFC 3225 §3)", qctx.Res.Security, tc.wantDO)
+			}
+		})
+	}
+}
+
+// TestResponseMiddleware_CacheHitCDEcho (D1): the requester's CD bit is
+// echoed on both cache-hit paths — the struct path (EDNS query, re-packed
+// from fields) and the direct-wire fast path (legacy query, header patch),
+// matching dnsutil.SetReply's miss-path behavior.
+func TestResponseMiddleware_CacheHitCDEcho(t *testing.T) {
+	// Struct path: EDNS + CD.
 	chain, req := newResponseChain(t, false)
-	// EDNS client without padding: explicitly opts out of padding.
 	req.UDPSize = 1232
+	req.CheckingDisabled = true
+	qctx := (&handler.QueryContext{Req: req}).InitQuestion()
+	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatal(err)
+	}
+	if !qctx.Res.CheckingDisabled {
+		t.Error("CD=1 EDNS query must get CD echoed on the re-packed response")
+	}
+
+	// Wire fast path: legacy + CD — the CD bit is patched in the header.
+	chain, req = newResponseChain(t, false)
+	req.CheckingDisabled = true
+	qctx = (&handler.QueryContext{Req: req}).InitQuestion()
+	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(qctx.Res.Data) == 0 {
+		t.Fatal("legacy CD query must take the direct-wire fast path")
+	}
+	if qctx.Res.Data[dns.MsgPrefixSize+3]&0x10 == 0 {
+		t.Error("CD=1 legacy query must get the CD bit patched into the served wire")
+	}
+}
+
+// TestResponseMiddleware_EDNSClientGetsOPT (RFC 6891 §6.1.1): an EDNS query
+// (dig +edns — UDPSize set, no options, DO clear) answered from a pre-packed
+// cache wire gets an OPT in the response, without PADDING (the client opted
+// out) — previously such queries took the direct-wire fast path and received
+// an OPT-less answer.  The OPT's UDPSize must be a valid payload size
+// (>= 512, RFC 6891 §6.2.3).
+func TestResponseMiddleware_EDNSClientGetsOPT(t *testing.T) {
+	chain, req := newResponseChain(t, false)
+	req.UDPSize = 1232 // bare EDNS, no options, no DO
+
+	qctx := (&handler.QueryContext{Req: req, IsSecure: true}).InitQuestion()
+	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatal(err)
+	}
+	if qctx.Res == nil {
+		t.Fatal("no response built")
+	}
+	if qctx.Res.UDPSize < 512 {
+		t.Errorf("response OPT UDPSize = %d, want >= 512 (RFC 6891 §6.2.3)", qctx.Res.UDPSize)
+	}
+	if qctx.Res.Security {
+		t.Error("DO was clear in the query — the response OPT must not set it (RFC 3225 §3)")
+	}
+	for _, o := range qctx.Res.Pseudo {
+		if _, ok := o.(*dns.PADDING); ok {
+			t.Error("client opted out of padding — response must not pad")
+		}
+	}
+}
+
+// TestResponseMiddleware_LegacyClientNoOPT (RFC 6891 §6.1.3): a legacy
+// (no-EDNS) client never receives an OPT — not even on a secure transport,
+// where the old default-padding behavior embedded one (padding needs an OPT,
+// and an OPT to a request with none is a protocol violation).
+func TestResponseMiddleware_LegacyClientNoOPT(t *testing.T) {
+	chain, req := newResponseChain(t, false)
 
 	qctx := (&handler.QueryContext{Req: req, IsSecure: true}).InitQuestion()
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
@@ -300,30 +448,10 @@ func TestResponseMiddleware_PrePackedFastPath_SecureTransport(t *testing.T) {
 		t.Fatal("no response built")
 	}
 	if len(qctx.Res.Data) == 0 {
-		t.Error("secure transport without padding request must keep pre-packed Data (R3-M1)")
+		t.Error("legacy client response must take the direct-wire fast path")
 	}
-	if len(qctx.Res.Pseudo) != 0 {
-		t.Errorf("fast path must not apply EDNS options, got %d", len(qctx.Res.Pseudo))
-	}
-}
-
-// TestResponseMiddleware_SecureLegacyClient_Pads covers the opposite side of
-// R3-M1: a legacy (no-EDNS) client on a secure transport pads by default.
-func TestResponseMiddleware_SecureLegacyClient_Pads(t *testing.T) {
-	chain, req := newResponseChain(t, false)
-
-	qctx := (&handler.QueryContext{Req: req, IsSecure: true}).InitQuestion()
-	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
-		t.Fatal(err)
-	}
-	foundPadding := false
-	for _, o := range qctx.Res.Pseudo {
-		if _, ok := o.(*dns.PADDING); ok {
-			foundPadding = true
-		}
-	}
-	if !foundPadding {
-		t.Error("legacy secure client must get default padding")
+	if len(qctx.Res.Pseudo) != 0 || qctx.Res.UDPSize != 0 {
+		t.Errorf("legacy client got an OPT (pseudo=%d udp=%d) — RFC 6891 §6.1.3 violation", len(qctx.Res.Pseudo), qctx.Res.UDPSize)
 	}
 }
 

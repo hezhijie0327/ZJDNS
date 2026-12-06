@@ -50,6 +50,10 @@ type MessageOptions struct {
 	// prefix clamp (RFC 7871 §7.1.1) and the request padding block size
 	// (RFC 8467).
 	IsRequest bool
+	// Security echoes the query's DO bit into a response OPT (RFC 3225 §3:
+	// the responder must copy the DO state) — ignored on the IsRequest
+	// path, which always sets DO.
+	Security bool
 	// ClientWantsPadding, parsed via HasPaddingOption, lets the client opt
 	// out via +nopadding / +noalignment.
 	ClientWantsPadding bool
@@ -141,6 +145,11 @@ func (h *Handler) ApplyToMessage(msg *dns.Msg, opt MessageOptions) {
 		// signal) instead of NXDOMAIN — smaller responses, no zone
 		// enumeration.  §5.1 restoration is handled by the resolver.
 		msg.CompactAnswers = true
+	} else if opt.Security {
+		// RFC 3225 §3: the response DO bit mirrors the query's DO bit.
+		// Pre-packed cache wire never carries it (the cache packs a
+		// synthetic query), so the echo is applied at re-pack time.
+		msg.Security = true
 	}
 
 	if ecs != nil {
@@ -160,16 +169,12 @@ func (h *Handler) ApplyToMessage(msg *dns.Msg, opt MessageOptions) {
 		if opt.IsRequest {
 			// RFC 7871 §7.1.1: the outgoing SOURCE PREFIX-LENGTH is the
 			// shorter of the client's and the maximum the resolver caches
-			// (/24 v4, /56 v6) — forwarding /32//128 leaks the exact client
-			// address to every authoritative. The ADDRESS is truncated to
-			// match (§6: never serialize bits beyond the prefix).
-			prefixCap := uint8(DefaultECSv6Len) //nolint:gosec // G115: ECS prefix 0-128 fits uint8
-			if address.Is4() || address.Is4In6() {
-				prefixCap = uint8(DefaultECSv4Len)
-			}
-			if sourcePrefix > prefixCap {
-				sourcePrefix = prefixCap
-				address = netip.PrefixFrom(address, int(prefixCap)).Masked().Addr()
+			// (/24 v4, /56 v6); the ADDRESS is truncated to match.  The
+			// caller's original option is untouched — OutboundECS returns
+			// the clamped copy that is actually serialized.
+			if outbound := OutboundECS(ecs); outbound != nil {
+				sourcePrefix = outbound.SourcePrefix
+				address = addrToNetip(outbound.Address)
 			}
 		}
 		msg.Pseudo = append(msg.Pseudo, &dns.SUBNET{
@@ -207,6 +212,40 @@ func (h *Handler) ApplyToMessage(msg *dns.Msg, opt MessageOptions) {
 	if log.IsDebug() {
 		log.Debugf("EDNS: built OPT secure=%t ecs=%t cookie=%t opt.EDE=%t keepalive=%d padding=%d bytes block=%d req=%t want_pad=%t",
 			opt.IsSecure, ecs != nil, opt.Cookie != "", opt.EDE != nil, opt.TCPKeepalive, paddingBytes, paddingBlockSize, opt.IsRequest, opt.ClientWantsPadding)
+	}
+}
+
+// OutboundECS returns the ECS option as it is serialized onto an outbound
+// query: the SOURCE PREFIX-LENGTH is clamped to the family's cacheable
+// maximum (/24 v4, /56 v6, RFC 7871 §7.1.1) and the ADDRESS is truncated to
+// match (§6: never serialize bits beyond the prefix).  It returns nil when
+// ecs is nil or its address cannot be represented — the same conditions
+// under which ApplyToMessage would omit the option.  Response-echo and
+// response-verification callers use this copy: RFC 7871 §7.3's echo
+// verification compares against the query WE sent, not the client's wider
+// original.
+func OutboundECS(ecs *ECSOption) *ECSOption {
+	if ecs == nil {
+		return nil
+	}
+	address := addrToNetip(ecs.Address)
+	if !address.IsValid() {
+		return nil
+	}
+	prefixCap := uint8(DefaultECSv6Len) //nolint:gosec // G115: ECS prefix 0-128 fits uint8
+	if address.Is4() || address.Is4In6() {
+		prefixCap = uint8(DefaultECSv4Len)
+	}
+	sourcePrefix := ecs.SourcePrefix
+	if sourcePrefix > prefixCap {
+		sourcePrefix = prefixCap
+		address = netip.PrefixFrom(address, int(prefixCap)).Masked().Addr()
+	}
+	return &ECSOption{
+		Family:       ecs.Family,
+		SourcePrefix: sourcePrefix,
+		ScopePrefix:  ecs.ScopePrefix,
+		Address:      netipToIP(address),
 	}
 }
 

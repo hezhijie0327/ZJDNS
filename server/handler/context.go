@@ -27,6 +27,8 @@ type QueryContext struct {
 
 	ClientRequestedDNSSEC bool            // DNSSEC OK (DO) bit from the request
 	ECSOpt                *edns.ECSOption // parsed EDNS Client Subnet (nil if absent)
+	ECSFromClient         bool            // the REQUEST carried the ECS option (RFC 7871 §7.3: the response echoes ECS only then — an injected default flows outbound only)
+	ECSOutbound           *edns.ECSOption // the clamped ECS actually sent upstream (RFC 7871 §7.1.1) — response-echo verification compares against this copy
 	CookieOpt             *edns.CookieOption
 	ClientWantsPadding    bool     // true if the request included EDNS padding option
 	EDE                   *dns.EDE // EDE code set by error-producing middlewares

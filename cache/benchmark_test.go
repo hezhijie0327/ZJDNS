@@ -182,7 +182,7 @@ func BenchmarkNegativeAncestor_Miss(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if _, _, ok := s.NegativeAncestor("deep.sub.example.com."); ok {
+		if _, ok := s.NegativeAncestor("deep.sub.example.com."); ok {
 			b.Fatal("unexpected cut")
 		}
 	}
@@ -195,7 +195,7 @@ func BenchmarkNegativeAncestor_Hit(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if _, _, ok := s.NegativeAncestor("x.foo.example.com."); !ok {
+		if _, ok := s.NegativeAncestor("x.foo.example.com."); !ok {
 			b.Fatal("cut missed")
 		}
 	}

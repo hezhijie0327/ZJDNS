@@ -2,12 +2,14 @@ package middleware
 
 import (
 	"context"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
 	"time"
 	"zjdns/cache"
 	"zjdns/config"
+	"zjdns/edns"
 	"zjdns/server/handler"
 	"zjdns/server/resolver"
 
@@ -290,6 +292,79 @@ func TestCacheStore_TruncatedPassthroughNotCached(t *testing.T) {
 	if _, found, _ := store.Get("example.com.", dns.TypeA, dns.ClassINET, nil); found {
 		t.Fatal("truncated result must not be cached")
 	}
+}
+
+// TestCacheStore_ECSVerifiedAgainstOutboundPrefix pins RFC 7871 §7.3 (E1):
+// the upstream's ECS echo is verified against the ECS actually SENT — the
+// §7.1.1-clamped copy on qctx.ECSOutbound — never the client's original
+// wider prefix.  A client /32 against an ECS-aware authority (which MUST
+// echo the clamped /24) must not be dropped as a mismatch; a genuinely
+// mismatched FAMILY still is (RFC 7871 §11.2).
+func TestCacheStore_ECSVerifiedAgainstOutboundPrefix(t *testing.T) {
+	clientECS := &config.ECSOption{Family: 1, SourcePrefix: 32, Address: net.ParseIP("192.0.2.1").To4()}
+
+	t.Run("clamped echo accepted", func(t *testing.T) {
+		store := testStore(t)
+		defer func() { _ = store.Close() }()
+
+		qctx := (&handler.QueryContext{
+			Req:         testQuery(t),
+			ECSOpt:      clientECS,
+			ECSOutbound: edns.OutboundECS(clientECS), // what the wire carried: /24, 192.0.2.0
+			Qname:       "example.com.",
+			Qtype:       dns.TypeA,
+			StartTime:   time.Now().Unix(),
+			Protocol:    "udp",
+			ResolutionResult: &resolver.QueryResult{
+				Answer:    []dns.RR{testARecord("192.0.2.1")},
+				Rcode:     dns.RcodeSuccess,
+				Cacheable: true,
+				// RFC 7871 §7.3: the authority echoes the clamped /24.
+				ECS: &config.ECSOption{Family: 1, SourcePrefix: 24, Address: net.ParseIP("192.0.2.0").To4()},
+			},
+		}).InitQuestion()
+		res := (&CacheStore{store: store}).buildSuccess(qctx)
+
+		if res.Rcode == dns.RcodeServerFailure {
+			t.Fatal("a §7.3-compliant clamped /24 echo must not be dropped as a mismatch")
+		}
+		if qctx.EDE != nil {
+			t.Fatalf("EDE set on a matching echo: %v", qctx.EDE)
+		}
+		if _, found, _ := store.Get("example.com.", dns.TypeA, dns.ClassINET, clientECS); !found {
+			t.Fatal("matching response must be cached")
+		}
+	})
+
+	t.Run("family mismatch rejected", func(t *testing.T) {
+		store := testStore(t)
+		defer func() { _ = store.Close() }()
+
+		qctx := (&handler.QueryContext{
+			Req:         testQuery(t),
+			ECSOpt:      clientECS,
+			ECSOutbound: edns.OutboundECS(clientECS),
+			Qname:       "example.com.",
+			Qtype:       dns.TypeA,
+			StartTime:   time.Now().Unix(),
+			Protocol:    "udp",
+			ResolutionResult: &resolver.QueryResult{
+				Answer:    []dns.RR{testARecord("192.0.2.1")},
+				Rcode:     dns.RcodeSuccess,
+				Cacheable: true,
+				// Spoofed or misrouted: wrong family entirely.
+				ECS: &config.ECSOption{Family: 2, SourcePrefix: 56, Address: net.ParseIP("2001:db8::").To16()},
+			},
+		}).InitQuestion()
+		res := (&CacheStore{store: store}).buildSuccess(qctx)
+
+		if res.Rcode != dns.RcodeServerFailure {
+			t.Fatalf("rcode = %s, want SERVFAIL for an ECS family mismatch", dns.RcodeToString[res.Rcode])
+		}
+		if _, found, _ := store.Get("example.com.", dns.TypeA, dns.ClassINET, clientECS); found {
+			t.Fatal("mismatched response must not be cached (RFC 7871 §11.2)")
+		}
+	})
 }
 
 // TestCacheStore_MissRecordsRealRcode verifies the miss path records the real

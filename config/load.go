@@ -45,10 +45,12 @@ func LoadConfig(configFile string) (*ServerConfig, error) {
 
 	if shouldEnableDDR(cfg) {
 		addDDRRecords(cfg)
-		// RFC 9606 RESINFO rides along with DDR — published at
-		// resolver.arpa (+ the DDR domain) whenever DDR is enabled.
-		addResolverInfoRecords(cfg)
 	}
+	// RFC 9606 RESINFO / RFC 9462 §6.1 resolver.arpa handling for BOTH
+	// configurations: with DDR it publishes the RESINFO records; without it
+	// the name and its subdomains become local authoritative NODATA
+	// (§6.1 — never forwarded upstream).
+	addResolverInfoRecords(cfg)
 
 	addChaosRecord(cfg)
 

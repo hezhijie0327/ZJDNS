@@ -15,8 +15,8 @@ type nilSOAAncestorStore struct {
 	cache.Store
 }
 
-func (s nilSOAAncestorStore) NegativeAncestor(string) (dns.RR, int, bool) {
-	return nil, 30, true
+func (s nilSOAAncestorStore) NegativeAncestor(string) (cache.NegativeAncestry, bool) {
+	return cache.NegativeAncestry{TTL: 30}, true
 }
 
 // TestCacheLookup_NilSOAAncestorServesWithoutPanic pins the D7 guard: a

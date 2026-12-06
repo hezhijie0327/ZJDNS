@@ -114,41 +114,53 @@ func (m *CacheLookup) synthesizeNegative(ctx context.Context, qctx *handler.Quer
 	if qctx.Qclass == dns.ClassINET {
 		if !qctx.Req.CheckingDisabled && (!m.dns64 || qctx.Qtype != dns.TypeAAAA) && m.aggressiveNSEC {
 			if rcode, authority, ok := m.store.SynthesizeNegative(qctx.Qname, qctx.Qtype, qctx.Qclass); ok {
-				return m.serveSynthesized(ctx, qctx, nil, authority, rcode, next)
+				// RFC 8198: the denial is built from signature-verified
+				// NSEC/NSEC3 records — a proof-backed validated negative.
+				return m.serveSynthesized(ctx, qctx, nil, authority, rcode, true, next)
 			}
 			if answer, authority, ok := m.store.SynthesizeWildcard(qctx.Qname, qctx.Qtype, qctx.Qclass); ok {
 				// A synthesized wildcard answer is a validated positive — no
 				// rcode override; AD follows the serve-path gates (RFC 6840 §5.8).
-				return m.serveSynthesized(ctx, qctx, answer, authority, dns.RcodeSuccess, next)
+				return m.serveSynthesized(ctx, qctx, answer, authority, dns.RcodeSuccess, true, next)
 			}
 		}
-		if soa, ttl, ok := m.store.NegativeAncestor(qctx.Qname); ok {
-			// soa == nil is NegativeAncestor's SOA-less branch (see
+		if anc, ok := m.store.NegativeAncestor(qctx.Qname); ok {
+			// anc.SOA == nil is NegativeAncestor's SOA-less branch (see
 			// cache/nxdomain.go): unreachable via Set today, but an
 			// unconditional Header() deref here would panic every query the
 			// moment that invariant loosens (RFC 9520-style negatives) —
 			// guard it and synthesize a SOA-less cut instead.
 			var authority []dns.RR
-			if soa != nil {
-				soa.Header().TTL = uint32(ttl) //nolint:gosec // G115: DNS TTL — protocol-bounded uint32
-				authority = []dns.RR{soa}
+			if anc.SOA != nil {
+				anc.SOA.Header().TTL = uint32(anc.TTL) //nolint:gosec // G115: DNS TTL — protocol-bounded uint32
+				authority = append(authority, anc.SOA)
 			}
+			// RFC 8020 §2: a signed zone's ancestor NXDOMAIN carries
+			// NSEC/NSEC3 records that authenticate the descendant's
+			// non-existence — they MUST be returned to DO=1 clients (the
+			// serve path filters them for DO=0, RFC 4035 §3.2.1).  The
+			// validated flag rides the proof: only a signature-verified
+			// ancestor denial asserts AD downstream (RFC 6840 §5.8) — an
+			// unvalidated rcode-semantics cut never does.
+			authority = append(authority, anc.Proof...)
 			if log.IsDebug() {
-				log.Debugf("CACHE: RFC 8020 NXDOMAIN cut for %s (denied ancestor cached)", qctx.Qname)
+				log.Debugf("CACHE: RFC 8020 NXDOMAIN cut for %s (denied ancestor cached, proof=%d, validated=%t)", qctx.Qname, len(anc.Proof), anc.Validated)
 			}
-			return m.serveSynthesized(ctx, qctx, nil, authority, dns.RcodeNameError, next)
+			return m.serveSynthesized(ctx, qctx, nil, authority, dns.RcodeNameError, anc.Validated, next)
 		}
 	}
 	return next.ServeDNS(ctx, qctx)
 }
 
-// serveSynthesized persists a synthesized response as a regular validated
-// cache entry (the SOA carries the RFC 2308 §5 negative TTL where present) and
-// serves it via the plain cache-hit path; a store race (eviction, ECS key)
-// falls through to normal resolution.
-func (m *CacheLookup) serveSynthesized(ctx context.Context, qctx *handler.QueryContext, answer, authority []dns.RR, rcode uint16, next handler.QueryHandler) error {
+// serveSynthesized persists a synthesized response as a regular cache entry
+// (the SOA carries the RFC 2308 §5 negative TTL where present) and serves it
+// via the plain cache-hit path; a store race (eviction, ECS key) falls
+// through to normal resolution.  validated drives the cached entry's AD
+// eligibility: true only where the synthesis is cryptographically backed
+// (RFC 8198) or rides a validated ancestor denial (RFC 8020 §2).
+func (m *CacheLookup) serveSynthesized(ctx context.Context, qctx *handler.QueryContext, answer, authority []dns.RR, rcode uint16, validated bool, next handler.QueryHandler) error {
 	m.store.Set(qctx.Qname, qctx.Qtype, qctx.Qclass, qctx.ECSOpt,
-		answer, authority, nil, true, rcode)
+		answer, authority, nil, validated, rcode)
 	if entry, found, expired := m.store.Get(qctx.Qname, qctx.Qtype, qctx.Qclass, qctx.ECSOpt); found && !expired {
 		qctx.Res = buildCacheResponse(qctx, entry, false)
 		qctx.Result = "hit"

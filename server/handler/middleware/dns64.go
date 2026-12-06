@@ -57,6 +57,18 @@ func (m *DNS64) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			return err
 		}
 
+		// RFC 6147 §5.5 step 3: a client that sets CD (and DO) wants to
+		// validate and synthesize on its own — vDNS64 MUST NOT perform
+		// synthesis (synthesized AAAA would fail the client's validation
+		// anyway, §5.3 case 7).  Real AAAA answers above are passed through
+		// untouched: the gate applies to synthesis only.
+		if qctx.Req.CheckingDisabled && qctx.ClientRequestedDNSSEC {
+			if log.IsDebug() {
+				log.Debugf("DNS64: skipping synthesis for %s — CD+DO query (RFC 6147 §5.5)", qctx.Qname)
+			}
+			return err
+		}
+
 		// qctx.Qname is canonical (the form cache keys require) — cache.Get
 		// and store.Set both key on it directly.
 		qname := qctx.Qname
