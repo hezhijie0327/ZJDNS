@@ -38,5 +38,5 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 )
 
-replace gitlab.com/go-extension/tls => ./.etls-patched
-replace gitee.com/Trisia/gotlcp => ./.gotlcp-patched
+replace gitlab.com/go-extension/tls => ./.patched/etls
+replace gitee.com/Trisia/gotlcp => ./.patched/gotlcp

@@ -7,17 +7,17 @@
 #
 # Run once per fresh clone and after every version bump of a patched module.
 # Until it has run, every go command fails with:
-#   "replacement directory ./.<name>-patched does not exist"
+#   "replacement directory ./.patched/<name> does not exist"
 set -eu
 
 cd "$(dirname "$0")/.."
 
 # prepare <name> <module> — the patches in third_party/patches/<name>/ land
-# in ./.<name>-patched.
+# in ./.patched/<name>.
 prepare() {
 	NAME=$1
 	MODULE=$2
-	DEST=".${NAME}-patched"
+	DEST=".patched/${NAME}"
 
 	# An exact field match — the replace directive names the module too.
 	VER=$(awk -v m="${MODULE}" '$1 == m && $2 ~ /^v/ { print $2; exit }' go.mod)
@@ -47,16 +47,14 @@ prepare() {
 		exit 1
 	fi
 
-	# Wipe any previous generation but keep the tracked bootstrap README (it is
-	# the only git-visible file in this gitignored directory).  The module
-	# cache is read-only: a run that aborted between the copy and the chmod
-	# below leaves locked files behind, so unlock before removing.
+	# Wipe any previous generation.  The module cache is read-only: a run that
+	# aborted between the copy and the chmod below leaves locked files behind,
+	# so unlock before removing.
 	if [ -d "${DEST}" ]; then
 		chmod -R u+w "${DEST}"
-		find "${DEST}" -mindepth 1 -maxdepth 1 ! -name README.md -exec rm -rf {} +
-	else
-		mkdir -p "${DEST}"
 	fi
+	rm -rf "${DEST}"
+	mkdir -p "${DEST}"
 	cp -R "${SRC}/." "${DEST}/"
 	chmod -R u+w "${DEST}"
 	for p in "third_party/patches/${NAME}"/*.patch; do

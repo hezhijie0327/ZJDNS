@@ -5,11 +5,15 @@ vendored copy or a fork:
 
 | Module | Patches | Replacement directory |
 |---------|---------|----------------------|
-| `gitlab.com/go-extension/tls` (eTLS) | `etls/` | `./.etls-patched` |
-| `gitee.com/Trisia/gotlcp` | `gotlcp/` | `./.gotlcp-patched` |
+| `gitlab.com/go-extension/tls` (eTLS) | `etls/` | `./.patched/etls` |
+| `gitee.com/Trisia/gotlcp` | `gotlcp/` | `./.patched/gotlcp` |
+
+Every replacement tree lands under the shared `./.patched/` directory (one
+subdirectory per module) — the dot prefix keeps the generated trees out of
+`./...`, and the only git-visible file there is a bootstrap `README.md`.
 
 - `go.mod` pins each upstream version and redirects it with a
-  `replace <module> => ./.<name>-patched` directive.
+  `replace <module> => ./.patched/<name>` directive.
 - `sh scripts/prepare-patches.sh` (POSIX/Docker twin; Windows: `pwsh
   scripts/prepare-patches.ps1`) copies every pinned version out of the module
   cache into its gitignored replacement directory and applies the
@@ -18,7 +22,7 @@ vendored copy or a fork:
 - Every build environment runs the script first: the Dockerfile does it
   (through `sh scripts/update-deps.sh`) before `go get`/`go build`; locally run
   it once per clone.  Until it has run, go fails with "replacement directory
-  ./.<name>-patched does not exist".
+  ./.patched/<name> does not exist".
 
 A patch that no longer applies aborts the script — upstream drifted, see
 "Re-sync" below.
@@ -97,10 +101,11 @@ Pinned by `TestDTLCPPatch_CloseNotifiesPeer`.
 
 1. Update the `require` version in `go.mod` (once upstream fixes a bug: also
    delete its patch here and update the rationale above; when the last patch
-   of a module goes, delete its replace line in `go.mod`, the `.gitignore`
-   stanza, the bootstrap `README.md` in its replacement directory, its row in
+   of a module goes, delete its replace line in `go.mod`, its row in
    both `scripts/prepare-patches.{sh,ps1}` and its `bump_patched` call in
-   `scripts/update-deps.{sh,ps1}`).
+   `scripts/update-deps.{sh,ps1}`; when the last patched module goes, delete
+   the whole mechanism (remaining replace lines, the `.gitignore` stanza and
+   `.patched/`)).
 2. Bump only: `sh scripts/prepare-patches.sh` (or the `.ps1` twin) — if a
    patch fails to apply, regenerate it against the new source
    (`git diff --no-index --no-prefix` pristine vs patched tree, paths

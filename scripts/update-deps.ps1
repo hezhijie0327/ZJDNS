@@ -31,7 +31,7 @@ function Invoke-Step {
 function Restore-Replace {
     # Re-add the replaces so go.mod stays buildable against the previously
     # prepared replacement trees.
-    go mod edit "-replace=gitlab.com/go-extension/tls=./.etls-patched" "-replace=gitee.com/Trisia/gotlcp=./.gotlcp-patched"
+    go mod edit "-replace=gitlab.com/go-extension/tls=./.patched/etls" "-replace=gitee.com/Trisia/gotlcp=./.patched/gotlcp"
 }
 
 function Bump-Patched {
@@ -56,8 +56,8 @@ Invoke-Step go get -u github.com/quic-go/quic-go@master
 # fails the prepare step below loudly; on failure re-add the replaces so go.mod
 # stays buildable against the previously prepared replacement trees.
 try {
-    Bump-Patched gitlab.com/go-extension/tls master ./.etls-patched
-    Bump-Patched gitee.com/Trisia/gotlcp main ./.gotlcp-patched
+    Bump-Patched gitlab.com/go-extension/tls master ./.patched/etls
+    Bump-Patched gitee.com/Trisia/gotlcp main ./.patched/gotlcp
 }
 catch {
     Restore-Replace

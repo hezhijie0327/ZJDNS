@@ -29,7 +29,7 @@ bump_patched() {
 # If the dance fails halfway, re-add the replaces so go.mod stays buildable
 # against the previously prepared replacement trees.
 restore_replace() {
-	go mod edit -replace=gitlab.com/go-extension/tls=./.etls-patched -replace=gitee.com/Trisia/gotlcp=./.gotlcp-patched
+	go mod edit -replace=gitlab.com/go-extension/tls=./.patched/etls -replace=gitee.com/Trisia/gotlcp=./.patched/gotlcp
 }
 
 # The replacement dirs must exist before any go command while the replaces are active.
@@ -44,8 +44,8 @@ run go get -u github.com/quic-go/quic-go@master
 # Patched modules track upstream HEAD: a patch that no longer applies there
 # fails the prepare step below loudly.
 trap restore_replace EXIT
-bump_patched gitlab.com/go-extension/tls master ./.etls-patched
-bump_patched gitee.com/Trisia/gotlcp main ./.gotlcp-patched
+bump_patched gitlab.com/go-extension/tls master ./.patched/etls
+bump_patched gitee.com/Trisia/gotlcp main ./.patched/gotlcp
 trap - EXIT
 
 sh scripts/prepare-patches.sh

@@ -121,7 +121,7 @@ Audit framework: [AUDIT.md](AUDIT.md) (single-file playbook at the repo root; le
 ```bash
 # One-time per clone (and after every version bump of a patched module):
 # materialise the build-time replacement dirs (eTLS, gotlcp) — go commands
-# fail with "replacement directory ./.etls-patched does not exist" until this has run.
+# fail with "replacement directory ./.patched/<name> does not exist" until this has run.
 sh scripts/prepare-patches.sh         # POSIX (Docker/CI) — see third_party/patches/README.md
 pwsh scripts/prepare-patches.ps1      # Windows twin
 

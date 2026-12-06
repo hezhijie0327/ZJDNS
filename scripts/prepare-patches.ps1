@@ -6,7 +6,7 @@
 #
 # Run once per fresh clone and after every version bump of a patched module.
 # Until it has run, every go command fails with:
-#   "replacement directory ./.<name>-patched does not exist"
+#   "replacement directory ./.patched/<name> does not exist"
 #
 # (POSIX twin: scripts/prepare-patches.sh, used by the Docker build.)
 
@@ -15,7 +15,7 @@ Set-Location (Join-Path $PSScriptRoot "..")
 
 function Prepare {
     param([string]$Name, [string]$Module)
-    $Dest = ".$Name-patched"
+    $Dest = Join-Path ".patched" $Name
 
     # go.mod pins the version on the require line; the replace directive names
     # the module too, so the pattern anchors on the module in first position.
@@ -57,14 +57,13 @@ function Prepare {
 
         if (-not $Src -or -not (Test-Path $Src)) { throw "prepare-patches: $Src not found after download" }
 
-        # Wipe any previous generation but keep the tracked bootstrap README (it is
-        # the only git-visible file in this gitignored directory).
+        # Wipe any previous generation.  An aborted run leaves read-only files
+        # behind (the module cache is read-only), so unlock before removing.
         if (Test-Path $Dest) {
-            Get-ChildItem $Dest -Force | Where-Object { $_.Name -ne "README.md" } | Remove-Item -Recurse -Force
+            Get-ChildItem $Dest -Recurse -Force | ForEach-Object { $_.IsReadOnly = $false }
+            Remove-Item $Dest -Recurse -Force
         }
-        else {
-            New-Item -ItemType Directory $Dest | Out-Null
-        }
+        New-Item -ItemType Directory $Dest -Force | Out-Null
         Copy-Item (Join-Path $Src "*") $Dest -Recurse -Force
         # chmod -R u+w equivalent: the module cache stores files read-only.
         Get-ChildItem $Dest -Recurse -File | ForEach-Object { $_.IsReadOnly = $false }
