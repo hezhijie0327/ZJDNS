@@ -34,7 +34,9 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 			}
 			serverAddrs = append(serverAddrs, fmt.Sprintf("%s(%s)", s.Address, proto))
 		}
-		log.Debugf("UPSTREAM: querying %d servers for %s: %v", len(servers), question.Name, serverAddrs)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: querying %d servers for %s: %v", len(servers), question.Name, serverAddrs)
+		}
 	}
 
 	// Fallback upstreams race from t=0 but are only adopted after the
@@ -429,9 +431,13 @@ waitLoop:
 	}
 	// Propagate any EDE code captured from upstream SERVFAIL.
 	if opt := lastUpstreamEDE.Load(); opt != nil {
-		log.Debugf("UPSTREAM: all %d servers failed for %s, propagating EDE %d", len(servers), question.Name, opt.InfoCode)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: all %d servers failed for %s, propagating EDE %d (RFC 8914)", len(servers), question.Name, opt.InfoCode)
+		}
 		return QueryResult{Err: dnssecEDEError(uint64(opt.InfoCode)), UpstreamEDE: opt}
 	}
-	log.Debugf("UPSTREAM: all %d servers failed for %s", len(servers), question.Name)
+	if log.IsDebug() {
+		log.Debugf("UPSTREAM: all %d servers failed for %s", len(servers), question.Name)
+	}
 	return QueryResult{Err: errors.New("all upstream queries failed")}
 }

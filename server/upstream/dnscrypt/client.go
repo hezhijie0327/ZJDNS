@@ -64,7 +64,7 @@ var respBufPool = sync.Pool{
 // errReadResponse wraps pooled-exchange read failures (the hot per-query
 // failure path); the wrapped error stays errors.As-visible (dnscrypt tests
 // match net-error timeouts through it).
-var errReadResponse = errors.New("dnscrypt: reading response failed")
+var errReadResponse = errors.New("response read failed")
 
 // New creates a Client for DNSCrypt DNS queries.
 func New(getProxy func(*config.UpstreamServer) *socks5.Dialer) *Client {
@@ -94,10 +94,10 @@ func dnscryptExtractKey(payload []byte) (zpool.MatchKey, bool) {
 // Execute sends an encrypted DNS query to a DNSCrypt resolver.
 func (c *Client) Execute(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer, useTCP bool) (*dns.Msg, error) {
 	if msg == nil {
-		return nil, errors.New("dnscrypt: nil query message")
+		return nil, errors.New("nil query message")
 	}
 	if server == nil {
-		return nil, errors.New("dnscrypt: nil server config")
+		return nil, errors.New("nil server config")
 	}
 	stampAddr, providerName, publicKey, err := c.resolveStamp(server)
 	if err != nil {
@@ -127,7 +127,7 @@ func (c *Client) Execute(ctx context.Context, msg *dns.Msg, server *config.Upstr
 		}
 		// retry == true: TC escalation succeeded, loop again
 	}
-	return nil, errors.New("dnscrypt: query still truncated after max TC retries")
+	return nil, errors.New("query still truncated after max TC retries")
 }
 
 // executeOnce performs a single DNSCrypt query attempt.
@@ -222,7 +222,9 @@ func (c *Client) executeOnce(
 			}
 			// Dial failed — fall back to a per-query dial rather than
 			// failing the query.
-			log.Debugf("UPSTREAM: DNSCrypt UDP pool acquire failed for %s: %v", state.serverAddress, err)
+			if log.IsDebug() {
+				log.Debugf("UPSTREAM: DNSCrypt UDP pool acquire failed for %s: %v", state.serverAddress, err)
+			}
 		}
 	} else if useTCP && c.tcpPool != nil {
 		pooledTCP, err = c.tcpPool.Acquire(ctx, poolKey, dialAddr, func(dialCtx context.Context, addr string) (net.Conn, error) {
@@ -242,7 +244,9 @@ func (c *Client) executeOnce(
 			// Dial failed — fall back to a per-query dial rather than
 			// failing the query (TCP is already the fallback path; the
 			// pool must not become a new failure mode).
-			log.Debugf("UPSTREAM: DNSCrypt TCP pool acquire failed for %s: %v", state.serverAddress, err)
+			if log.IsDebug() {
+				log.Debugf("UPSTREAM: DNSCrypt TCP pool acquire failed for %s: %v", state.serverAddress, err)
+			}
 		}
 	}
 	if pooledUDP == nil && pooledTCP == nil {
@@ -372,7 +376,9 @@ func (c *Client) executeOnce(
 			pqResumeSecret, err := dnscryptcrypto.PQResumeSecret(sharedKey, state.clientMagic, clientNonce[:dnscryptcrypto.NonceSize/2])
 			if err != nil {
 				state.mu.Unlock()
-				log.Debugf("UPSTREAM: DNSCrypt PQ resume secret derivation failed: %v", err)
+				if log.IsDebug() {
+					log.Debugf("UPSTREAM: DNSCrypt PQ resume secret derivation failed: %v", err)
+				}
 			} else {
 				state.pqResumeSecret = pqResumeSecret
 				state.pqTicket = ticket
@@ -383,14 +389,20 @@ func (c *Client) executeOnce(
 				}
 				state.pqTicketExpiry = ticketExpiry
 				state.mu.Unlock()
-				log.Debugf("UPSTREAM: DNSCrypt PQ resumption ticket stored (expires in %ds)", lifetime)
+				if log.IsDebug() {
+					log.Debugf("UPSTREAM: DNSCrypt PQ resumption ticket stored (expires in %ds)", lifetime)
+				}
 			}
 		} else if len(ticket) > 0 {
-			log.Debugf("UPSTREAM: DNSCrypt discarded oversized PQ resumption ticket (%d bytes)", len(ticket))
+			if log.IsDebug() {
+				log.Debugf("UPSTREAM: DNSCrypt discarded oversized PQ resumption ticket (%d bytes)", len(ticket))
+			}
 		}
 	}
 
-	log.Debugf("UPSTREAM: DNSCrypt decrypted response from %s (%d bytes)", state.serverAddress, len(decrypted))
+	if log.IsDebug() {
+		log.Debugf("UPSTREAM: DNSCrypt decrypted response from %s (%d bytes)", state.serverAddress, len(decrypted))
+	}
 	response := pool.DefaultMessage.Get()
 	// The crypto layer yields bare wire — wrap it into fork-style Msg.Data
 	// for Unpack.
@@ -407,7 +419,7 @@ func (c *Client) executeOnce(
 	if response.ID != msg.ID {
 		pool.DefaultMessage.Put(response)
 		c.deleteState(stampAddr, providerName)
-		return nil, false, fmt.Errorf("dnscrypt: response id mismatch: expected %d, got %d", msg.ID, response.ID)
+		return nil, false, fmt.Errorf("response id mismatch: expected %d, got %d", msg.ID, response.ID)
 	}
 
 	if response.Truncated {
@@ -417,7 +429,9 @@ func (c *Client) executeOnce(
 		// reset to the new budget so a concurrent shrink cannot undo the
 		// escalation (estimator state is atomic — no lock on the read path).
 		if state.blindAdjust() {
-			log.Debugf("UPSTREAM: DNSCrypt min-query-len escalated to %d after TC", state.minQueryLen.Load())
+			if log.IsDebug() {
+				log.Debugf("UPSTREAM: DNSCrypt min-query-len escalated to %d after TC", state.minQueryLen.Load())
+			}
 			pool.DefaultMessage.Put(response)
 			return nil, true, nil // signal retry
 		}
@@ -432,7 +446,7 @@ func (c *Client) executeOnce(
 		// a truncated payload — the caller would otherwise parse and cache
 		// incomplete data without any TC awareness.
 		pool.DefaultMessage.Put(response)
-		return nil, false, errors.New("dnscrypt: response still truncated over TCP at max query length")
+		return nil, false, errors.New("response still truncated over TCP at max query length")
 	}
 
 	// Feed the observed response size into the estimator: when responses

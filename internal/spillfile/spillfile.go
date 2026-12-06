@@ -215,7 +215,7 @@ func Create(path string) (*Store, error) {
 // for durability).  A later Put of the same key supersedes the tail entry.
 func (s *Store) Put(key string, ts int64, ttl int, validated bool, wire []byte) error {
 	if key == "" || len(key) > maxKeyLen || len(wire) > maxWireLen {
-		return fmt.Errorf("spillfile: record out of bounds: key=%d wire=%d", len(key), len(wire))
+		return fmt.Errorf("record out of bounds: key=%d wire=%d", len(key), len(wire))
 	}
 	rec := recordBytes(key, ts, ttl, validated, wire)
 

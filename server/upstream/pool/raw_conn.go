@@ -72,7 +72,7 @@ func newRawConn(addr string, conn net.Conn, maxPipe int, extractKey keyExtractor
 // caller.
 func (c *RawConn) Exchange(ctx context.Context, payload []byte, matchKey MatchKey) ([]byte, error) {
 	if len(payload) > rawMaxFrame {
-		return nil, fmt.Errorf("raw pool: frame too large (%d bytes)", len(payload))
+		return nil, fmt.Errorf("frame too large (%d bytes)", len(payload))
 	}
 	select {
 	case c.capacity <- struct{}{}:

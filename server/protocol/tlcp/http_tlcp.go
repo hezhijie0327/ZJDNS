@@ -71,7 +71,7 @@ func (s *Server) startDOHServer() error {
 		s.serverGroup.Go(func() error {
 			defer zdnsutil.HandlePanic("TLCP DoH server")
 			if err := dohSrv.Serve(tlcpListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Warnf("TLCP: DoH serve error: %v", err)
+				log.Warnf("TLCP: DoH serve failed: %v", err)
 			}
 			return nil
 		})
@@ -173,7 +173,9 @@ func (s *Server) serveDOH(w http.ResponseWriter, r *http.Request) {
 	// re-serialize the nil RR sections into a header-only wire.
 	if len(resp.Data) == 0 {
 		if err := resp.Pack(); err != nil {
-			log.Debugf("TLCP: DoH pack error: %v", err)
+			if log.IsDebug() {
+				log.Debugf("TLCP: DoH pack failed: %v", err)
+			}
 			http.Error(w, "pack error", http.StatusInternalServerError)
 			return
 		}

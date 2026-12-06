@@ -58,7 +58,9 @@ func (r *Recursive) resolveNextNameservers(
 					for i, addr := range cached {
 						rankParts = append(rankParts, fmt.Sprintf("#%d=%s", i+1, addr))
 					}
-					log.Debugf("RECURSION: NS %s cached (sorted): %s", nsName, strings.Join(rankParts, " "))
+					if log.IsDebug() {
+						log.Debugf("RECURSION: NS %s cached (sorted): %s", nsName, strings.Join(rankParts, " "))
+					}
 				}
 			}
 		}
@@ -123,7 +125,9 @@ func (r *Recursive) resolveNextNameservers(
 			continue
 		}
 		if zone != "" && zone != "." && dnsutil.IsBelow(zone, nsName) {
-			log.Debugf("RECURSION: skipping in-bailiwick NS %s for %s (no glue/cache — circular)", nsName, zone)
+			if log.IsDebug() {
+				log.Debugf("RECURSION: skipping in-bailiwick NS %s for %s (no glue/cache — circular)", nsName, zone)
+			}
 			continue
 		}
 		uncovered = append(uncovered, ns)

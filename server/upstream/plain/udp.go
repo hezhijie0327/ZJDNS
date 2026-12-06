@@ -29,10 +29,10 @@ import (
 // never mistakes them for verified.
 func (c *Client) ExecuteUDP(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, bool, error) {
 	if msg == nil {
-		return nil, false, errors.New("plain: nil query message")
+		return nil, false, errors.New("nil query message")
 	}
 	if server == nil {
-		return nil, false, errors.New("plain: nil server config")
+		return nil, false, errors.New("nil server config")
 	}
 	proxyDialer := c.getProxy(server)
 

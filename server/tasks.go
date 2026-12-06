@@ -76,7 +76,7 @@ func (s *Server) startCookieRotation() {
 	}
 	s.runBackgroundTicker("DNS cookie secret rotation", config.DefaultCookieSecretRotationInterval, func() {
 		if err := ednsH.CookieGenerator.RotateSecret(); err != nil {
-			log.Warnf("EDNS: cookie secret rotation failed: %v", err)
+			log.Warnf("EDNS: cookie secret rotation failed (RFC 7873, RFC 9018): %v", err)
 			return
 		}
 		log.Debugf("EDNS: rotated DNS cookie secret")
@@ -91,7 +91,7 @@ func (s *Server) refreshECSOnce() {
 	}
 	ecsList, changed, err := ednsH.RefreshDefaultECS()
 	if err != nil {
-		log.Warnf("EDNS: default ECS refresh failed: %v", err)
+		log.Warnf("EDNS: default ECS refresh failed (RFC 7871): %v", err)
 		return
 	}
 	if !changed {
@@ -99,7 +99,7 @@ func (s *Server) refreshECSOnce() {
 	}
 	for _, ecs := range ecsList {
 		if ecs != nil {
-			log.Infof("EDNS: refreshed default ECS: %s/%d", ecs.Address, ecs.SourcePrefix)
+			log.Infof("EDNS: refreshed default ECS (RFC 7871): %s/%d", ecs.Address, ecs.SourcePrefix)
 		}
 	}
 }
@@ -162,7 +162,7 @@ func (s *Server) setupSignalHandling() {
 		defer signal.Stop(sigChan)
 		select {
 		case sig := <-sigChan:
-			log.Infof("SIGNAL: Received signal %v, starting graceful shutdown", sig)
+			log.Infof("SIGNAL: received signal %v, starting graceful shutdown", sig)
 			s.shutdownServer()
 		case <-s.ctx.Done():
 		}
@@ -176,7 +176,7 @@ func (s *Server) setupSignalHandling() {
 func (s *Server) shutdownServer() {
 	s.handler.MarkClosed()
 
-	log.Infof("SERVER: Starting DNS server shutdown")
+	log.Infof("SERVER: starting DNS server shutdown")
 
 	// NOTE: This function does NOT wait for the protocol server errgroup (g)
 	// created in Start(). That errgroup's goroutines (TLS, DNSCrypt, TLCP,
@@ -211,7 +211,7 @@ func (s *Server) shutdownServer() {
 
 	if s.tls != nil {
 		if err := s.tls.Shutdown(); err != nil {
-			log.Errorf("TLS: TLS server shutdown failed: %v", err)
+			log.Errorf("TLS: server shutdown failed: %v", err)
 		}
 	}
 
@@ -261,11 +261,11 @@ func (s *Server) shutdownServer() {
 	select {
 	case err := <-bgDone:
 		if err != nil {
-			log.Warnf("SERVER: Background goroutines finished with error: %v", err)
+			log.Warnf("SERVER: background goroutines finished with error: %v", err)
 		}
-		log.Infof("SERVER: All background tasks shut down")
+		log.Infof("SERVER: all background tasks shut down")
 	case <-bgTimer.C:
-		log.Errorf("SERVER: Background tasks shutdown timeout")
+		log.Errorf("SERVER: background tasks shutdown timed out")
 	}
 
 	refreshDone := make(chan error, 1)
@@ -279,11 +279,11 @@ func (s *Server) shutdownServer() {
 	select {
 	case err := <-refreshDone:
 		if err != nil {
-			log.Warnf("SERVER: Cache refresh goroutines finished with error: %v", err)
+			log.Warnf("SERVER: cache refresh goroutines finished with error: %v", err)
 		}
-		log.Infof("SERVER: All cache refresh tasks shut down")
+		log.Infof("SERVER: all cache refresh tasks shut down")
 	case <-refreshTimer.C:
-		log.Errorf("SERVER: Cache refresh tasks shutdown timeout")
+		log.Errorf("SERVER: cache refresh tasks shutdown timed out")
 	}
 
 	// Close latency prober before the query client — it owns HTTP/3
@@ -333,7 +333,7 @@ func (s *Server) shutdownServer() {
 		s.shutdownOnce.Do(func() { close(s.shutdown) })
 	}
 
-	log.Infof("SERVER: Shutdown complete")
+	log.Infof("SERVER: shutdown complete")
 
 	log.DefaultTimeCache.Stop()
 }

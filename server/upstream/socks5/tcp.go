@@ -13,7 +13,7 @@ import (
 // The returned net.Conn is a raw TCP connection forwarded through the proxy.
 func (d *Dialer) DialContext(ctx context.Context, network, targetAddr string) (net.Conn, error) {
 	if network != "tcp" {
-		return nil, fmt.Errorf("socks5: unsupported network %q (only tcp)", network)
+		return nil, fmt.Errorf("unsupported network %q (only tcp)", network)
 	}
 
 	deadline, hasDeadline := ctx.Deadline()
@@ -31,7 +31,7 @@ func (d *Dialer) DialContext(ctx context.Context, network, targetAddr string) (n
 	}
 	conn, err := dialer.DialContext(ctx, "tcp", d.proxyAddr)
 	if err != nil {
-		return nil, fmt.Errorf("socks5: dial proxy %s: %w", d.proxyAddr, err)
+		return nil, fmt.Errorf("dial proxy %s: %w", d.proxyAddr, err)
 	}
 
 	if hasDeadline {
@@ -54,7 +54,9 @@ func (d *Dialer) DialContext(ctx context.Context, network, targetAddr string) (n
 	// Clear deadline — the caller manages I/O timeouts from here.
 	_ = conn.SetDeadline(time.Time{})
 
-	log.Debugf("UPSTREAM: SOCKS5 connected to %s via %s", targetAddr, d.SafeURL())
+	if log.IsDebug() {
+		log.Debugf("UPSTREAM: SOCKS5 connected to %s via %s", targetAddr, d.SafeURL())
+	}
 	return conn, nil
 }
 
@@ -66,15 +68,15 @@ func (d *Dialer) connect(conn net.Conn, targetAddr string) error {
 	}
 	req := buildSOCKS5Request(socks5CmdConnect, host, port)
 	if req == nil {
-		return fmt.Errorf("socks5: target host too long: %d bytes", len(host))
+		return fmt.Errorf("target host too long: %d bytes", len(host))
 	}
 	if _, err := conn.Write(req); err != nil {
-		return fmt.Errorf("socks5: send CONNECT: %w", err)
+		return fmt.Errorf("send CONNECT: %w", err)
 	}
 
 	resp := make([]byte, 4) // VER | REP | RSV | ATYP
 	if _, err := io.ReadFull(conn, resp); err != nil {
-		return fmt.Errorf("socks5: read CONNECT response: %w", err)
+		return fmt.Errorf("read CONNECT response: %w", err)
 	}
 	if resp[1] != socks5RepSuccess {
 		return fmt.Errorf("%w: CONNECT %s", ErrSOCKS5CmdRejected, repString(resp[1]))

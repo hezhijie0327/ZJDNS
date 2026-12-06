@@ -144,7 +144,7 @@ func (d *TCPDemuxListener) acceptLoop() {
 				time.Sleep(acceptRetryDelay)
 				continue
 			}
-			log.Warnf("PLAIN: TCP demux accept error: %v — retrying", err)
+			log.Warnf("PLAIN: TCP demux accept failed: %v — retrying", err)
 			time.Sleep(acceptRetryDelay)
 			continue
 		}

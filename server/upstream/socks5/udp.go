@@ -76,7 +76,7 @@ func (d *Dialer) ListenPacket(ctx context.Context) (net.PacketConn, error) {
 	conn := fresh.udpConn
 	fresh.mu.RUnlock()
 	if conn == nil {
-		return nil, errors.New("socks5: UDP relay torn down before use")
+		return nil, errors.New("UDP relay torn down before use")
 	}
 	return &socks5PacketConn{
 		conn: conn,
@@ -106,7 +106,7 @@ func (d *Dialer) establishUDPRelay(ctx context.Context) error {
 	}
 	ctrlConn, err := dialer.DialContext(ctx, "tcp", d.proxyAddr)
 	if err != nil {
-		return fmt.Errorf("socks5: dial proxy for UDP relay: %w", err)
+		return fmt.Errorf("dial proxy for UDP relay: %w", err)
 	}
 
 	if hasDeadline {
@@ -125,13 +125,13 @@ func (d *Dialer) establishUDPRelay(ctx context.Context) error {
 	req := buildSOCKS5Request(socks5CmdUDP, "0.0.0.0", 0)
 	if _, err := ctrlConn.Write(req); err != nil {
 		_ = ctrlConn.Close()
-		return fmt.Errorf("socks5: send UDP ASSOCIATE: %w", err)
+		return fmt.Errorf("send UDP ASSOCIATE: %w", err)
 	}
 
 	resp := make([]byte, 4) // VER | REP | RSV | ATYP
 	if _, err := io.ReadFull(ctrlConn, resp); err != nil {
 		_ = ctrlConn.Close()
-		return fmt.Errorf("socks5: read UDP ASSOCIATE response: %w", err)
+		return fmt.Errorf("read UDP ASSOCIATE response: %w", err)
 	}
 	if resp[1] != socks5RepSuccess {
 		_ = ctrlConn.Close()
@@ -149,7 +149,7 @@ func (d *Dialer) establishUDPRelay(ctx context.Context) error {
 	relay, err := readAddress(ctx, ctrlConn, resp[3])
 	if err != nil {
 		_ = ctrlConn.Close()
-		return fmt.Errorf("socks5: read relay address: %w", err)
+		return fmt.Errorf("read relay address: %w", err)
 	}
 
 	// Non-standard implementations (v2ray/xray) bind the UDP relay on the
@@ -179,13 +179,13 @@ func (d *Dialer) establishUDPRelay(ctx context.Context) error {
 	rawConn, err := dialer.DialContext(ctx, "udp", relay.String())
 	if err != nil {
 		_ = ctrlConn.Close()
-		return fmt.Errorf("socks5: dial UDP relay %s: %w", relay.String(), err)
+		return fmt.Errorf("dial UDP relay %s: %w", relay.String(), err)
 	}
 	udpConn, ok := rawConn.(*net.UDPConn)
 	if !ok {
 		_ = rawConn.Close()
 		_ = ctrlConn.Close()
-		return errors.New("socks5: UDP dial did not return *net.UDPConn")
+		return errors.New("UDP dial did not return *net.UDPConn")
 	}
 
 	// Clear deadline on the control connection — it must stay alive but idle.
@@ -245,7 +245,7 @@ func (d *Dialer) DialUDP(ctx context.Context, targetAddr string) (net.Conn, erro
 	conn := fresh.udpConn
 	fresh.mu.RUnlock()
 	if conn == nil {
-		return nil, errors.New("socks5: UDP relay torn down before use")
+		return nil, errors.New("UDP relay torn down before use")
 	}
 	// Note: the SOCKS5 UDP header carries the resolved IP instead of the
 	// domain — standard proxies are indifferent; only proxies that resolve
@@ -253,7 +253,7 @@ func (d *Dialer) DialUDP(ctx context.Context, targetAddr string) (net.Conn, erro
 	udpAddr, err := resolv.Default.ResolveUDPAddr(ctx, targetAddr)
 	if err != nil {
 		_ = fresh.Close()
-		return nil, fmt.Errorf("socks5: resolve target %s: %w", targetAddr, err)
+		return nil, fmt.Errorf("resolve target %s: %w", targetAddr, err)
 	}
 	return &socks5UDPConn{
 		conn: conn,
@@ -281,12 +281,12 @@ func (c *socks5PacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) 
 		if _, ok := err.(net.Error); ok { //nolint:errorlint // deliberate: the peer (gotlcp) type-asserts net.Error — wrapping would break its retransmit path
 			return 0, nil, err
 		}
-		return 0, nil, fmt.Errorf("socks5: read: %w", err)
+		return 0, nil, fmt.Errorf("read: %w", err)
 	}
 
 	dg, srcAddr, err := parseDatagram((*buf)[:nr])
 	if err != nil {
-		return 0, nil, fmt.Errorf("socks5: parse UDP datagram: %w", err)
+		return 0, nil, fmt.Errorf("parse UDP datagram: %w", err)
 	}
 	// The datagram is already consumed from the socket; copy the prefix that
 	// fits (net.UDPConn truncation semantics) rather than dropping it — a
@@ -300,13 +300,13 @@ func (c *socks5PacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) 
 func (c *socks5PacketConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 	udpAddr, ok := addr.(*net.UDPAddr)
 	if !ok || udpAddr == nil {
-		return 0, fmt.Errorf("socks5: expected *net.UDPAddr, got %T", addr)
+		return 0, fmt.Errorf("expected *net.UDPAddr, got %T", addr)
 	}
 
 	headerLen := datagramHeaderLen(udpAddr)
 	totalLen := headerLen + len(p)
 	if totalLen > socks5MaxReadBuf {
-		return 0, fmt.Errorf("socks5: datagram too large: %d bytes", totalLen)
+		return 0, fmt.Errorf("datagram too large: %d bytes", totalLen)
 	}
 
 	var buf []byte
@@ -326,10 +326,10 @@ func (c *socks5PacketConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 
 	nw, err := c.conn.Write(buf)
 	if err != nil {
-		return 0, fmt.Errorf("socks5: write: %w", err)
+		return 0, fmt.Errorf("write: %w", err)
 	}
 	if nw < headerLen {
-		return 0, fmt.Errorf("socks5: short write: %d < %d", nw, headerLen)
+		return 0, fmt.Errorf("short write: %d < %d", nw, headerLen)
 	}
 	return nw - headerLen, nil
 }
@@ -373,12 +373,12 @@ func (c *socks5UDPConn) Read(p []byte) (n int, err error) {
 		if _, ok := err.(net.Error); ok { //nolint:errorlint // deliberate: consumers type-assert net.Error — wrapping would break them (same as ReadFrom)
 			return 0, err
 		}
-		return 0, fmt.Errorf("socks5: read: %w", err)
+		return 0, fmt.Errorf("read: %w", err)
 	}
 
 	dg, _, err := parseDatagram((*buf)[:nr])
 	if err != nil {
-		return 0, fmt.Errorf("socks5: parse datagram: %w", err)
+		return 0, fmt.Errorf("parse datagram: %w", err)
 	}
 	// Copy the prefix that fits (net.UDPConn truncation semantics); the
 	// datagram is already consumed and cannot be retried.
@@ -389,7 +389,7 @@ func (c *socks5UDPConn) Write(p []byte) (n int, err error) {
 	headerLen := datagramHeaderLen(c.addr)
 	totalLen := headerLen + len(p)
 	if totalLen > socks5MaxReadBuf {
-		return 0, fmt.Errorf("socks5: datagram too large: %d bytes", totalLen)
+		return 0, fmt.Errorf("datagram too large: %d bytes", totalLen)
 	}
 
 	var buf []byte
@@ -412,7 +412,7 @@ func (c *socks5UDPConn) Write(p []byte) (n int, err error) {
 		return 0, err
 	}
 	if nw < headerLen {
-		return 0, fmt.Errorf("socks5: short write: %d < %d", nw, headerLen)
+		return 0, fmt.Errorf("short write: %d < %d", nw, headerLen)
 	}
 	return nw - headerLen, nil
 }

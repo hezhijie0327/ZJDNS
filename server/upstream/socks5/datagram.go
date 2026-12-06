@@ -173,7 +173,7 @@ func splitHostPort(addr string) (host string, port int, err error) {
 	}
 	port, err = strconv.Atoi(p)
 	if err != nil {
-		return "", 0, fmt.Errorf("socks5: invalid port in %q: %w", addr, err)
+		return "", 0, fmt.Errorf("invalid port in %q: %w", addr, err)
 	}
 	return h, port, nil
 }
@@ -197,7 +197,7 @@ func skipAddress(conn net.Conn, atyp byte) error {
 		_, err := io.CopyN(io.Discard, conn, int64(lenBuf[0])+2)
 		return err
 	default:
-		return fmt.Errorf("socks5: unsupported address type %#x", atyp)
+		return fmt.Errorf("unsupported address type %#x", atyp)
 	}
 }
 
@@ -253,14 +253,14 @@ func readAddress(ctx context.Context, conn net.Conn, atyp byte) (*net.UDPAddr, e
 		if len(ips) == 0 {
 			// No resolution error but no addresses either — err is nil here;
 			// %w(nil) renders "%!w(<nil>)".
-			return nil, fmt.Errorf("socks5: resolve relay host %q: no addresses", host)
+			return nil, fmt.Errorf("resolve relay host %q: no addresses", host)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("socks5: resolve relay host %q: %w", host, err)
+			return nil, fmt.Errorf("resolve relay host %q: %w", host, err)
 		}
 		return &net.UDPAddr{IP: ips[0], Port: port}, nil
 
 	default:
-		return nil, fmt.Errorf("socks5: unsupported address type %#x", atyp)
+		return nil, fmt.Errorf("unsupported address type %#x", atyp)
 	}
 }

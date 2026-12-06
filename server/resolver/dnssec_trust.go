@@ -69,10 +69,14 @@ func (r *Recursive) updateDNSSECChain(ctx context.Context, response *dns.Msg, cu
 		chain.childDS = verifiedDS
 		chain.dsPresentButUnverified = false
 		if len(verifiedDS) > 0 {
-			log.Debugf("SECURITY: verified %d DS record(s) for delegation to %s", len(verifiedDS), childZone)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: verified %d DS record(s) for delegation to %s", len(verifiedDS), childZone)
+			}
 		} else {
 			chain.dsPresentButUnverified = true
-			log.Debugf("SECURITY: DS records for %s could not be verified (RRSIG check failed)", childZone)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: DS verification failed for %s (RRSIG check failed)", childZone)
+			}
 		}
 	default:
 		// No DS records in the delegation response. A missing DS must be
@@ -92,7 +96,9 @@ func (r *Recursive) updateDNSSECChain(ctx context.Context, response *dns.Msg, cu
 			// chain build above.
 			chain.childDS = nil
 			chain.dsPresentButUnverified = false
-			log.Debugf("SECURITY: no DS for %s — insecure delegation (no-DS verification skipped, enforce off)", childZone)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: no DS for %s — insecure delegation (no-DS verification skipped, enforce off)", childZone)
+			}
 			break
 		}
 		noDS, dsRaced := r.verifyNoDSInParent(ctx, nameservers, childZone, currentDomain, chain)
@@ -100,7 +106,9 @@ func (r *Recursive) updateDNSSECChain(ctx context.Context, response *dns.Msg, cu
 		case noDS:
 			chain.childDS = nil
 			chain.dsPresentButUnverified = false
-			log.Debugf("SECURITY: authenticated no-DS denial for %s (insecure delegation)", childZone)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: authenticated no-DS denial for %s (insecure delegation)", childZone)
+			}
 		case dsRaced:
 			// The DS query raced the delegation: verifyNoDSInParent verified
 			// the DS inline and recorded the outcome in the chain — a
@@ -108,16 +116,22 @@ func (r *Recursive) updateDNSSECChain(ctx context.Context, response *dns.Msg, cu
 			// left dsPresentButUnverified set, so the delegation stays
 			// unverifiable, never downgraded to insecure.
 			if chain.dsPresentButUnverified {
-				log.Debugf("SECURITY: raced DS for %s could not be verified — delegation unverifiable", childZone)
+				if log.IsDebug() {
+					log.Debugf("SECURITY: raced DS verification failed for %s — delegation unverifiable", childZone)
+				}
 			}
 		case len(chain.zoneDNSKEYs) == 0:
 			chain.childDS = nil
 			chain.dsPresentButUnverified = false
-			log.Debugf("SECURITY: parent zone without DNSKEYs — insecure delegation for %s", childZone)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: parent zone without DNSKEYs — insecure delegation for %s", childZone)
+			}
 		default:
 			chain.childDS = nil
 			chain.dsPresentButUnverified = true
-			log.Debugf("SECURITY: no authenticated denial for missing DS at %s — delegation unverifiable", childZone)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: no authenticated denial for missing DS at %s — delegation unverifiable", childZone)
+			}
 		}
 	}
 
@@ -156,7 +170,9 @@ func (r *Recursive) verifyNoDSInParent(ctx context.Context, nameservers []string
 	dsQuestion := Question{Name: dnsutil.Fqdn(childZone), Qtype: dns.TypeDS, Qclass: dns.ClassINET}
 	resp, _, err := r.queryNameserversConcurrent(ctx, nameservers, dsQuestion, nil, false, currentDomain, r.resolver.validator.Poisonguard, false) // _ = verdict: poison already gated per-response in queryNameserversConcurrent
 	if err != nil || resp == nil {
-		log.Debugf("SECURITY: DS query for %s failed: %v", childZone, err)
+		if log.IsDebug() {
+			log.Debugf("SECURITY: DS query for %s failed: %v", childZone, err)
+		}
 		return false, false
 	}
 	defer pool.DefaultMessage.Put(resp)
@@ -171,25 +187,33 @@ func (r *Recursive) verifyNoDSInParent(ctx context.Context, nameservers []string
 		if verified := r.verifyDelegationDSRRSIG(resp, childZone, chain, dsRecords); len(verified) > 0 {
 			chain.childDS = verified
 			chain.dsPresentButUnverified = false
-			log.Debugf("SECURITY: verified %d DS record(s) for delegation to %s (raced)", len(verified), childZone)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: verified %d DS record(s) for delegation to %s (raced)", len(verified), childZone)
+			}
 		} else {
 			chain.childDS = nil
 			chain.dsPresentButUnverified = true
-			log.Debugf("SECURITY: raced DS records for %s could not be verified — delegation unverifiable", childZone)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: raced DS verification failed for %s — delegation unverifiable", childZone)
+			}
 		}
 		return false, true
 	}
 
 	validated, _, _, valErr := crypto.IsResponseValid(resp, childZone, chain.zoneDNSKEYs) // trust decision: AD suppression is irrelevant here
 	if valErr != nil {
-		log.Debugf("SECURITY: no-DS denial verification error for %s: %v", childZone, valErr)
+		if log.IsDebug() {
+			log.Debugf("SECURITY: no-DS denial verification failed for %s: %v", childZone, valErr)
+		}
 	}
 	// RFC 4035 §5.2: the denial must also show the delegation point itself
 	// exists — an NSEC/NSEC3 at the child name with the NS bit (or Opt-Out
 	// coverage). Without it, a validly-signed NODATA for an ordinary name
 	// would wrongly mark the delegation insecure.
 	if validated && !dnssec.ProvesNoDSAtDelegation(resp, childZone) {
-		log.Debugf("SECURITY: no-DS denial for %s lacks the delegation NS bit — not an insecure-delegation proof", childZone)
+		if log.IsDebug() {
+			log.Debugf("SECURITY: no-DS denial for %s lacks the delegation NS bit — not an insecure-delegation proof", childZone)
+		}
 		return false, false
 	}
 	return validated, false
@@ -212,7 +236,9 @@ func (r *Recursive) ensureZoneDNSKEYs(ctx context.Context, nameservers []string,
 	}
 
 	if len(nameservers) == 0 {
-		log.Debugf("SECURITY: no nameservers available to query DNSKEY for %s", zone)
+		if log.IsDebug() {
+			log.Debugf("SECURITY: no nameservers available to query DNSKEY for %s", zone)
+		}
 		return
 	}
 
@@ -250,14 +276,18 @@ func (r *Recursive) fetchZoneDNSKEYs(ctx context.Context, nameservers []string, 
 	dnskeyQuestion := Question{Name: dnsutil.Fqdn(zone), Qtype: dns.TypeDNSKEY, Qclass: dns.ClassINET}
 	dnskeyResp, _, err := r.queryNameserversConcurrent(ctx, nameservers, dnskeyQuestion, nil, false, zone, r.resolver.validator.Poisonguard, false) // _ = verdict: poison already gated per-response in queryNameserversConcurrent
 	if err != nil {
-		log.Debugf("SECURITY: DNSKEY query failed for %s: %v", zone, err)
+		if log.IsDebug() {
+			log.Debugf("SECURITY: DNSKEY query failed for %s: %v", zone, err)
+		}
 		return
 	}
 	defer pool.DefaultMessage.Put(dnskeyResp)
 
 	dnskeyRecords := dnssec.FindDNSKEYs(dnskeyResp.Answer)
 	if len(dnskeyRecords) == 0 {
-		log.Debugf("SECURITY: no DNSKEY records found for %s", zone)
+		if log.IsDebug() {
+			log.Debugf("SECURITY: no DNSKEY records found for %s", zone)
+		}
 		return
 	}
 
@@ -271,7 +301,9 @@ func (r *Recursive) fetchZoneDNSKEYs(ctx context.Context, nameservers []string, 
 		if matchedKey, err := verifyDNSKEYWithDS(crypto, chain.childDS, dnskeyRecords, dnskeyRRSIGs); err == nil && matchedKey != nil {
 			chain.zoneDNSKEYs = dnskeyRecords
 			crypto.CacheZoneKeys(zone, dnskeyRecords, dnskeyRRSIGs)
-			log.Debugf("SECURITY: verified zone DNSKEY for %s via DS match (key_tag=%d)", zone, matchedKey.KeyTag())
+			if log.IsDebug() {
+				log.Debugf("SECURITY: verified zone DNSKEY for %s via DS match (key_tag=%d)", zone, matchedKey.KeyTag())
+			}
 			return
 		}
 		// DS→DNSKEY mismatch may indicate an offline KSK (RFC 7344): the KSK
@@ -291,7 +323,9 @@ func (r *Recursive) fetchZoneDNSKEYs(ctx context.Context, nameservers []string, 
 		if matchedDS := r.verifyOfflineKSK(ctx, nameservers, zone, chain); matchedDS != nil {
 			matchedKey, err := crypto.VerifyDelegationDS([]*dns.DS{matchedDS}, dnskeyRecords)
 			if err != nil || matchedKey == nil {
-				log.Debugf("SECURITY: offline KSK matched for %s but DNSKEY set lacks the key: %v", zone, err)
+				if log.IsDebug() {
+					log.Debugf("SECURITY: offline KSK matched for %s but DNSKEY set lacks the key: %v", zone, err)
+				}
 				return
 			}
 			// Bind the WHOLE accepted set: the DNSKEY RRset signature made
@@ -299,22 +333,30 @@ func (r *Recursive) fetchZoneDNSKEYs(ctx context.Context, nameservers []string, 
 			// into the DNSKEY response breaks the set signature and is
 			// rejected here (RFC 4035 §5.2), instead of riding along.
 			if !dnskeySetSignedBy(crypto, matchedKey, dnskeyRecords, dnskeyRRSIGs) {
-				log.Debugf("SECURITY: offline KSK matched for %s but the DNSKEY RRset is not signed by it — set not trusted", zone)
+				if log.IsDebug() {
+					log.Debugf("SECURITY: offline KSK matched for %s but the DNSKEY RRset is not signed by it — set not trusted", zone)
+				}
 				return
 			}
 			chain.zoneDNSKEYs = dnskeyRecords
 			crypto.CacheZoneKeys(zone, dnskeyRecords, dnskeyRRSIGs)
-			log.Debugf("SECURITY: verified zone DNSKEY for %s via offline KSK (CDS/CDNSKEY match)", zone)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: verified zone DNSKEY for %s via offline KSK (CDS/CDNSKEY match)", zone)
+			}
 			return
 		}
-		log.Debugf("SECURITY: DS→DNSKEY mismatch for %s", zone)
+		if log.IsDebug() {
+			log.Debugf("SECURITY: DS→DNSKEY mismatch for %s", zone)
+		}
 		return
 	}
 
 	// For root zone, verify via self-signature against embedded trust anchors.
 	if zone == config.DNSRootZone {
 		if err := crypto.SelfVerifyDNSKEY(dnskeyRecords, dnskeyRRSIGs); err != nil {
-			log.Debugf("SECURITY: root DNSKEY self-verification failed: %v", err)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: root DNSKEY self-verification failed: %v", err)
+			}
 			return
 		}
 		// The self-signature proves the set is internally consistent; the
@@ -322,17 +364,23 @@ func (r *Recursive) fetchZoneDNSKEYs(ctx context.Context, nameservers []string, 
 		// Without this cross-check, a MITM of the root DNSKEY query could
 		// inject a self-signed key set and forge the whole chain of trust.
 		if !crypto.ContainsRootKey(dnskeyRecords) {
-			log.Debugf("SECURITY: root DNSKEY set does not match embedded trust anchors")
+			if log.IsDebug() {
+				log.Debugf("SECURITY: root DNSKEY set does not match embedded trust anchors")
+			}
 			return
 		}
 		chain.zoneDNSKEYs = dnskeyRecords
 		crypto.CacheZoneKeys(zone, dnskeyRecords, dnskeyRRSIGs)
-		log.Debugf("SECURITY: self-verified root DNSKEY (matches trust anchors)")
+		if log.IsDebug() {
+			log.Debugf("SECURITY: self-verified root DNSKEY (matches trust anchors)")
+		}
 		return
 	}
 
 	// Non-root zone without DS in parent — insecure delegation.
-	log.Debugf("SECURITY: insecure delegation for %s — DNSKEYs not trusted (no DS in parent)", zone)
+	if log.IsDebug() {
+		log.Debugf("SECURITY: insecure delegation for %s — DNSKEYs not trusted (no DS in parent)", zone)
+	}
 }
 
 // verifyDelegationDSRRSIG cryptographically verifies the RRSIGs over DS records
@@ -347,14 +395,18 @@ func (r *Recursive) verifyDelegationDSRRSIG(response *dns.Msg, childZone string,
 		// Never fall back to a previous delegation level's keys: verifying a
 		// child DS against stale parent keys always fails and marks valid
 		// delegations bogus. Fail closed when the parent's keys are unknown.
-		log.Debugf("SECURITY: no parent DNSKEYs to verify DS RRSIG for %s", childZone)
+		if log.IsDebug() {
+			log.Debugf("SECURITY: no parent DNSKEYs to verify DS RRSIG for %s", childZone)
+		}
 		return nil
 	}
 
 	allSigs := dnssec.CollectRRSIGs(response.Ns, response.Extra, response.Answer)
 	dsRRSIGs := dnssec.FindRRSIGs(allSigs, dnsutil.Fqdn(childZone), dns.TypeDS)
 	if len(dsRRSIGs) == 0 {
-		log.Debugf("SECURITY: no RRSIG found for DS records of %s", childZone)
+		if log.IsDebug() {
+			log.Debugf("SECURITY: no RRSIG found for DS records of %s", childZone)
+		}
 		return nil
 	}
 
@@ -375,13 +427,17 @@ func (r *Recursive) verifyDelegationDSRRSIG(response *dns.Msg, childZone string,
 				continue
 			}
 			if err := crypto.VerifyRRset(rrset, rrsig, key); err == nil {
-				log.Debugf("SECURITY: DS RRSIG verified for %s (key_tag=%d)", childZone, key.KeyTag())
+				if log.IsDebug() {
+					log.Debugf("SECURITY: DS RRSIG verified for %s (key_tag=%d)", childZone, key.KeyTag())
+				}
 				return dsRecords
 			}
 		}
 	}
 
-	log.Debugf("SECURITY: DS RRSIG verification failed for %s", childZone)
+	if log.IsDebug() {
+		log.Debugf("SECURITY: DS RRSIG verification failed for %s", childZone)
+	}
 	return nil
 }
 
@@ -429,7 +485,9 @@ func (r *Recursive) verifyViaCDS(ctx context.Context, nameservers []string, zone
 	cdsQ := Question{Name: dnsutil.Fqdn(zone), Qtype: dns.TypeCDS, Qclass: dns.ClassINET}
 	cdsResp, _, err := r.queryNameserversConcurrent(ctx, nameservers, cdsQ, nil, false, zone, r.resolver.validator.Poisonguard, false) // _ = verdict: poison already gated per-response in queryNameserversConcurrent
 	if err != nil || cdsResp == nil {
-		log.Debugf("SECURITY: CDS query failed for %s: %v", zone, err)
+		if log.IsDebug() {
+			log.Debugf("SECURITY: CDS query failed for %s: %v", zone, err)
+		}
 		return nil
 	}
 	defer pool.DefaultMessage.Put(cdsResp)
@@ -441,7 +499,9 @@ func (r *Recursive) verifyViaCDS(ctx context.Context, nameservers []string, zone
 				cds.Algorithm == ds.Algorithm &&
 				cds.DigestType == ds.DigestType &&
 				cds.Digest == ds.Digest {
-				log.Debugf("SECURITY: CDS matches DS for %s (key_tag=%d)", zone, ds.KeyTag)
+				if log.IsDebug() {
+					log.Debugf("SECURITY: CDS matches DS for %s (key_tag=%d)", zone, ds.KeyTag)
+				}
 				// CDS shares the DS wire format (RFC 7344 §3.1) — the
 				// embedded dns.DS is the binding record for the DNSKEY set.
 				return &cds.DS
@@ -460,7 +520,9 @@ func (r *Recursive) verifyViaCDNSKEY(ctx context.Context, nameservers []string, 
 	cdnskeyQ := Question{Name: dnsutil.Fqdn(zone), Qtype: dns.TypeCDNSKEY, Qclass: dns.ClassINET}
 	cdnskeyResp, _, err := r.queryNameserversConcurrent(ctx, nameservers, cdnskeyQ, nil, false, zone, r.resolver.validator.Poisonguard, false) // _ = verdict: poison already gated per-response in queryNameserversConcurrent
 	if err != nil || cdnskeyResp == nil {
-		log.Debugf("SECURITY: CDNSKEY query failed for %s: %v", zone, err)
+		if log.IsDebug() {
+			log.Debugf("SECURITY: CDNSKEY query failed for %s: %v", zone, err)
+		}
 		return nil
 	}
 	defer pool.DefaultMessage.Put(cdnskeyResp)
@@ -475,7 +537,9 @@ func (r *Recursive) verifyViaCDNSKEY(ctx context.Context, nameservers []string, 
 			if computed.KeyTag == ds.KeyTag &&
 				computed.Algorithm == ds.Algorithm &&
 				computed.Digest == ds.Digest {
-				log.Debugf("SECURITY: CDNSKEY→DS matches for %s (key_tag=%d)", zone, computed.KeyTag)
+				if log.IsDebug() {
+					log.Debugf("SECURITY: CDNSKEY→DS matches for %s (key_tag=%d)", zone, computed.KeyTag)
+				}
 				return computed
 			}
 		}

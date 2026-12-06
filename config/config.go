@@ -165,7 +165,7 @@ type Anonymized struct {
 	// bare IP).
 	BlacklistedIPs []string `json:"blacklisted_ips,omitzero"`
 	// AllowPrivateTargets lifts the public-address requirement for relay
-	// targets — loopback, RFC1918 and link-local addresses become reachable
+	// targets — loopback, RFC 1918 and link-local addresses become reachable
 	// through the relay.  For tests and lab topologies; a production relay
 	// must not forward into private networks (SSRF-style reachability).
 	AllowPrivateTargets bool `json:"allow_private_targets,omitzero"`

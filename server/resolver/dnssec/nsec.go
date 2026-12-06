@@ -290,7 +290,9 @@ func (c *CryptoValidator) isDenialOfExistenceValid(response *dns.Msg, qname stri
 		// (the RRSIG-verified subset), not on unrelated Opt-Out NSEC3s in
 		// the response.
 		if hasOptOutInProof(verifiedNSEC3) {
-			log.Debugf("SECURITY: NSEC3 Opt-Out proof for %s of %s — AD suppressed (RFC 5155 §9.2)", denialType, qname)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: NSEC3 Opt-Out proof for %s of %s — AD suppressed (RFC 5155 §9.2)", denialType, qname)
+			}
 			return true, true, asProofRRs(verifiedNSEC3), nil
 		}
 		return true, false, asProofRRs(verifiedNSEC3), nil

@@ -168,12 +168,14 @@ func (s *Server) HandleDTLSFromPacketListener(pl dtlsnet.PacketListener) error {
 		dtls.WithCertificates(s.stdCert),
 		dtls.WithSessionStore(lrumap.NewDTLSSessionStore(config.DefaultDTLSSessionCacheSize)),
 		dtls.WithVerifyConnection(func(state *dtls.State) error {
-			zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
-				Role:       "TLS",
-				Direction:  "DTLS handshake from",
-				RemoteAddr: "client",
-				Cipher:     state.CipherSuiteID.String(),
-			})
+			if log.IsDebug() {
+				zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
+					Role:       "TLS",
+					Direction:  "DTLS handshake from",
+					RemoteAddr: "client",
+					Cipher:     state.CipherSuiteID.String(),
+				})
+			}
 			return nil
 		}),
 	)
@@ -194,24 +196,27 @@ func (s *Server) HandleDTLSFromPacketListener(pl dtlsnet.PacketListener) error {
 // protocols, and logs the negotiated TLS parameters once per handshake.
 func (s *Server) getConfigForClient(nextProtos []string) func(*eTLS.ClientHelloInfo) (*eTLS.Config, error) {
 	return func(info *eTLS.ClientHelloInfo) (*eTLS.Config, error) {
-		remoteAddr := info.Conn.RemoteAddr().String()
-		sni := info.ServerName
-		if sni == "" {
-			sni = "(empty)"
+		if log.IsDebug() {
+			sni := info.ServerName
+			if sni == "" {
+				sni = "(empty)"
+			}
+			log.Debugf("TLS: ClientHello from %s, SNI=%s, supported curves=%d", info.Conn.RemoteAddr().String(), sni, len(info.SupportedCurves))
 		}
-		log.Debugf("TLS: ClientHello from %s, SNI=%s, supported curves=%d", remoteAddr, sni, len(info.SupportedCurves))
 		cfg := s.baseTLSConfig.Clone()
 		cfg.NextProtos = nextProtos
 		cfg.VerifyConnection = func(cs eTLS.ConnectionState) error {
-			zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
-				Role:       "TLS",
-				Direction:  "handshake from",
-				RemoteAddr: remoteAddr,
-				Version:    cs.Version,
-				Cipher:     eTLS.CipherSuiteName(cs.CipherSuite),
-				Group:      cs.CurveID.String(),
-				Resumed:    cs.DidResume,
-			})
+			if log.IsDebug() {
+				zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
+					Role:       "TLS",
+					Direction:  "handshake from",
+					RemoteAddr: info.Conn.RemoteAddr().String(),
+					Version:    cs.Version,
+					Cipher:     eTLS.CipherSuiteName(cs.CipherSuite),
+					Group:      cs.CurveID.String(),
+					Resumed:    cs.DidResume,
+				})
+			}
 			return nil
 		}
 		return cfg, nil
@@ -220,17 +225,17 @@ func (s *Server) getConfigForClient(nextProtos []string) func(*eTLS.ClientHelloI
 
 func (s *Server) displayCertificateInfo(cert *eTLS.Certificate) {
 	if len(cert.Certificate) == 0 {
-		log.Errorf("TLS: No certificate found")
+		log.Errorf("TLS: no certificate found")
 		return
 	}
 
 	x509Cert, err := x509.ParseCertificate(cert.Certificate[0])
 	if err != nil {
-		log.Errorf("TLS: Failed to parse certificate: %v", err)
+		log.Errorf("TLS: certificate parse failed: %v", err)
 		return
 	}
 
-	log.Infof("TLS: Certificate: Subject: %s | Issuer: %s | Valid: %s -> %s | Algorithm: %s",
+	log.Infof("TLS: certificate | subject=%s, issuer=%s, valid=%s -> %s, algorithm=%s",
 		x509Cert.Subject.CommonName,
 		x509Cert.Issuer.String(),
 		x509Cert.NotBefore.Format(time.DateOnly),
@@ -239,8 +244,8 @@ func (s *Server) displayCertificateInfo(cert *eTLS.Certificate) {
 
 	daysUntilExpiry := int(time.Until(x509Cert.NotAfter).Hours() / 24)
 	if daysUntilExpiry < 0 {
-		log.Warnf("TLS: Certificate has EXPIRED for %d days!", -daysUntilExpiry)
+		log.Errorf("TLS: certificate expired %d days ago", -daysUntilExpiry)
 	} else if daysUntilExpiry <= config.DefaultCertExpiryWarnDays {
-		log.Warnf("TLS: Certificate expires in %d days!", daysUntilExpiry)
+		log.Warnf("TLS: certificate expires in %d days", daysUntilExpiry)
 	}
 }

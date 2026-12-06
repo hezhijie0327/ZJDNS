@@ -78,7 +78,7 @@ type Server struct {
 // protocol listeners are constructed and connected.
 func New(cfg *config.ServerConfig) (*Server, error) {
 	if cfg == nil {
-		return nil, errors.New("server: nil config")
+		return nil, errors.New("nil config")
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	backgroundGroup, backgroundCtx := errgroup.WithContext(ctx)
@@ -155,7 +155,7 @@ func (s *Server) ServeDNS(req *dns.Msg, meta edns.RequestMeta) *dns.Msg {
 
 // Start runs the DNS server and blocks until shutdown is triggered.
 func (s *Server) Start() error {
-	log.Infof("SERVER: Starting DNS server")
+	log.Infof("SERVER: starting DNS server")
 	if s.handler.IsClosed() {
 		// Same cleanup path as the runtime error branch below: New() already
 		// started the background tasks, and skipping shutdownServer loses the

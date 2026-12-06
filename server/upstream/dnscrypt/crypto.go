@@ -72,7 +72,9 @@ func prepareQuery(state *State, q *dnscryptcrypto.EncryptedQuery, packet []byte)
 		}
 		state.sharedKey = sharedKey
 		q.PQTicket = state.pqTicket
-		log.Debugf("UPSTREAM: DNSCrypt PQ resumed query to %s", state.serverAddress)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: DNSCrypt PQ resumed query to %s", state.serverAddress)
+		}
 		enc, nonce, err := q.Encrypt(packet, sharedKey)
 		return enc, nonce, sharedKey, err
 	}
@@ -81,7 +83,9 @@ func prepareQuery(state *State, q *dnscryptcrypto.EncryptedQuery, packet []byte)
 	if len(state.pqCiphertext) > 0 {
 		state.sharedKey = state.pqEncapsulatedKey
 		q.PQCiphertext = state.pqCiphertext
-		log.Debugf("UPSTREAM: DNSCrypt PQ query (cached encapsulation) to %s", state.serverAddress)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: DNSCrypt PQ query (cached encapsulation) to %s", state.serverAddress)
+		}
 		enc, nonce, err := q.Encrypt(packet, state.sharedKey)
 		return enc, nonce, state.sharedKey, err
 	}
@@ -99,7 +103,9 @@ func prepareQuery(state *State, q *dnscryptcrypto.EncryptedQuery, packet []byte)
 	state.pqCiphertext = ct
 	state.pqEncapsulatedKey = derivedKey
 	q.PQCiphertext = ct
-	log.Debugf("UPSTREAM: DNSCrypt PQ query (fresh X-Wing encapsulation) to %s", state.serverAddress)
+	if log.IsDebug() {
+		log.Debugf("UPSTREAM: DNSCrypt PQ query (fresh X-Wing encapsulation) to %s", state.serverAddress)
+	}
 	enc, nonce, err := q.Encrypt(packet, derivedKey)
 	return enc, nonce, derivedKey, err
 }

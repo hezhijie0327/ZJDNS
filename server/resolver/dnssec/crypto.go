@@ -107,12 +107,12 @@ func NewCryptoValidator(store cache.Store) *CryptoValidator {
 func (c *CryptoValidator) LoadTrustAnchors() {
 	path := zdnsutil.ResolveDataFile(trustAnchorFileName, trustAnchorURL)
 	if path == "" {
-		log.Errorf("SECURITY: cannot determine trust anchor path — no root trust anchors loaded")
+		log.Errorf("SECURITY: trust anchor path determination failed — no root trust anchors loaded")
 		return
 	}
 	keys, err := loadTrustAnchorsFromFile(path)
 	if err != nil {
-		log.Errorf("SECURITY: failed to load root trust anchors from %s: %v", path, err)
+		log.Errorf("SECURITY: loading root trust anchors from %s failed: %v", path, err)
 		return
 	}
 	c.rootKeys = keys
@@ -235,7 +235,9 @@ func (c *CryptoValidator) VerifyDelegationDS(dsRecords []*dns.DS, childDNSKEYs [
 					noZoneKeyBit = true
 					continue
 				}
-				log.Debugf("SECURITY: DS matched DNSKEY (key_tag=%d, alg=%s)", ds.KeyTag, dns.AlgorithmToString[ds.Algorithm])
+				if log.IsDebug() {
+					log.Debugf("SECURITY: DS matched DNSKEY (key_tag=%d, alg=%s)", ds.KeyTag, dns.AlgorithmToString[ds.Algorithm])
+				}
 				return dnskey, nil
 			}
 		}
@@ -411,7 +413,9 @@ func (c *CryptoValidator) SelfVerifyDNSKEY(dnskeys []*dns.DNSKEY, dnskeyRRSIGs [
 			}
 			if err := c.VerifyRRset(rrset, rrsig, ksk); err == nil {
 				verified = true
-				log.Debugf("SECURITY: self-verified zone DNSKEY (key_tag=%d)", kskTags[i])
+				if log.IsDebug() {
+					log.Debugf("SECURITY: self-verified zone DNSKEY (key_tag=%d)", kskTags[i])
+				}
 				break
 			}
 		}
@@ -529,7 +533,9 @@ func (c *CryptoValidator) isAnswerSectionValid(answer, extra []dns.RR, verifiedD
 		}
 		sigs := sigsPerGroup[key]
 		if len(sigs) == 0 {
-			log.Debugf("SECURITY: unsigned RRset %s/%s in signed response", header.Name, dns.TypeToString[dns.RRToType(group[0])])
+			if log.IsDebug() {
+				log.Debugf("SECURITY: unsigned RRset %s/%s in signed response", header.Name, dns.TypeToString[dns.RRToType(group[0])])
+			}
 			return false, false, fmt.Errorf("%w: unsigned RRset %s/%s in signed response", ErrBogusSignature, header.Name, dns.TypeToString[dns.RRToType(group[0])])
 		}
 
@@ -542,7 +548,9 @@ func (c *CryptoValidator) isAnswerSectionValid(answer, extra []dns.RR, verifiedD
 				if err := c.VerifyRRset(group, sig, key); err == nil {
 					anyValidated = true
 					groupValidated = true
-					log.Debugf("SECURITY: validated %s/%s with key_tag=%d", header.Name, dns.TypeToString[dns.RRToType(group[0])], sig.KeyTag)
+					if log.IsDebug() {
+						log.Debugf("SECURITY: validated %s/%s with key_tag=%d", header.Name, dns.TypeToString[dns.RRToType(group[0])], sig.KeyTag)
+					}
 					break
 				} else if errors.Is(err, ErrUnsupportedAlgorithm) {
 					// Remember ANY unsupported-algorithm failure — the
@@ -584,7 +592,9 @@ func (c *CryptoValidator) isAnswerSectionValid(answer, extra []dns.RR, verifiedD
 				// RRset is authenticated — a skipped cross-zone RRset
 				// keeps the response servable but suppresses AD.
 				crossZoneSkipped = true
-				log.Debugf("SECURITY: skipping %s/%s — RRSIG signer is not in verified zone", header.Name, dns.TypeToString[dns.RRToType(group[0])])
+				if log.IsDebug() {
+					log.Debugf("SECURITY: skipping %s/%s — RRSIG signer is not in verified zone", header.Name, dns.TypeToString[dns.RRToType(group[0])])
+				}
 				continue
 			}
 			// EDE 1: every attempted verification failed on an unsupported

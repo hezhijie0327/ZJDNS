@@ -114,7 +114,7 @@ func (m *CacheStore) buildSuccess(qctx *handler.QueryContext) *dns.Msg {
 		// (or a spoofer) hits this branch at full query rate and would
 		// flood the log otherwise.
 		if n := ecsMismatchCount.Add(1); n%config.DefaultECSMismatchWarnEvery == 1 {
-			log.Warnf("EDNS: ECS mismatch for %s — returning SERVFAIL (spoofed or misrouted response) [%dth]", qname, n)
+			log.Warnf("EDNS: ECS mismatch for %s — returning SERVFAIL (spoofed or misrouted, RFC 7871 §7.2.1) [%dth]", qname, n)
 		}
 		// Reuse the pooled msg built above — allocating a second one would
 		// leak the first to the GC.
@@ -215,7 +215,7 @@ func (m *CacheStore) buildError(qctx *handler.QueryContext) *dns.Msg {
 	} else if dnsErr, ok := errors.AsType[*resolver.DNSSECError](queryErr); ok {
 		edeCode = dnsErr.EDECode
 		if log.IsDebug() {
-			log.Debugf("SECURITY: DNSSEC error mapped to EDE %d: %s", edeCode, dnsErr.Message)
+			log.Debugf("SECURITY: DNSSEC error mapped to EDE %d: %s (RFC 8914)", edeCode, dnsErr.Message)
 		}
 	}
 

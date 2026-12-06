@@ -59,7 +59,9 @@ func (c *Client) execute(ctx context.Context, msg *dns.Msg, server *config.Upstr
 			// Same cancellation gate as the plain-UDP branch: a first-win
 			// cancel is not a transport failure, and a doomed TCP attempt
 			// on it only burns a slot.
-			log.Debugf("UPSTREAM: DNSCrypt UDP query failed for %s, falling back to TCP: %v", qname, result.Error)
+			if log.IsDebug() {
+				log.Debugf("UPSTREAM: DNSCrypt UDP query failed for %s, falling back to TCP: %v", qname, result.Error)
+			}
 			useTCP = true
 		}
 
@@ -81,12 +83,16 @@ func (c *Client) execute(ctx context.Context, msg *dns.Msg, server *config.Upstr
 			}
 			if result.Error == nil {
 				protocol = config.ProtoDNSCryptTCP
-				log.Debugf("UPSTREAM: DNSCrypt TCP fallback succeeded for %s", qname)
-			} else {
+				if log.IsDebug() {
+					log.Debugf("UPSTREAM: DNSCrypt TCP fallback succeeded for %s", qname)
+				}
+			} else if log.IsDebug() {
 				log.Debugf("UPSTREAM: DNSCrypt TCP fallback failed for %s: %v", qname, result.Error)
 			}
 		} else if result.Error != nil {
-			log.Debugf("UPSTREAM: DNSCrypt query failed for %s via %s: %v", qname, server.Address, result.Error)
+			if log.IsDebug() {
+				log.Debugf("UPSTREAM: DNSCrypt query failed for %s via %s: %v", qname, server.Address, result.Error)
+			}
 		}
 
 		result.Protocol = protocol
@@ -106,9 +112,13 @@ func (c *Client) execute(ctx context.Context, msg *dns.Msg, server *config.Upstr
 
 		if needsTCPFallback(result, protocol) {
 			if result.Response != nil && result.Response.Truncated {
-				log.Debugf("UPSTREAM: UDP response truncated for %s, falling back to TCP for %s", qname, server.Address)
+				if log.IsDebug() {
+					log.Debugf("UPSTREAM: UDP response truncated for %s, falling back to TCP for %s", qname, server.Address)
+				}
 			} else {
-				log.Debugf("UPSTREAM: UDP query failed for %s, falling back to TCP for %s: %v", qname, server.Address, result.Error)
+				if log.IsDebug() {
+					log.Debugf("UPSTREAM: UDP query failed for %s, falling back to TCP for %s: %v", qname, server.Address, result.Error)
+				}
 			}
 
 			// Use a fresh context — the UDP attempt may have
@@ -132,9 +142,13 @@ func (c *Client) execute(ctx context.Context, msg *dns.Msg, server *config.Upstr
 				// Stream transports are deterministic — a positively
 				// verified result by definition.
 				result.Verified = true
-				log.Debugf("UPSTREAM: TCP fallback succeeded for %s via %s", qname, server.Address)
+				if log.IsDebug() {
+					log.Debugf("UPSTREAM: TCP fallback succeeded for %s via %s", qname, server.Address)
+				}
 			} else {
-				log.Debugf("UPSTREAM: TCP fallback failed for %s via %s: %v", qname, server.Address, tcpErr)
+				if log.IsDebug() {
+					log.Debugf("UPSTREAM: TCP fallback failed for %s via %s: %v", qname, server.Address, tcpErr)
+				}
 				// Discard the truncated UDP response — returning it as a
 				// success would serve incomplete data without a TC signal.
 				if result.Response != nil {
@@ -159,11 +173,13 @@ func (c *Client) execute(ctx context.Context, msg *dns.Msg, server *config.Upstr
 func (c *Client) executeSecureQuery(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer, protocol string) (*dns.Msg, error) {
 	if server.SkipTLSVerify {
 		if _, loaded := c.skipVerifyWarned.LoadOrStore(server.ServerName, struct{}{}); !loaded {
-			log.Warnf("UPSTREAM: TLS verification disabled for %s — connection is vulnerable to MITM attacks!", server.ServerName)
+			log.Warnf("UPSTREAM: TLS verification disabled for %s — connection is vulnerable to MITM attacks", server.ServerName)
 		}
 	}
 
-	log.Debugf("UPSTREAM: secure query to %s via %s", server.Address, protocol)
+	if log.IsDebug() {
+		log.Debugf("UPSTREAM: secure query to %s via %s", server.Address, protocol)
+	}
 	switch protocol {
 	case config.ProtoTLS:
 		return c.tlsClient.ExecuteTLS(ctx, msg, server)
@@ -198,7 +214,9 @@ func (c *Client) executeSecureQuery(ctx context.Context, msg *dns.Msg, server *c
 			// fallback would burn a full handshake nobody waits for.
 			return nil, err
 		}
-		log.Debugf("UPSTREAM: DTLS query failed for %s, falling back to TLS: %v", server.Address, err)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: DTLS query failed for %s, falling back to TLS: %v", server.Address, err)
+		}
 		// WithoutCancel+timeout, not ctx: the DTLS attempt consumed the
 		// caller's deadline, and WithTimeout(ctx, ...) inherits the
 		// already-expired parent deadline (min(parent, timeout) = past).
@@ -230,7 +248,9 @@ func (c *Client) executeSecureQuery(ctx context.Context, msg *dns.Msg, server *c
 			// handshake nobody waits for.
 			return nil, err
 		}
-		log.Debugf("UPSTREAM: DTLCP query failed for %s, falling back to TLCP: %v", server.Address, err)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: DTLCP query failed for %s, falling back to TLCP: %v", server.Address, err)
+		}
 		// WithoutCancel+timeout — same reason as DTLS→TLS: the DTLCP
 		// attempt exhausted the caller's deadline, but values survive.
 		tlcpCtx, tlcpCancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeout)

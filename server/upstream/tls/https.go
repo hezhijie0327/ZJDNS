@@ -21,10 +21,10 @@ import (
 // transports with automatic retry on connection failure.
 func (c *Client) ExecuteHTTPS(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
 	if msg == nil {
-		return nil, errors.New("https: nil query message")
+		return nil, errors.New("nil query message")
 	}
 	if server == nil {
-		return nil, errors.New("https: nil server config")
+		return nil, errors.New("nil server config")
 	}
 	ep, err := c.dohEndpointFor(server)
 	if err != nil {
@@ -149,7 +149,7 @@ func (c *Client) createDOHClient(host, serverName string, skipVerify bool, proxy
 		proxyDialer := c.getProxy(&config.UpstreamServer{Proxy: proxyURL})
 		if proxyDialer != nil {
 			transport.DialContext = proxyDialer.DialContext
-		} else {
+		} else if log.IsDebug() {
 			// The proxy could not be constructed (invalid URL etc.): dialing
 			// without it would silently bypass the configured proxy — a DNS
 			// privacy/egress change. getProxy has already logged the reason

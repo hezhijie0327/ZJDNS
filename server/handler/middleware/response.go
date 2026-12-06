@@ -74,9 +74,9 @@ func (m *Response) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			// EDNS options are needed — unpack the pre-built wire so the
 			// EDNS + Pack pipeline below can modify the message.  TTLs were
 			// already adjusted by buildFromPrePacked.
-			if !handler.UnpackPrePackedForModify(qctx) {
+			if unpackErr := handler.UnpackPrePackedForModify(qctx); unpackErr != nil {
 				if log.IsDebug() {
-					log.Debugf("RESPONSE: unpack pre-packed response failed")
+					log.Debugf("RESPONSE: unpack pre-packed response failed: %v", unpackErr)
 				}
 				qctx.Res.Rcode = dns.RcodeServerFailure
 				return err
@@ -135,7 +135,7 @@ func (m *Response) finalizeResponse(qctx *handler.QueryContext, st ednsState) {
 
 	if st.ecsOpt != nil {
 		if log.IsDebug() {
-			log.Debugf("EDNS: response ECS: family=%d addr=%s/%d scope=%d fromClient=%t",
+			log.Debugf("EDNS: response ECS: family=%d addr=%s/%d scope=%d from_client=%t",
 				st.ecsOpt.Family, st.ecsOpt.Address, st.ecsOpt.SourcePrefix, st.ecsOpt.ScopePrefix, qctx.ECSOpt != nil)
 		}
 	}

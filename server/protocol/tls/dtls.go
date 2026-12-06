@@ -42,12 +42,14 @@ func (s *Server) startDTLSServer() error {
 			dtls.WithCertificates(s.stdCert),
 			dtls.WithSessionStore(lrumap.NewDTLSSessionStore(config.DefaultDTLSSessionCacheSize)),
 			dtls.WithVerifyConnection(func(state *dtls.State) error {
-				zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
-					Role:       "TLS",
-					Direction:  "DTLS handshake from",
-					RemoteAddr: "client",
-					Cipher:     state.CipherSuiteID.String(),
-				})
+				if log.IsDebug() {
+					zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
+						Role:       "TLS",
+						Direction:  "DTLS handshake from",
+						RemoteAddr: "client",
+						Cipher:     state.CipherSuiteID.String(),
+					})
+				}
 				return nil
 			}),
 		)
@@ -90,9 +92,11 @@ func (s *Server) handleDTLSConnections(listener net.Listener) {
 				// tlcp.go, dnscrypt): a sustained temporary failure (EMFILE,
 				// ENOBUFS) would otherwise spin this loop at 100% CPU.
 				if zdnsutil.IsTemporaryError(err) {
-					log.Debugf("TLS: DTLS accept temporary error: %v", err)
+					if log.IsDebug() {
+						log.Debugf("TLS: DTLS accept failed (temporary): %v", err)
+					}
 				} else {
-					log.Warnf("TLS: DTLS accept error: %v", err)
+					log.Warnf("TLS: DTLS accept failed: %v", err)
 				}
 				time.Sleep(config.DefaultAcceptRetryDelay)
 				continue

@@ -38,7 +38,7 @@ func PadTCP(packet []byte) (padded []byte, err error) {
 	// Pick a random padding length between 1 and 256 bytes (incl. 0x80).
 	n, err := CryptoRandIntn(256)
 	if err != nil {
-		return nil, fmt.Errorf("CryptoRandIntn: %w", err)
+		return nil, err
 	}
 	padLen := 1 + n
 	packet = append(packet, 0x80)
@@ -87,7 +87,7 @@ func PadResponse(packet []byte, sharedKey *[SharedKeySize]byte, clientNonce []by
 // Uses modulo reduction (equivalent to masking for power-of-2 n).
 func CryptoRandIntn(n int) (int, error) {
 	if n <= 0 || n > 256 || n&(n-1) != 0 {
-		return 0, errors.New("CryptoRandIntn: n must be a power of 2 ≤ 256")
+		return 0, errors.New("n must be a power of 2 ≤ 256")
 	}
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {

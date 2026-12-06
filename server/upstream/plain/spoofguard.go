@@ -87,11 +87,11 @@ const (
 // so the per-query hot path never allocates; callers only check err == nil,
 // so the strings carry no per-query information.
 var (
-	errQuestionMismatch   = errors.New("plain: pooled UDP response question mismatch")
-	errCollectClosed      = errors.New("plain: pooled udp connection closed during spoofguard collect")
-	errAmbiguousNoConfirm = errors.New("plain: ambiguous UDP response (single-answer, no EDNS) — no matching confirmation")
-	errAmbiguous          = errors.New("plain: ambiguous UDP response (single-answer, no EDNS)")
-	errNoResponse         = errors.New("plain: no UDP response received")
+	errQuestionMismatch   = errors.New("pooled UDP response question mismatch")
+	errCollectClosed      = errors.New("pooled UDP connection closed during spoofguard collect")
+	errAmbiguousNoConfirm = errors.New("ambiguous UDP response (single-answer, no EDNS) — no matching confirmation")
+	errAmbiguous          = errors.New("ambiguous UDP response (single-answer, no EDNS)")
+	errNoResponse         = errors.New("no UDP response received")
 )
 
 // matchQuestion reports whether the response echoes the query's question.
@@ -237,7 +237,9 @@ func (s *spoofguardState) processPacket(raw []byte, n int, query *dns.Msg, addr 
 			pool.DefaultMessage.Put(s.nonEDNS)
 			s.nonEDNS = nil
 		}
-		log.Debugf("UPSTREAM: UDP spoofguard fast return from %s (AN=%d, NS=%d, AD=%d, rejected=%d)", addr, ancount, nscount, ad, s.rejected)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: UDP spoofguard fast return from %s (AN=%d, NS=%d, AD=%d, rejected=%d)", addr, ancount, nscount, ad, s.rejected)
+		}
 		s.last = resp
 		s.lastTTL = ttl
 		return resp
@@ -245,7 +247,9 @@ func (s *spoofguardState) processPacket(raw []byte, n int, query *dns.Msg, addr 
 
 	// Non-NOERROR response — accepted as a real server signal.
 	if rcode != dns.RcodeSuccess {
-		log.Debugf("UPSTREAM: UDP spoofguard accepted %s (real server) from %s", dns.RcodeToString[uint16(rcode)], addr)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: UDP spoofguard accepted %s (real server) from %s", dns.RcodeToString[uint16(rcode)], addr)
+		}
 	}
 
 	// HopGuard-only mode with an ARMED baseline: the TTL fingerprint has
@@ -330,7 +334,9 @@ func (s *spoofguardState) processPacket(raw []byte, n int, query *dns.Msg, addr 
 	s.nonEDNS = resp
 	s.nonEDNSAns = len(resp.Answer)
 	s.nonEDNSTTL = ttl
-	log.Debugf("UPSTREAM: UDP spoofguard non-EDNS fallback #%d from %s, answer=%d (collecting, waiting for EDNS)", s.rejected, addr, s.nonEDNSAns)
+	if log.IsDebug() {
+		log.Debugf("UPSTREAM: UDP spoofguard non-EDNS fallback #%d from %s, answer=%d (collecting, waiting for EDNS)", s.rejected, addr, s.nonEDNSAns)
+	}
 	return nil
 }
 
@@ -353,7 +359,9 @@ func (s *spoofguardState) collectEDNSCandidate(resp *dns.Msg, ttlConfident bool,
 		}
 		s.last = resp
 		s.lastTTL = ttl
-		log.Debugf("UPSTREAM: UDP spoofguard fast-accept from %s (EDNS, TTL trusted, answer=%d)", addr, len(resp.Answer))
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: UDP spoofguard fast-accept from %s (EDNS, TTL trusted, answer=%d)", addr, len(resp.Answer))
+		}
 		return resp
 	}
 
@@ -364,7 +372,9 @@ func (s *spoofguardState) collectEDNSCandidate(resp *dns.Msg, ttlConfident bool,
 	// immediately instead of waiting out the collect window; a mismatched
 	// repeat keeps collecting (the candidate may still be a fake).
 	if s.last != nil && sameUDPAnswer(s.last, resp) {
-		log.Debugf("UPSTREAM: UDP spoofguard confirmed by identical repeat from %s (answer=%d)", addr, len(resp.Answer))
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: UDP spoofguard confirmed by identical repeat from %s (answer=%d)", addr, len(resp.Answer))
+		}
 		pool.DefaultMessage.Put(s.last)
 		if s.prev != nil {
 			pool.DefaultMessage.Put(s.prev)
@@ -388,7 +398,9 @@ func (s *spoofguardState) collectEDNSCandidate(resp *dns.Msg, ttlConfident bool,
 	s.last = resp
 	s.lastAns = len(resp.Answer)
 	s.lastTTL = ttl
-	log.Debugf("UPSTREAM: UDP spoofguard EDNS candidate #%d from %s, answer=%d (ambiguous, collecting more)", s.candidates, addr, s.lastAns)
+	if log.IsDebug() {
+		log.Debugf("UPSTREAM: UDP spoofguard EDNS candidate #%d from %s, answer=%d (ambiguous, collecting more)", s.candidates, addr, s.lastAns)
+	}
 	return nil
 }
 
@@ -446,7 +458,9 @@ func (s *spoofguardState) pickBest() (best *dns.Msg, ttl uint8) {
 		if s.nonEDNS == nil {
 			return nil, 0
 		}
-		log.Debugf("UPSTREAM: spoofguard fell back to non-EDNS candidate (ans=%d, collected=%d)", s.nonEDNSAns, s.rejected)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: spoofguard fell back to non-EDNS candidate (ans=%d, collected=%d)", s.nonEDNSAns, s.rejected)
+		}
 		resp, ttl := s.nonEDNS, s.nonEDNSTTL
 		s.nonEDNS = nil
 		return resp, ttl
@@ -462,7 +476,9 @@ func (s *spoofguardState) pickBest() (best *dns.Msg, ttl uint8) {
 		return resp, ttl
 	}
 	if s.lastAns == 1 && s.prevAns > 1 {
-		log.Debugf("UPSTREAM: spoofguard chose richer prev (ans=%d) over tail (ans=%d)", s.prevAns, s.lastAns)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: spoofguard chose richer prev (ans=%d) over tail (ans=%d)", s.prevAns, s.lastAns)
+		}
 		pool.DefaultMessage.Put(s.last)
 		s.last = nil
 		resp, ttl := s.prev, s.prevTTL
@@ -470,7 +486,9 @@ func (s *spoofguardState) pickBest() (best *dns.Msg, ttl uint8) {
 		return resp, ttl
 	}
 	if s.prevAns == 1 && s.lastAns > 1 {
-		log.Debugf("UPSTREAM: spoofguard chose richer tail (ans=%d) over prev (ans=%d)", s.lastAns, s.prevAns)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: spoofguard chose richer tail (ans=%d) over prev (ans=%d)", s.lastAns, s.prevAns)
+		}
 		pool.DefaultMessage.Put(s.prev)
 		s.prev = nil
 		resp, ttl := s.last, s.lastTTL
@@ -480,14 +498,18 @@ func (s *spoofguardState) pickBest() (best *dns.Msg, ttl uint8) {
 	// Equal answer count: pick randomly to avoid deterministic tail-win
 	// that a GFW attacker can exploit by delaying their fake response.
 	if rand.IntN(2) == 0 { //nolint:gosec // G404: tie-breaking — not cryptographic
-		log.Debugf("UPSTREAM: spoofguard chose prev (ans=%d, same richness, random)", s.prevAns)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: spoofguard chose prev (ans=%d, same richness, random)", s.prevAns)
+		}
 		pool.DefaultMessage.Put(s.last)
 		s.last = nil
 		resp, ttl := s.prev, s.prevTTL
 		s.prev = nil
 		return resp, ttl
 	}
-	log.Debugf("UPSTREAM: spoofguard chose tail (ans=%d, same richness, random)", s.lastAns)
+	if log.IsDebug() {
+		log.Debugf("UPSTREAM: spoofguard chose tail (ans=%d, same richness, random)", s.lastAns)
+	}
 	pool.DefaultMessage.Put(s.prev)
 	s.prev = nil
 	resp, ttl := s.last, s.lastTTL

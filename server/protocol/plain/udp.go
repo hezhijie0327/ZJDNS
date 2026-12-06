@@ -159,7 +159,9 @@ func (l *udpListener) readLoop(conn *net.UDPConn) {
 			if zdnsutil.IsTemporaryError(err) {
 				continue
 			}
-			log.Debugf("PLAIN: UDP read error: %v", err)
+			if log.IsDebug() {
+				log.Debugf("PLAIN: UDP read failed: %v", err)
+			}
 			return
 		}
 		select {
@@ -202,7 +204,9 @@ func (l *udpListener) serveDatagram(w *udpResponseWriter, data []byte) {
 	if err := req.Unpack(); err != nil {
 		// Unparseable: the fork's DefaultMsgInvalidFunc is a noop — drop.
 		// Public-Internet garbage lands here constantly; Debug only.
-		log.Debugf("PLAIN: UDP unpack error from %s: %v", w.RemoteAddr(), err)
+		if log.IsDebug() {
+			log.Debugf("PLAIN: UDP unpack from %s failed: %v", w.RemoteAddr(), err)
+		}
 		pool.DefaultMessage.Put(req)
 		return
 	}

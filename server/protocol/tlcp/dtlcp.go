@@ -169,9 +169,11 @@ func (s *Server) handleDTLCPConnections(l *dtlcpListener) {
 			}
 			backoff := config.DefaultAcceptRetryDelay
 			if zdnsutil.IsTemporaryError(err) {
-				log.Debugf("TLCP: DTLCP accept temporary error: %v", err)
+				if log.IsDebug() {
+					log.Debugf("TLCP: DTLCP accept failed (temporary): %v", err)
+				}
 			} else {
-				log.Warnf("TLCP: DTLCP accept error: %v", err)
+				log.Warnf("TLCP: DTLCP accept failed: %v", err)
 			}
 			timer := time.NewTimer(backoff)
 			select {
@@ -270,11 +272,15 @@ func (s *Server) serveDTLCPClient(cfg *dtlcp.Config, dc *shared.DemuxPacketConn,
 
 	conn := dtlcp.Server(dc, src, cfg)
 	if err := conn.HandshakeContext(handshakeCtx); err != nil {
-		log.Debugf("TLCP: DTLCP handshake error from %s: %v", src, err)
+		if log.IsDebug() {
+			log.Debugf("TLCP: DTLCP handshake from %s failed: %v", src, err)
+		}
 		return
 	}
-	log.Debugf("TLCP: DTLCP handshake from client — version=0x%x cipher=%s",
-		conn.ConnectionState().Version, dtlcp.CipherSuiteName(conn.ConnectionState().CipherSuite))
+	if log.IsDebug() {
+		log.Debugf("TLCP: DTLCP handshake from client — version=0x%x, cipher=%s",
+			conn.ConnectionState().Version, dtlcp.CipherSuiteName(conn.ConnectionState().CipherSuite))
+	}
 
 	// Client-name credential: "{name}.{domain}" SNI ("" when absent).
 	defer zdnsutil.CloseWithLog(conn, "TLCP DTLCP connection", "TLCP")
@@ -300,7 +306,9 @@ func (s *Server) sendDTLCPResponse(conn net.Conn, response *dns.Msg) bool {
 	// for any connection alive longer than the idle timeout. Refresh it per
 	// response.
 	if err := conn.SetWriteDeadline(time.Now().Add(config.DefaultDTLSIdleTimeout)); err != nil {
-		log.Debugf("TLCP: DTLCP SetWriteDeadline error: %v", err)
+		if log.IsDebug() {
+			log.Debugf("TLCP: DTLCP SetWriteDeadline failed: %v", err)
+		}
 		return false
 	}
 	if response == nil {

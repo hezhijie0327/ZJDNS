@@ -57,7 +57,7 @@ func LoadConfig(configFile string) (*ServerConfig, error) {
 		cfg.Server.Features.DNSSECEnforce,
 		cfg.Server.Features.Cache.Entries.Limit.Mem,
 		cfg.Server.Features.Cache.Entries.Limit.Disk, cfg.Server.LogLevel)
-	log.Infof("CONFIG: Configuration loaded successfully")
+	log.Infof("CONFIG: configuration loaded successfully")
 	return cfg, nil
 }
 

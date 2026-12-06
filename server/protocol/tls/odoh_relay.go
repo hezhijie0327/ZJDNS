@@ -62,10 +62,10 @@ var (
 	// odohRelayDialer is the relay transport's underlying dialer.
 	odohRelayDialer = &net.Dialer{KeepAlive: config.DefaultTCPKeepAlivePeriod}
 
-	errODoHHopEmpty     = errors.New("odoh: empty hop")
-	errODoHHopInvalid   = errors.New("odoh: invalid routing parameter")
-	errODoHHopLoop      = errors.New("odoh: routing loop")
-	errODoHTargetDenied = errors.New("odoh: target denied by relay policy")
+	errODoHHopEmpty     = errors.New("empty hop")
+	errODoHHopInvalid   = errors.New("invalid routing parameter")
+	errODoHHopLoop      = errors.New("routing loop")
+	errODoHTargetDenied = errors.New("target denied by relay policy")
 )
 
 // portString returns the host's port, defaulting to 443 — the relay always
@@ -122,7 +122,9 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request) {
 	// the address the destination policy approved).
 	dialIP, err := s.odohResolveTarget(r.Context(), target.host, s.odohRelayAllowPrivate)
 	if err != nil {
-		log.Debugf("TLS: oDoH relay target %s denied: %v", target.host, err)
+		if log.IsDebug() {
+			log.Debugf("TLS: oDoH relay target %s denied: %v", target.host, err)
+		}
 		if errors.Is(err, errODoHTargetDenied) {
 			s.rejectODoHRelay(w, http.StatusForbidden, odohProxyStatusRequestDenied, "target denied by relay policy")
 		} else {
@@ -151,7 +153,9 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request) {
 	//nolint:gosec // G704: see the request-construction note above.
 	resp, err := s.odohRelayClient.Do(req)
 	if err != nil {
-		log.Debugf("TLS: oDoH relay forward to %s failed: %v", next.Host, err)
+		if log.IsDebug() {
+			log.Debugf("TLS: oDoH relay forward to %s failed: %v", next.Host, err)
+		}
 		if errors.Is(err, errODoHTargetDenied) {
 			s.rejectODoHRelay(w, http.StatusForbidden, odohProxyStatusRequestDenied, "target denied by relay policy")
 			return

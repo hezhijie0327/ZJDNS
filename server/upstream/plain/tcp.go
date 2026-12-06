@@ -20,24 +20,26 @@ import (
 // errTCPQuestionMismatch rejects a one-shot TCP response whose question
 // section does not echo the query (RFC 7766 §7) — a stale or forged segment
 // must not match on ID alone.
-var errTCPQuestionMismatch = errors.New("plain: TCP response question mismatch")
+var errTCPQuestionMismatch = errors.New("TCP response question mismatch")
 
 // ExecuteTCP sends a DNS query over TCP to the upstream server, optionally
 // routing through a SOCKS5 proxy. Uses the pipelined connection pool when
 // available, falling back to a single-shot exchange.
 func (c *Client) ExecuteTCP(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
 	if msg == nil {
-		return nil, errors.New("plain: nil query message")
+		return nil, errors.New("nil query message")
 	}
 	if server == nil {
-		return nil, errors.New("plain: nil server config")
+		return nil, errors.New("nil server config")
 	}
 	proxyDialer := c.getProxy(server)
 
 	segSize := 0
 	if server.Splitguard {
 		segSize = config.DefaultSplitguardMaxSegSize
-		log.Debugf("UPSTREAM: splitguard active for %s", server.Address)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: splitguard active for %s", server.Address)
+		}
 	}
 
 	if c.tcpPool != nil {
@@ -64,7 +66,9 @@ func (c *Client) ExecuteTCP(ctx context.Context, msg *dns.Msg, server *config.Up
 			if pc.IsDead() {
 				c.tcpPool.Remove(pc)
 			}
-			log.Debugf("UPSTREAM: pipelined TCP query to %s failed: %v, falling back", server.Address, exErr)
+			if log.IsDebug() {
+				log.Debugf("UPSTREAM: pipelined TCP query to %s failed: %v, falling back", server.Address, exErr)
+			}
 			// Same gate as the UDP path: a canceled/expired context can never
 			// succeed past this point, and falling through to a per-query dial
 			// burns a handshake nobody waits for.

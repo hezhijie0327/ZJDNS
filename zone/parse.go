@@ -114,12 +114,12 @@ func (e *Evaluator) loadFile(table *zoneTable, parent *config.ZoneRule) (int, er
 					if n, err := strconv.Atoi(f[6:]); err == nil {
 						curRcode = n
 					} else {
-						log.Warnf("ZONE: invalid rcode %q in %s — ignored", f[6:], curDomain)
+						log.Warnf("ZONE: invalid rcode %q in %s: %v — ignored", f[6:], curDomain, err)
 					}
 				} else if strings.HasPrefix(f, "match=") {
 					tags, err := parseMatchTags(strings.Split(f[6:], ","))
 					if err != nil {
-						log.Warnf("ZONE: invalid match tags %q in %s", f[6:], curDomain)
+						log.Warnf("ZONE: invalid match tags %q in %s: %v", f[6:], curDomain, err)
 						tags = nil
 					}
 					curTags = tags
@@ -138,7 +138,7 @@ func (e *Evaluator) loadFile(table *zoneTable, parent *config.ZoneRule) (int, er
 
 		rec, section, err := parseRecordLine(line)
 		if err != nil {
-			log.Warnf("ZONE: skipping invalid record line: %s", line)
+			log.Warnf("ZONE: skipping invalid record line %s: %v", line, err)
 			continue
 		}
 

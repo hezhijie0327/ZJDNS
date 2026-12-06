@@ -20,7 +20,9 @@ func NewDTLSSessionStore(capacity int) *DTLSSessionStore {
 // Set saves a DTLS session. For clients, key is the server name; for servers,
 // key is the session ID.
 func (s *DTLSSessionStore) Set(key []byte, sess dtls.Session) error { //nolint:gocritic // hugeParam: value param is mandated by pion's SessionStore interface; the v4 Session iface grew past the threshold
-	log.Debugf("UPSTREAM: DTLS session stored (id=%x)", sess.ID)
+	if log.IsDebug() {
+		log.Debugf("UPSTREAM: DTLS session stored (id=%x)", sess.ID)
+	}
 	s.cache.Set(string(key), sess)
 	return nil
 }
@@ -32,7 +34,9 @@ func (s *DTLSSessionStore) Get(key []byte) (dtls.Session, error) {
 	if !ok {
 		return dtls.Session{}, nil // pion/dtls treats error as fatal; nil session = full handshake
 	}
-	log.Debugf("UPSTREAM: DTLS session resumed (id=%x)", sess.ID)
+	if log.IsDebug() {
+		log.Debugf("UPSTREAM: DTLS session resumed (id=%x)", sess.ID)
+	}
 	return sess, nil
 }
 

@@ -38,7 +38,7 @@ func (c *Client) dohEndpointFor(server *config.UpstreamServer) (*dohEndpoint, er
 	// Reject scheme-less strings and plain http:// — the latter would send
 	// the DNS query over plaintext HTTP (DialTLSContext is never invoked).
 	if parsedURL.Scheme != "https" || parsedURL.Hostname() == "" {
-		return nil, fmt.Errorf("tlcp: upstream address %q must be an https URL with a host", server.Address)
+		return nil, fmt.Errorf("upstream address %q must be an https URL with a host", server.Address)
 	}
 	if parsedURL.Port() == "" {
 		// Hostname() strips IPv6 brackets — JoinHostPort on the raw Host
@@ -64,10 +64,10 @@ func (c *Client) dohEndpointFor(server *config.UpstreamServer) (*dohEndpoint, er
 // upstream key to amortize the TLCP handshake cost across queries.
 func (c *Client) ExecuteHTTPTLCP(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
 	if msg == nil {
-		return nil, errors.New("tlcp: nil query message")
+		return nil, errors.New("nil query message")
 	}
 	if server == nil {
-		return nil, errors.New("tlcp: nil server config")
+		return nil, errors.New("nil server config")
 	}
 
 	ep, err := c.dohEndpointFor(server)

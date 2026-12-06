@@ -237,18 +237,18 @@ func validateMQType(server *UpstreamServer) error {
 		return nil
 	}
 	if len(server.MQType) > DefaultMQTypeMaxQTx {
-		return fmt.Errorf("mqtype: at most %d types allowed (RFC 10029 §4), got %d", DefaultMQTypeMaxQTx, len(server.MQType))
+		return fmt.Errorf("at most %d types allowed (RFC 10029 §4), got %d", DefaultMQTypeMaxQTx, len(server.MQType))
 	}
 	seen := make(map[uint16]struct{}, len(server.MQType))
 	for _, qt := range server.MQType {
 		if dns.TypeToString[qt] == "" {
-			return fmt.Errorf("mqtype: unknown QTYPE %d", qt)
+			return fmt.Errorf("unknown QTYPE %d", qt)
 		}
 		if _, meta := MQTypeMetaTypes[qt]; meta {
-			return fmt.Errorf("mqtype: QTYPE %d (%s) is a Meta/QTYPE and must not appear in the list (RFC 6895 §3.1)", qt, dns.TypeToString[qt])
+			return fmt.Errorf("QTYPE %d (%s) is a Meta/QTYPE and must not appear in the list (RFC 6895 §3.1)", qt, dns.TypeToString[qt])
 		}
 		if _, dup := seen[qt]; dup {
-			return fmt.Errorf("mqtype: duplicate QTYPE %d", qt)
+			return fmt.Errorf("duplicate QTYPE %d", qt)
 		}
 		seen[qt] = struct{}{}
 	}

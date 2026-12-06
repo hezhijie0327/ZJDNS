@@ -169,10 +169,14 @@ const (
 func (d *debugListener) Accept() (net.Conn, error) {
 	conn, err := d.Listener.Accept()
 	if err != nil {
-		log.Debugf("TLS: %s raw Accept error: %v", d.name, err)
+		if log.IsDebug() {
+			log.Debugf("TLS: %s raw accept failed: %v", d.name, err)
+		}
 		return nil, err
 	}
-	log.Debugf("TLS: %s raw TCP connection from %s", d.name, conn.RemoteAddr())
+	if log.IsDebug() {
+		log.Debugf("TLS: %s raw TCP connection from %s", d.name, conn.RemoteAddr())
+	}
 	return conn, nil
 }
 
@@ -180,10 +184,10 @@ func (d *debugListener) Accept() (net.Conn, error) {
 // loading or generating the TLS certificate as specified.
 func New(dnsHandler edns.DNSHandler, cfg *Config) (*Server, error) {
 	if dnsHandler == nil {
-		return nil, errors.New("tls: nil DNS handler")
+		return nil, errors.New("nil DNS handler")
 	}
 	if cfg == nil {
-		return nil, errors.New("tls: nil config")
+		return nil, errors.New("nil config")
 	}
 	var eCert eTLS.Certificate
 	var sCert stdtls.Certificate
@@ -196,7 +200,7 @@ func New(dnsHandler edns.DNSHandler, cfg *Config) (*Server, error) {
 		}
 		// Build standard crypto/tls certificate from the same DER + key.
 		sCert = stdtls.Certificate{Certificate: eCert.Certificate, PrivateKey: eCert.PrivateKey}
-		log.Infof("TLS: Using self-signed certificate for domain: %s", cfg.Domain)
+		log.Infof("TLS: using self-signed certificate for domain: %s", cfg.Domain)
 	} else {
 		eCert, err = eTLS.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
 		if err != nil {
@@ -206,7 +210,7 @@ func New(dnsHandler edns.DNSHandler, cfg *Config) (*Server, error) {
 		if err != nil {
 			return nil, fmt.Errorf("load certificate (std): %w", err)
 		}
-		log.Debugf("TLS: Using certificate from files: %s, %s", cfg.CertFile, cfg.KeyFile)
+		log.Debugf("TLS: using certificate from files: %s, %s", cfg.CertFile, cfg.KeyFile)
 	}
 
 	// TCP-based TLS config (DoT, DoH).
@@ -238,15 +242,17 @@ func New(dnsHandler edns.DNSHandler, cfg *Config) (*Server, error) {
 		CurvePreferences: []stdtls.CurveID{},
 		MinVersion:       stdtls.VersionTLS13,
 		VerifyConnection: func(cs stdtls.ConnectionState) error {
-			zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
-				Role:       "TLS",
-				Direction:  "QUIC handshake from",
-				RemoteAddr: "client",
-				Version:    cs.Version,
-				Cipher:     stdtls.CipherSuiteName(cs.CipherSuite),
-				Group:      cs.CurveID.String(),
-				Resumed:    cs.DidResume,
-			})
+			if log.IsDebug() {
+				zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
+					Role:       "TLS",
+					Direction:  "QUIC handshake from",
+					RemoteAddr: "client",
+					Version:    cs.Version,
+					Cipher:     stdtls.CipherSuiteName(cs.CipherSuite),
+					Group:      cs.CurveID.String(),
+					Resumed:    cs.DidResume,
+				})
+			}
 			return nil
 		},
 	}
@@ -310,7 +316,7 @@ func (s *Server) initODoH() error {
 	switch s.cfg.ODoHMode {
 	case "", config.ODoHModeTarget, config.ODoHModeRelay, config.ODoHModeDual:
 	default:
-		return fmt.Errorf("tls: invalid odoh mode %q", s.cfg.ODoHMode)
+		return fmt.Errorf("invalid odoh mode %q", s.cfg.ODoHMode)
 	}
 	s.odohMode = s.cfg.ODoHMode
 	if s.odohMode == "" {
@@ -336,7 +342,7 @@ func (s *Server) initODoH() error {
 		}
 		kp, err := odoh.NewKeyPairFromSeed(odoh.DefaultKEMID, odoh.DefaultKDFID, odoh.DefaultAEADID, seed)
 		if err != nil {
-			return fmt.Errorf("tls: generate oDoH key pair: %w", err)
+			return fmt.Errorf("generate oDoH key pair: %w", err)
 		}
 		s.odohKeys = odoh.NewKeyRing(kp)
 		s.odohConfigs = kp.Configs()
@@ -371,16 +377,16 @@ func odohSeed(hexSeed string) ([]byte, error) {
 	if hexSeed == "" {
 		seed := make([]byte, odohKeySeedSize)
 		if _, err := rand.Read(seed); err != nil {
-			return nil, fmt.Errorf("tls: generate oDoH seed: %w", err)
+			return nil, fmt.Errorf("generate oDoH seed: %w", err)
 		}
 		return seed, nil
 	}
 	seed, err := hex.DecodeString(hexSeed)
 	if err != nil {
-		return nil, fmt.Errorf("tls: decode odoh key_seed: %w", err)
+		return nil, fmt.Errorf("decode odoh key_seed: %w", err)
 	}
 	if len(seed) < odohKeySeedSize {
-		return nil, fmt.Errorf("tls: odoh key_seed too short: %d bytes, want at least %d", len(seed), odohKeySeedSize)
+		return nil, fmt.Errorf("odoh key_seed too short: %d bytes, want at least %d", len(seed), odohKeySeedSize)
 	}
 	return seed, nil
 }
@@ -575,7 +581,7 @@ func (s *Server) closeListeners() {
 // Shutdown gracefully stops all secure DNS listeners and waits for server
 // goroutines to finish.
 func (s *Server) Shutdown() error {
-	log.Infof("TLS: Shutting down secure DNS server")
+	log.Infof("TLS: shutting down secure DNS server")
 
 	s.cancel(errors.New("tls server shutdown"))
 
@@ -672,10 +678,10 @@ func (s *Server) Shutdown() error {
 		"DoT": s.groups.dot, "DoQ": s.groups.quic, "DoH3": s.groups.h3, "DoH": s.groups.doh, "DTLS": s.groups.dtls,
 	} {
 		if err := g.Wait(); err != nil {
-			log.Errorf("TLS: Server goroutines finished with error: %v (%s)", err, name)
+			log.Errorf("TLS: server goroutines finished with error: %v (%s)", err, name)
 		}
 	}
 
-	log.Infof("TLS: Secure DNS server shut down")
+	log.Infof("TLS: secure DNS server shut down")
 	return nil
 }

@@ -77,8 +77,10 @@ func (r *Resolver) lookupCachedFailure(question Question) *QueryResult {
 		return nil
 	}
 	if log.IsDebug() {
-		log.Debugf("RESOLVER: RFC 9520 cached failure hit for %s %s (ttl_remaining=%ds, ede=%d)",
-			question.Name, dns.TypeToString[question.Qtype], e.ts+int64(e.ttl)-log.NowUnix(), e.ede)
+		if log.IsDebug() {
+			log.Debugf("RESOLVER: RFC 9520 cached failure hit for %s %s (ttl_remaining=%ds, ede=%d)",
+				question.Name, dns.TypeToString[question.Qtype], e.ts+int64(e.ttl)-log.NowUnix(), e.ede)
+		}
 	}
 	return &QueryResult{
 		Cacheable: true,
@@ -134,7 +136,9 @@ func (r *Resolver) recordFailure(question Question, qr *QueryResult) {
 		attempt: attempt,
 	})
 	if log.IsDebug() {
-		log.Debugf("RESOLVER: RFC 9520 caching failure for %s %s (ttl=%ds, attempt=%d, ede=%d)",
-			question.Name, dns.TypeToString[question.Qtype], int(ttl.Seconds()), attempt, qr.DNSSECEDE)
+		if log.IsDebug() {
+			log.Debugf("RESOLVER: RFC 9520 caching failure for %s %s (ttl=%ds, attempt=%d, ede=%d)",
+				question.Name, dns.TypeToString[question.Qtype], int(ttl.Seconds()), attempt, qr.DNSSECEDE)
+		}
 	}
 }

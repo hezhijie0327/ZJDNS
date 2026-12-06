@@ -189,7 +189,7 @@ func (s *Cache) Flush() {
 					// across restarts — Warn the first failure (disk
 					// full fails every entry; sample the rest).
 					if spillFails == 0 {
-						log.Warnf("CACHE: spill flush error: %v", err)
+						log.Warnf("CACHE: spill flush failed: %v", err)
 					}
 					spillFails++
 				}
@@ -212,7 +212,7 @@ func (s *Cache) Flush() {
 		for _, r := range rows {
 			if r.e.lastProbe > 0 && !s.spillLat.Indexed(r.key, r.e.lastProbe) {
 				if err := s.spillLat.Put(r.key, r.e.lastProbe, 0, false, marshalLatency(r.e)); err != nil {
-					log.Debugf("CACHE: latency spill flush %s: %v", r.key, err)
+					log.Debugf("CACHE: latency spill flush %s failed: %v", r.key, err)
 				}
 			}
 		}

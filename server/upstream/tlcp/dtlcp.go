@@ -36,12 +36,12 @@ func dialDTLCP(ctx context.Context, network, addr string, cfg *dtlcp.Config) (*d
 	}
 	remoteAddr, err := resolv.Default.ResolveUDPAddr(ctx, addr)
 	if err != nil {
-		return nil, fmt.Errorf("dtlcp: resolve %s: %w", addr, err)
+		return nil, fmt.Errorf("resolve %s: %w", addr, err)
 	}
 
 	pconn, err := net.ListenPacket(network, ":0")
 	if err != nil {
-		return nil, fmt.Errorf("dtlcp: listen packet: %w", err)
+		return nil, fmt.Errorf("listen packet: %w", err)
 	}
 
 	conn := dtlcp.Client(pconn, remoteAddr, cfg)
@@ -53,7 +53,7 @@ func dialDTLCP(ctx context.Context, network, addr string, cfg *dtlcp.Config) (*d
 	defer cancelHandshake()
 	if err := conn.HandshakeContext(handshakeCtx); err != nil {
 		_ = pconn.Close()
-		return nil, fmt.Errorf("dtlcp: handshake %s: %w", addr, err)
+		return nil, fmt.Errorf("handshake %s: %w", addr, err)
 	}
 	return conn, nil
 }
@@ -63,10 +63,10 @@ func dialDTLCP(ctx context.Context, network, addr string, cfg *dtlcp.Config) (*d
 // multiplexes many queries), falling back to a per-query dial.
 func (c *Client) ExecuteDTLCP(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
 	if msg == nil {
-		return nil, errors.New("dtlcp: nil query message")
+		return nil, errors.New("nil query message")
 	}
 	if server == nil {
-		return nil, errors.New("dtlcp: nil server config")
+		return nil, errors.New("nil server config")
 	}
 	proxyDialer := c.getProxy(server)
 
@@ -82,7 +82,9 @@ func (c *Client) ExecuteDTLCP(ctx context.Context, msg *dns.Msg, server *config.
 			if pc.IsDead() {
 				c.dtlcpPool.Remove(pc)
 			}
-			log.Debugf("UPSTREAM: pipelined DTLCP query to %s failed: %v, falling back", server.Address, exErr)
+			if log.IsDebug() {
+				log.Debugf("UPSTREAM: pipelined DTLCP query to %s failed: %v, falling back", server.Address, exErr)
+			}
 		} else if errors.Is(acqErr, zpool.ErrNoAvailableSocket) ||
 			errors.Is(acqErr, zpool.ErrMaxConnsReached) ||
 			errors.Is(acqErr, zpool.ErrPoolShutdown) {
@@ -115,27 +117,27 @@ func (c *Client) ExecuteDTLCP(ctx context.Context, msg *dns.Msg, server *config.
 	}
 
 	if err := msg.Pack(); err != nil {
-		return nil, fmt.Errorf("dtlcp: pack query: %w", err)
+		return nil, fmt.Errorf("pack query: %w", err)
 	}
 
 	// The ZJDNS DTLCP framing (2-byte length prefix + message) is exactly
 	// the fork-style Msg.Data — write the packed bytes as-is.
 	if _, err := conn.Write(msg.Data); err != nil {
-		return nil, fmt.Errorf("dtlcp: write query: %w", err)
+		return nil, fmt.Errorf("write query: %w", err)
 	}
 
 	respBuf := pool.DefaultBuffer.Get()
 	defer pool.DefaultBuffer.Put(respBuf)
 	n, err := conn.Read(respBuf)
 	if err != nil {
-		return nil, fmt.Errorf("dtlcp: read response: %w", err)
+		return nil, fmt.Errorf("read response: %w", err)
 	}
 	if n < dns.MsgPrefixSize {
-		return nil, fmt.Errorf("dtlcp: response too short (%d bytes)", n)
+		return nil, fmt.Errorf("response too short (%d bytes)", n)
 	}
 	respLen := binary.BigEndian.Uint16(respBuf[:2])
 	if int(respLen)+dns.MsgPrefixSize > n {
-		return nil, fmt.Errorf("dtlcp: response truncated: want %d + 2, got %d", respLen, n)
+		return nil, fmt.Errorf("response truncated: want %d + 2, got %d", respLen, n)
 	}
 
 	response := pool.DefaultMessage.Get()
@@ -144,16 +146,18 @@ func (c *Client) ExecuteDTLCP(ctx context.Context, msg *dns.Msg, server *config.
 	if err := response.Unpack(); err != nil {
 		response.Data = nil
 		pool.DefaultMessage.Put(response)
-		return nil, fmt.Errorf("dtlcp: unpack response: %w", err)
+		return nil, fmt.Errorf("unpack response: %w", err)
 	}
 	response.Data = nil
 	// Reject ID mismatches like the TLS/plain-TCP paths.
 	if response.ID != msg.ID {
 		pool.DefaultMessage.Put(response)
-		return nil, fmt.Errorf("dtlcp: response id mismatch: expected %d, got %d", msg.ID, response.ID)
+		return nil, fmt.Errorf("response id mismatch: expected %d, got %d", msg.ID, response.ID)
 	}
 
-	log.Debugf("UPSTREAM: DTLCP query to %s succeeded", server.Address)
+	if log.IsDebug() {
+		log.Debugf("UPSTREAM: DTLCP query to %s succeeded", server.Address)
+	}
 	return response, nil
 }
 
@@ -164,24 +168,24 @@ func (c *Client) dialDTLCPConn(ctx context.Context, addr string, server *config.
 
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return nil, fmt.Errorf("dtlcp: parse address %s: %w", addr, err)
+		return nil, fmt.Errorf("parse address %s: %w", addr, err)
 	}
 	serverAddr := net.JoinHostPort(host, port)
 
 	if proxyDialer != nil {
 		pconn, pErr := proxyDialer.ListenPacket(ctx)
 		if pErr != nil {
-			return nil, fmt.Errorf("dtlcp: proxy ListenPacket: %w", pErr)
+			return nil, fmt.Errorf("proxy ListenPacket: %w", pErr)
 		}
 		remoteAddr, rErr := resolv.Default.ResolveUDPAddr(ctx, serverAddr)
 		if rErr != nil {
 			_ = pconn.Close()
-			return nil, fmt.Errorf("dtlcp: resolve %s: %w", serverAddr, rErr)
+			return nil, fmt.Errorf("resolve %s: %w", serverAddr, rErr)
 		}
 		conn := dtlcp.Client(pconn, remoteAddr, dtlcpConfig)
 		if hErr := conn.HandshakeContext(ctx); hErr != nil {
 			_ = pconn.Close()
-			return nil, fmt.Errorf("dtlcp: handshake %s: %w", serverAddr, hErr)
+			return nil, fmt.Errorf("handshake %s: %w", serverAddr, hErr)
 		}
 		return conn, nil
 	}

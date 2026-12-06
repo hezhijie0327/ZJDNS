@@ -71,8 +71,10 @@ func (r *Recursive) applyQnameMinimisation(question Question, qname, currentDoma
 	minQname := minimiseQNAME(qname, currentDomain, addLabels)
 	if !strings.EqualFold(minQname, qname) {
 		qtype := minimisationQtype(question.Qtype)
-		log.Debugf("RECURSION: qname minimisation step=%d zone=%s, querying minimised name=%s type=%s",
-			minimiseSteps, currentDomain, minQname, dns.TypeToString[qtype])
+		if log.IsDebug() {
+			log.Debugf("RECURSION: qname minimisation (RFC 9156) step=%d zone=%s, querying minimised name=%s type=%s",
+				minimiseSteps, currentDomain, minQname, dns.TypeToString[qtype])
+		}
 		return Question{Name: minQname, Qtype: qtype, Qclass: question.Qclass}, minimiseSteps + 1
 	}
 	return question, minimiseSteps
@@ -105,7 +107,9 @@ func (r *Recursive) advanceApexZoneCut(ctx context.Context, queryName string, na
 	nsQuestion := Question{Name: dnsutil.Fqdn(queryName), Qtype: dns.TypeNS, Qclass: dns.ClassINET}
 	nsResp, nsVerdict, err := r.queryNameserversConcurrent(ctx, nameservers, nsQuestion, ecs, forceTCP, currentDomain, r.resolver.validator.Poisonguard, false)
 	if err != nil || nsResp == nil {
-		log.Debugf("RECURSION: NS query for zone-cut candidate %s failed: %v", queryName, err)
+		if log.IsDebug() {
+			log.Debugf("RECURSION: NS query for zone-cut candidate %s failed: %v", queryName, err)
+		}
 		return nil, "", false
 	}
 	defer pool.DefaultMessage.Put(nsResp)
@@ -119,7 +123,9 @@ func (r *Recursive) advanceApexZoneCut(ctx context.Context, queryName string, na
 		}
 	}
 	if len(nsRecords) == 0 {
-		log.Debugf("RECURSION: no NS records for zone-cut candidate %s", queryName)
+		if log.IsDebug() {
+			log.Debugf("RECURSION: no NS records for zone-cut candidate %s", queryName)
+		}
 		return nil, "", false
 	}
 
@@ -128,7 +134,9 @@ func (r *Recursive) advanceApexZoneCut(ctx context.Context, queryName string, na
 		// The cut cannot be established — return without touching the
 		// chain, so the walk's parent-zone state stays intact for the next
 		// iteration.
-		log.Debugf("RECURSION: no reachable addresses for zone-cut candidate %s", queryName)
+		if log.IsDebug() {
+			log.Debugf("RECURSION: no reachable addresses for zone-cut candidate %s", queryName)
+		}
 		return nil, "", false
 	}
 	// Only mutate the chain once the cut is established: a partially
@@ -138,8 +146,10 @@ func (r *Recursive) advanceApexZoneCut(ctx context.Context, queryName string, na
 	r.updateDNSSECChain(ctx, nsResp, currentDomain, queryName, nameservers, chain)
 	r.cacheGlueRecords(nsResult.glue)
 	r.storeDelegation(zdnsutil.Canonical(queryName), currentDomain, nsRecords, nsResult.addrs, chain, nsVerdict)
-	log.Debugf("RECURSION: zone=%s via authoritative-NODATA zone cut, %d NS names -> %d addresses (source=%s): %v",
-		queryName, len(nsRecords), len(nsResult.addrs), nsResult.source, nsResult.addrs)
+	if log.IsDebug() {
+		log.Debugf("RECURSION: zone=%s via authoritative-NODATA zone cut, %d NS names -> %d addresses (source=%s): %v",
+			queryName, len(nsRecords), len(nsResult.addrs), nsResult.source, nsResult.addrs)
+	}
 	return nsResult.addrs, zdnsutil.Canonical(queryName), true
 }
 
@@ -152,7 +162,9 @@ func (r *Recursive) checkLameDelegation(response *dns.Msg, currentDomain, bestMa
 		return nil
 	}
 	if len(response.Answer) == 0 && !response.Authoritative {
-		log.Debugf("RECURSION: lame delegation detected for %s — NS records point to same zone but response is not authoritative", currentDomain)
+		if log.IsDebug() {
+			log.Debugf("RECURSION: lame delegation detected for %s — NS records point to same zone but response is not authoritative", currentDomain)
+		}
 		pool.DefaultMessage.Put(response)
 		return &QueryResult{
 			Cacheable: true,
@@ -203,7 +215,9 @@ func (r *Recursive) validateNODATAWithNSEC(ctx context.Context, response *dns.Ms
 			nsecValidated = false // RFC 5155 §9.2 / RFC 4035 §3.2.3: proof holds, AD does not
 		}
 		if valErr != nil {
-			log.Debugf("SECURITY: NSEC validation error for %s: %v", currentDomain, valErr)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: NSEC validation failed for %s: %v", currentDomain, valErr)
+			}
 		}
 		if nsecValidated {
 			return true, proof
@@ -249,12 +263,16 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 			*validated = cutValidated
 			if err := r.recordDNSSECFailure(chain, *validated,
 				"bogus zone cut delegation for "+question.Name); err != nil {
-				log.Debugf("SECURITY: DNSSEC validation failed for %s — zone cut child has DS but RRSIG verification failed", question.Name)
+				if log.IsDebug() {
+					log.Debugf("SECURITY: DNSSEC validation failed for %s — zone cut child has DS but RRSIG verification failed", question.Name)
+				}
 				pool.DefaultMessage.Put(response)
 				return &QueryResult{Cacheable: true, Server: config.ProtoRecursive, ECS: ecsResponse, Err: err, DNSSECEDE: chain.lastEDECode}
 			}
 		} else {
-			log.Debugf("SECURITY: zone cut resolution failed for %s: %v (treating as insecure)", question.Name, cutErr)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: zone cut resolution failed for %s: %v (treating as insecure)", question.Name, cutErr)
+			}
 			*validated = false
 		}
 		answer := stripCrossZoneRecords(response.Answer, response.Extra, currentDomain)

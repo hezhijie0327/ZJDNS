@@ -67,12 +67,16 @@ func (s *Server) handleDOTConnections(dotListener net.Listener) {
 			if s.ctx.Err() != nil {
 				return
 			}
-			log.Debugf("TLS: DoT Accept failed: %v (type=%T)", err, err)
+			if log.IsDebug() {
+				log.Debugf("TLS: DoT accept failed: %v (type=%T)", err, err)
+			}
 			time.Sleep(config.DefaultAcceptRetryDelay)
 			continue
 		}
 
-		log.Debugf("TLS: DoT TCP accepted from %s, TLS handshake pending", conn.RemoteAddr())
+		if log.IsDebug() {
+			log.Debugf("TLS: DoT TCP accepted from %s, TLS handshake pending", conn.RemoteAddr())
+		}
 
 		// Bound the pre-handshake phase: a flood of idle TCP connections
 		// that never complete the TLS handshake would otherwise hold a
@@ -96,7 +100,9 @@ func (s *Server) handleDOTConnections(dotListener net.Listener) {
 				s.listenerMu.Unlock()
 				_ = conn.Close()
 			}()
-			log.Debugf("TLS: DoT starting connection handler for %s", conn.RemoteAddr())
+			if log.IsDebug() {
+				log.Debugf("TLS: DoT starting connection handler for %s", conn.RemoteAddr())
+			}
 			s.handleDOTConnection(conn)
 			return nil
 		})
@@ -106,7 +112,9 @@ func (s *Server) handleDOTConnections(dotListener net.Listener) {
 func (s *Server) handleDOTConnection(conn net.Conn) {
 	tlsConn, ok := conn.(*eTLS.Conn)
 	if !ok {
-		log.Debugf("TLS: DoT connection is not *eTLS.Conn, type=%T, remote=%s", conn, conn.RemoteAddr())
+		if log.IsDebug() {
+			log.Debugf("TLS: DoT connection is not *eTLS.Conn, type=%T, remote=%s", conn, conn.RemoteAddr())
+		}
 		return
 	}
 

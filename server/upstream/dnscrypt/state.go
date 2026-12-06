@@ -176,10 +176,14 @@ func (c *Client) state(
 	state, ok := c.cache.Get(cacheKey)
 	c.cacheMu.Unlock()
 	if ok && time.Now().Before(state.expires) {
-		log.Debugf("UPSTREAM: DNSCrypt cert cache hit for %s", cacheKey)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: DNSCrypt cert cache hit for %s", cacheKey)
+		}
 		return state, nil
 	}
-	log.Debugf("UPSTREAM: DNSCrypt cert cache miss for %s", cacheKey)
+	if log.IsDebug() {
+		log.Debugf("UPSTREAM: DNSCrypt cert cache miss for %s", cacheKey)
+	}
 
 	// Singleflight: a burst of new queries must not each fetch the
 	// certificate independently (2 RTTs each — UDP then TCP).  One in-flight

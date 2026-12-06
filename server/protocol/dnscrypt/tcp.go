@@ -81,7 +81,7 @@ func (s *Server) serveTCP(ctx context.Context, listener net.Listener) {
 				// transient resource conditions — returning here would take
 				// the whole TCP listener down permanently with only a Debug
 				// line. Back off and keep serving, like the TLS listeners.
-				log.Warnf("DNSCRYPT: TCP accept error: %v — retrying", err)
+				log.Warnf("DNSCRYPT: TCP accept failed: %v — retrying", err)
 				time.Sleep(config.DefaultAcceptRetryDelay)
 				continue
 			}
@@ -194,7 +194,9 @@ func (s *Server) handleTCPConnection(ctx context.Context, conn net.Conn) {
 			defer zdnsutil.HandlePanic("DNSCrypt TCP query worker")
 			for frame := range frameCh {
 				if err := s.handleTCPMsg(connCtx, frame, conn, &writeMu); err != nil {
-					log.Debugf("DNSCRYPT: TCP message handling error: %v", err)
+					if log.IsDebug() {
+						log.Debugf("DNSCRYPT: TCP message handling failed: %v", err)
+					}
 					connCancel()
 				}
 			}
@@ -210,7 +212,9 @@ func (s *Server) handleTCPConnection(ctx context.Context, conn net.Conn) {
 		// must not die between queries, and a peer that sends nothing must
 		// not occupy the worker slot indefinitely.
 		if err := conn.SetReadDeadline(time.Now().Add(defaultReadTimeout)); err != nil {
-			log.Debugf("DNSCRYPT: setting TCP read deadline for %s: %v", conn.RemoteAddr(), err)
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: TCP SetReadDeadline failed for %s: %v", conn.RemoteAddr(), err)
+			}
 			return
 		}
 
@@ -219,7 +223,9 @@ func (s *Server) handleTCPConnection(ctx context.Context, conn net.Conn) {
 			if !s.isStarted() {
 				return
 			}
-			log.Debugf("DNSCRYPT: TCP read error from %s: %v", conn.RemoteAddr(), err)
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: TCP read from %s failed: %v", conn.RemoteAddr(), err)
+			}
 			return
 		}
 
@@ -245,7 +251,9 @@ func (s *Server) handleTCPMsg(ctx context.Context, b []byte, conn net.Conn, writ
 		if err != nil {
 			return fmt.Errorf("handshake: %w", err)
 		}
-		log.Debugf("DNSCRYPT: TCP handshake response sent to %s", conn.RemoteAddr())
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: TCP handshake response sent to %s", conn.RemoteAddr())
+		}
 		// A client that stops reading blocks at most one worker per frame
 		// for the write deadline — workerCap bounds the total.
 		if err := conn.SetWriteDeadline(time.Now().Add(defaultWriteTimeout)); err != nil {
@@ -261,7 +269,9 @@ func (s *Server) handleTCPMsg(ctx context.Context, b []byte, conn net.Conn, writ
 	if err != nil {
 		return fmt.Errorf("decrypting TCP query: %w", err)
 	}
-	log.Debugf("DNSCRYPT: decrypted TCP query from %s", conn.RemoteAddr())
+	if log.IsDebug() {
+		log.Debugf("DNSCRYPT: decrypted TCP query from %s", conn.RemoteAddr())
+	}
 	// decrypt allocates from pool.DefaultMessage — return it after the
 	// response frame is written (serveDNS/WriteMsg read m until they
 	// return; serveDNS's identity guard already normalised resp == m).

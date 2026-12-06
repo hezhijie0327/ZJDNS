@@ -15,7 +15,9 @@ func IsResponseValid(response *dns.Msg, dnssecOK bool) bool {
 		return false
 	}
 	if response.AuthenticatedData && hasDNSSECRecords(response) {
-		log.Debugf("SECURITY: validated via AD flag + DNSSEC records")
+		if log.IsDebug() {
+			log.Debugf("SECURITY: validated via AD flag + DNSSEC records")
+		}
 		return true
 	}
 	// Presence of DNSSEC record types is NOT proof of validation: an
@@ -23,7 +25,9 @@ func IsResponseValid(response *dns.Msg, dnssecOK bool) bool {
 	// looking records without them being authenticated. Only the
 	// cryptographic validator (CryptoValidator.IsResponseValid) can confirm
 	// validation, so a missing AD bit stays unvalidated.
-	log.Debugf("SECURITY: not DNSSEC-validated (AD=%t, records=%t)", response.AuthenticatedData, hasDNSSECRecords(response))
+	if log.IsDebug() {
+		log.Debugf("SECURITY: not DNSSEC-validated (AD=%t, records=%t)", response.AuthenticatedData, hasDNSSECRecords(response))
+	}
 	return false
 }
 

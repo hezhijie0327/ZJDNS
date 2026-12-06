@@ -58,8 +58,10 @@ func captureUpstreamEDE(lastEDE *atomic.Pointer[dns.EDE], resp *dns.Msg, serverA
 	}
 	if picked != nil {
 		lastEDE.Store(picked)
-		log.Debugf("UPSTREAM: captured EDE %d (%s) from %s (rcode=%s)",
-			picked.InfoCode, dns.ExtendedErrorToString[picked.InfoCode], serverAddr, dns.RcodeToString[resp.Rcode])
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: captured EDE %d (%s) from %s (rcode=%s)",
+				picked.InfoCode, dns.ExtendedErrorToString[picked.InfoCode], serverAddr, dns.RcodeToString[resp.Rcode])
+		}
 	}
 	return picked
 }
@@ -143,7 +145,9 @@ func (r *Resolver) processUpstreamResponse(queryResult *upstream.Result, server 
 	// The forwarding path already checks the response ID (spoofguard); the
 	// question echo closes the cross-name replay variant.
 	if !responseEchoesQuestion(queryResult.Response, question) {
-		log.Debugf("UPSTREAM: %s question echo mismatch for %s %s", server.Address, question.Name, dns.TypeToString[question.Qtype])
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: %s question echo mismatch for %s %s", server.Address, question.Name, dns.TypeToString[question.Qtype])
+		}
 		pool.DefaultMessage.Put(queryResult.Response)
 		return false
 	}
@@ -179,7 +183,9 @@ func (r *Resolver) processUpstreamResponse(queryResult *upstream.Result, server 
 		}
 
 		queryResult.Validated = dnssec.IsResponseValid(queryResult.Response, true)
-		log.Debugf("UPSTREAM: DNSSEC validation result=%t for %s via %s", queryResult.Validated, question.Name, server.Address)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: DNSSEC validation result=%t for %s via %s", queryResult.Validated, question.Name, server.Address)
+		}
 		ecsResponse := r.edns.ParseFromDNS(queryResult.Response)
 
 		// RFC 9824 §5.1: the upstream may answer with a compact NODATA
@@ -188,7 +194,9 @@ func (r *Resolver) processUpstreamResponse(queryResult *upstream.Result, server 
 		// semantic before serving.
 		rcode := uint16(dns.RcodeSuccess)
 		if dnssec.HasCompactNXNAME(queryResult.Response) {
-			log.Debugf("UPSTREAM: compact NODATA with NXNAME signal for %s via %s — restoring NXDOMAIN", question.Name, server.Address)
+			if log.IsDebug() {
+				log.Debugf("UPSTREAM: compact NODATA with NXNAME signal for %s via %s — restoring NXDOMAIN", question.Name, server.Address)
+			}
 			rcode = dns.RcodeNameError
 		}
 
@@ -227,7 +235,9 @@ func (r *Resolver) processUpstreamResponse(queryResult *upstream.Result, server 
 		case resultChan <- res:
 			remaining := activeConnections.Load() - 1
 			if remaining > 0 {
-				log.Debugf("UPSTREAM: First win achieved, terminating %d remaining connections", remaining)
+				if log.IsDebug() {
+					log.Debugf("UPSTREAM: first win achieved, terminating %d remaining connections", remaining)
+				}
 			}
 			cancel(errors.New("successful result"))
 			// A fallback may have been adopted while this result was in

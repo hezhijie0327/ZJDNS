@@ -83,7 +83,9 @@ func (s *Server) serveDOT(listener net.Listener) {
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
-			log.Debugf("TLCP: DoT accept error: %v", err)
+			if log.IsDebug() {
+				log.Debugf("TLCP: DoT accept failed: %v", err)
+			}
 			time.Sleep(config.DefaultAcceptRetryDelay)
 			continue
 		}

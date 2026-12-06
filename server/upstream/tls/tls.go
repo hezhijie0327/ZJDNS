@@ -22,10 +22,10 @@ import (
 // pool when available.
 func (c *Client) ExecuteTLS(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
 	if msg == nil {
-		return nil, errors.New("tls: nil query message")
+		return nil, errors.New("nil query message")
 	}
 	if server == nil {
-		return nil, errors.New("tls: nil server config")
+		return nil, errors.New("nil server config")
 	}
 	key := transportKey(server.Address, server.ServerName, server.SkipTLSVerify, server.Proxy)
 	proxyDialer := c.getProxy(server)
@@ -46,7 +46,9 @@ func (c *Client) ExecuteTLS(ctx context.Context, msg *dns.Msg, server *config.Up
 			if pc.IsDead() {
 				c.dotPool.Remove(pc)
 			}
-			log.Debugf("UPSTREAM: pipelined DoT query to %s failed: %v, falling back", server.Address, exErr)
+			if log.IsDebug() {
+				log.Debugf("UPSTREAM: pipelined DoT query to %s failed: %v, falling back", server.Address, exErr)
+			}
 		} else if errors.Is(acqErr, zpool.ErrNoAvailableSocket) ||
 			errors.Is(acqErr, zpool.ErrMaxConnsReached) ||
 			errors.Is(acqErr, zpool.ErrPoolShutdown) {
@@ -101,7 +103,7 @@ func (c *Client) dialTLSConn(ctx context.Context, addr string, tlsConfig *eTLS.C
 	// benefits from the resumed session on subsequent connections.
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		_ = tcpConn.Close()
-		return nil, fmt.Errorf("tls: handshake %s: %w", addr, err)
+		return nil, fmt.Errorf("handshake %s: %w", addr, err)
 	}
 	return tlsConn, nil
 }
@@ -130,23 +132,23 @@ func (c *Client) exchangeOverTLS(ctx context.Context, msg *dns.Msg, addr string,
 		return nil, err
 	}
 	if _, err := tlsConn.Write(msg.Data); err != nil {
-		return nil, fmt.Errorf("tls: write: %w", err)
+		return nil, fmt.Errorf("write: %w", err)
 	}
 
 	// Read the response: 2-byte length prefix + payload, kept together so
 	// the delivered Msg.Data is fork-style.
 	lenBuf := make([]byte, 2)
 	if _, err := io.ReadFull(tlsConn, lenBuf); err != nil {
-		return nil, fmt.Errorf("tls: read length: %w", err)
+		return nil, fmt.Errorf("read length: %w", err)
 	}
 	packetLen := int(lenBuf[0])<<8 | int(lenBuf[1])
 	if packetLen > dns.MaxMsgSize {
-		return nil, fmt.Errorf("tls: response too large: %d", packetLen)
+		return nil, fmt.Errorf("response too large: %d", packetLen)
 	}
 	buf := make([]byte, dns.MsgPrefixSize+packetLen)
 	copy(buf, lenBuf)
 	if _, err := io.ReadFull(tlsConn, buf[dns.MsgPrefixSize:]); err != nil {
-		return nil, fmt.Errorf("tls: read body: %w", err)
+		return nil, fmt.Errorf("read body: %w", err)
 	}
 
 	response := pool.DefaultMessage.Get()
@@ -158,7 +160,7 @@ func (c *Client) exchangeOverTLS(ctx context.Context, msg *dns.Msg, addr string,
 	response.Data = nil
 	if response.ID != msg.ID {
 		pool.DefaultMessage.Put(response)
-		return nil, fmt.Errorf("tls: response id mismatch: expected %d, got %d", msg.ID, response.ID)
+		return nil, fmt.Errorf("response id mismatch: expected %d, got %d", msg.ID, response.ID)
 	}
 	return response, nil
 }

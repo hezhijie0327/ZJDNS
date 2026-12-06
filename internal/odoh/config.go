@@ -96,7 +96,7 @@ func (c Config) Prepare() (PreparedConfig, error) {
 	}
 	pk, err := scheme.UnmarshalBinaryPublicKey(c.PublicKey)
 	if err != nil {
-		return PreparedConfig{}, fmt.Errorf("odoh: parse target public key: %w", err)
+		return PreparedConfig{}, fmt.Errorf("parse target public key: %w", err)
 	}
 	return PreparedConfig{Config: c, keyID: c.KeyID(), suite: s, pk: pk}, nil
 }
@@ -129,22 +129,22 @@ func MarshalConfigs(entries []ConfigEntry) []byte {
 // remain.
 func ParseConfigs(b []byte) (Configs, error) {
 	if len(b) < 2 {
-		return nil, errors.New("odoh: config list too short")
+		return nil, errors.New("config list too short")
 	}
 	total := int(binary.BigEndian.Uint16(b))
 	if len(b) < total+2 {
-		return nil, errors.New("odoh: truncated config list")
+		return nil, errors.New("truncated config list")
 	}
 	s := b[2 : total+2]
 	var out Configs
 	for len(s) > 0 {
 		if len(s) < 4 {
-			return nil, errors.New("odoh: truncated config entry header")
+			return nil, errors.New("truncated config entry header")
 		}
 		version := binary.BigEndian.Uint16(s)
 		length := int(binary.BigEndian.Uint16(s[2:]))
 		if len(s) < 4+length {
-			return nil, errors.New("odoh: truncated config entry")
+			return nil, errors.New("truncated config entry")
 		}
 		entry := s[4 : 4+length]
 		s = s[4+length:]
@@ -167,7 +167,7 @@ func ParseConfigs(b []byte) (Configs, error) {
 		out = append(out, ConfigEntry{Version: version, Contents: cfg})
 	}
 	if len(out) == 0 {
-		return nil, errors.New("odoh: no usable key config")
+		return nil, errors.New("no usable key config")
 	}
 	return out, nil
 }
@@ -176,11 +176,11 @@ func ParseConfigs(b []byte) (Configs, error) {
 // that its HPKE suite is supported.
 func parseConfigContents(b []byte) (Config, error) {
 	if len(b) < 8 {
-		return Config{}, errors.New("odoh: config contents too short")
+		return Config{}, errors.New("config contents too short")
 	}
 	pkLen := int(binary.BigEndian.Uint16(b[6:8]))
 	if len(b) < 8+pkLen || pkLen == 0 {
-		return Config{}, errors.New("odoh: truncated config public key")
+		return Config{}, errors.New("truncated config public key")
 	}
 	cfg := Config{
 		KEMID:     binary.BigEndian.Uint16(b[0:2]),
@@ -199,7 +199,7 @@ func parseConfigContents(b []byte) (Config, error) {
 func NewKeyPair() (*KeyPair, error) {
 	seed := make([]byte, keySeedSize)
 	if _, err := rand.Read(seed); err != nil {
-		return nil, fmt.Errorf("odoh: generate key seed: %w", err)
+		return nil, fmt.Errorf("generate key seed: %w", err)
 	}
 	return NewKeyPairFromSeed(DefaultKEMID, DefaultKDFID, DefaultAEADID, seed)
 }
@@ -212,7 +212,7 @@ func NewKeyPair() (*KeyPair, error) {
 // crosses the wire — peers only observe the derived public key.
 func NewKeyPairFromSeed(kemID, kdfID, aeadID uint16, seed []byte) (*KeyPair, error) {
 	if len(seed) == 0 {
-		return nil, errors.New("odoh: empty key seed")
+		return nil, errors.New("empty key seed")
 	}
 	s, scheme, err := suite(kemID, kdfID, aeadID)
 	if err != nil {
@@ -233,11 +233,11 @@ func NewKeyPairFromSeed(kemID, kdfID, aeadID uint16, seed []byte) (*KeyPair, err
 	labeledInfo = append(labeledInfo, "sk"...)
 	sk, err := scheme.UnmarshalBinaryPrivateKey(kdf.Expand(prk, labeledInfo, uint(n)))
 	if err != nil {
-		return nil, fmt.Errorf("odoh: derive private key: %w", err)
+		return nil, fmt.Errorf("derive private key: %w", err)
 	}
 	pk, err := sk.Public().MarshalBinary()
 	if err != nil {
-		return nil, fmt.Errorf("odoh: marshal public key: %w", err)
+		return nil, fmt.Errorf("marshal public key: %w", err)
 	}
 	cfg := Config{KEMID: kemID, KDFID: kdfID, AEADID: aeadID, PublicKey: pk}
 	return &KeyPair{cfg: cfg, keyID: cfg.KeyID(), suite: s, scheme: scheme, sk: sk}, nil

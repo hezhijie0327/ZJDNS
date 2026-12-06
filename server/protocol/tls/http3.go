@@ -106,7 +106,9 @@ func (s *Server) handleHTTP3Connections(h3Listener *quic.EarlyListener, addrCach
 			if s.ctx.Err() != nil {
 				return
 			}
-			log.Debugf("TLS: DoH3 ACCEPT error: %v", err)
+			if log.IsDebug() {
+				log.Debugf("TLS: DoH3 accept failed: %v", err)
+			}
 			time.Sleep(config.DefaultAcceptRetryDelay)
 			continue
 		}
@@ -128,7 +130,9 @@ func (s *Server) handleHTTP3Connections(h3Listener *quic.EarlyListener, addrCach
 		select {
 		case s.quicConnSem <- struct{}{}:
 		default:
-			log.Debugf("TLS: DoH3 connection limit reached, rejecting %s", conn.RemoteAddr())
+			if log.IsDebug() {
+				log.Debugf("TLS: DoH3 connection limit reached, rejecting %s", conn.RemoteAddr())
+			}
 			_ = conn.CloseWithError(doq.QUICCodeExcessiveLoad, "connection limit reached")
 			continue
 		}
@@ -143,7 +147,9 @@ func (s *Server) handleHTTP3Connections(h3Listener *quic.EarlyListener, addrCach
 				return nil
 			}
 			if err := h3.ServeQUICConn(conn); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Debugf("TLS: DoH3 connection error: %v", err)
+				if log.IsDebug() {
+					log.Debugf("TLS: DoH3 connection failed: %v", err)
+				}
 			}
 			return nil
 		})

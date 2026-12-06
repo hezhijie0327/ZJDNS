@@ -64,7 +64,7 @@ func (s *Server) serveUDP(ctx context.Context, udpConn *net.UDPConn) {
 	defer zdnsutil.HandlePanic("DNSCrypt UDP server")
 
 	if err := setUDPSocketOptions(udpConn); err != nil {
-		log.Warnf("DNSCRYPT: Failed to configure UDP socket: %v", err)
+		log.Warnf("DNSCRYPT: UDP socket configuration failed: %v", err)
 	}
 
 	// Add under s.mu: Shutdown swaps s.wg under the same lock, so Add either
@@ -88,7 +88,9 @@ func (s *Server) serveUDP(ctx context.Context, udpConn *net.UDPConn) {
 		}
 
 		if err := udpConn.SetReadDeadline(time.Now().Add(defaultReadTimeout)); err != nil {
-			log.Debugf("DNSCRYPT: UDP SetReadDeadline error: %v", err)
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: UDP SetReadDeadline failed: %v", err)
+			}
 		}
 
 		n, addr, err := udpConn.ReadFromUDP(buf)
@@ -99,7 +101,9 @@ func (s *Server) serveUDP(ctx context.Context, udpConn *net.UDPConn) {
 			if zdnsutil.IsTemporaryError(err) {
 				continue
 			}
-			log.Debugf("DNSCRYPT: UDP read error: %v", err)
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: UDP read failed: %v", err)
+			}
 			return
 		}
 
@@ -160,7 +164,9 @@ func (s *Server) handleSaturated(ctx context.Context, b []byte, addr net.Addr, p
 		// datagram on this socket for up to the whole relay timeout.  Drop;
 		// the payload is opaque (no instant SERVFAIL is possible), so the
 		// client retries on its own clock.
-		log.Debugf("DNSCRYPT: relay query from %s dropped — worker pool saturated", addr)
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: relay query from %s dropped — worker pool saturated", addr)
+		}
 		return
 	}
 	if !s.hasClientMagic(b[:dnscryptcrypto.ClientMagicSize]) && !bytes.Equal(b[:dnscryptcrypto.PQResumeMagicLen], dnscryptcrypto.PQResumeMagic[:]) {
@@ -168,12 +174,16 @@ func (s *Server) handleSaturated(ctx context.Context, b []byte, addr net.Addr, p
 		// amplification violation: the client retries over TCP).
 		reply, err := s.handleHandshake(b, true)
 		if err != nil {
-			log.Debugf("DNSCRYPT: saturated handshake failed: %v", err)
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: saturated handshake failed: %v", err)
+			}
 			return
 		}
 		if len(reply) <= len(b) {
 			if _, err := pc.WriteTo(reply, addr); err != nil {
-				log.Debugf("DNSCRYPT: UDP write error to %s: %v", addr, err)
+				if log.IsDebug() {
+					log.Debugf("DNSCRYPT: UDP write to %s failed: %v", addr, err)
+				}
 			}
 		}
 		return
@@ -197,7 +207,9 @@ func (s *Server) handleSaturated(ctx context.Context, b []byte, addr net.Addr, p
 		encrypt: s.encrypt,
 	}
 	if err := rw.WriteMsg(ctx, resp); err != nil {
-		log.Debugf("DNSCRYPT: overload SERVFAIL write error to %s: %v", addr, err)
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: overload SERVFAIL write to %s failed: %v", addr, err)
+		}
 	}
 }
 
@@ -224,7 +236,9 @@ func (s *Server) processUDPPacket(ctx context.Context, b []byte, src net.Addr, p
 	if !s.hasClientMagic(b[:dnscryptcrypto.ClientMagicSize]) && !bytes.Equal(b[:dnscryptcrypto.PQResumeMagicLen], dnscryptcrypto.PQResumeMagic[:]) {
 		reply, err := s.handleHandshake(b, true)
 		if err != nil {
-			log.Debugf("DNSCRYPT: handshake failed: %v", err)
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: handshake failed: %v", err)
+			}
 			return
 		}
 		// §10.3 anti-amplification: over UDP, a certificate response MUST NOT
@@ -243,28 +257,42 @@ func (s *Server) processUDPPacket(ctx context.Context, b []byte, src net.Addr, p
 					// Truncation cannot shrink the response to fit the
 					// request — send nothing rather than violate the §10.3
 					// anti-amplification guarantee.
-					log.Debugf("DNSCRYPT: dropping UDP cert response (%d bytes) for %d-byte request", origLen, len(b))
+					if log.IsDebug() {
+						log.Debugf("DNSCRYPT: dropping UDP cert response (%d bytes) for %d-byte request", origLen, len(b))
+					}
 					return
 				}
 			} else {
-				log.Debugf("DNSCRYPT: dropping unparseable UDP cert response: %v", unpackErr)
+				if log.IsDebug() {
+					log.Debugf("DNSCRYPT: dropping unparseable UDP cert response: %v", unpackErr)
+				}
 				return
 			}
-			log.Debugf("DNSCRYPT: UDP cert response (%d bytes) exceeds request (%d bytes) — returning TC", origLen, len(b))
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: UDP cert response (%d bytes) exceeds request (%d bytes) — returning TC", origLen, len(b))
+			}
 		}
 		if _, err := pc.WriteTo(reply, src); err != nil {
-			log.Debugf("DNSCRYPT: UDP write error to %s: %v", src, err)
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: UDP write to %s failed: %v", src, err)
+			}
 		}
-		log.Debugf("DNSCRYPT: UDP handshake response sent to %s", src)
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: UDP handshake response sent to %s", src)
+		}
 		return
 	}
 
 	m, q, err := s.decrypt(b)
 	if err != nil {
-		log.Debugf("DNSCRYPT: failed to decrypt UDP query: %v", err)
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: UDP query decrypt failed: %v", err)
+		}
 		return
 	}
-	log.Debugf("DNSCRYPT: decrypted UDP query from %s", src)
+	if log.IsDebug() {
+		log.Debugf("DNSCRYPT: decrypted UDP query from %s", src)
+	}
 	// decrypt allocates from pool.DefaultMessage — return it after the
 	// response is written (serveDNS/WriteMsg read m until they return;
 	// serveDNS's own identity guard already normalises resp == m to nil,
@@ -279,7 +307,9 @@ func (s *Server) processUDPPacket(ctx context.Context, b []byte, src net.Addr, p
 		encrypt: s.encrypt,
 	}
 	if err := s.serveDNS(ctx, rw, m, config.ProtoDNSCrypt); err != nil {
-		log.Debugf("DNSCRYPT: serveDNS UDP error: %v", err)
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: UDP serve failed: %v", err)
+		}
 	}
 }
 

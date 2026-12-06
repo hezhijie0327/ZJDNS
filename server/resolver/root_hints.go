@@ -43,12 +43,12 @@ func loadHints() map[string][]string {
 
 		path := zdnsutil.ResolveDataFile(rootHintsFileName, rootHintsURL)
 		if path == "" {
-			log.Errorf("RECURSION: cannot determine root hints path — no root hints loaded")
+			log.Errorf("RECURSION: root hints path determination failed — no root hints loaded")
 			return
 		}
 		hints, err := loadRootHintsFromFile(path)
 		if err != nil {
-			log.Errorf("RECURSION: failed to load root hints from %s: %v", path, err)
+			log.Errorf("RECURSION: loading root hints from %s failed: %v", path, err)
 			return
 		}
 		rootHints = hints

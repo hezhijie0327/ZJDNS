@@ -9,10 +9,10 @@ import "errors"
 // fmt.Errorf("%w") wraps: the dynamic address context is worth keeping
 // there, and dials are cold.
 var (
-	ErrConnClosed        = errors.New("pool: connection closed")
-	ErrKeyCollision      = errors.New("pool: match key collision")
-	ErrNoAvailableSocket = errors.New("pool: no available socket")
-	ErrPoolShutdown      = errors.New("pool: pool shut down")
-	ErrMaxConnsReached   = errors.New("pool: max conns reached for key")
-	ErrWriteFailed       = errors.New("pool: write failed")
+	ErrConnClosed        = errors.New("connection closed")
+	ErrKeyCollision      = errors.New("match key collision")
+	ErrNoAvailableSocket = errors.New("no available socket")
+	ErrPoolShutdown      = errors.New("pool shut down")
+	ErrMaxConnsReached   = errors.New("max conns reached for key")
+	ErrWriteFailed       = errors.New("write failed")
 )

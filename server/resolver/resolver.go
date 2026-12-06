@@ -170,19 +170,19 @@ func (u *upstreamSet) store(s []*config.UpstreamServer) {
 // New creates a new Resolver from the given Config.
 func New(cfg *Config) (*Resolver, error) {
 	if cfg == nil {
-		return nil, errors.New("resolver: nil config")
+		return nil, errors.New("nil config")
 	}
 	if cfg.EDNS == nil {
-		return nil, errors.New("resolver: EDNS handler is required")
+		return nil, errors.New("EDNS handler is required")
 	}
 	if cfg.BuildMsg == nil {
-		return nil, errors.New("resolver: BuildMsg function is required")
+		return nil, errors.New("BuildMsg function is required")
 	}
 	if cfg.QueryClient == nil {
-		return nil, errors.New("resolver: QueryClient is required")
+		return nil, errors.New("QueryClient is required")
 	}
 	if cfg.Cache == nil {
-		return nil, errors.New("resolver: Cache is required")
+		return nil, errors.New("cache is required")
 	}
 	r := &Resolver{
 		queryClient:     cfg.QueryClient,

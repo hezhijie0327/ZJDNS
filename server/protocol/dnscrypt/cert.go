@@ -59,7 +59,7 @@ func (s *Server) ResetKeys() error {
 	entries := s.deriveAndSign(nil, now)
 	if len(entries) == 0 {
 		s.mu.Unlock()
-		return errors.New("dnscrypt: reset: failed to generate fresh key pair")
+		return errors.New("reset: fresh key pair generation failed")
 	}
 
 	// Clear old shared key cache before replacing to release cached keys.
@@ -73,7 +73,7 @@ func (s *Server) ResetKeys() error {
 	s.mu.Unlock()
 
 	if err := s.Save(); err != nil {
-		return fmt.Errorf("dnscrypt: persist reset state: %w", err)
+		return fmt.Errorf("persist reset state: %w", err)
 	}
 	log.Infof("DNSCRYPT: keys reset (serial=%d)", serial)
 	return nil
@@ -88,7 +88,7 @@ func (s *Server) Save() error {
 	}
 	identity := encodeIdentity(s.signingSK)
 	if identity == nil {
-		return errors.New("dnscrypt: signing key is not Ed25519")
+		return errors.New("signing key is not Ed25519")
 	}
 	s.mu.RLock()
 	windows := encodeWindows(stateWindows(s.keys))
@@ -208,7 +208,7 @@ func (s *Server) updateKeys() {
 	// Persist the new window set outside the lock: Save() takes RLock
 	// itself, and holding the write lock would deadlock.
 	if err := s.Save(); err != nil {
-		log.Warnf("DNSCRYPT: failed to persist rotated state: %v", err)
+		log.Warnf("DNSCRYPT: rotated state persistence failed: %v", err)
 	}
 
 	log.Debugf("DNSCRYPT: renewed certificates (active=%d)", active)
@@ -241,7 +241,7 @@ func (s *Server) deriveAndSign(previous *dnscryptcrypto.CertPair, now uint32) []
 	if previous == nil {
 		sk, _, err := dnscryptcrypto.GenerateRandomKeyPair()
 		if err != nil {
-			log.Warnf("DNSCRYPT: generating fresh resolver keys: %v", err)
+			log.Warnf("DNSCRYPT: fresh resolver key generation failed: %v", err)
 			return nil
 		}
 		seed = sk
@@ -261,7 +261,7 @@ func (s *Server) deriveAndSign(previous *dnscryptcrypto.CertPair, now uint32) []
 			rc.ResolverPk = dnscryptcrypto.HexEncodeKey(pk[:])
 			pair, err := rc.NewCertPair(tsStart, tsStart+ttlSec)
 			if err != nil {
-				log.Warnf("DNSCRYPT: generating cert pair (ts_start=%d): %v", tsStart, err)
+				log.Warnf("DNSCRYPT: cert pair generation failed (ts_start=%d): %v", tsStart, err)
 				tsStart += renewalSec
 				continue
 			}

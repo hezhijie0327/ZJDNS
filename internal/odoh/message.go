@@ -38,23 +38,23 @@ func (m *Message) Marshal() []byte {
 // bytes.
 func ParseMessage(b []byte) (*Message, error) {
 	if len(b) < 5 {
-		return nil, errors.New("odoh: message too short")
+		return nil, errors.New("message too short")
 	}
 	m := &Message{Type: b[0]}
 	keyLen := int(binary.BigEndian.Uint16(b[1:3]))
 	if len(b) < 3+keyLen+2 {
-		return nil, errors.New("odoh: truncated key id")
+		return nil, errors.New("truncated key id")
 	}
 	m.KeyID = append([]byte(nil), b[3:3+keyLen]...)
 	off := 3 + keyLen
 	encLen := int(binary.BigEndian.Uint16(b[off : off+2]))
 	off += 2
 	if encLen == 0 || len(b) < off+encLen {
-		return nil, errors.New("odoh: truncated encrypted message")
+		return nil, errors.New("truncated encrypted message")
 	}
 	m.EncryptedMessage = append([]byte(nil), b[off:off+encLen]...)
 	if len(b) != off+encLen {
-		return nil, errors.New("odoh: trailing bytes after message")
+		return nil, errors.New("trailing bytes after message")
 	}
 	return m, nil
 }
@@ -73,26 +73,26 @@ func (p *Plaintext) Marshal() []byte {
 // use).  Trailing bytes are rejected.
 func ParsePlaintext(b []byte) (*Plaintext, error) {
 	if len(b) < 4 {
-		return nil, errors.New("odoh: plaintext too short")
+		return nil, errors.New("plaintext too short")
 	}
 	dnsLen := int(binary.BigEndian.Uint16(b))
 	if dnsLen == 0 || len(b) < 2+dnsLen+2 {
-		return nil, errors.New("odoh: truncated plaintext dns message")
+		return nil, errors.New("truncated plaintext dns message")
 	}
 	p := &Plaintext{DNSMessage: append([]byte(nil), b[2:2+dnsLen]...)}
 	off := 2 + dnsLen
 	padLen := int(binary.BigEndian.Uint16(b[off : off+2]))
 	off += 2
 	if len(b) < off+padLen {
-		return nil, errors.New("odoh: truncated plaintext padding")
+		return nil, errors.New("truncated plaintext padding")
 	}
 	if len(b) != off+padLen {
-		return nil, errors.New("odoh: trailing bytes after plaintext")
+		return nil, errors.New("trailing bytes after plaintext")
 	}
 	p.Padding = b[off : off+padLen]
 	for _, c := range p.Padding {
 		if c != 0 {
-			return nil, errors.New("odoh: non-zero padding")
+			return nil, errors.New("non-zero padding")
 		}
 	}
 	return p, nil

@@ -21,14 +21,14 @@ func enumerateBindIPs() []net.IP {
 	bindIPsOnce.Do(func() {
 		ifaces, err := net.Interfaces()
 		if err != nil {
-			log.Warnf("SERVER: cannot enumerate interfaces: %v", err)
+			log.Warnf("SERVER: interface enumeration failed: %v", err)
 			return
 		}
 		seen := make(map[string]struct{})
 		for _, iface := range ifaces {
 			ips, err := iface.Addrs()
 			if err != nil {
-				log.Warnf("SERVER: cannot enumerate addresses of interface %s: %v", iface.Name, err)
+				log.Warnf("SERVER: interface %s address enumeration failed: %v", iface.Name, err)
 				continue
 			}
 			for _, ip := range ips {

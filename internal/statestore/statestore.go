@@ -76,7 +76,7 @@ const nsSep = "\x00"
 func Open(path string) (*Store, error) {
 	inner, err := spillfile.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("statestore: open %s: %w", path, err)
+		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	return &Store{inner: inner, writer: spillfile.NewAsyncWriter(inner)}, nil
 }
@@ -86,10 +86,10 @@ func Open(path string) (*Store, error) {
 // are stateless; two views for the same name are interchangeable.
 func (s *Store) Namespace(name string) (*Namespace, error) {
 	if name == "" {
-		return nil, errors.New("statestore: namespace name must not be empty")
+		return nil, errors.New("namespace name must not be empty")
 	}
 	if strings.Contains(name, nsSep) {
-		return nil, fmt.Errorf("statestore: namespace name must not contain %q", nsSep)
+		return nil, fmt.Errorf("namespace name must not contain %q", nsSep)
 	}
 	return &Namespace{store: s, prefix: name + nsSep}, nil
 }

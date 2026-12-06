@@ -132,7 +132,7 @@ func New(certificateCfg *config.DNSCryptCertificate, port, providerName string, 
 	// Ed25519 identity is pinned in config so the sdns:// stamp stays valid
 	// across restarts.  Generate one with `zjdns --generate dnscrypt`.
 	if certificateCfg.PublicKey == "" || certificateCfg.PrivateKey == "" {
-		return nil, errors.New("dnscrypt: certificate.dnscrypt.public_key and private_key are required — generate them with `zjdns --generate dnscrypt`")
+		return nil, errors.New("certificate.dnscrypt.public_key and private_key are required — generate them with `zjdns --generate dnscrypt`")
 	}
 	skBytes, err := dnscryptcrypto.HexDecodeKey(certificateCfg.PrivateKey)
 	if err != nil {
@@ -145,12 +145,12 @@ func New(certificateCfg *config.DNSCryptCertificate, port, providerName string, 
 	// keys carry their public half in the last 32 bytes, so the check is a
 	// plain comparison.
 	if len(skBytes) != ed25519.PrivateKeySize {
-		return nil, fmt.Errorf("dnscrypt: ed25519 private key must be %d bytes, got %d", ed25519.PrivateKeySize, len(skBytes))
+		return nil, fmt.Errorf("ed25519 private key must be %d bytes, got %d", ed25519.PrivateKeySize, len(skBytes))
 	}
 	signingSK := ed25519.PrivateKey(skBytes)
 	signingPK, ok := signingSK.Public().(ed25519.PublicKey)
 	if !ok {
-		return nil, errors.New("dnscrypt: signing key is not Ed25519")
+		return nil, errors.New("signing key is not Ed25519")
 	}
 	if certificateCfg.PublicKey != "" {
 		cfgPK, pErr := dnscryptcrypto.HexDecodeKey(certificateCfg.PublicKey)
@@ -158,7 +158,7 @@ func New(certificateCfg *config.DNSCryptCertificate, port, providerName string, 
 			return nil, fmt.Errorf("decoding ed25519 public key: %w", pErr)
 		}
 		if !bytes.Equal(cfgPK, signingPK) {
-			return nil, errors.New("dnscrypt: public_key does not match private_key — the server would sign certificates no client can verify")
+			return nil, errors.New("public_key does not match private_key — the server would sign certificates no client can verify")
 		}
 	}
 	rc := dnscert.ResolverConfig{
@@ -348,7 +348,7 @@ func (s *Server) StartTCPOnly(dnsHandler edns.DNSHandler) error {
 		s.tcpListeners = append(s.tcpListeners, listener)
 		go s.serveTCP(s.ctx, listener)
 	}
-	log.Infof("DNSCRYPT: Listening on TCP %v", tcpAddrs)
+	log.Infof("DNSCRYPT: listening on TCP %v", tcpAddrs)
 	return nil
 }
 
@@ -399,7 +399,7 @@ func (s *Server) start(dnsHandler edns.DNSHandler, bindUDP, bindTCP bool) error 
 		go s.serveUDP(s.ctx, conn)
 	}
 	if bindUDP {
-		log.Infof("DNSCRYPT: Listening on UDP %v", udpAddrs)
+		log.Infof("DNSCRYPT: listening on UDP %v", udpAddrs)
 	}
 
 	if bindTCP {
@@ -436,10 +436,10 @@ func (s *Server) start(dnsHandler edns.DNSHandler, bindUDP, bindTCP bool) error 
 		go s.serveTCP(s.ctx, listener)
 	}
 	if bindTCP {
-		log.Infof("DNSCRYPT: Listening on TCP %v", tcpAddrs)
+		log.Infof("DNSCRYPT: listening on TCP %v", tcpAddrs)
 	}
 
-	log.Infof("DNSCRYPT: Provider: %s", s.providerName)
+	log.Infof("DNSCRYPT: provider: %s", s.providerName)
 
 	// Background key renewal: StartBackground owns it in shared mode; the
 	// standalone Start variants spin it up here.

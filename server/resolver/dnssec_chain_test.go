@@ -587,7 +587,7 @@ func TestResolveZoneCut_InvalidSigner(t *testing.T) {
 	if err == nil {
 		t.Error("resolveZoneCut should return error when no zone cut signer found")
 	}
-	if !strings.Contains(err.Error(), "could not determine child zone") {
+	if !strings.Contains(err.Error(), "child zone name determination failed") {
 		t.Errorf("unexpected error: %v", err)
 	}
 }

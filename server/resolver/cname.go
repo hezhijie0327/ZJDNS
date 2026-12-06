@@ -110,8 +110,10 @@ func (c *CNAME) cachedHopResult(question Question, ecs *edns.ECSOption) *QueryRe
 	}
 	rcode := entry.WireRcode()
 	if log.IsDebug() {
-		log.Debugf("RECURSION: CNAME hop %s %s served from response cache (ttl_remaining=%d)",
-			question.Name, dns.TypeToString[question.Qtype], remaining)
+		if log.IsDebug() {
+			log.Debugf("RECURSION: CNAME hop %s %s served from response cache (ttl_remaining=%d)",
+				question.Name, dns.TypeToString[question.Qtype], remaining)
+		}
 	}
 	return &QueryResult{
 		Answer:     withRemaining(entry.Answer),
@@ -164,8 +166,10 @@ func (r *Recursive) probeTLDForPoison(ctx context.Context, tldServers []string, 
 			}
 			defer pool.DefaultMessage.Put(result.Response)
 			if r.resolver.validator.Poisonguard.IsPoisonedByTLD(result.Response, qname) {
-				log.Debugf("RECURSION: poison probe detected A/AAAA for %s from TLD server %s, forcing TCP",
-					qname, tldServers[i])
+				if log.IsDebug() {
+					log.Debugf("RECURSION: poison probe detected A/AAAA for %s from TLD server %s, forcing TCP",
+						qname, tldServers[i])
+				}
 				verdicts <- true
 				return
 			}
@@ -222,12 +226,16 @@ func (c *CNAME) resolveInner(ctx context.Context, question Question, ecs *edns.E
 
 		currentName := zdnsutil.Canonical(currentQuestion.Name)
 		if slices.Contains(visitedCNAMEs[:visitedCount], currentName) {
-			log.Debugf("RECURSION: CNAME loop detected for %s", currentName)
+			if log.IsDebug() {
+				log.Debugf("RECURSION: CNAME loop detected for %s", currentName)
+			}
 			return QueryResult{Cacheable: true, Err: fmt.Errorf("CNAME loop detected: %s", currentName)}
 		}
 		visitedCNAMEs[visitedCount] = currentName
 		visitedCount++
-		log.Debugf("RECURSION: CNAME step %d/%d: resolving %s %s", cnameDepth+1, config.DefaultMaxCNAMEChain, currentQuestion.Name, dns.TypeToString[currentQuestion.Qtype])
+		if log.IsDebug() {
+			log.Debugf("RECURSION: CNAME step %d/%d: resolving %s %s", cnameDepth+1, config.DefaultMaxCNAMEChain, currentQuestion.Name, dns.TypeToString[currentQuestion.Qtype])
+		}
 
 		// When hijack was detected anywhere in the CNAME chain,
 		// subsequent CNAME targets also use TCP so GFW cannot
@@ -335,11 +343,15 @@ func (c *CNAME) resolveInner(ctx context.Context, question Question, ecs *edns.E
 			Qtype:  question.Qtype,
 			Qclass: question.Qclass,
 		}
-		log.Debugf("RECURSION: CNAME chain: %s → %s", currentName, nextCNAME.Target)
+		if log.IsDebug() {
+			log.Debugf("RECURSION: CNAME chain: %s → %s", currentName, nextCNAME.Target)
+		}
 	}
 
 	if chainExhausted {
-		log.Debugf("RECURSION: CNAME chain exhausted (max=%d) for %s", config.DefaultMaxCNAMEChain, zdnsutil.Canonical(question.Name))
+		if log.IsDebug() {
+			log.Debugf("RECURSION: CNAME chain exhausted (max=%d) for %s", config.DefaultMaxCNAMEChain, zdnsutil.Canonical(question.Name))
+		}
 	}
 	return QueryResult{Cacheable: allCacheable, Answer: allAnswers, Authority: finalAuthority, Additional: finalAdditional, Rcode: finalRcode, Validated: allValidated, ECS: finalECSResponse, Server: usedServer, Poisoned: poisonOccurred, UpstreamEDE: noCacheEDE, DNSSECEDE: allDNSSECEDE, Truncated: truncated, DenialProof: finalDenialProof}
 }

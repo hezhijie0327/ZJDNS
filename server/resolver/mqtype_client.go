@@ -98,7 +98,9 @@ func (r *Resolver) warmFromMQResponse(resp *dns.Msg, qname string, qclass uint16
 		case hasSOA:
 			r.cache.Set(qname, qt, qclass, ecs, nil, resp.Ns, nil, validated, resp.Rcode)
 		default:
-			log.Debugf("MQTYPE: %s %s in MQTYPE-Response but not cacheable (no records, no SOA denial)", qname, dns.TypeToString[qt])
+			if log.IsDebug() {
+				log.Debugf("MQTYPE: %s %s in MQTYPE-Response but not cacheable (no records, no SOA denial)", qname, dns.TypeToString[qt])
+			}
 		}
 	}
 }

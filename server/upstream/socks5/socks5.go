@@ -81,11 +81,11 @@ const (
 
 // Sentinel errors for SOCKS5 operations.
 var (
-	ErrSOCKS5Version     = errors.New("socks5: protocol version mismatch")
-	ErrSOCKS5BadReply    = errors.New("socks5: malformed reply from proxy")
-	ErrSOCKS5Auth        = errors.New("socks5: authentication failed")
-	ErrSOCKS5NoAuth      = errors.New("socks5: proxy requires unsupported auth method")
-	ErrSOCKS5CmdRejected = errors.New("socks5: command rejected by proxy")
+	ErrSOCKS5Version     = errors.New("protocol version mismatch")
+	ErrSOCKS5BadReply    = errors.New("malformed reply from proxy")
+	ErrSOCKS5Auth        = errors.New("authentication failed")
+	ErrSOCKS5NoAuth      = errors.New("proxy requires unsupported auth method")
+	ErrSOCKS5CmdRejected = errors.New("command rejected by proxy")
 )
 
 // ---------------------------------------------------------------------------
@@ -146,7 +146,7 @@ func New(proxyURL string, timeout time.Duration) (*Dialer, error) {
 
 	host := u.Hostname()
 	if host == "" {
-		return nil, errors.New("socks5: proxy host required")
+		return nil, errors.New("proxy host required")
 	}
 	port := u.Port()
 	if port == "" {
@@ -211,12 +211,12 @@ func (d *Dialer) handshake(conn net.Conn) error {
 	msg[1] = byte(len(methods)) //nolint:gosec // G115: SOCKS5 methods count — max 255 fits byte
 	copy(msg[2:], methods)
 	if _, err := conn.Write(msg); err != nil {
-		return fmt.Errorf("socks5: send greeting: %w", err)
+		return fmt.Errorf("send greeting: %w", err)
 	}
 
 	resp := make([]byte, 2)
 	if _, err := io.ReadFull(conn, resp); err != nil {
-		return fmt.Errorf("socks5: read greeting: %w", err)
+		return fmt.Errorf("read greeting: %w", err)
 	}
 	if resp[0] != socks5Version {
 		return fmt.Errorf("%w: got version %d", ErrSOCKS5Version, resp[0])
@@ -234,7 +234,7 @@ func (d *Dialer) handshake(conn net.Conn) error {
 
 func (d *Dialer) authUserPass(conn net.Conn) error {
 	if len(d.username) > 255 || len(d.password) > 255 {
-		return errors.New("socks5: username or password exceeds 255 bytes")
+		return errors.New("username or password exceeds 255 bytes")
 	}
 
 	// RFC 1929: VER(1) | ULEN(1) | UNAME | PLEN(1) | PASSWD
@@ -246,12 +246,12 @@ func (d *Dialer) authUserPass(conn net.Conn) error {
 	copy(msg[3+len(d.username):], d.password)
 
 	if _, err := conn.Write(msg); err != nil {
-		return fmt.Errorf("socks5: send auth: %w", err)
+		return fmt.Errorf("send auth: %w", err)
 	}
 
 	resp := make([]byte, 2)
 	if _, err := io.ReadFull(conn, resp); err != nil {
-		return fmt.Errorf("socks5: read auth response: %w", err)
+		return fmt.Errorf("read auth response: %w", err)
 	}
 	if resp[1] != 0x00 {
 		return ErrSOCKS5Auth

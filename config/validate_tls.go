@@ -26,7 +26,7 @@ func validateTLSCertificateConfig(cfg *ServerConfig) error {
 	// the port never listens.  Reject at validation time instead.
 	tlsEnabled := proto.TLS != "" || proto.QUIC != "" || proto.HTTPS.Port != "" || proto.HTTP3.Port != "" || proto.DTLS != "" || proto.ODOH.Port != ""
 	if tlsEnabled && !tlsCert.IsEnabled() {
-		return errors.New("config: certificate.tls must be configured (cert_file+key_file or self_signed) when tls-family protocols (tls/quic/https/http3/dtls/odoh) are enabled — otherwise their listeners are silently not created")
+		return errors.New("certificate.tls must be configured (cert_file+key_file or self_signed) when tls-family protocols (tls/quic/https/http3/dtls/odoh) are enabled — otherwise their listeners are silently not created")
 	}
 	if !tlsCert.IsEnabled() {
 		return nil
@@ -39,19 +39,19 @@ func validateTLSCertificateConfig(cfg *ServerConfig) error {
 
 	if tlsCert.SelfSigned {
 		if tlsCert.CertFile != "" || tlsCert.KeyFile != "" {
-			log.Warnf("CONFIG: TLS: Self-signed enabled, ignoring cert/key files")
+			log.Warnf("CONFIG: TLS: self-signed enabled, ignoring cert/key files")
 		}
 		return nil
 	}
 
 	if tlsCert.CertFile == "" || tlsCert.KeyFile == "" {
-		return errors.New("config: certificate.tls.cert_file and certificate.tls.key_file must be configured together, or enable self_signed")
+		return errors.New("certificate.tls.cert_file and certificate.tls.key_file must be configured together, or enable self_signed")
 	}
 	if !zdnsutil.IsValidFilePath(tlsCert.CertFile) {
-		return fmt.Errorf("config: TLS cert file not found: %s", tlsCert.CertFile)
+		return fmt.Errorf("TLS cert file not found: %s", tlsCert.CertFile)
 	}
 	if !zdnsutil.IsValidFilePath(tlsCert.KeyFile) {
-		return fmt.Errorf("config: TLS key file not found: %s", tlsCert.KeyFile)
+		return fmt.Errorf("TLS key file not found: %s", tlsCert.KeyFile)
 	}
 	if info, err := os.Stat(tlsCert.KeyFile); err == nil {
 		if info.Mode().Perm()&GroupOtherPermMask != 0 {
@@ -60,7 +60,7 @@ func validateTLSCertificateConfig(cfg *ServerConfig) error {
 		}
 	}
 	if _, err := eTLS.LoadX509KeyPair(tlsCert.CertFile, tlsCert.KeyFile); err != nil {
-		return fmt.Errorf("config: load TLS certificate: %w", err)
+		return fmt.Errorf("load TLS certificate: %w", err)
 	}
 	return nil
 }
@@ -85,16 +85,16 @@ func validateTLCPCertificateConfig(cfg *ServerConfig) error {
 		return nil
 	}
 	if !zdnsutil.IsValidFilePath(tlcpCert.SignCertFile) {
-		return fmt.Errorf("config: TLCP sign cert file not found: %s", tlcpCert.SignCertFile)
+		return fmt.Errorf("TLCP sign cert file not found: %s", tlcpCert.SignCertFile)
 	}
 	if !zdnsutil.IsValidFilePath(tlcpCert.SignKeyFile) {
-		return fmt.Errorf("config: TLCP sign key file not found: %s", tlcpCert.SignKeyFile)
+		return fmt.Errorf("TLCP sign key file not found: %s", tlcpCert.SignKeyFile)
 	}
 	if !zdnsutil.IsValidFilePath(tlcpCert.EncCertFile) {
-		return fmt.Errorf("config: TLCP enc cert file not found: %s", tlcpCert.EncCertFile)
+		return fmt.Errorf("TLCP enc cert file not found: %s", tlcpCert.EncCertFile)
 	}
 	if !zdnsutil.IsValidFilePath(tlcpCert.EncKeyFile) {
-		return fmt.Errorf("config: TLCP enc key file not found: %s", tlcpCert.EncKeyFile)
+		return fmt.Errorf("TLCP enc key file not found: %s", tlcpCert.EncKeyFile)
 	}
 	if info, err := os.Stat(tlcpCert.SignKeyFile); err == nil {
 		if info.Mode().Perm()&GroupOtherPermMask != 0 {
@@ -110,10 +110,10 @@ func validateTLCPCertificateConfig(cfg *ServerConfig) error {
 	}
 	// Verify certificates are loadable.
 	if _, err := tlcp.LoadX509KeyPair(tlcpCert.SignCertFile, tlcpCert.SignKeyFile); err != nil {
-		return fmt.Errorf("config: load TLCP sign certificate: %w", err)
+		return fmt.Errorf("load TLCP sign certificate: %w", err)
 	}
 	if _, err := tlcp.LoadX509KeyPair(tlcpCert.EncCertFile, tlcpCert.EncKeyFile); err != nil {
-		return fmt.Errorf("config: load TLCP enc certificate: %w", err)
+		return fmt.Errorf("load TLCP enc certificate: %w", err)
 	}
 	return nil
 }
@@ -129,7 +129,7 @@ func validateCertDomain(cfg *ServerConfig) error {
 	}
 
 	if cert.Domain == "" {
-		return errors.New("config: certificate.domain is required when secure protocols (tls/quic/https/http3/tlcp/http_tlcp/dtls/dtlcp/dnscrypt) are enabled")
+		return errors.New("certificate.domain is required when secure protocols (tls/quic/https/http3/tlcp/http_tlcp/dtls/dtlcp/dnscrypt) are enabled")
 	}
 	return nil
 }

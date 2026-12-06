@@ -71,7 +71,7 @@ func (s *Server) startODoHServer(port string) error {
 				if s.ctx.Err() != nil {
 					return nil
 				}
-				log.Warnf("TLS: oDoH Serve error: %v", err)
+				log.Warnf("TLS: oDoH serve failed: %v", err)
 			}
 			return nil
 		})
@@ -202,7 +202,9 @@ func (s *Server) serveODoHQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		log.Debugf("TLS: oDoH decrypt failed from %s: %v", r.RemoteAddr, err)
+		if log.IsDebug() {
+			log.Debugf("TLS: oDoH decrypt failed from %s: %v", r.RemoteAddr, err)
+		}
 		http.Error(w, "error while decrypting oblivious query", http.StatusBadRequest)
 		return
 	}
@@ -244,7 +246,9 @@ func (s *Server) serveODoHQuery(w http.ResponseWriter, r *http.Request) {
 
 	rmsg, err := rctx.SealResponse(response.Data[dns.MsgPrefixSize:])
 	if err != nil {
-		log.Debugf("TLS: oDoH seal response failed for %s: %v", r.URL.String(), err)
+		if log.IsDebug() {
+			log.Debugf("TLS: oDoH seal response failed for %s: %v", r.URL.String(), err)
+		}
 		http.Error(w, "failed to encrypt oblivious response", http.StatusInternalServerError)
 		return
 	}

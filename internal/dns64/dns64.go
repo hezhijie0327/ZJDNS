@@ -63,16 +63,16 @@ func isGlobalIPv4(ip netip.Addr) bool {
 func New(prefix string) (*Synthesizer, error) {
 	pref, err := netip.ParsePrefix(prefix)
 	if err != nil {
-		return nil, fmt.Errorf("dns64: parse prefix %q: %w", prefix, err)
+		return nil, fmt.Errorf("parse prefix %q: %w", prefix, err)
 	}
 	if !pref.Addr().Is6() {
-		return nil, fmt.Errorf("dns64: prefix %q is not an IPv6 address", prefix)
+		return nil, fmt.Errorf("prefix %q is not an IPv6 address", prefix)
 	}
 	if pref.Bits() > maxPrefixLen {
-		return nil, fmt.Errorf("dns64: prefix %q is too long (max %d bits)", prefix, maxPrefixLen)
+		return nil, fmt.Errorf("prefix %q is too long (max %d bits)", prefix, maxPrefixLen)
 	}
 	if !validPrefixLens[pref.Bits()] {
-		return nil, fmt.Errorf("dns64: prefix length /%d is not valid (allowed: 32,40,48,56,64,96)", pref.Bits())
+		return nil, fmt.Errorf("prefix length /%d is not valid (allowed: 32,40,48,56,64,96)", pref.Bits())
 	}
 	s := &Synthesizer{pref: pref.Masked(), wkp: pref.Masked() == wkpPrefix}
 	copy(s.bytes[:], pref.Masked().Addr().AsSlice())
@@ -128,7 +128,7 @@ func (s *Synthesizer) Synthesize(
 			continue
 		}
 		// RFC 6052 §3.1: the Well-Known Prefix MUST NOT represent non-global
-		// IPv4 addresses — a synthesized 64:ff9b::x.x.x.x for RFC1918 space
+		// IPv4 addresses — a synthesized 64:ff9b::x.x.x.x for RFC 1918 space
 		// would look globally routable. A network-specific prefix may map
 		// them (the operator's NAT64 knows its own internals).
 		if s.wkp && !isGlobalIPv4(aRec.Addr) {

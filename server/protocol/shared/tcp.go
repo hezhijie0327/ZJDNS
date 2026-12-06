@@ -119,7 +119,7 @@ func (m *Mux) startTCPGroup(g *TCPGroup) error {
 						if m.host.Ctx().Err() != nil {
 							return nil
 						}
-						log.Warnf("SERVER: shared-port DoH (TLS) serve error: %v", err)
+						log.Warnf("SERVER: shared-port DoH (TLS) serve failed: %v", err)
 					}
 					return nil
 				})
@@ -139,7 +139,7 @@ func (m *Mux) startTCPGroup(g *TCPGroup) error {
 						if m.host.Ctx().Err() != nil {
 							return nil
 						}
-						log.Warnf("SERVER: shared-port DoT (TLS) error: %v", err)
+						log.Warnf("SERVER: shared-port DoT (TLS) serve failed: %v", err)
 					}
 					return nil
 				})
@@ -168,7 +168,7 @@ func (m *Mux) startTCPGroup(g *TCPGroup) error {
 				m.host.Go(func() error {
 					defer zdnsutil.HandlePanic("Shared DoH (TLCP) server")
 					if err := capturedTLCP.Serve(capturedTLCPln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-						log.Warnf("SERVER: shared-port DoH (TLCP) serve error: %v", err)
+						log.Warnf("SERVER: shared-port DoH (TLCP) serve failed: %v", err)
 					}
 					return nil
 				})
@@ -204,7 +204,7 @@ func (m *Mux) startTCPGroup(g *TCPGroup) error {
 						// listener: log and back off — a silent return kills
 						// DNSCrypt-on-shared-port until restart, and a tight
 						// continue spins the CPU on a persistent error.
-						log.Warnf("PLAIN: shared-port DNSCrypt TCP accept error: %v", err)
+						log.Warnf("PLAIN: shared-port DNSCrypt TCP accept failed: %v", err)
 						select {
 						case <-time.After(config.DefaultAcceptRetryDelay):
 						case <-m.host.Ctx().Done():
@@ -223,7 +223,7 @@ func (m *Mux) startTCPGroup(g *TCPGroup) error {
 	}
 
 	// Build a log label reflecting the active protocol combination.
-	label := "SHARED"
+	protos := "no protocols configured"
 	var parts []string
 	if g.DOHHandler != nil || g.DOTHandler != nil {
 		parts = append(parts, "DoT")
@@ -241,9 +241,9 @@ func (m *Mux) startTCPGroup(g *TCPGroup) error {
 		parts = append(parts, "DNSCrypt")
 	}
 	if len(parts) > 0 {
-		label += ": " + strings.Join(parts, ", ")
+		protos = strings.Join(parts, ", ")
 	}
-	log.Infof("%s server started on %v", label, addrs)
+	log.Infof("SHARED: %s server started on %v", protos, addrs)
 	return nil
 }
 
@@ -252,24 +252,27 @@ func (m *Mux) startTCPGroup(g *TCPGroup) error {
 // pattern: clone the base config, scope NextProtos, and log the handshake.
 func sharedTLSConfigForClient(baseCfg *eTLS.Config, nextProtos []string) func(*eTLS.ClientHelloInfo) (*eTLS.Config, error) {
 	return func(info *eTLS.ClientHelloInfo) (*eTLS.Config, error) {
-		remoteAddr := info.Conn.RemoteAddr().String()
-		sni := info.ServerName
-		if sni == "" {
-			sni = "(empty)"
+		if log.IsDebug() {
+			sni := info.ServerName
+			if sni == "" {
+				sni = "(empty)"
+			}
+			log.Debugf("TLS: ClientHello from %s, SNI=%s, supported curves=%d", info.Conn.RemoteAddr().String(), sni, len(info.SupportedCurves))
 		}
-		log.Debugf("TLS: ClientHello from %s, SNI=%s, supported curves=%d", remoteAddr, sni, len(info.SupportedCurves))
 		cfg := baseCfg.Clone()
 		cfg.NextProtos = nextProtos
 		cfg.VerifyConnection = func(cs eTLS.ConnectionState) error {
-			zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
-				Role:       "TLS",
-				Direction:  "handshake from",
-				RemoteAddr: remoteAddr,
-				Version:    cs.Version,
-				Cipher:     eTLS.CipherSuiteName(cs.CipherSuite),
-				Group:      cs.CurveID.String(),
-				Resumed:    cs.DidResume,
-			})
+			if log.IsDebug() {
+				zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
+					Role:       "TLS",
+					Direction:  "handshake from",
+					RemoteAddr: info.Conn.RemoteAddr().String(),
+					Version:    cs.Version,
+					Cipher:     eTLS.CipherSuiteName(cs.CipherSuite),
+					Group:      cs.CurveID.String(),
+					Resumed:    cs.DidResume,
+				})
+			}
 			return nil
 		}
 		return cfg, nil

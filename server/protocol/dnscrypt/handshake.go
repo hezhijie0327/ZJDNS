@@ -61,7 +61,9 @@ func (s *Server) handleHandshake(b []byte, isUDP bool) (res []byte, err error) {
 		res = make([]byte, len(refused.Data)-dns.MsgPrefixSize)
 		copy(res, refused.Data[dns.MsgPrefixSize:])
 		pool.DefaultMessage.Put(refused)
-		log.Debugf("DNSCRYPT: refusing non-cert query %s (qtype=%s)", qName, dns.TypeToString[dns.RRToType(q)])
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: refusing non-cert query %s (qtype=%s)", qName, dns.TypeToString[dns.RRToType(q)])
+		}
 		return res, nil
 	}
 
@@ -71,7 +73,7 @@ func (s *Server) handleHandshake(b []byte, isUDP bool) (res []byte, err error) {
 	s.mu.RLock()
 	if len(s.keys) == 0 {
 		s.mu.RUnlock()
-		return nil, errors.New("dnscrypt: no active key pair")
+		return nil, errors.New("no active key pair")
 	}
 	newest := s.keys[0]
 	s.mu.RUnlock()
@@ -145,8 +147,10 @@ func (s *Server) handleHandshake(b []byte, isUDP bool) (res []byte, err error) {
 		reply.Truncated = true
 	}
 
-	log.Debugf("DNSCRYPT: handshake response — 1 cert window (%d TXT records, TC=%v)%s",
-		len(reply.Answer), reply.Truncated, map[bool]string{true: " (UDP)", false: ""}[isUDP])
+	if log.IsDebug() {
+		log.Debugf("DNSCRYPT: handshake response — 1 cert window (%d TXT records, TC=%v)%s",
+			len(reply.Answer), reply.Truncated, map[bool]string{true: " (UDP)", false: ""}[isUDP])
+	}
 
 	err = reply.Pack()
 	if err != nil {

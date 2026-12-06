@@ -105,6 +105,25 @@ Family-wide Markdown rules, shared verbatim across all ZJ projects:
 - **README badges** (shields.io, after the title, in order): Version (only where a real version exists, linked to the repo's GitHub releases), License (Apache 2.0 with Commons Clause — every project), primary-language badge (Go / TypeScript / Bash / Python / Docker), Biome for TypeScript projects; pure data/config repos get License only. Version links use the real GitHub repo name.
 - **Formatting**: ATX headings (`#`), never skip a level; code fences always carry a language tag (`bash`, `go`, `json`, `text` for trees); tables for structured reference; no decorative emoji in headings or bullets; bold for key terms only.
 
+## Log format
+
+**Every log line follows one format. Levels differ in what they reveal. Logging never costs QPS.**
+
+Message format (all levels):
+
+```
+<PREFIX>: <lowercase phrase>[: <err>] [— follow-up action] [| key=value, ...]
+```
+
+- **Prefix**: one of the canonical prefixes listed in the Logging section below. Filters and gating depend on it — never log without one.
+- **Lowercase start** after the prefix (acronyms keep natural case: `DNSSEC`, `DoH`, `kTLS`). No trailing period.
+- **Failures**: `<thing> failed: %v` — not `X error: %v`, not `failed to X`, not `cannot X`. Always append the error when one is in hand; never drop it.
+- **key=value fields**: `snake_case`, comma-separated, Debug only — `RESULT: ... | rcode=nxdomain, ttl_remaining=30`.
+- **Error chains**: `fmt.Errorf` uses a lowercase noun phrase + `%w` — never `%s`/`%v` (they break `errors.Is/As`). No component prefix inside an error string; the log layer owns the prefix (avoids `DNS64: dns64: ...` doubling).
+- **RFC citations**: behaviors implementing or constrained by a specific RFC cite it inline as `(RFC NNNN §x)` in the log/error text.
+- **Levels**: Error = component failure / data-loss risk. Warn = rare boundary or background-task failure — must be sampled (1/N) or once-per-key. Info = lifecycle + config summary, never per-query. Debug = hot-path detail.
+- **Gating**: every `Debugf` on a per-query / per-connection / per-datagram loop is wrapped in `if log.IsDebug() { ... }`, with expensive argument evaluation (`.String()`, `ConnectionState()`, ...) moved inside the gate. Request-scoped panic recovery logs a sampled Warn, not an Error — a crafted packet must not produce an unbounded Error + stack-dump stream.
+
 ## Project
 
 ZJDNS is a high-performance recursive DNS server — this file is the architecture reference (agent-facing).
@@ -396,7 +415,7 @@ All logs use `zjdns/internal/log` (package-level `Default` logger). Default leve
 
 **Component filtering:** `log_level` supports `"level:comp1,comp2"` syntax (e.g. `"debug:UPSTREAM,RECURSION"`).
 
-**canonical prefixes:** `TLS`, `CACHE`, `UPSTREAM`, `SERVER`, `EDNS`, `RECURSION`, `SECURITY`, `TCPPOOL`, `LATENCY`, `CONFIG`, `ZONE`, `PLAIN`, `PPROF`, `QUERY`, `RESULT`, `SIGNAL`, `PANIC`, `DNSCRYPT`, `TLCP`, `RULESET`, `DNS64`, `RESPONSE`, `ANY`, `IPDETECT`, `UDPPOOL`, `DOH`, `RESOLVER`, `MQTYPE` (28 total).
+**canonical prefixes:** `TLS`, `CACHE`, `UPSTREAM`, `SERVER`, `EDNS`, `RECURSION`, `SECURITY`, `TCPPOOL`, `LATENCY`, `CONFIG`, `ZONE`, `PLAIN`, `PPROF`, `QUERY`, `RESULT`, `SIGNAL`, `PANIC`, `DNSCRYPT`, `TLCP`, `RULESET`, `DNS64`, `RESPONSE`, `ANY`, `IPDETECT`, `UDPPOOL`, `DOH`, `RESOLVER`, `MQTYPE`, `SHARED` (29 total).
 
 Prefix matches logical component, not Go package. `HIJACK:`/`DNSSEC:` → `SECURITY:`. `DOT:`/`DOQ:`/`DOH:`/`DTLS:`/`ODOH:` → `TLS:`. `DTLCP:` → `TLCP:`. `UDP:`/`TCP:` → `PLAIN:`. Hot-path logs are `Debug` only.
 

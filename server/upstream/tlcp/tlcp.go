@@ -23,10 +23,10 @@ import (
 // pool when available.
 func (c *Client) ExecuteTLCP(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
 	if msg == nil {
-		return nil, errors.New("tlcp: nil query message")
+		return nil, errors.New("nil query message")
 	}
 	if server == nil {
-		return nil, errors.New("tlcp: nil server config")
+		return nil, errors.New("nil server config")
 	}
 	proxyDialer := c.getProxy(server)
 
@@ -46,7 +46,9 @@ func (c *Client) ExecuteTLCP(ctx context.Context, msg *dns.Msg, server *config.U
 			if pc.IsDead() {
 				c.tlcpPool.Remove(pc)
 			}
-			log.Debugf("UPSTREAM: pipelined TLCP query to %s failed: %v, falling back", server.Address, exErr)
+			if log.IsDebug() {
+				log.Debugf("UPSTREAM: pipelined TLCP query to %s failed: %v, falling back", server.Address, exErr)
+			}
 		} else if errors.Is(acqErr, zpool.ErrNoAvailableSocket) ||
 			errors.Is(acqErr, zpool.ErrMaxConnsReached) ||
 			errors.Is(acqErr, zpool.ErrPoolShutdown) {
@@ -67,7 +69,9 @@ func (c *Client) ExecuteTLCP(ctx context.Context, msg *dns.Msg, server *config.U
 	tlcpCfg.NextProtos = config.NextProtoDOT
 	response, err := c.exchangeOverTLCP(ctx, msg, server.Address, tlcpCfg, proxyDialer)
 	if err != nil {
-		log.Debugf("UPSTREAM: TLCP query to %s failed: %v", server.Address, err)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: TLCP query to %s failed: %v", server.Address, err)
+		}
 	}
 	return response, err
 }
@@ -92,7 +96,7 @@ func (c *Client) dialTLCPConnForDOT(ctx context.Context, addr string, tlcpConfig
 	if tc, ok := tlcpConn.(*tlcp.Conn); ok {
 		if got := tc.ConnectionState().NegotiatedProtocol; got != config.NextProtoDOT[0] {
 			_ = tlcpConn.Close()
-			return nil, fmt.Errorf("tlcp: server %s negotiated ALPN %q, expected %q", addr, got, config.NextProtoDOT[0])
+			return nil, fmt.Errorf("server %s negotiated ALPN %q, expected %q", addr, got, config.NextProtoDOT[0])
 		}
 	}
 	return tlcpConn, nil
@@ -153,7 +157,7 @@ func (c *Client) exchangeOverTLCP(ctx context.Context, msg *dns.Msg, addr string
 	// intercepted server may still echo a stale datagram.
 	if response.ID != msg.ID {
 		pool.DefaultMessage.Put(response)
-		return nil, fmt.Errorf("tlcp: response id mismatch: expected %d, got %d", msg.ID, response.ID)
+		return nil, fmt.Errorf("response id mismatch: expected %d, got %d", msg.ID, response.ID)
 	}
 	return response, nil
 }

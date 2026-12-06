@@ -41,10 +41,10 @@ func (c *dtlsStreamConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 // multiplexes many queries), falling back to a per-query dial.
 func (c *Client) ExecuteDTLS(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
 	if msg == nil {
-		return nil, errors.New("dtls: nil query message")
+		return nil, errors.New("nil query message")
 	}
 	if server == nil {
-		return nil, errors.New("dtls: nil server config")
+		return nil, errors.New("nil server config")
 	}
 	proxyDialer := c.getProxy(server)
 	poolKey := transportKey(server.Address, server.ServerName, server.SkipTLSVerify, server.Proxy)
@@ -61,7 +61,9 @@ func (c *Client) ExecuteDTLS(ctx context.Context, msg *dns.Msg, server *config.U
 			if pc.IsDead() {
 				c.dtlsPool.Remove(pc)
 			}
-			log.Debugf("UPSTREAM: pipelined DTLS query to %s failed: %v, falling back", server.Address, exErr)
+			if log.IsDebug() {
+				log.Debugf("UPSTREAM: pipelined DTLS query to %s failed: %v, falling back", server.Address, exErr)
+			}
 		} else if errors.Is(acqErr, zpool.ErrNoAvailableSocket) ||
 			errors.Is(acqErr, zpool.ErrMaxConnsReached) ||
 			errors.Is(acqErr, zpool.ErrPoolShutdown) {
@@ -94,27 +96,27 @@ func (c *Client) ExecuteDTLS(ctx context.Context, msg *dns.Msg, server *config.U
 	}
 
 	if err := msg.Pack(); err != nil {
-		return nil, fmt.Errorf("dtls: pack query: %w", err)
+		return nil, fmt.Errorf("pack query: %w", err)
 	}
 
 	// The ZJDNS DTLS framing (2-byte length prefix + message) is exactly the
 	// fork-style Msg.Data — write the packed bytes as-is.
 	if _, err := conn.Write(msg.Data); err != nil {
-		return nil, fmt.Errorf("dtls: write query: %w", err)
+		return nil, fmt.Errorf("write query: %w", err)
 	}
 
 	respBuf := pool.DefaultBuffer.Get()
 	defer pool.DefaultBuffer.Put(respBuf)
 	n, err := conn.Read(respBuf)
 	if err != nil {
-		return nil, fmt.Errorf("dtls: read response: %w", err)
+		return nil, fmt.Errorf("read response: %w", err)
 	}
 	if n < dns.MsgPrefixSize {
-		return nil, fmt.Errorf("dtls: response too short (%d bytes)", n)
+		return nil, fmt.Errorf("response too short (%d bytes)", n)
 	}
 	respLen := binary.BigEndian.Uint16(respBuf[:2])
 	if int(respLen)+dns.MsgPrefixSize > n {
-		return nil, fmt.Errorf("dtls: short read: want %d + 2, got %d", respLen, n)
+		return nil, fmt.Errorf("short read: want %d + 2, got %d", respLen, n)
 	}
 
 	response := pool.DefaultMessage.Get()
@@ -123,7 +125,7 @@ func (c *Client) ExecuteDTLS(ctx context.Context, msg *dns.Msg, server *config.U
 	if err := response.Unpack(); err != nil {
 		response.Data = nil
 		pool.DefaultMessage.Put(response)
-		return nil, fmt.Errorf("dtls: unpack response: %w", err)
+		return nil, fmt.Errorf("unpack response: %w", err)
 	}
 
 	response.Data = nil // detach from pooled buffer before deferred Put
@@ -131,9 +133,11 @@ func (c *Client) ExecuteDTLS(ctx context.Context, msg *dns.Msg, server *config.U
 	// rewriting the ID would accept a datagram belonging to another query.
 	if response.ID != msg.ID {
 		pool.DefaultMessage.Put(response)
-		return nil, fmt.Errorf("dtls: response id mismatch: expected %d, got %d", msg.ID, response.ID)
+		return nil, fmt.Errorf("response id mismatch: expected %d, got %d", msg.ID, response.ID)
 	}
-	log.Debugf("UPSTREAM: DTLS query to %s succeeded", server.Address)
+	if log.IsDebug() {
+		log.Debugf("UPSTREAM: DTLS query to %s succeeded", server.Address)
+	}
 	return response, nil
 }
 
@@ -144,7 +148,7 @@ func (c *Client) dialDTLSConn(ctx context.Context, addr string, server *config.U
 
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return nil, fmt.Errorf("dtls: parse address %s: %w", addr, err)
+		return nil, fmt.Errorf("parse address %s: %w", addr, err)
 	}
 	serverAddr := net.JoinHostPort(host, port)
 
@@ -190,26 +194,26 @@ func (c *Client) dialDTLSConn(ctx context.Context, addr string, server *config.U
 	if proxyDialer != nil {
 		pconn, pErr := proxyDialer.ListenPacket(ctx)
 		if pErr != nil {
-			return nil, fmt.Errorf("dtls: proxy ListenPacket: %w", pErr)
+			return nil, fmt.Errorf("proxy ListenPacket: %w", pErr)
 		}
 		udpAddr, rErr := resolv.Default.ResolveUDPAddr(ctx, serverAddr)
 		if rErr != nil {
 			_ = pconn.Close()
-			return nil, fmt.Errorf("dtls: resolve %s: %w", serverAddr, rErr)
+			return nil, fmt.Errorf("resolve %s: %w", serverAddr, rErr)
 		}
 		conn, pErr = dtls.Client(pconn, udpAddr, dtlsOpts...)
 		if pErr != nil {
 			_ = pconn.Close()
-			return nil, fmt.Errorf("dtls: client %s: %w", serverAddr, pErr)
+			return nil, fmt.Errorf("client %s: %w", serverAddr, pErr)
 		}
 	} else {
 		udpAddr, rErr := resolv.Default.ResolveUDPAddr(ctx, serverAddr)
 		if rErr != nil {
-			return nil, fmt.Errorf("dtls: resolve %s: %w", serverAddr, rErr)
+			return nil, fmt.Errorf("resolve %s: %w", serverAddr, rErr)
 		}
 		conn, rErr = dtls.Dial("udp", udpAddr, dtlsOpts...)
 		if rErr != nil {
-			return nil, fmt.Errorf("dtls: dial %s: %w", serverAddr, rErr)
+			return nil, fmt.Errorf("dial %s: %w", serverAddr, rErr)
 		}
 	}
 
@@ -228,7 +232,7 @@ func (c *Client) dialDTLSConn(ctx context.Context, addr string, server *config.U
 	if hc, ok := conn.(interface{ HandshakeContext(context.Context) error }); ok {
 		if err := hc.HandshakeContext(handshakeCtx); err != nil {
 			_ = conn.Close()
-			return nil, fmt.Errorf("dtls: handshake %s: %w", serverAddr, err)
+			return nil, fmt.Errorf("handshake %s: %w", serverAddr, err)
 		}
 	}
 	return &dtlsStreamConn{r: bufio.NewReaderSize(conn, 65535), Conn: conn}, nil

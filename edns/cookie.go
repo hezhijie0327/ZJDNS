@@ -72,7 +72,7 @@ var timeNow = func() uint32 { return uint32(log.NowUnix()) }
 func NewCookieGenerator() (*CookieGenerator, error) {
 	secret := make([]byte, cookieSecretSize)
 	if _, err := rand.Read(secret); err != nil {
-		return nil, fmt.Errorf("EDNS: failed to generate cookie secret: %w (system CSPRNG unavailable)", err)
+		return nil, fmt.Errorf("system CSPRNG unavailable: %w", err)
 	}
 	cg := &CookieGenerator{}
 	cg.secrets.Store(&secretPair{current: secret})
@@ -88,7 +88,7 @@ func (c *CookieGenerator) RotateSecret() error {
 	}
 	newSecret := make([]byte, cookieSecretSize)
 	if _, err := rand.Read(newSecret); err != nil {
-		return fmt.Errorf("EDNS: failed to rotate cookie secret: %w (system CSPRNG unavailable)", err)
+		return fmt.Errorf("system CSPRNG unavailable: %w", err)
 	}
 	old := c.secrets.Load()
 	if old == nil {

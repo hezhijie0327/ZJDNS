@@ -35,7 +35,7 @@ const stateLayoutVersion = 1
 const dnscryptIdentityLen = 96
 
 // errCorruptState is returned when the persisted state fails to decode.
-var errCorruptState = errors.New("dnscrypt: corrupted persisted state")
+var errCorruptState = errors.New("corrupted persisted state")
 
 // ── Binary layout ─────────────────────────────────────────────────────────────
 //
@@ -103,7 +103,7 @@ func loadDNSCryptState(ns *statestore.Namespace) (identity, windows []byte, err 
 		return nil, nil, nil
 	}
 	if len(wire) < dnscryptIdentityLen {
-		return nil, nil, errors.New("dnscryptstate: corrupt state record")
+		return nil, nil, errors.New("corrupt state record")
 	}
 	return wire[:dnscryptIdentityLen], wire[dnscryptIdentityLen:], nil
 }
@@ -115,7 +115,7 @@ func saveDNSCryptState(ns *statestore.Namespace, identity, windows []byte) error
 		return nil // persistence disabled
 	}
 	if len(identity) != dnscryptIdentityLen {
-		return errors.New("dnscryptstate: identity must be 96 bytes")
+		return errors.New("identity must be 96 bytes")
 	}
 	wire := make([]byte, 0, dnscryptIdentityLen+len(windows))
 	wire = append(wire, identity...)

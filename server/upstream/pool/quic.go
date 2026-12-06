@@ -177,7 +177,9 @@ func (p *QUIC) Put(key string, conn *quic.Conn) {
 	p.mu.Unlock()
 	for _, v := range evicted {
 		v.close()
-		log.Debugf("%s: evicted %s %s for capacity after Put (total=%d/%d)", p.prefix, p.noun, v.addr, total, p.maxTotal)
+		if log.IsDebug() {
+			log.Debugf("%s: evicted %s %s for capacity after Put (total=%d/%d)", p.prefix, p.noun, v.addr, total, p.maxTotal)
+		}
 	}
 }
 

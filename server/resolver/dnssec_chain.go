@@ -68,7 +68,9 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 			return true
 		}
 		if valErr != nil {
-			log.Debugf("SECURITY: DNSSEC validation error: %v", valErr)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: DNSSEC validation failed: %v", valErr)
+			}
 		}
 	}
 
@@ -84,7 +86,9 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 			if matchedKey, err := verifyDNSKEYWithDS(crypto, chain.childDS, dnskeyRecords, dnskeyRRSIGs); err == nil && matchedKey != nil {
 				chain.zoneDNSKEYs = dnskeyRecords
 				crypto.CacheZoneKeys(currentDomain, dnskeyRecords, dnskeyRRSIGs)
-				log.Debugf("SECURITY: verified zone DNSKEY for %s via DS match (key_tag=%d)", currentDomain, matchedKey.KeyTag())
+				if log.IsDebug() {
+					log.Debugf("SECURITY: verified zone DNSKEY for %s via DS match (key_tag=%d)", currentDomain, matchedKey.KeyTag())
+				}
 
 				// Now verify the answer with the newly verified keys
 				if len(response.Answer) > 0 {
@@ -93,7 +97,9 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 						validated = false // RFC 5155 §9.2 / RFC 4035 §3.2.3: proof holds, AD does not
 					}
 					if valErr != nil {
-						log.Debugf("SECURITY: response validation error for %s: %v", currentDomain, valErr)
+						if log.IsDebug() {
+							log.Debugf("SECURITY: response validation failed for %s: %v", currentDomain, valErr)
+						}
 					}
 					return validated
 				}
@@ -106,7 +112,9 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 		// not trustworthy without a DS chain from a verified parent).
 		if currentDomain == config.DNSRootZone {
 			if err := crypto.SelfVerifyDNSKEY(dnskeyRecords, dnskeyRRSIGs); err != nil {
-				log.Debugf("SECURITY: root DNSKEY self-verification failed: %v", err)
+				if log.IsDebug() {
+					log.Debugf("SECURITY: root DNSKEY self-verification failed: %v", err)
+				}
 				return false
 			}
 			// The self-signature only proves internal consistency — a MITM
@@ -114,7 +122,9 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 			// trust anchors (RFC 7958) prove it is the real root; without
 			// this cross-check the whole chain of trust can be forged.
 			if !crypto.ContainsRootKey(dnskeyRecords) {
-				log.Debugf("SECURITY: root DNSKEY set does not match embedded trust anchors")
+				if log.IsDebug() {
+					log.Debugf("SECURITY: root DNSKEY set does not match embedded trust anchors")
+				}
 				return false
 			}
 			chain.zoneDNSKEYs = dnskeyRecords
@@ -127,7 +137,9 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 					validated = false // RFC 5155 §9.2 / RFC 4035 §3.2.3: proof holds, AD does not
 				}
 				if valErr != nil {
-					log.Debugf("SECURITY: response validation error for %s: %v", currentDomain, valErr)
+					if log.IsDebug() {
+						log.Debugf("SECURITY: response validation failed for %s: %v", currentDomain, valErr)
+					}
 				}
 				return validated
 			}
@@ -222,7 +234,9 @@ func (r *Recursive) validateOrRetry(ctx context.Context, response *dns.Msg, name
 		chain.lastEDECode = 0
 	}
 	if err != nil {
-		log.Debugf("SECURITY: answer RRSIG verification failed for %s: %v", question.Name, err)
+		if log.IsDebug() {
+			log.Debugf("SECURITY: answer RRSIG verification failed for %s: %v", question.Name, err)
+		}
 
 		if errors.Is(err, dnssec.ErrMissingRRSIG) {
 			if r.tryRRSIGRetry(ctx, response, nameservers, question, currentDomain, ecs, forceTCP, verifiedKeys) {
@@ -250,7 +264,9 @@ func (r *Recursive) validateOrRetry(ctx context.Context, response *dns.Msg, name
 			chain.lastEDECode = dns.ExtendedErrorDNSBogus // EDE 6
 		}
 		if r.isZoneCut(response, currentDomain) {
-			log.Debugf("SECURITY: zone cut detected for %s — RRSIG signer differs from %s", question.Name, currentDomain)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: zone cut detected for %s — RRSIG signer differs from %s", question.Name, currentDomain)
+			}
 			chain.zoneCutDetected = true
 		}
 		return false
@@ -269,7 +285,13 @@ func (r *Recursive) tryRRSIGRetry(ctx context.Context, response *dns.Msg, namese
 	defer retryCancel()
 	retryResp, _, retryErr := r.queryNameserversConcurrent(retryCtx, nameservers, question, ecs, forceTCP, currentDomain, r.resolver.validator.Poisonguard, false)
 	if retryErr != nil || retryResp == nil {
-		log.Debugf("SECURITY: RRSIG retry failed for %s", question.Name)
+		if log.IsDebug() {
+			if retryErr != nil {
+				log.Debugf("SECURITY: RRSIG retry failed for %s: %v", question.Name, retryErr)
+			} else {
+				log.Debugf("SECURITY: RRSIG retry failed for %s (no response)", question.Name)
+			}
+		}
 		return false
 	}
 	defer pool.DefaultMessage.Put(retryResp)
@@ -279,11 +301,19 @@ func (r *Recursive) tryRRSIGRetry(ctx context.Context, response *dns.Msg, namese
 		retryValidated = false // RFC 5155 §9.2 / RFC 4035 §3.2.3
 	}
 	if retryValErr != nil || !retryValidated {
-		log.Debugf("SECURITY: RRSIG retry failed for %s", question.Name)
+		if log.IsDebug() {
+			if retryValErr != nil {
+				log.Debugf("SECURITY: RRSIG retry failed for %s: %v", question.Name, retryValErr)
+			} else {
+				log.Debugf("SECURITY: RRSIG retry failed for %s (not validated)", question.Name)
+			}
+		}
 		return false
 	}
 
-	log.Debugf("SECURITY: RRSIG retry succeeded for %s", question.Name)
+	if log.IsDebug() {
+		log.Debugf("SECURITY: RRSIG retry succeeded for %s", question.Name)
+	}
 	response.Answer = append([]dns.RR(nil), retryResp.Answer...)
 	response.Ns = append([]dns.RR(nil), retryResp.Ns...)
 	response.Extra = append([]dns.RR(nil), retryResp.Extra...)

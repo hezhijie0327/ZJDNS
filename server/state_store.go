@@ -48,7 +48,7 @@ func (s *Server) initUnifiedState(cfg *config.ServerConfig) {
 		ctx, cancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
 		defer cancel()
 		if cerr := store.Close(ctx); cerr != nil {
-			log.Warnf("SERVER: unified state close after namespace error: %v", cerr)
+			log.Warnf("SERVER: unified state close failed after namespace error: %v", cerr)
 		}
 		log.Warnf("SERVER: unified state file disabled: %v", err)
 		return

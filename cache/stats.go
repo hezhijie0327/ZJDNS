@@ -92,7 +92,7 @@ func (s *Cache) FlushDB(target string) (int64, error) {
 	case "delegation", "zone":
 		// Not owned by the cache store — no-op (kept for interface parity).
 	default:
-		return 0, fmt.Errorf("flushDB: unknown target %q", target)
+		return 0, fmt.Errorf("unknown flush target %q", target)
 	}
 	return 0, nil
 }

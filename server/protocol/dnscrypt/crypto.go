@@ -88,8 +88,10 @@ func (s *Server) encrypt(m *dns.Msg, q *dnscryptcrypto.EncryptedQuery, isUDP boo
 				return nil, fmt.Errorf("%w: plaintext %d + overhead %d exceeds budget %d",
 					dnscryptcrypto.ErrResponseTooLarge, len(packet), minOverhead, budget)
 			}
-			log.Debugf("DNSCRYPT: response (%d bytes + %d overhead) exceeds budget (%d bytes) — truncating with TC",
-				len(packet), minOverhead, budget)
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: response (%d bytes + %d overhead) exceeds budget (%d bytes) — truncating with TC",
+					len(packet), minOverhead, budget)
+			}
 			dnsutil.Truncate(m)
 			if packErr := m.Pack(); packErr != nil {
 				return nil, fmt.Errorf("packing truncated dns message: %w", packErr)
@@ -109,7 +111,7 @@ func (s *Server) encrypt(m *dns.Msg, q *dnscryptcrypto.EncryptedQuery, isUDP boo
 	if sharedKey == [dnscryptcrypto.SharedKeySize]byte{} {
 		curr := s.current()
 		if curr == nil {
-			return nil, errors.New("dnscrypt: no active key pair")
+			return nil, errors.New("no active key pair")
 		}
 		var err error
 		sharedKey, err = dnscryptcrypto.ComputeSharedKey(dnscryptcrypto.XChacha20Poly1305, &curr.Classical.ResolverSk, &q.ClientPk)
@@ -126,7 +128,7 @@ func (s *Server) encryptPQ(packet []byte, q *dnscryptcrypto.EncryptedQuery, r *d
 	var sharedKey [dnscryptcrypto.SharedKeySize]byte
 	curr := s.current()
 	if curr == nil {
-		return nil, errors.New("dnscrypt: no active key pair")
+		return nil, errors.New("no active key pair")
 	}
 
 	var err error
@@ -176,11 +178,15 @@ func (s *Server) encryptPQ(packet []byte, q *dnscryptcrypto.EncryptedQuery, r *d
 			return nil, fmt.Errorf("sealing PQ ticket: %w", err)
 		}
 		r.PQControl = dnscryptcrypto.PQBuildControlBlock(sealed, uint32(config.DefaultDNSCryptPQTicketLifetime/time.Second))
-		log.Debugf("DNSCRYPT: PQ ticket issued (expires in %ds)", config.DefaultDNSCryptPQTicketLifetime/time.Second)
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: PQ ticket issued (expires in %ds)", config.DefaultDNSCryptPQTicketLifetime/time.Second)
+		}
 	} else {
 		// Resumed query: use the shared key derived during decrypt.
 		sharedKey = q.SharedKey
-		log.Debugf("DNSCRYPT: PQ resumed response")
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: PQ resumed response")
+		}
 	}
 
 	return r.Encrypt(packet, sharedKey, maxWireLen)
@@ -190,11 +196,13 @@ func (s *Server) encryptPQ(packet []byte, q *dnscryptcrypto.EncryptedQuery, r *d
 // Keys are tried newest-first to handle rotation overlap (§8).
 func (s *Server) decrypt(b []byte) (msg *dns.Msg, query *dnscryptcrypto.EncryptedQuery, err error) {
 	if len(b) < dnscryptcrypto.ClientMagicSize {
-		return nil, nil, fmt.Errorf("dnscrypt: packet too short (%d bytes)", len(b))
+		return nil, nil, fmt.Errorf("packet too short (%d bytes)", len(b))
 	}
 	// PQ resumed queries don't carry a client magic — try them first.
 	if len(b) >= dnscryptcrypto.PQResumeMagicLen && bytes.Equal(b[:dnscryptcrypto.PQResumeMagicLen], dnscryptcrypto.PQResumeMagic[:]) {
-		log.Debugf("DNSCRYPT: PQ resumed query")
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: PQ resumed query")
+		}
 		return s.decryptPQResumed(b)
 	}
 
@@ -211,7 +219,9 @@ func (s *Server) decrypt(b []byte) (msg *dns.Msg, query *dnscryptcrypto.Encrypte
 	for _, k := range keysSnapshot {
 		// Try PQ ciphertext.
 		if bytes.Equal(b[:dnscryptcrypto.ClientMagicSize], k.pair.PQ.ClientMagic[:]) {
-			log.Debugf("DNSCRYPT: PQ initial query")
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: PQ initial query")
+			}
 			query = &dnscryptcrypto.EncryptedQuery{
 				ESVersion:      dnscryptcrypto.XWingPQ,
 				ClientMagic:    k.pair.PQ.ClientMagic,
@@ -238,7 +248,9 @@ func (s *Server) decrypt(b []byte) (msg *dns.Msg, query *dnscryptcrypto.Encrypte
 
 		// Try classical.
 		if bytes.Equal(b[:dnscryptcrypto.ClientMagicSize], k.pair.Classical.ClientMagic[:]) {
-			log.Debugf("DNSCRYPT: classical query")
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: classical query")
+			}
 			query = &dnscryptcrypto.EncryptedQuery{
 				ESVersion:      dnscryptcrypto.XChacha20Poly1305,
 				ClientMagic:    k.pair.Classical.ClientMagic,
@@ -396,7 +408,7 @@ func (s *Server) checkReplay(q *dnscryptcrypto.EncryptedQuery) error {
 		return nil
 	}
 	if n := e.count.Add(1); n > config.DefaultDNSCryptReplayAllow {
-		return fmt.Errorf("dnscrypt: replayed query dropped (%d occurrences in %s)", n, config.DefaultDNSCryptReplayWindow)
+		return fmt.Errorf("replayed query dropped (%d occurrences in %s)", n, config.DefaultDNSCryptReplayWindow)
 	}
 	return nil
 }

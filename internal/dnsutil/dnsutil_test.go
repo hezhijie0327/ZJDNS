@@ -91,7 +91,7 @@ func TestCloseWithLog_AlreadyClosedIsSilent(t *testing.T) {
 	}
 
 	CloseWithLog(&testCloser{err: os.ErrNotExist}, "test-closer", "TEST")
-	if !strings.Contains(buf.String(), "Close test-closer failed") {
+	if !strings.Contains(buf.String(), "close test-closer failed") {
 		t.Fatal("a genuine close failure must still be logged")
 	}
 }

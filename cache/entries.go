@@ -87,7 +87,9 @@ func (s *Cache) Get(qname string, qtype, qclass uint16, ecs *config.ECSOption) (
 			}
 		}
 	}
-	log.Debugf("CACHE: miss for %s (type=%d)", qname, qtype)
+	if log.IsDebug() {
+		log.Debugf("CACHE: miss for %s (type=%d)", qname, qtype)
+	}
 	return nil, false, false
 }
 
@@ -177,7 +179,7 @@ func (s *Cache) buildEntry(ce *cacheEntry, ts int64, entryTTL int, validated boo
 			// Debug, not Warn: a corrupt BLOB is dropped by the caller
 			// (self-healing delete), so this fires once per corrupt entry,
 			// not per read.
-			log.Debugf("CACHE: decompress wire for entry (name=%s type=%d): %v", qname, qtype, err)
+			log.Debugf("CACHE: wire decompression for entry (name=%s type=%d) failed: %v", qname, qtype, err)
 			return nil, false, false
 		}
 		defer decompressBufPool.Put(dbuf)

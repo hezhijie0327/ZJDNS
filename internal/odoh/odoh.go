@@ -47,7 +47,7 @@ const suiteSize = 32
 
 // ErrUnknownKeyID reports a query carrying a key_id no loaded target key
 // matches (RFC 9230 §8: the Target answers 401 Unauthorized).
-var ErrUnknownKeyID = errors.New("odoh: unknown key id")
+var ErrUnknownKeyID = errors.New("unknown key id")
 
 // suite returns the HPKE cipher suite for the given identifiers plus the KEM
 // scheme for key handling.  Unsupported identifiers are rejected — clients
@@ -57,7 +57,7 @@ func suite(kemID, kdfID, aeadID uint16) (hpke.Suite, kem.Scheme, error) {
 	kd := hpke.KDF(kdfID)
 	a := hpke.AEAD(aeadID)
 	if !k.IsValid() || !kd.IsValid() || !a.IsValid() {
-		return hpke.Suite{}, nil, fmt.Errorf("odoh: unsupported HPKE suite (kem=%#x kdf=%#x aead=%#x)", kemID, kdfID, aeadID)
+		return hpke.Suite{}, nil, fmt.Errorf("unsupported HPKE suite (kem=%#x kdf=%#x aead=%#x)", kemID, kdfID, aeadID)
 	}
 	return hpke.NewSuite(k, kd, a), k.Scheme(), nil
 }
@@ -78,7 +78,7 @@ func responseNonceLen(aeadID uint16) int {
 func deriveSecrets(kdfID, aeadID uint16, exporterSecret, queryPlaintext, respNonce []byte) (key, nonce []byte, err error) {
 	kdf := hpke.KDF(kdfID)
 	if !kdf.IsValid() || len(exporterSecret) == 0 {
-		return nil, nil, errors.New("odoh: invalid response derivation input")
+		return nil, nil, errors.New("invalid response derivation input")
 	}
 	salt := make([]byte, 0, len(queryPlaintext)+2+len(respNonce))
 	salt = append(salt, queryPlaintext...)
@@ -97,7 +97,7 @@ func deriveSecrets(kdfID, aeadID uint16, exporterSecret, queryPlaintext, respNon
 func openAEAD(aeadID uint16, key []byte) (cipher.AEAD, error) {
 	a := hpke.AEAD(aeadID)
 	if !a.IsValid() {
-		return nil, errors.New("odoh: unsupported AEAD")
+		return nil, errors.New("unsupported AEAD")
 	}
 	return a.New(key)
 }

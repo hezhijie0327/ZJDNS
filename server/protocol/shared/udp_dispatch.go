@@ -91,7 +91,7 @@ func (m *Mux) startUDPGroup(g *UDPGroup) error {
 						if m.host.Ctx().Err() != nil {
 							return nil
 						}
-						log.Warnf("TLS: shared-port DoQ error: %v", err)
+						log.Warnf("TLS: shared-port DoQ failed: %v", err)
 					}
 					return nil
 				})
@@ -108,7 +108,7 @@ func (m *Mux) startUDPGroup(g *UDPGroup) error {
 						if m.host.Ctx().Err() != nil {
 							return nil
 						}
-						log.Warnf("TLS: shared-port DoH3 error: %v", err)
+						log.Warnf("TLS: shared-port DoH3 failed: %v", err)
 					}
 					return nil
 				})
@@ -123,7 +123,7 @@ func (m *Mux) startUDPGroup(g *UDPGroup) error {
 						if m.host.Ctx().Err() != nil {
 							return nil
 						}
-						log.Warnf("TLS: shared-port DTLS error: %v", err)
+						log.Warnf("TLS: shared-port DTLS failed: %v", err)
 					}
 					return nil
 				})
@@ -143,7 +143,7 @@ func (m *Mux) startUDPGroup(g *UDPGroup) error {
 	}
 
 	// Build a log label reflecting the active protocol combination.
-	label := "SHARED"
+	protos := "no protocols configured"
 	var parts []string
 	if g.DOQHandler != nil {
 		parts = append(parts, "DoQ")
@@ -161,9 +161,9 @@ func (m *Mux) startUDPGroup(g *UDPGroup) error {
 		parts = append(parts, "DNSCrypt")
 	}
 	if len(parts) > 0 {
-		label += ": " + strings.Join(parts, ", ")
+		protos = strings.Join(parts, ", ")
 	}
-	log.Infof("%s server started on %v", label, addrs)
+	log.Infof("SHARED: %s server started on %v", protos, addrs)
 	return nil
 }
 

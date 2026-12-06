@@ -84,7 +84,9 @@ func (c *fallbackCoord) tryAdopt(resultChan <-chan QueryResult, nxdomainResult *
 		return QueryResult{}, false
 	}
 	c.adopted.Store(true)
-	log.Debugf("UPSTREAM: no primary result within the fallback timeout — adopting fallback answer")
+	if log.IsDebug() {
+		log.Debugf("UPSTREAM: no primary result within the fallback timeout — adopting fallback answer")
+	}
 	return *stashed, true
 }
 
@@ -117,7 +119,9 @@ func (r *Resolver) fillCacheFromResult(coord *fallbackCoord, res *QueryResult) {
 	}
 	r.cache.Set(coord.question.Name, coord.question.Qtype, coord.question.Qclass, coord.ecs,
 		res.Answer, res.Authority, res.Additional, res.Validated, res.Rcode)
-	log.Debugf("UPSTREAM: fallback was served; background-filled cache for %s", coord.question.Name)
+	if log.IsDebug() {
+		log.Debugf("UPSTREAM: fallback was served; background-filled cache for %s", coord.question.Name)
+	}
 }
 
 // DNSSECCacheable reports whether a resolution result may be cached.

@@ -72,7 +72,7 @@ func (s *Server) startDOHServer(port string) error {
 				if s.ctx.Err() != nil {
 					return nil
 				}
-				log.Warnf("TLS: DoH Serve error: %v", err)
+				log.Warnf("TLS: DoH serve failed: %v", err)
 			}
 			return nil
 		})
@@ -155,7 +155,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.respondDOH(w, response); err != nil {
-		log.Debugf("TLS: DoH response failed for %s: %v", r.URL.String(), err)
+		if log.IsDebug() {
+			log.Debugf("TLS: DoH response failed for %s: %v", r.URL.String(), err)
+		}
 	}
 }
 

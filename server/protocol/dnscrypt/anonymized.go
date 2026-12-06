@@ -159,39 +159,55 @@ func (s *Server) handleAnonymizedDNS(ctx context.Context, b []byte, clientAddr n
 	// handler, whose caller hands it the magic-stripped payload
 	// (ref "Short packet": the payload must exceed the IP+port header).
 	if len(b) <= relayHeaderSize {
-		log.Debugf("DNSCRYPT: relay query from %s too short", clientAddr)
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: relay query from %s too short", clientAddr)
+		}
 		return
 	}
 	payload := b[len(relayQueryMagic):]
 	target := relayAddrFromBytes(payload[:16])
 	if !r.isGlobal(target) {
-		log.Debugf("DNSCRYPT: relay query from %s: target %s is not a global address", clientAddr, target)
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: relay query from %s: target %s is not a global address", clientAddr, target)
+		}
 		return
 	}
 	if r.blacklisted(target) {
-		log.Debugf("DNSCRYPT: relay query from %s: target %s blacklisted", clientAddr, target)
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: relay query from %s: target %s blacklisted", clientAddr, target)
+		}
 		return
 	}
 	port := binary.BigEndian.Uint16(payload[16:relayOverhead])
 	if !r.portAllowed(port) {
-		log.Debugf("DNSCRYPT: relay query from %s: target port %d forbidden", clientAddr, port)
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: relay query from %s: target port %d forbidden", clientAddr, port)
+		}
 		return
 	}
 	if r.isSelf(target, port) {
-		log.Debugf("DNSCRYPT: relay query from %s: target %s:%d is this server (would relay to self)", clientAddr, target, port)
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: relay query from %s: target %s:%d is this server (would relay to self)", clientAddr, target, port)
+		}
 		return
 	}
 	inner := payload[relayOverhead:]
 	if len(inner) < relayMinInnerQuerySize || len(inner) > config.DefaultDNSCryptRelayMaxPacketSize {
-		log.Debugf("DNSCRYPT: relay query from %s: unexpected encapsulated query length %d", clientAddr, len(inner))
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: relay query from %s: unexpected encapsulated query length %d", clientAddr, len(inner))
+		}
 		return
 	}
 	if len(inner) > len(quicV1Magic) && bytes.Equal(inner[:len(quicV1Magic)], quicV1Magic[:]) {
-		log.Debugf("DNSCRYPT: relay query from %s: QUIC protocol confusion", clientAddr)
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: relay query from %s: QUIC protocol confusion", clientAddr)
+		}
 		return
 	}
 	if startsRelayQuery(inner) {
-		log.Debugf("DNSCRYPT: relay query from %s: nested relay query (loop)", clientAddr)
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: relay query from %s: nested relay query (loop)", clientAddr)
+		}
 		return
 	}
 
@@ -205,7 +221,9 @@ func (s *Server) handleAnonymizedDNS(ctx context.Context, b []byte, clientAddr n
 	// warm certificate while the target is unreachable.
 	if response := r.cachedCertResponse(target, port, inner); response != nil {
 		if _, err := pc.WriteTo(response, clientAddr); err != nil {
-			log.Debugf("DNSCRYPT: relay cached-cert write to %s: %v", clientAddr, err)
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: relay cached-cert write to %s failed: %v", clientAddr, err)
+			}
 		}
 		return
 	}
@@ -214,14 +232,18 @@ func (s *Server) handleAnonymizedDNS(ctx context.Context, b []byte, clientAddr n
 	// target below (ref upstream_udp_socket + response_addr filter).
 	sock, err := net.ListenUDP("udp", nil)
 	if err != nil {
-		log.Debugf("DNSCRYPT: relay socket setup failed: %v", err)
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: relay socket setup failed: %v", err)
+		}
 		return
 	}
 	defer func() { _ = sock.Close() }()
 
 	upAddr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(target, port))
 	if _, err := sock.WriteToUDP(inner, upAddr); err != nil {
-		log.Debugf("DNSCRYPT: relay forward to %s failed: %v", upAddr, err)
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: relay forward to %s failed: %v", upAddr, err)
+		}
 		return
 	}
 
@@ -236,12 +258,16 @@ func (s *Server) handleAnonymizedDNS(ctx context.Context, b []byte, clientAddr n
 	isCert := false
 	for ctx.Err() == nil {
 		if err := sock.SetReadDeadline(deadline); err != nil {
-			log.Debugf("DNSCRYPT: relay SetReadDeadline error: %v", err)
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: relay SetReadDeadline failed: %v", err)
+			}
 			return
 		}
 		n, from, err := sock.ReadFromUDP(buf)
 		if err != nil {
-			log.Debugf("DNSCRYPT: relay read from %s: %v", upAddr, err)
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: relay read from %s failed: %v", upAddr, err)
+			}
 			return
 		}
 		if from == nil || !relayFromIsTarget(from, target, port) {
@@ -267,7 +293,9 @@ func (s *Server) handleAnonymizedDNS(ctx context.Context, b []byte, clientAddr n
 		// reference loops until a legal response arrives).
 	}
 	if responseLen == 0 {
-		log.Debugf("DNSCRYPT: relay target %s:%d produced no acceptable response", target, port)
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: relay target %s:%d produced no acceptable response", target, port)
+		}
 		return
 	}
 
@@ -283,7 +311,9 @@ func (s *Server) handleAnonymizedDNS(ctx context.Context, b []byte, clientAddr n
 		log.Debugf("DNSCRYPT: relay forwarded %dB query, returned %dB %s response to %s", len(inner), responseLen, kind, clientAddr)
 	}
 	if _, err := pc.WriteTo(response, clientAddr); err != nil {
-		log.Debugf("DNSCRYPT: relay response write to %s: %v", clientAddr, err)
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: relay response write to %s failed: %v", clientAddr, err)
+		}
 	}
 }
 

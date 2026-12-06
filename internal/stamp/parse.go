@@ -49,7 +49,7 @@ func (s *DNSStamp) normaliseStampAddr(label string, defPort int, requirePort boo
 	}
 	if colIndex < 0 {
 		if requirePort {
-			return fmt.Errorf("stamp: %s address must include a port", label)
+			return fmt.Errorf("%s address must include a port", label)
 		}
 		colIndex = len(s.Address)
 		s.Address = net.JoinHostPort(s.Address, strconv.Itoa(defPort))
@@ -62,7 +62,7 @@ func (s *DNSStamp) normaliseStampAddr(label string, defPort int, requirePort boo
 		return err
 	}
 	if net.ParseIP(strings.TrimRight(strings.TrimLeft(ipOnly, "["), "]")) == nil {
-		return fmt.Errorf("stamp: %s address must be an IP address", label)
+		return fmt.Errorf("%s address must be an IP address", label)
 	}
 	return nil
 }
@@ -161,7 +161,7 @@ func (s *DNSStamp) parseSecure(bin []byte, name string, hasPath, skipAddr bool) 
 	if !skipAddr {
 		length := int(bin[pos])
 		if 1+length >= binLen-pos {
-			return fmt.Errorf("stamp: invalid %s stamp", name)
+			return fmt.Errorf("invalid %s stamp", name)
 		}
 		pos++
 		s.Address = string(bin[pos : pos+length])
@@ -169,11 +169,11 @@ func (s *DNSStamp) parseSecure(bin []byte, name string, hasPath, skipAddr bool) 
 
 		hashes, newPos, err := readVLP(bin, pos, binLen)
 		if err != nil {
-			return fmt.Errorf("stamp: %s cert hashes: %w", name, err)
+			return fmt.Errorf("%s cert hashes: %w", name, err)
 		}
 		for _, h := range hashes {
 			if len(h) != 32 {
-				return fmt.Errorf("stamp: %s certificate hash must be 32 bytes", name)
+				return fmt.Errorf("%s certificate hash must be 32 bytes", name)
 			}
 		}
 		s.Hashes = hashes
@@ -185,7 +185,7 @@ func (s *DNSStamp) parseSecure(bin []byte, name string, hasPath, skipAddr bool) 
 	}
 	length := int(bin[pos])
 	if 1+length > binLen-pos {
-		return fmt.Errorf("stamp: invalid %s stamp", name)
+		return fmt.Errorf("invalid %s stamp", name)
 	}
 	pos++
 	s.ProviderName = string(bin[pos : pos+length])
@@ -197,7 +197,7 @@ func (s *DNSStamp) parseSecure(bin []byte, name string, hasPath, skipAddr bool) 
 		}
 		length = int(bin[pos])
 		if 1+length > binLen-pos {
-			return fmt.Errorf("stamp: invalid %s stamp", name)
+			return fmt.Errorf("invalid %s stamp", name)
 		}
 		pos++
 		s.Path = string(bin[pos : pos+length])
@@ -207,7 +207,7 @@ func (s *DNSStamp) parseSecure(bin []byte, name string, hasPath, skipAddr bool) 
 	if !skipAddr && pos < binLen {
 		bootstrapIPs, bpPos, bpErr := readVLP(bin, pos, binLen)
 		if bpErr != nil {
-			return fmt.Errorf("stamp: %s bootstrap IPs: %w", name, bpErr)
+			return fmt.Errorf("%s bootstrap IPs: %w", name, bpErr)
 		}
 		for _, ip := range bootstrapIPs {
 			s.BootstrapIPs = append(s.BootstrapIPs, string(ip))

@@ -198,7 +198,9 @@ func (c *Client) ExecuteQuery(ctx context.Context, msg *dns.Msg, server *config.
 	// Log the name actually sent — after CapsGuard randomization, so the
 	// 0x20 case pattern is visible in the debug log.
 	if len(msg.Question) > 0 {
-		log.Debugf("UPSTREAM: querying %s (%s) for %s", server.Address, server.Protocol, msg.Question[0].Header().Name)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: querying %s (%s) for %s", server.Address, server.Protocol, msg.Question[0].Header().Name)
+		}
 	}
 
 	result := c.execute(ctx, msg, server)
@@ -223,16 +225,22 @@ func (c *Client) ExecuteQuery(ctx context.Context, msg *dns.Msg, server *config.
 	if randomized && qtype != dns.TypePTR && result.Error == nil && result.Response != nil &&
 		len(result.Response.Question) > 0 &&
 		result.Response.Question[0].Header().Name != randName {
-		log.Debugf("UPSTREAM: %s did not echo the 0x20-cased question for %s — retrying with the original case", server.Address, original)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: %s did not echo the 0x20-cased question for %s — retrying with the original case", server.Address, original)
+		}
 		// The mismatch path is attacker-triggerable — Debug only: a loaded
 		// recursive walk against non-0x20-compliant authorities would
 		// otherwise log Warn per upstream (mismatch counts stay observable
 		// at Debug for operations, draft-vixie-dnsext-dns0x20-00 §5.3).
 		if n := c.capsGuardMismatches.Add(1); n%config.DefaultCapsGuardWarnEvery == 1 {
-			log.Debugf("SECURITY: upstream %s does not echo 0x20-cased questions (mismatch #%d, e.g. %s) — unrandomized retries serve as fallback", server.Address, n, original)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: upstream %s does not echo 0x20-cased questions (mismatch #%d, e.g. %s) — unrandomized retries serve as fallback", server.Address, n, original)
+			}
 		}
 		if c.noteCapsMismatch(server.Address) {
-			log.Debugf("SECURITY: upstream %s exceeded %d 0x20 mismatches — skipping randomisation for %s (no per-query retry doubling)", server.Address, config.DefaultCapsGuardDowngradeAfter, config.DefaultCapsGuardRetryAfter)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: upstream %s exceeded %d 0x20 mismatches — skipping randomisation for %s (no per-query retry doubling)", server.Address, config.DefaultCapsGuardDowngradeAfter, config.DefaultCapsGuardRetryAfter)
+			}
 		}
 		zpool.DefaultMessage.Put(result.Response)
 		// msg.Question[0] is this call's private copy — safe to restore.
@@ -243,9 +251,13 @@ func (c *Client) ExecuteQuery(ctx context.Context, msg *dns.Msg, server *config.
 	result.Duration = time.Since(start)
 
 	if result.Error != nil {
-		log.Debugf("UPSTREAM: query failed for %s via %s (%s) in %v, error=%v", original, server.Address, result.Protocol, result.Duration, result.Error)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: query failed for %s via %s (%s) in %v: %v", original, server.Address, result.Protocol, result.Duration, result.Error)
+		}
 	} else if result.Response != nil {
-		log.Debugf("UPSTREAM: success for %s via %s (%s) in %v, rcode=%s, answer=%d", original, server.Address, result.Protocol, result.Duration, dns.RcodeToString[result.Response.Rcode], len(result.Response.Answer))
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: success for %s via %s (%s) in %v, rcode=%s, answer=%d", original, server.Address, result.Protocol, result.Duration, dns.RcodeToString[result.Response.Rcode], len(result.Response.Answer))
+		}
 	}
 
 	return result

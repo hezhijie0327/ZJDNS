@@ -8,6 +8,7 @@ package ipdetect
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -62,23 +63,31 @@ func (d *Detector) detect(forceIPv6 bool) net.IP {
 		family = "IPv6"
 	}
 
-	if ip := d.detectViaDNS(forceIPv6); ip != nil {
-		log.Debugf("IPDETECT: %s -> DNS: %s", family, ip)
-		return ip
+	dnsIP, dnsErr := d.detectViaDNS(forceIPv6)
+	if dnsIP != nil {
+		log.Debugf("IPDETECT: %s -> DNS: %s", family, dnsIP)
+		return dnsIP
 	}
 	log.Debugf("IPDETECT: %s DNS failed, trying HTTP fallback", family)
 
-	if ip := d.detectViaHTTP(forceIPv6); ip != nil {
-		log.Debugf("IPDETECT: %s -> HTTP: %s", family, ip)
-		return ip
+	httpIP, httpErr := d.detectViaHTTP(forceIPv6)
+	if httpIP != nil {
+		log.Debugf("IPDETECT: %s -> HTTP: %s", family, httpIP)
+		return httpIP
 	}
-	log.Warnf("IPDETECT: %s all methods failed", family)
+	if err := errors.Join(dnsErr, httpErr); err != nil {
+		log.Warnf("IPDETECT: %s all methods failed: %v", family, err)
+	} else {
+		log.Warnf("IPDETECT: %s all methods failed", family)
+	}
 	return nil
 }
 
 // detectViaDNS queries whoami.cloudflare (class CH, type TXT) and returns
-// the public IP of the requested family.
-func (d *Detector) detectViaDNS(forceIPv6 bool) net.IP {
+// the public IP of the requested family.  The error reports a failed
+// exchange, not a missing answer (a valid response without a usable IP
+// returns nil, nil).
+func (d *Detector) detectViaDNS(forceIPv6 bool) (net.IP, error) {
 	network := "udp4"
 	server := "1.1.1.1:53"
 	if forceIPv6 {
@@ -100,7 +109,7 @@ func (d *Detector) detectViaDNS(forceIPv6 bool) net.IP {
 	defer cancel()
 	resp, _, err := client.Exchange(ctx, msg, network, server)
 	if err != nil || resp == nil {
-		return nil
+		return nil, err
 	}
 
 	var txts []string
@@ -109,12 +118,16 @@ func (d *Detector) detectViaDNS(forceIPv6 bool) net.IP {
 			txts = append(txts, txt.Txt...)
 		}
 	}
-	return ipFromTXT(txts, forceIPv6)
+	if ip := ipFromTXT(txts, forceIPv6); ip != nil {
+		return ip, nil
+	}
+	return nil, nil
 }
 
 // detectViaHTTP queries the HTTP trace endpoint and parses the "ip="
-// field of the plain-text response.
-func (d *Detector) detectViaHTTP(forceIPv6 bool) net.IP {
+// field of the plain-text response.  The error reports transport or read
+// failures, not a missing "ip=" field (nil, nil there).
+func (d *Detector) detectViaHTTP(forceIPv6 bool) (net.IP, error) {
 	traceURL := d.TraceURL
 	if traceURL == "" {
 		traceURL = DefaultTraceURL
@@ -134,27 +147,27 @@ func (d *Detector) detectViaHTTP(forceIPv6 bool) net.IP {
 
 	resp, err := client.Get(traceURL)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }() // _ = error: body close after read, best-effort
 
 	// Any non-2xx is a failed detection — the body may be an error page
 	// whose contents must not be interpreted as an IP.
 	if resp.StatusCode != http.StatusOK {
-		return nil
+		return nil, nil
 	}
 
 	// Bound the body: TraceURL is operator-configurable and a hostile/
 	// misconfigured endpoint must not buffer unbounded data at startup.
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	matches := ipPattern.FindStringSubmatch(string(body))
 	if len(matches) < 2 {
-		return nil
+		return nil, nil
 	}
-	return validateDetectedIP(net.ParseIP(matches[1]), forceIPv6)
+	return validateDetectedIP(net.ParseIP(matches[1]), forceIPv6), nil
 }
 
 // ipFromTXT extracts the first public IP of the requested family from a

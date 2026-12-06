@@ -82,15 +82,21 @@ func (p *Prober) Close() {
 // addresses exist. If probing finds a faster ordering, the cache is updated.
 func (p *Prober) Start(qname string, qtype uint16, answer, authority, additional []dns.RR, validated bool, ecsResponse *edns.ECSOption) {
 	if p == nil || p.engine == nil {
-		log.Debugf("LATENCY: probe skipped for %s because latency_probe is not configured", qname)
+		if log.IsDebug() {
+			log.Debugf("LATENCY: probe skipped for %s because latency_probe is not configured", qname)
+		}
 		return
 	}
 	if qtype != dns.TypeA && qtype != dns.TypeAAAA {
-		log.Debugf("LATENCY: probe skipped for %s because query type is not A/AAAA", qname)
+		if log.IsDebug() {
+			log.Debugf("LATENCY: probe skipped for %s because query type is not A/AAAA", qname)
+		}
 		return
 	}
 	if len(answer) <= 1 {
-		log.Debugf("LATENCY: probe skipped for %s because answer length <= 1", qname)
+		if log.IsDebug() {
+			log.Debugf("LATENCY: probe skipped for %s because answer length <= 1", qname)
+		}
 		return
 	}
 
@@ -104,7 +110,9 @@ func (p *Prober) Start(qname string, qtype uint16, answer, authority, additional
 		}
 	}
 	if ipRRCount <= 1 {
-		log.Debugf("LATENCY: probe skipped for %s because only one A/AAAA record present", qname)
+		if log.IsDebug() {
+			log.Debugf("LATENCY: probe skipped for %s because only one A/AAAA record present", qname)
+		}
 		return
 	}
 
@@ -124,13 +132,17 @@ func (p *Prober) Start(qname string, qtype uint16, answer, authority, additional
 		}
 	}
 	if allRecent {
-		log.Debugf("LATENCY: probe skipped for %s (all IPs recently probed)", qname)
+		if log.IsDebug() {
+			log.Debugf("LATENCY: probe skipped for %s (all IPs recently probed)", qname)
+		}
 		return
 	}
 
 	key := probeKey{qname: qname, qtype: qtype}
 	if !p.pending.Start(key) {
-		log.Debugf("LATENCY: probe skipped for %s — already in flight", qname)
+		if log.IsDebug() {
+			log.Debugf("LATENCY: probe skipped for %s — already in flight", qname)
+		}
 		return
 	}
 
@@ -139,18 +151,24 @@ func (p *Prober) Start(qname string, qtype uint16, answer, authority, additional
 	default:
 		// Round cap hit — drop (best-effort optimization, never queue).
 		p.pending.Done(key)
-		log.Debugf("LATENCY: probe skipped for %s — round cap reached", qname)
+		if log.IsDebug() {
+			log.Debugf("LATENCY: probe skipped for %s — round cap reached", qname)
+		}
 		return
 	}
 
-	log.Debugf("LATENCY: starting background latency probe for %s", qname)
+	if log.IsDebug() {
+		log.Debugf("LATENCY: starting background latency probe for %s", qname)
+	}
 
 	p.bgGroup(func() error {
 		defer func() { <-p.rounds }()
 		defer p.pending.Done(key)
 		defer zdnsutil.HandlePanic("latency probe")
 		if err := p.probeAndReorder(p.bgCtx, qname, answer); err != nil {
-			log.Debugf("LATENCY: background probe failed for %s: %v", qname, err)
+			if log.IsDebug() {
+				log.Debugf("LATENCY: background probe failed for %s: %v", qname, err)
+			}
 		}
 		return nil
 	})
@@ -163,7 +181,9 @@ func (p *Prober) probeAndReorder(ctx context.Context, qname string, answer []dns
 		ctx = context.Background()
 	}
 
-	log.Debugf("LATENCY: performing latency probe for %s", qname)
+	if log.IsDebug() {
+		log.Debugf("LATENCY: performing latency probe for %s", qname)
+	}
 
 	// Extract IPs from A/AAAA records.
 	ips := make([]net.IP, 0, len(answer))
@@ -173,20 +193,26 @@ func (p *Prober) probeAndReorder(ctx context.Context, qname string, answer []dns
 		}
 	}
 	if len(ips) <= 1 {
-		log.Debugf("LATENCY: no multiple probeable IPs for %s", qname)
+		if log.IsDebug() {
+			log.Debugf("LATENCY: no multiple probeable IPs for %s", qname)
+		}
 		return nil
 	}
 
 	_, latencies := p.engine.ProbeIPsLatency(ctx, ips)
 	if len(latencies) == 0 {
-		log.Debugf("LATENCY: all probes failed for %s", qname)
+		if log.IsDebug() {
+			log.Debugf("LATENCY: all probes failed for %s", qname)
+		}
 		return nil
 	}
 
 	// One batched update — a single generation bump keeps the per-entry
 	// sorted-wire caches of unrelated domains valid across this probe round.
 	p.cache.UpdateLatencyBatch(latencies)
-	log.Debugf("LATENCY: updated %d latency values for %s", len(latencies), qname)
+	if log.IsDebug() {
+		log.Debugf("LATENCY: updated %d latency values for %s", len(latencies), qname)
+	}
 	return nil
 }
 

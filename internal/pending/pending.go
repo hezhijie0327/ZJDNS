@@ -207,7 +207,7 @@ func (g *ResultGroup[K, V]) Do(ctx context.Context, key K, fn func(context.Conte
 			// Publish the failure to waiters and free the key BEFORE
 			// re-raising: the caller's HandlePanic logs it, and followers
 			// observe the closed entry instead of waiting forever.
-			err = fmt.Errorf("pending: leader panic for key %v: %v", key, r)
+			err = fmt.Errorf("leader panic for key %v: %v", key, r)
 			call.once.Do(func() {
 				call.err = err
 				close(call.done)

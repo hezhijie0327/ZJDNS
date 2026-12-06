@@ -94,7 +94,7 @@ func (c *Conn) SetSegmentation(segSize int) {
 // concurrent Exchanges on the same Conn are multiplexed (RFC 7766 §7).
 func (c *Conn) Exchange(ctx context.Context, msg *dns.Msg) (response *dns.Msg, err error) {
 	if msg == nil {
-		return nil, errors.New("client: nil query message")
+		return nil, errors.New("nil query message")
 	}
 	// msg.ID was rewritten to a tracking ID and Pack() captured it in
 	// msg.Data.  On failure the caller falls back to a transport that
@@ -133,7 +133,7 @@ func (c *Conn) Exchange(ctx context.Context, msg *dns.Msg) (response *dns.Msg, e
 	msgData := msg.Data
 	msg.ID = originalID
 	if err != nil {
-		return nil, fmt.Errorf("client: pack: %w", err)
+		return nil, fmt.Errorf("pack: %w", err)
 	}
 
 	// Safety assertion checked before taking the lock: any valid DNS message
@@ -142,7 +142,7 @@ func (c *Conn) Exchange(ctx context.Context, msg *dns.Msg) (response *dns.Msg, e
 	// holding c.mu — that would deadlock every subsequent Exchange on this
 	// connection.
 	if len(msgData) < dns.MsgPrefixSize+2 {
-		return nil, fmt.Errorf("client: msgData too small for trackingID update: %d bytes", len(msgData))
+		return nil, fmt.Errorf("msgData too small for trackingID update: %d bytes", len(msgData))
 	}
 
 	resultCh := make(chan *dns.Msg, 1)
@@ -234,13 +234,17 @@ func (c *Conn) readLoop() {
 
 		if _, err := io.ReadFull(c.conn, lengthBuf[:]); err != nil {
 			if !errors.Is(err, io.EOF) {
-				log.Debugf("TCPPOOL: read length error from %s: %v", c.addr, err)
+				if log.IsDebug() {
+					log.Debugf("TCPPOOL: read length from %s failed: %v", c.addr, err)
+				}
 			}
 			return
 		}
 		msgLen := binary.BigEndian.Uint16(lengthBuf[:])
 		if msgLen == 0 {
-			log.Debugf("TCPPOOL: invalid message length %d from %s", msgLen, c.addr)
+			if log.IsDebug() {
+				log.Debugf("TCPPOOL: invalid message length %d from %s", msgLen, c.addr)
+			}
 			return
 		}
 
@@ -260,7 +264,9 @@ func (c *Conn) readLoop() {
 			if pooled {
 				zpool.DefaultBuffer.Put(frameBuf)
 			}
-			log.Debugf("TCPPOOL: read body error from %s: %v", c.addr, err)
+			if log.IsDebug() {
+				log.Debugf("TCPPOOL: read body from %s failed: %v", c.addr, err)
+			}
 			return
 		}
 
@@ -270,7 +276,9 @@ func (c *Conn) readLoop() {
 			if pooled {
 				zpool.DefaultBuffer.Put(frameBuf)
 			}
-			log.Debugf("TCPPOOL: unpack error from %s: %v", c.addr, err)
+			if log.IsDebug() {
+				log.Debugf("TCPPOOL: unpack from %s failed: %v", c.addr, err)
+			}
 			resp.Data = nil
 			zpool.DefaultMessage.Put(resp)
 			continue

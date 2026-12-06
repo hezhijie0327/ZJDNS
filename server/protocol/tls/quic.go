@@ -106,7 +106,9 @@ func (s *Server) handleDOQConnections(doqListener *quic.EarlyListener, addrCache
 			if s.ctx.Err() != nil {
 				return
 			}
-			log.Debugf("TLS: DoQ Accept error: %v", err)
+			if log.IsDebug() {
+				log.Debugf("TLS: DoQ accept failed: %v", err)
+			}
 			time.Sleep(config.DefaultAcceptRetryDelay)
 			continue
 		}
@@ -121,15 +123,19 @@ func (s *Server) handleDOQConnections(doqListener *quic.EarlyListener, addrCache
 			markAddrVerified(addrCache, udpAddr.IP)
 		}
 
-		log.Debugf("TLS: DoQ connection from %s — cipher=%s resumed=%v 0-RTT=%v",
-			conn.RemoteAddr(), tls.CipherSuiteName(conn.ConnectionState().TLS.CipherSuite),
-			conn.ConnectionState().TLS.DidResume, conn.ConnectionState().Used0RTT)
+		if log.IsDebug() {
+			log.Debugf("TLS: DoQ connection from %s — cipher=%s, resumed=%v, 0-RTT=%v",
+				conn.RemoteAddr(), tls.CipherSuiteName(conn.ConnectionState().TLS.CipherSuite),
+				conn.ConnectionState().TLS.DidResume, conn.ConnectionState().Used0RTT)
+		}
 
 		// Admission cap: quic.Config only limits streams, not connections.
 		select {
 		case s.quicConnSem <- struct{}{}:
 		default:
-			log.Debugf("TLS: DoQ connection limit reached, rejecting %s", conn.RemoteAddr())
+			if log.IsDebug() {
+				log.Debugf("TLS: DoQ connection limit reached, rejecting %s", conn.RemoteAddr())
+			}
 			_ = conn.CloseWithError(doq.QUICCodeExcessiveLoad, "connection limit reached")
 			continue
 		}
@@ -219,7 +225,9 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 	_, err := io.ReadFull(stream, buf[:zdnsutil.DNSFramePrefixLen])
 	if err != nil {
 		if errors.Is(err, io.ErrUnexpectedEOF) {
-			log.Debugf("SERVER: DoQ protocol error: truncated STREAM FIN from %s", conn.RemoteAddr())
+			if log.IsDebug() {
+				log.Debugf("SERVER: DoQ protocol error: truncated STREAM FIN from %s", conn.RemoteAddr())
+			}
 		}
 		return
 	}
@@ -253,7 +261,9 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 	req := pool.DefaultMessage.Get()
 	req.Data = frame
 	if err := req.Unpack(); err != nil {
-		log.Debugf("TLS: DoQ unpack error remote=%s: %v", conn.RemoteAddr(), err)
+		if log.IsDebug() {
+			log.Debugf("TLS: DoQ unpack from %s failed: %v", conn.RemoteAddr(), err)
+		}
 		_ = conn.CloseWithError(doq.QUICCodeProtocolError, "invalid DNS message")
 		pool.DefaultMessage.Put(req)
 		return
@@ -266,7 +276,9 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 	// reconnect loop.  Documented deviation: serve the transaction and echo
 	// the client's ID back instead of killing the stream.
 	if req.ID != 0 {
-		log.Debugf("TLS: DoQ non-zero message ID %d from %s — tolerated (RFC 9250 §4.3.3 deviation)", req.ID, conn.RemoteAddr())
+		if log.IsDebug() {
+			log.Debugf("TLS: DoQ non-zero message ID %d from %s — tolerated (RFC 9250 §4.3.3 deviation)", req.ID, conn.RemoteAddr())
+		}
 	}
 
 	// RFC 9250 §5.5.2: the edns-tcp-keepalive option is a fatal error on
@@ -275,7 +287,9 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 	// it.  Unlike the ID tolerance above, this one is cheap for clients to
 	// fix and the RFC has no deviation room.
 	if edns.QueryTCPKeepalive(req) {
-		log.Debugf("TLS: DoQ query carries edns-tcp-keepalive from %s — aborting per RFC 9250 §5.5.2", conn.RemoteAddr())
+		if log.IsDebug() {
+			log.Debugf("TLS: DoQ query carries edns-tcp-keepalive from %s — aborting per RFC 9250 §5.5.2", conn.RemoteAddr())
+		}
 		_ = conn.CloseWithError(doq.QUICCodeProtocolError, "edns-tcp-keepalive in DoQ query")
 		pool.DefaultMessage.Put(req)
 		return
@@ -289,7 +303,9 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 		refused := zdnsutil.SetReply(&dns.Msg{}, req)
 		refused.Rcode = dns.RcodeRefused
 		if err := s.respondQUIC(stream, refused); err != nil {
-			log.Debugf("TLS: DoQ 0-RTT REFUSED send failed: %v", err)
+			if log.IsDebug() {
+				log.Debugf("TLS: DoQ 0-RTT REFUSED send failed: %v", err)
+			}
 		}
 		pool.DefaultMessage.Put(req)
 		return
@@ -309,7 +325,9 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 	}
 
 	if err := s.respondQUIC(stream, response); err != nil {
-		log.Debugf("TLS: DoQ response failed: %v", err)
+		if log.IsDebug() {
+			log.Debugf("TLS: DoQ response failed: %v", err)
+		}
 	}
 	// Return req to the pool AFTER responding: respondQUIC packs the
 	// response, and pool.Put zeroes the message struct — an identity
@@ -331,7 +349,9 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 	_ = stream.SetReadDeadline(time.Now().Add(config.DefaultQUICSecondQueryProbeTimeout))
 	var probe [1]byte
 	if n, err := stream.Read(probe[:]); err == nil && n > 0 {
-		log.Debugf("TLS: DoQ protocol error: multiple queries on one stream from %s", conn.RemoteAddr())
+		if log.IsDebug() {
+			log.Debugf("TLS: DoQ protocol error: multiple queries on one stream from %s", conn.RemoteAddr())
+		}
 		_ = conn.CloseWithError(doq.QUICCodeProtocolError, "multiple queries on one stream")
 	}
 }

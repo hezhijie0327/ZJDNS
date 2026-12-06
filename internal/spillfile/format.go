@@ -109,13 +109,13 @@ func (s *Store) scan() error {
 		return nil
 	}
 	if err != nil || n != headerLen {
-		return fmt.Errorf("spillfile: corrupt header (%d bytes)", n)
+		return fmt.Errorf("corrupt header (%d bytes)", n)
 	}
 	if string(header[:len(Magic)]) != Magic {
-		return errors.New("spillfile: foreign or corrupt header")
+		return errors.New("foreign or corrupt header")
 	}
 	if header[len(Magic)] != Version {
-		return fmt.Errorf("spillfile: unsupported version %d (want %d)", header[len(Magic)], Version)
+		return fmt.Errorf("unsupported version %d (want %d)", header[len(Magic)], Version)
 	}
 	sortedEnd := int64(binary.BigEndian.Uint64(header[len(Magic)+1:]))    //nolint:gosec // G115: file offsets fit int64
 	blockCount := int32(binary.BigEndian.Uint32(header[len(Magic)+1+8:])) //nolint:gosec // G115: block count bounded by file records
@@ -124,7 +124,7 @@ func (s *Store) scan() error {
 		return err
 	}
 	if sortedEnd < headerLen || sortedEnd > fi.Size() || blockCount < 0 {
-		return errors.New("spillfile: corrupt header fields")
+		return errors.New("corrupt header fields")
 	}
 
 	s.sortedEnd = sortedEnd

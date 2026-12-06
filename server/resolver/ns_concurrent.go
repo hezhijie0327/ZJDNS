@@ -125,7 +125,9 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 			// join the storm.
 			if r.inFlightQueries.Add(1) > config.DefaultMaxRecursiveInflightQueries {
 				r.inFlightQueries.Add(-1)
-				log.Debugf("RECURSION: in-flight query cap (%d) reached — skipping %s for %s", config.DefaultMaxRecursiveInflightQueries, server.Address, question.Name)
+				if log.IsDebug() {
+					log.Debugf("RECURSION: in-flight query cap (%d) reached — skipping %s for %s", config.DefaultMaxRecursiveInflightQueries, server.Address, question.Name)
+				}
 				return nil
 			}
 			defer r.inFlightQueries.Add(-1)
@@ -193,7 +195,9 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 				// in the same zone would otherwise validate and poison the
 				// cache.
 				if !responseEchoesQuestion(result.Response, question) {
-					log.Debugf("RECURSION: ns=%s question echo mismatch for %s %s", server.Address, question.Name, dns.TypeToString[question.Qtype])
+					if log.IsDebug() {
+						log.Debugf("RECURSION: ns=%s question echo mismatch for %s %s", server.Address, question.Name, dns.TypeToString[question.Qtype])
+					}
 					pool.DefaultMessage.Put(result.Response)
 					return nil
 				}
@@ -219,7 +223,9 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 						}
 					}
 					if hasNonAlias {
-						log.Debugf("RECURSION: rejecting malformed NXDOMAIN+answer — poison from %s", server.Address)
+						if log.IsDebug() {
+							log.Debugf("RECURSION: rejecting malformed NXDOMAIN+answer — poison from %s", server.Address)
+						}
 						poisonRejected.Store(true)
 						pool.DefaultMessage.Put(result.Response)
 						return nil
@@ -230,7 +236,9 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 					// the authoritative server could not deliver a complete
 					// answer even over a stream transport (RFC 1035 §4.2.2).
 					if result.Response.Truncated {
-						log.Debugf("RECURSION: ns=%s truncated response for %s %s — skipping", server.Address, question.Name, dns.TypeToString[question.Qtype])
+						if log.IsDebug() {
+							log.Debugf("RECURSION: ns=%s truncated response for %s %s — skipping", server.Address, question.Name, dns.TypeToString[question.Qtype])
+						}
 						pool.DefaultMessage.Put(result.Response)
 						return nil
 					}
@@ -244,7 +252,9 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 						// answers A for cnnic.cn).
 						v := detector.Validate(currentDomain, normalizedQname, result.Response)
 						if v == defense.VerdictPoisoned {
-							log.Debugf("RECURSION: rejecting poisoned response from %s", server.Address)
+							if log.IsDebug() {
+								log.Debugf("RECURSION: rejecting poisoned response from %s", server.Address)
+							}
 							poisonRejected.Store(true)
 							pool.DefaultMessage.Put(result.Response)
 							return nil
@@ -272,7 +282,9 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 						// UDP-only heuristic — see the NOERROR branch.
 						v := detector.Validate(currentDomain, normalizedQname, result.Response)
 						if v == defense.VerdictPoisoned {
-							log.Debugf("RECURSION: rejecting poisoned response from %s", server.Address)
+							if log.IsDebug() {
+								log.Debugf("RECURSION: rejecting poisoned response from %s", server.Address)
+							}
 							poisonRejected.Store(true)
 							pool.DefaultMessage.Put(result.Response)
 							return nil
@@ -299,10 +311,14 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 					return nil
 				}
 
-				log.Debugf("RECURSION: ns=%s rcode=%s for %s %s", server.Address, dns.RcodeToString[rcode], question.Name, dns.TypeToString[question.Qtype])
+				if log.IsDebug() {
+					log.Debugf("RECURSION: ns=%s rcode=%s for %s %s", server.Address, dns.RcodeToString[rcode], question.Name, dns.TypeToString[question.Qtype])
+				}
 				pool.DefaultMessage.Put(result.Response)
 			} else if result.Error != nil {
-				log.Debugf("RECURSION: ns=%s error=%v for %s %s", server.Address, result.Error, question.Name, dns.TypeToString[question.Qtype])
+				if log.IsDebug() {
+					log.Debugf("RECURSION: ns=%s query failed: %v for %s %s", server.Address, result.Error, question.Name, dns.TypeToString[question.Qtype])
+				}
 			}
 			return nil
 		})
@@ -361,7 +377,9 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 		defer zdnsutil.HandlePanic("Query nameservers wait")
 		defer close(errgroupDone)
 		if err := g.Wait(); err != nil {
-			log.Debugf("RECURSION: NS query errgroup: %v", err)
+			if log.IsDebug() {
+				log.Debugf("RECURSION: NS query errgroup: %v", err)
+			}
 		}
 		// baseMsg is read by every worker (including stragglers still
 		// winding down after the caller returned early on the first
@@ -516,14 +534,18 @@ waitLoop:
 	if err := deadlineCtx.Err(); err != nil {
 		return nil, verdict, err
 	}
-	log.Debugf("RECURSION: all %d nameservers failed for %s (zone=%s)", len(nameservers), question.Name, currentDomain)
+	if log.IsDebug() {
+		log.Debugf("RECURSION: all %d nameservers failed for %s (zone=%s)", len(nameservers), question.Name, currentDomain)
+	}
 	return nil, verdict, errors.New("no successful response")
 }
 
 // retryWithoutEDNS attempts a query without EDNS options and sends the result
 // to resultChan. Used as a FORMERR fallback per RFC 6891 §6.2.2.
 func (r *Recursive) retryWithoutEDNS(ctx context.Context, resultChan chan<- nsResponse, cancel context.CancelFunc, server *config.UpstreamServer, question Question, detector defense.Detector, currentDomain, normalizedQname string, poisonRejected *atomic.Bool) {
-	log.Debugf("RECURSION: ns=%s FORMERR, retrying without EDNS for %s %s", server.Address, question.Name, dns.TypeToString[question.Qtype])
+	if log.IsDebug() {
+		log.Debugf("RECURSION: ns=%s FORMERR, retrying without EDNS (RFC 6891 §6.2.2) for %s %s", server.Address, question.Name, dns.TypeToString[question.Qtype])
+	}
 
 	bareMsg := pool.DefaultMessage.Get()
 	defer pool.DefaultMessage.Put(bareMsg)
@@ -535,7 +557,9 @@ func (r *Recursive) retryWithoutEDNS(ctx context.Context, resultChan chan<- nsRe
 	retryResult := r.resolver.queryClient.ExecuteQuery(retryCtx, bareMsg, server)
 
 	if retryResult.Error != nil {
-		log.Debugf("RECURSION: ns=%s FORMERR retry error=%v for %s %s", server.Address, retryResult.Error, question.Name, dns.TypeToString[question.Qtype])
+		if log.IsDebug() {
+			log.Debugf("RECURSION: ns=%s FORMERR retry failed: %v for %s %s", server.Address, retryResult.Error, question.Name, dns.TypeToString[question.Qtype])
+		}
 		return
 	}
 	if retryResult.Response == nil {
@@ -543,14 +567,18 @@ func (r *Recursive) retryWithoutEDNS(ctx context.Context, resultChan chan<- nsRe
 	}
 	// RFC 5452 §9.3: same question-echo gate as the main path.
 	if !responseEchoesQuestion(retryResult.Response, question) {
-		log.Debugf("RECURSION: ns=%s FORMERR retry question echo mismatch for %s %s", server.Address, question.Name, dns.TypeToString[question.Qtype])
+		if log.IsDebug() {
+			log.Debugf("RECURSION: ns=%s FORMERR retry question echo mismatch for %s %s", server.Address, question.Name, dns.TypeToString[question.Qtype])
+		}
 		pool.DefaultMessage.Put(retryResult.Response)
 		return
 	}
 
 	retryRcode := retryResult.Response.Rcode
 	if retryRcode != dns.RcodeSuccess && retryRcode != dns.RcodeNameError {
-		log.Debugf("RECURSION: ns=%s FORMERR retry rcode=%s for %s %s", server.Address, dns.RcodeToString[retryRcode], question.Name, dns.TypeToString[question.Qtype])
+		if log.IsDebug() {
+			log.Debugf("RECURSION: ns=%s FORMERR retry rcode=%s for %s %s", server.Address, dns.RcodeToString[retryRcode], question.Name, dns.TypeToString[question.Qtype])
+		}
 		pool.DefaultMessage.Put(retryResult.Response)
 		return
 	}
@@ -560,7 +588,9 @@ func (r *Recursive) retryWithoutEDNS(ctx context.Context, resultChan chan<- nsRe
 	if r.poisonguard && server.Protocol == config.ProtoUDP {
 		v := detector.Validate(currentDomain, normalizedQname, retryResult.Response)
 		if v == defense.VerdictPoisoned {
-			log.Debugf("RECURSION: rejecting poisoned FORMERR retry from %s", server.Address)
+			if log.IsDebug() {
+				log.Debugf("RECURSION: rejecting poisoned FORMERR retry from %s", server.Address)
+			}
 			poisonRejected.Store(true)
 			pool.DefaultMessage.Put(retryResult.Response)
 			return

@@ -49,22 +49,22 @@ func SealQuery(dnsMessage []byte, cfg Config) (*Message, *QueryContext, error) {
 func SealQueryPrepared(dnsMessage []byte, p *PreparedConfig) (*Message, *QueryContext, error) {
 	sender, err := p.suite.NewSender(p.pk, []byte(infoQuery))
 	if err != nil {
-		return nil, nil, fmt.Errorf("odoh: hpke sender: %w", err)
+		return nil, nil, fmt.Errorf("hpke sender: %w", err)
 	}
 	enc, sealer, err := sender.Setup(nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("odoh: hpke setup: %w", err)
+		return nil, nil, fmt.Errorf("hpke setup: %w", err)
 	}
 	pt := (&Plaintext{DNSMessage: dnsMessage}).Marshal()
 	ct, err := sealer.Seal(pt, queryAAD(p.keyID))
 	if err != nil {
-		return nil, nil, fmt.Errorf("odoh: seal query: %w", err)
+		return nil, nil, fmt.Errorf("seal query: %w", err)
 	}
 	encrypted := make([]byte, 0, len(enc)+len(ct))
 	encrypted = append(encrypted, enc...)
 	encrypted = append(encrypted, ct...)
 	if len(encrypted) > 0xFFFF {
-		return nil, nil, errors.New("odoh: sealed query exceeds the uint16 wire limit")
+		return nil, nil, errors.New("sealed query exceeds the uint16 wire limit")
 	}
 	aead := hpke.AEAD(p.Config.AEADID)
 	ctx := &QueryContext{
@@ -83,10 +83,10 @@ func SealQueryPrepared(dnsMessage []byte, p *PreparedConfig) (*Message, *QueryCo
 // validated to be all zeros before the DNS message is returned.
 func (q *QueryContext) OpenResponse(m *Message) ([]byte, error) {
 	if m == nil || m.Type != MessageTypeResponse {
-		return nil, errors.New("odoh: not a response message")
+		return nil, errors.New("not a response message")
 	}
 	if len(m.KeyID) != q.nonceLen {
-		return nil, fmt.Errorf("odoh: response nonce length %d, want %d", len(m.KeyID), q.nonceLen)
+		return nil, fmt.Errorf("response nonce length %d, want %d", len(m.KeyID), q.nonceLen)
 	}
 	key, nonce, err := deriveSecrets(q.kdfID, q.aeadID, q.exporterSecret, q.queryPlaintext, m.KeyID)
 	if err != nil {
@@ -98,7 +98,7 @@ func (q *QueryContext) OpenResponse(m *Message) ([]byte, error) {
 	}
 	pt, err := aead.Open(nil, nonce, m.EncryptedMessage, responseAAD(m.KeyID))
 	if err != nil {
-		return nil, fmt.Errorf("odoh: open response: %w", err)
+		return nil, fmt.Errorf("open response: %w", err)
 	}
 	p, err := ParsePlaintext(pt)
 	if err != nil {
@@ -114,7 +114,7 @@ func (q *QueryContext) OpenResponse(m *Message) ([]byte, error) {
 // seal the answer — the query HPKE context is single-direction.
 func OpenQuery(m *Message, ring *KeyRing) (*Plaintext, *ResponseContext, error) {
 	if m == nil || m.Type != MessageTypeQuery {
-		return nil, nil, errors.New("odoh: not a query message")
+		return nil, nil, errors.New("not a query message")
 	}
 	kp := ring.Lookup(m.KeyID)
 	if kp == nil {
@@ -123,19 +123,19 @@ func OpenQuery(m *Message, ring *KeyRing) (*Plaintext, *ResponseContext, error) 
 	encLen := kp.scheme.PublicKeySize()
 	// encrypted_message = enc || ct; the smallest AEAD tag (16) bounds ct.
 	if len(m.EncryptedMessage) < encLen+16 {
-		return nil, nil, errors.New("odoh: encrypted message too short")
+		return nil, nil, errors.New("encrypted message too short")
 	}
 	receiver, err := kp.suite.NewReceiver(kp.sk, []byte(infoQuery))
 	if err != nil {
-		return nil, nil, fmt.Errorf("odoh: hpke receiver: %w", err)
+		return nil, nil, fmt.Errorf("hpke receiver: %w", err)
 	}
 	opener, err := receiver.Setup(m.EncryptedMessage[:encLen])
 	if err != nil {
-		return nil, nil, fmt.Errorf("odoh: hpke setup: %w", err)
+		return nil, nil, fmt.Errorf("hpke setup: %w", err)
 	}
 	pt, err := opener.Open(m.EncryptedMessage[encLen:], queryAAD(m.KeyID))
 	if err != nil {
-		return nil, nil, fmt.Errorf("odoh: open query: %w", err)
+		return nil, nil, fmt.Errorf("open query: %w", err)
 	}
 	plain, err := ParsePlaintext(pt)
 	if err != nil {
@@ -160,7 +160,7 @@ func OpenQuery(m *Message, ring *KeyRing) (*Plaintext, *ResponseContext, error) 
 func (rc *ResponseContext) SealResponse(dnsMessage []byte) (*Message, error) {
 	nonce := make([]byte, rc.nonceLen)
 	if _, err := rand.Read(nonce); err != nil {
-		return nil, fmt.Errorf("odoh: response nonce: %w", err)
+		return nil, fmt.Errorf("response nonce: %w", err)
 	}
 	return rc.sealResponse(dnsMessage, nil, nonce)
 }
@@ -169,7 +169,7 @@ func (rc *ResponseContext) SealResponse(dnsMessage []byte) (*Message, error) {
 // the deterministic core the cross-implementation vectors pin.
 func (rc *ResponseContext) sealResponse(dnsMessage, padding, nonce []byte) (*Message, error) {
 	if len(nonce) != rc.nonceLen {
-		return nil, fmt.Errorf("odoh: response nonce length %d, want %d", len(nonce), rc.nonceLen)
+		return nil, fmt.Errorf("response nonce length %d, want %d", len(nonce), rc.nonceLen)
 	}
 	key, aeadNonce, err := deriveSecrets(rc.kdfID, rc.aeadID, rc.exporterSecret, rc.queryPlaintext, nonce)
 	if err != nil {
@@ -182,7 +182,7 @@ func (rc *ResponseContext) sealResponse(dnsMessage, padding, nonce []byte) (*Mes
 	pt := (&Plaintext{DNSMessage: dnsMessage, Padding: padding}).Marshal()
 	ct := aead.Seal(nil, aeadNonce, pt, responseAAD(nonce))
 	if len(ct) > 0xFFFF {
-		return nil, errors.New("odoh: sealed response exceeds the uint16 wire limit")
+		return nil, errors.New("sealed response exceeds the uint16 wire limit")
 	}
 	return &Message{Type: MessageTypeResponse, KeyID: nonce, EncryptedMessage: ct}, nil
 }

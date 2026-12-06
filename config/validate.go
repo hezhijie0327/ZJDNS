@@ -169,9 +169,9 @@ func validateLogLevel(cfg *ServerConfig) error {
 	log.Default.SetLevel(lvl)
 	if len(components) > 0 {
 		log.Default.SetComponentFilter(components)
-		log.Infof("CONFIG: Log level set to %s, components filtered to: %v", lvl.String(), components)
+		log.Infof("CONFIG: log level set to %s, components filtered to: %v", lvl.String(), components)
 	} else {
-		log.Infof("CONFIG: Log level set to %s", lvl.String())
+		log.Infof("CONFIG: log level set to %s", lvl.String())
 	}
 
 	// Return an error for truly invalid level strings so validation

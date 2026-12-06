@@ -141,7 +141,9 @@ func ServeStream(conn net.Conn, parent context.Context, handler edns.DNSHandler,
 			if errors.Is(err, io.EOF) {
 				readClean = true
 			} else if !errors.Is(err, net.ErrClosed) && !zdnsutil.IsTemporaryError(err) {
-				log.Debugf("%s: stream read error remote=%s: %v", prefix, remote, err)
+				if log.IsDebug() {
+					log.Debugf("%s: stream read from %s failed: %v", prefix, remote, err)
+				}
 			}
 			return
 		}
@@ -185,7 +187,9 @@ func ServeStream(conn net.Conn, parent context.Context, handler edns.DNSHandler,
 		req := pool.DefaultMessage.Get()
 		req.Data = msgBuf
 		if err := req.Unpack(); err != nil {
-			log.Debugf("%s: stream unpack error remote=%s: %v", prefix, remote, err)
+			if log.IsDebug() {
+				log.Debugf("%s: stream unpack from %s failed: %v", prefix, remote, err)
+			}
 			pool.DefaultMessage.Put(req)
 			if pooledBuf != nil {
 				pool.DefaultBuffer.Put(pooledBuf)
@@ -236,7 +240,9 @@ func ServeStream(conn net.Conn, parent context.Context, handler edns.DNSHandler,
 			frameBuf := pool.DefaultBuffer.Get()
 			writeBuf, pooled, ok := zdnsutil.PackStreamFrame(frameBuf, response)
 			if !ok {
-				log.Debugf("%s: stream response pack/size error", prefix)
+				if log.IsDebug() {
+					log.Debugf("%s: stream response pack/size failed", prefix)
+				}
 				pool.DefaultBuffer.Put(frameBuf)
 				return
 			}
@@ -307,7 +313,9 @@ func writeFrames(conn net.Conn, writeCh <-chan writeTask, prefix string, remote 
 			}
 		}
 		if err := flush(); err != nil {
-			log.Debugf("%s: stream write error remote=%s: %v", prefix, remote, err)
+			if log.IsDebug() {
+				log.Debugf("%s: stream write to %s failed: %v", prefix, remote, err)
+			}
 			connCancel()
 			return
 		}

@@ -126,11 +126,12 @@ func buildFromPrePacked(req *dns.Msg, entry *cache.Entry, isExpired bool) *dns.M
 // patches in the client's message ID and RD bit (the cached wire carries the
 // values from Set() time), filters DNSSEC proofs for DO=0 clients (RFC 3225
 // §4.4) unless the QTYPE itself is a DNSSEC type, and clears Data so the
-// response is re-packed on the way out. Returns false when the wire cannot
-// be unpacked — Data is released and cleared first so the caller's error
-// response is re-packed by the bridge instead of serving the unparseable
-// wire verbatim; the caller serves SERVFAIL or skips its modification.
-func UnpackPrePackedForModify(qctx *QueryContext) bool {
+// response is re-packed on the way out. Returns the unpack error when the
+// wire cannot be unpacked — Data is released and cleared first so the
+// caller's error response is re-packed by the bridge instead of serving the
+// unparseable wire verbatim; the caller serves SERVFAIL or skips its
+// modification.
+func UnpackPrePackedForModify(qctx *QueryContext) error {
 	msg := qctx.Res
 	// Unpack re-derives every header flag from the wire — the AD decision
 	// made in buildFromPrePacked (RFC 6840 §5.8 gate) must survive it.
@@ -143,7 +144,7 @@ func UnpackPrePackedForModify(qctx *QueryContext) bool {
 		// journal.
 		pool.ReleaseWire(msg.Data)
 		msg.Data = nil
-		return false
+		return err
 	}
 	msg.ID = qctx.Req.ID
 	msg.RecursionDesired = qctx.Req.RecursionDesired
@@ -158,7 +159,7 @@ func UnpackPrePackedForModify(qctx *QueryContext) bool {
 	// the GC (clearing Data alone hides it from Message.Put's release).
 	pool.ReleaseWire(msg.Data)
 	msg.Data = nil
-	return true
+	return nil
 }
 
 // patchQuestionCase overwrites the question name bytes of a pre-packed

@@ -60,10 +60,10 @@ func (h *http3Transport) Close() (err error) {
 // automatic retry on connection failure.
 func (c *Client) ExecuteHTTP3(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
 	if msg == nil {
-		return nil, errors.New("http3: nil query message")
+		return nil, errors.New("nil query message")
 	}
 	if server == nil {
-		return nil, errors.New("http3: nil server config")
+		return nil, errors.New("nil server config")
 	}
 	ep, err := c.dohEndpointFor(server)
 	if err != nil {
@@ -202,9 +202,11 @@ func (c *Client) createDOH3Client(key, host, proxyURL string, tlsConfig *tls.Con
 				}
 				conn, err := quic.DialAddrEarly(ctx, dialAddr, tlsCfg, cpy)
 				if err == nil {
-					log.Debugf("UPSTREAM: DoH3 negotiated for %s — cipher=%s resumed=%v 0-RTT=%v",
-						host, tls.CipherSuiteName(conn.ConnectionState().TLS.CipherSuite),
-						conn.ConnectionState().TLS.DidResume, conn.ConnectionState().Used0RTT)
+					if log.IsDebug() {
+						log.Debugf("UPSTREAM: DoH3 negotiated for %s — cipher=%s, resumed=%v, 0-RTT=%v",
+							host, tls.CipherSuiteName(conn.ConnectionState().TLS.CipherSuite),
+							conn.ConnectionState().TLS.DidResume, conn.ConnectionState().Used0RTT)
+					}
 				}
 				return conn, err
 			},

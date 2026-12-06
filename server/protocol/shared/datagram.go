@@ -63,7 +63,9 @@ func ServeDatagrams(conn net.Conn, handler edns.DNSHandler, cfg *DatagramConfig)
 		if err := conn.SetReadDeadline(time.Now().Add(cfg.IdleTimeout)); err != nil {
 			// A closed/underlying-dead conn fails every deadline set — retrying
 			// would spin the loop at 100% CPU forever; the conn is done.
-			log.Debugf("%s: %s SetReadDeadline error: %v", prefix, name, err)
+			if log.IsDebug() {
+				log.Debugf("%s: %s SetReadDeadline failed: %v", prefix, name, err)
+			}
 			return
 		}
 
@@ -77,7 +79,9 @@ func ServeDatagrams(conn net.Conn, handler edns.DNSHandler, cfg *DatagramConfig)
 				// A record larger than the buffer from a handshaked client
 				// is a protocol violation — pion re-returns ErrShortBuffer
 				// forever, so close the connection.
-				log.Debugf("%s: closing %s connection remote=%s: record too large for buffer", prefix, name, remote)
+				if log.IsDebug() {
+					log.Debugf("%s: closing %s connection remote=%s: record too large for buffer", prefix, name, remote)
+				}
 				return
 			}
 			// A read-deadline expiry means the peer went idle — close the
@@ -103,7 +107,9 @@ func ServeDatagrams(conn net.Conn, handler edns.DNSHandler, cfg *DatagramConfig)
 		}
 		msgLen := binary.BigEndian.Uint16(buf[:zdnsutil.DNSFramePrefixLen])
 		if int(msgLen)+zdnsutil.DNSFramePrefixLen > n {
-			log.Debugf("%s: %s short read: want %d + 2, got %d", prefix, name, msgLen, n)
+			if log.IsDebug() {
+				log.Debugf("%s: %s short read: want %d + 2, got %d", prefix, name, msgLen, n)
+			}
 			pool.DefaultBuffer.Put(buf)
 			continue
 		}
@@ -112,7 +118,9 @@ func ServeDatagrams(conn net.Conn, handler edns.DNSHandler, cfg *DatagramConfig)
 		// Keep prefix + body together — the fork-style frame is what Unpack wants.
 		query.Data = buf[:zdnsutil.DNSFramePrefixLen+msgLen]
 		if err := query.Unpack(); err != nil {
-			log.Debugf("%s: %s unpack error: %v", prefix, name, err)
+			if log.IsDebug() {
+				log.Debugf("%s: %s unpack failed: %v", prefix, name, err)
+			}
 			pool.DefaultMessage.Put(query)
 			pool.DefaultBuffer.Put(buf)
 			continue

@@ -81,7 +81,9 @@ func stripCrossZoneRecords(answer, extra []dns.RR, zone string) []dns.RR {
 			// is anomalous and must not be served as authenticated data.
 			// Fully unsigned responses (unsigned zones) are left untouched.
 			if len(allSigs) > 0 {
-				log.Debugf("SECURITY: dropping unsigned record %s/%s in signed %s answer", h.Name, dns.TypeToString[dns.RRToType(r)], zone)
+				if log.IsDebug() {
+					log.Debugf("SECURITY: dropping unsigned record %s/%s in signed %s answer", h.Name, dns.TypeToString[dns.RRToType(r)], zone)
+				}
 				continue
 			}
 			keepRRset[rrsetKey(canon(h.Name), dns.RRToType(r))] = true
@@ -99,7 +101,7 @@ func stripCrossZoneRecords(answer, extra []dns.RR, zone string) []dns.RR {
 		}
 		if inZone {
 			keepRRset[rrsetKey(canon(h.Name), dns.RRToType(r))] = true
-		} else {
+		} else if log.IsDebug() {
 			log.Debugf("SECURITY: stripping cross-zone record %s/%s from %s answer", h.Name, dns.TypeToString[dns.RRToType(r)], zone)
 		}
 	}
@@ -169,7 +171,7 @@ func (r *Recursive) resolveZoneCut(ctx context.Context, response *dns.Msg, names
 
 	childZone := r.zoneCutSigner(response, currentDomain)
 	if childZone == "" {
-		return false, errors.New("could not determine child zone name from RRSIG signer")
+		return false, errors.New("child zone name determination failed: empty RRSIG signer")
 	}
 
 	if len(chain.childDS) == 0 && len(chain.zoneDNSKEYs) == 0 {
@@ -218,7 +220,7 @@ func (r *Recursive) resolveZoneCut(ctx context.Context, response *dns.Msg, names
 			// verification error below.
 			verifiedDS = chain.childDS
 			if chain.dsPresentButUnverified {
-				return false, fmt.Errorf("raced DS for %s could not be verified — delegation unverifiable", childZone)
+				return false, fmt.Errorf("raced DS verification failed for %s — delegation unverifiable", childZone)
 			}
 		default:
 			return false, fmt.Errorf("no authenticated denial for missing DS at %s (signed parent)", childZone)
@@ -243,7 +245,9 @@ func (r *Recursive) resolveZoneCut(ctx context.Context, response *dns.Msg, names
 				}
 				if err := crypto.VerifyRRset(rrset, rrsig, key); err == nil {
 					verifiedDS = dsRecords
-					log.Debugf("SECURITY: zone cut — verified DS for %s (key_tag=%d)", childZone, parentKeyTags[i])
+					if log.IsDebug() {
+						log.Debugf("SECURITY: zone cut — verified DS for %s (key_tag=%d)", childZone, parentKeyTags[i])
+					}
 					break
 				}
 			}
@@ -264,7 +268,7 @@ func (r *Recursive) resolveZoneCut(ctx context.Context, response *dns.Msg, names
 	// cannot substitute its own keys.
 	childServers := r.resolveChildNameservers(ctx, nameservers, childZone, currentDomain, question.Name, ecs, forceTCP, dsResp, depth)
 	if len(childServers) == 0 {
-		return false, fmt.Errorf("could not resolve nameservers for child zone %s", childZone)
+		return false, fmt.Errorf("nameserver resolution failed for child zone %s", childZone)
 	}
 
 	dnskeyQuestion := Question{Name: dnsutil.Fqdn(childZone), Qtype: dns.TypeDNSKEY, Qclass: dns.ClassINET}
@@ -289,18 +293,24 @@ func (r *Recursive) resolveZoneCut(ctx context.Context, response *dns.Msg, names
 	// key in the slice).  verifyDNSKEYWithDS enforces both.
 	matchedKey, dsMatchErr := verifyDNSKEYWithDS(crypto, verifiedDS, dnskeyRecords, dnskeyRRSIGs)
 	if dsMatchErr != nil {
-		log.Debugf("SECURITY: zone cut — DS→DNSKEY verification failed for %s: %v", childZone, dsMatchErr)
+		if log.IsDebug() {
+			log.Debugf("SECURITY: zone cut — DS→DNSKEY verification failed for %s: %v", childZone, dsMatchErr)
+		}
 		chain.lastEDECode = dns.ExtendedErrorDNSBogus
 		return false, nil
 	}
 
-	log.Debugf("SECURITY: zone cut — verified DNSKEY for %s (key_tag=%d)", childZone, matchedKey.KeyTag())
+	if log.IsDebug() {
+		log.Debugf("SECURITY: zone cut — verified DNSKEY for %s (key_tag=%d)", childZone, matchedKey.KeyTag())
+	}
 
 	crypto.CacheZoneKeys(childZone, dnskeyRecords, dnskeyRRSIGs)
 
 	validated, _, _, valErr := crypto.IsResponseValid(response, childZone, dnskeyRecords) // trust decision: AD suppression is irrelevant here
 	if valErr != nil {
-		log.Debugf("SECURITY: zone cut — answer RRSIG verification failed for %s: %v", question.Name, valErr)
+		if log.IsDebug() {
+			log.Debugf("SECURITY: zone cut — answer RRSIG verification failed for %s: %v", question.Name, valErr)
+		}
 		chain.lastEDECode = dns.ExtendedErrorDNSBogus
 		return false, nil
 	}
@@ -326,14 +336,18 @@ func (r *Recursive) resolveChildNameservers(ctx context.Context, nameservers []s
 		nsQuestion := Question{Name: dnsutil.Fqdn(childZone), Qtype: dns.TypeNS, Qclass: dns.ClassINET}
 		resp, _, err := r.queryNameserversConcurrent(ctx, nameservers, nsQuestion, ecs, forceTCP, currentDomain, r.resolver.validator.Poisonguard, false) // _ = verdict: poison already gated per-response in queryNameserversConcurrent
 		if err != nil || resp == nil {
-			log.Debugf("SECURITY: NS query for child zone %s failed: %v", childZone, err)
+			if log.IsDebug() {
+				log.Debugf("SECURITY: NS query for child zone %s failed: %v", childZone, err)
+			}
 			return nil
 		}
 		defer pool.DefaultMessage.Put(resp)
 		nsRecords = extractChildNS(childZone, resp)
 	}
 	if len(nsRecords) == 0 {
-		log.Debugf("SECURITY: no NS records for child zone %s in parent referral", childZone)
+		if log.IsDebug() {
+			log.Debugf("SECURITY: no NS records for child zone %s in parent referral", childZone)
+		}
 		return nil
 	}
 

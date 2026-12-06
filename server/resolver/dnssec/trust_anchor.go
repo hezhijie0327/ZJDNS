@@ -54,7 +54,7 @@ func loadTrustAnchorsFromFile(path string) ([]*dns.DNSKEY, error) {
 
 	var ta ianaTrustAnchor
 	if err := xml.Unmarshal(data, &ta); err != nil {
-		return nil, fmt.Errorf("xml parse error: %w", err)
+		return nil, fmt.Errorf("xml parse failed: %w", err)
 	}
 
 	now := time.Now().UTC()
@@ -99,7 +99,7 @@ func loadTrustAnchorsFromFile(path string) ([]*dns.DNSKEY, error) {
 		// Construct a DNSKEY record string and parse it.
 		rr, err := dns.New(fmt.Sprintf(". IN DNSKEY %d 3 %d %s", kd.Flags, kd.Algorithm, kd.PublicKey))
 		if err != nil {
-			log.Debugf("SECURITY: failed to parse trust anchor key_tag=%d from file: %v", kd.KeyTag, err)
+			log.Debugf("SECURITY: parsing trust anchor key_tag=%d from file failed: %v", kd.KeyTag, err)
 			continue
 		}
 		dnskey, ok := rr.(*dns.DNSKEY)

@@ -30,9 +30,9 @@ func (m *MQTYPE) merge(qctx *handler.QueryContext, mq *dns.MQQUERY, qtResults <-
 		// rebuild the sections from it, silently discarding the merge.
 		// This also makes msg.Len() report the true primary size for the
 		// merge budget below.
-		if !handler.UnpackPrePackedForModify(qctx) {
+		if unpackErr := handler.UnpackPrePackedForModify(qctx); unpackErr != nil {
 			if log.IsDebug() {
-				log.Debugf("MQTYPE: unpack pre-packed primary response failed")
+				log.Debugf("MQTYPE: unpack pre-packed primary response failed: %v", unpackErr)
 			}
 			return
 		}
@@ -121,7 +121,7 @@ func (m *MQTYPE) merge(qctx *handler.QueryContext, mq *dns.MQQUERY, qtResults <-
 		// records would propagate unverified data past the per-query mark.
 		if qr.Rcode != primaryRcode || qr.Validated != primaryAD || qr.Authoritative != primaryAA || edns.IsZJDNSNoCacheEDE(qr.UpstreamEDE) {
 			if log.IsDebug() {
-				log.Debugf("MQTYPE: skipping %s %s — RCODE/flags mismatch or no-cache mark (rcode=%d validated=%t aa=%t)", qname, dns.TypeToString[qt], qr.Rcode, qr.Validated, qr.Authoritative)
+				log.Debugf("MQTYPE: skipping %s %s — RCODE/flags mismatch or no-cache mark (rcode=%d, validated=%t, aa=%t)", qname, dns.TypeToString[qt], qr.Rcode, qr.Validated, qr.Authoritative)
 			}
 			continue
 		}

@@ -43,7 +43,7 @@ func run(configFile, versionStr string) error {
 
 	cfg, err := config.LoadConfig(configFile)
 	if err != nil {
-		log.Errorf("CONFIG: Config load failed: %v", err)
+		log.Errorf("CONFIG: config load failed: %v", err)
 		return errLogged
 	}
 
@@ -53,12 +53,12 @@ func run(configFile, versionStr string) error {
 
 	srv, err := server.New(cfg)
 	if err != nil {
-		log.Errorf("SERVER: Server creation failed: %v", err)
+		log.Errorf("SERVER: server creation failed: %v", err)
 		return errLogged
 	}
 
 	if err := srv.Start(); err != nil {
-		log.Errorf("SERVER: Server startup failed: %v", err)
+		log.Errorf("SERVER: server startup failed: %v", err)
 		return errLogged
 	}
 	return nil

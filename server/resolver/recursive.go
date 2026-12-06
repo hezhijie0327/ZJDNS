@@ -126,7 +126,9 @@ type nsAddrFmtEntry struct {
 // any racer and the extra candidates were pure cancel churn.
 func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.ECSOption, depth int, forceTCP, infra bool) QueryResult {
 	if depth > config.DefaultMaxRecursionDepth {
-		log.Debugf("RECURSION: depth exceeded (depth=%d, max=%d) for %s", depth, config.DefaultMaxRecursionDepth, question.Name)
+		if log.IsDebug() {
+			log.Debugf("RECURSION: depth exceeded (depth=%d, max=%d) for %s", depth, config.DefaultMaxRecursionDepth, question.Name)
+		}
 		return QueryResult{Cacheable: true, Err: fmt.Errorf("recursion depth exceeded: %d", depth)}
 	}
 
@@ -156,7 +158,9 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 	// every full-QNAME level would only re-pay their straggler latency.
 	var poisonProbed bool
 
-	log.Debugf("RECURSION: depth=%d, querying %s (type=%s, tcp=%t, zone=%s, ns=%v)", depth, question.Name, dns.TypeToString[question.Qtype], forceTCP, currentDomain, nameservers)
+	if log.IsDebug() {
+		log.Debugf("RECURSION: depth=%d, querying %s (type=%s, tcp=%t, zone=%s, ns=%v)", depth, question.Name, dns.TypeToString[question.Qtype], forceTCP, currentDomain, nameservers)
+	}
 
 	// Initialize DNSSEC trust chain with root trust anchors (when available).
 	chain := &dnssecChain{}
@@ -166,7 +170,9 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 	if record, ok := r.lookupDelegation(qname, question.Qtype); ok {
 		if err := r.applyDelegationStart(&nameservers, &currentDomain, &tldServers, chain, record); err == nil {
 			minimiseSteps = 0 // restart minimisation schedule from new zone
-			log.Debugf("RECURSION: delegation cache hit for %s — starting walk at zone=%s", question.Name, currentDomain)
+			if log.IsDebug() {
+				log.Debugf("RECURSION: delegation cache hit for %s — starting walk at zone=%s", question.Name, currentDomain)
+			}
 		}
 	}
 
@@ -190,7 +196,9 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		}
 		if err != nil {
 			if verdict == defense.VerdictPoisoned && !forceTCP {
-				log.Debugf("RECURSION: poisonguard triggered TCP fallback for %s (zone=.)", question.Name)
+				if log.IsDebug() {
+					log.Debugf("RECURSION: poisonguard triggered TCP fallback for %s (zone=.)", question.Name)
+				}
 				qr := r.resolve(ctx, question, ecs, depth, true, infra)
 				qr.Poisoned = true
 				return qr
@@ -314,7 +322,9 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		// (same recovery as the per-response VerdictPoisoned path below).
 		if probeDone != nil {
 			if <-probeDone {
-				log.Debugf("RECURSION: poisonguard probe detected injection for %s (zone=%s) — restarting over TCP", question.Name, currentDomain)
+				if log.IsDebug() {
+					log.Debugf("RECURSION: poisonguard probe detected injection for %s (zone=%s) — restarting over TCP", question.Name, currentDomain)
+				}
 				if response != nil {
 					pool.DefaultMessage.Put(response)
 				}
@@ -333,7 +343,9 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		if verdict == defense.VerdictPoisoned {
 			poisonSeen = true
 			if !forceTCP {
-				log.Debugf("RECURSION: poisonguard triggered TCP fallback for %s (zone=%s)", question.Name, currentDomain)
+				if log.IsDebug() {
+					log.Debugf("RECURSION: poisonguard triggered TCP fallback for %s (zone=%s)", question.Name, currentDomain)
+				}
 				if response != nil {
 					pool.DefaultMessage.Put(response)
 				}
@@ -400,7 +412,9 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		// restore the NXDOMAIN semantic for the client, the negative cache
 		// and the minimisation logic below.
 		if validated && dnssec.HasCompactNXNAME(response) {
-			log.Debugf("RECURSION: compact NODATA with NXNAME signal for %s — restoring NXDOMAIN", currentDomain)
+			if log.IsDebug() {
+				log.Debugf("RECURSION: compact NODATA with NXNAME signal for %s — restoring NXDOMAIN", currentDomain)
+			}
 			response.Rcode = dns.RcodeNameError
 		}
 
@@ -527,8 +541,10 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		}
 
 		if len(nsResult.addrs) > 0 {
-			log.Debugf("RECURSION: zone=%s, %d NS names -> %d addresses (source=%s): %v",
-				currentDomain, len(bestNSRecords), len(nsResult.addrs), nsResult.source, nsResult.addrs)
+			if log.IsDebug() {
+				log.Debugf("RECURSION: zone=%s, %d NS names -> %d addresses (source=%s): %v",
+					currentDomain, len(bestNSRecords), len(nsResult.addrs), nsResult.source, nsResult.addrs)
+			}
 		}
 
 		if pendingChain != nil {
@@ -546,7 +562,7 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 
 		if len(nsResult.addrs) == 0 {
 			pool.DefaultMessage.Put(response)
-			return QueryResult{Cacheable: true, Poisoned: poisonSeen, Err: fmt.Errorf("could not resolve nameservers for %s", bestMatch)}
+			return QueryResult{Cacheable: true, Poisoned: poisonSeen, Err: fmt.Errorf("nameserver resolution failed for %s", bestMatch)}
 		}
 
 		r.cacheGlueRecords(nsResult.glue)

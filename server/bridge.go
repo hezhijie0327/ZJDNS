@@ -39,7 +39,7 @@ func (s *Server) handleDNSRequest(w dns.ResponseWriter, req *dns.Msg) {
 			if err := packSafe(response); err != nil {
 				// RemoteAddr().String() allocates — gate it.
 				if log.IsDebug() {
-					log.Debugf("SERVER: UDP pack error for %s: %v", w.RemoteAddr().String(), err)
+					log.Debugf("SERVER: UDP pack failed for %s: %v", w.RemoteAddr().String(), err)
 				}
 				pool.DefaultMessage.Put(response)
 				return
@@ -73,7 +73,7 @@ func (s *Server) handleDNSRequest(w dns.ResponseWriter, req *dns.Msg) {
 		// w.Write() would fail with "destination address required".
 		if _, err := response.WriteTo(w); err != nil {
 			if log.IsDebug() { // RemoteAddr().String() allocates — gate it
-				log.Debugf("SERVER: UDP write error for %s: %v", w.RemoteAddr().String(), err)
+				log.Debugf("SERVER: UDP write failed for %s: %v", w.RemoteAddr().String(), err)
 			}
 		}
 		pool.DefaultMessage.Put(response)
@@ -94,7 +94,7 @@ func packSafe(msg *dns.Msg) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic: %v", r)
-			log.Errorf("SERVER: pack panic recovered: %v", r)
+			zdnsutil.LogPanic("pack", r)
 		}
 	}()
 	return msg.Pack()

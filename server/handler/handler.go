@@ -151,7 +151,7 @@ func (h *Handler) ServeDNS(req *dns.Msg, meta edns.RequestMeta) *dns.Msg {
 	if qctx.Res != nil && log.IsDebug() {
 		qname := qctx.Qname
 		qtype := qctx.Qtype
-		log.Debugf("RESULT: %s %s | rcode=%s time=%v answer=%d authority=%d additional=%d ad=%t\n%s",
+		log.Debugf("RESULT: %s %s | rcode=%s, time=%v, answer=%d, authority=%d, additional=%d, ad=%t\n%s",
 			qname, dns.TypeToString[qtype], dns.RcodeToString[qctx.Res.Rcode],
 			time.Duration(log.NowUnixNano()-qctx.StartTime).Truncate(time.Microsecond), len(qctx.Res.Answer), len(qctx.Res.Ns),
 			len(qctx.Res.Extra), qctx.Res.AuthenticatedData,

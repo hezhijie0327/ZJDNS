@@ -64,7 +64,7 @@ type odohConfigEntry struct {
 
 // errODoHKeyRejected marks the RFC 9230 §8 unknown-key_id rejection (HTTP
 // 401): the cached target config is stale and must be refetched.
-var errODoHKeyRejected = errors.New("odoh: target rejected key id (401)")
+var errODoHKeyRejected = errors.New("target rejected key id (401)")
 
 // shouldRetry reports whether err is a transport failure worth a fresh
 // client.
@@ -89,10 +89,10 @@ func (c *Client) ExecuteODoH(ctx context.Context, msg *dns.Msg, server *config.U
 // protocol.http3.port).
 func (c *Client) ExecuteODoHHTTP3(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
 	if msg == nil {
-		return nil, errors.New("odoh: nil query message")
+		return nil, errors.New("nil query message")
 	}
 	if server == nil {
-		return nil, errors.New("odoh: nil server config")
+		return nil, errors.New("nil server config")
 	}
 	return c.executeODoH(ctx, msg, server, c.odohHTTP3Transport(server))
 }
@@ -108,10 +108,10 @@ func (c *Client) ExecuteODoHWith(ctx context.Context, msg *dns.Msg, server *conf
 // executeODoH is the transport-independent oDoH exchange.
 func (c *Client) executeODoH(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer, transport odohTransport) (*dns.Msg, error) {
 	if msg == nil {
-		return nil, errors.New("odoh: nil query message")
+		return nil, errors.New("nil query message")
 	}
 	if server == nil {
-		return nil, errors.New("odoh: nil server config")
+		return nil, errors.New("nil server config")
 	}
 	ep, err := c.odohEndpointFor(server)
 	if err != nil {
@@ -122,14 +122,14 @@ func (c *Client) executeODoH(ctx context.Context, msg *dns.Msg, server *config.U
 	}
 	targetCfg, err := c.odohConfigFor(ctx, ep, server, transport)
 	if err != nil {
-		return nil, fmt.Errorf("odoh: fetch target configs: %w", err)
+		return nil, fmt.Errorf("fetch target configs: %w", err)
 	}
 
 	// RFC 8484-style pack: Msg.Data carries the wire with a 2-byte length
 	// prefix — the oDoH payload is the bare message.  Repacked on every
 	// attempt so MQTYPE optionless retries see the current message.
 	if err := msg.Pack(); err != nil {
-		return nil, fmt.Errorf("odoh: pack: %w", err)
+		return nil, fmt.Errorf("pack: %w", err)
 	}
 	wire := msg.Data[dns.MsgPrefixSize:]
 
@@ -141,7 +141,7 @@ func (c *Client) executeODoH(ctx context.Context, msg *dns.Msg, server *config.U
 		c.odohConfigs.Delete(ep.url.Host)
 		targetCfg, err = c.odohConfigFor(ctx, ep, server, transport)
 		if err != nil {
-			return nil, fmt.Errorf("odoh: refetch target configs: %w", err)
+			return nil, fmt.Errorf("refetch target configs: %w", err)
 		}
 		resp, err = c.odohExchange(ctx, ep, transport, targetCfg, wire)
 	}
@@ -202,12 +202,12 @@ func (c *Client) odohHTTP3Transport(server *config.UpstreamServer) odohTransport
 func (c *Client) odohExchange(ctx context.Context, ep *odohEndpoint, transport odohTransport, targetCfg *odoh.PreparedConfig, wire []byte) (*dns.Msg, error) {
 	qmsg, qctx, err := odoh.SealQueryPrepared(wire, targetCfg)
 	if err != nil {
-		return nil, fmt.Errorf("odoh: seal query: %w", err)
+		return nil, fmt.Errorf("seal query: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep.postURL.String(), bytes.NewReader(qmsg.Marshal()))
 	if err != nil {
-		return nil, fmt.Errorf("odoh: build request: %w", err)
+		return nil, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", config.MimeTypeODOH)
 	req.Header.Set("Accept", config.MimeTypeODOH)
@@ -240,7 +240,7 @@ func (c *Client) odohExchange(ctx context.Context, ep *odohEndpoint, transport o
 		}
 	}
 	if err == nil {
-		err = errors.New("odoh: exchange failed")
+		err = errors.New("exchange failed")
 	}
 	return nil, err
 }
@@ -254,29 +254,29 @@ func (c *Client) decodeODoHResponse(qctx *odoh.QueryContext, httpResp *http.Resp
 	case httpResp.StatusCode == http.StatusUnauthorized:
 		return nil, errODoHKeyRejected
 	case httpResp.StatusCode < 200 || httpResp.StatusCode > 299:
-		return nil, fmt.Errorf("odoh: HTTP status: %d", httpResp.StatusCode)
+		return nil, fmt.Errorf("HTTP status: %d", httpResp.StatusCode)
 	case !strings.HasPrefix(httpResp.Header.Get("Content-Type"), config.MimeTypeODOH):
-		return nil, fmt.Errorf("odoh: response content-type %q", httpResp.Header.Get("Content-Type"))
+		return nil, fmt.Errorf("response content-type %q", httpResp.Header.Get("Content-Type"))
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(httpResp.Body, config.DefaultDOHMaxRequestSize+512))
 	if err != nil {
-		return nil, fmt.Errorf("odoh: read response: %w", err)
+		return nil, fmt.Errorf("read response: %w", err)
 	}
 	rmsg, err := odoh.ParseMessage(raw)
 	if err != nil {
-		return nil, fmt.Errorf("odoh: parse response: %w", err)
+		return nil, fmt.Errorf("parse response: %w", err)
 	}
 	wire, err := qctx.OpenResponse(rmsg)
 	if err != nil {
-		return nil, fmt.Errorf("odoh: open response: %w", err)
+		return nil, fmt.Errorf("open response: %w", err)
 	}
 	out := new(dns.Msg)
 	// The fork-style Msg.Data carries the 2-byte length prefix — rebuild it
 	// around the bare oDoH plaintext before Unpack.
 	out.Data = append(binary.BigEndian.AppendUint16(nil, uint16(len(wire))), wire...) //nolint:gosec // G115: RFC 9230 plaintext length is uint16-bounded
 	if err := out.Unpack(); err != nil {
-		return nil, fmt.Errorf("odoh: unpack response: %w", err)
+		return nil, fmt.Errorf("unpack response: %w", err)
 	}
 	return out, nil
 }
@@ -353,7 +353,7 @@ func (c *Client) odohEndpointFor(server *config.UpstreamServer) (*odohEndpoint, 
 	}
 	parsedURL, err := url.Parse(server.Address)
 	if err != nil || parsedURL.Scheme != "https" || parsedURL.Hostname() == "" {
-		return nil, fmt.Errorf("odoh: upstream %q must be an https URL with a host (got scheme %q)", server.Address, parsedURL.Scheme)
+		return nil, fmt.Errorf("upstream %q must be an https URL with a host (got scheme %q)", server.Address, parsedURL.Scheme)
 	}
 	if parsedURL.Port() == "" {
 		parsedURL.Host = net.JoinHostPort(parsedURL.Hostname(), config.DefaultODoHPort)
@@ -362,7 +362,7 @@ func (c *Client) odohEndpointFor(server *config.UpstreamServer) (*odohEndpoint, 
 	if server.Relay != "" {
 		expanded, err := expandODoHRelay(server.Relay, parsedURL)
 		if err != nil {
-			return nil, fmt.Errorf("odoh: relay template: %w", err)
+			return nil, fmt.Errorf("relay template: %w", err)
 		}
 		postURL = expanded
 	}

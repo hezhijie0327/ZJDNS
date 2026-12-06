@@ -41,10 +41,10 @@ func isQUICConnFatal(err error) bool {
 // when available.
 func (c *Client) ExecuteQUIC(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
 	if msg == nil {
-		return nil, errors.New("quic: nil query message")
+		return nil, errors.New("nil query message")
 	}
 	if server == nil {
-		return nil, errors.New("quic: nil server config")
+		return nil, errors.New("nil server config")
 	}
 	key := server.Address
 	// Identity-keyed pool/config keys: two upstreams sharing an address but
@@ -109,9 +109,11 @@ func (c *Client) ExecuteQUIC(ctx context.Context, msg *dns.Msg, server *config.U
 		}
 		conn, err := quic.DialAddrEarly(timeoutCtx, dialAddr, dialTLS, c.getQUICConfig(configKey, server.SkipTLSVerify))
 		if err == nil {
-			log.Debugf("UPSTREAM: DoQ negotiated for %s — cipher=%s resumed=%v 0-RTT=%v",
-				key, tls.CipherSuiteName(conn.ConnectionState().TLS.CipherSuite),
-				conn.ConnectionState().TLS.DidResume, conn.ConnectionState().Used0RTT)
+			if log.IsDebug() {
+				log.Debugf("UPSTREAM: DoQ negotiated for %s — cipher=%s, resumed=%v, 0-RTT=%v",
+					key, tls.CipherSuiteName(conn.ConnectionState().TLS.CipherSuite),
+					conn.ConnectionState().TLS.DidResume, conn.ConnectionState().Used0RTT)
+			}
 		}
 		return conn, err
 	}
@@ -155,7 +157,9 @@ func (c *Client) ExecuteQUIC(ctx context.Context, msg *dns.Msg, server *config.U
 				// multiplexed in-flight query.
 				c.quicPool.Remove(pc)
 			}
-			log.Debugf("UPSTREAM: pooled DoQ query to %s failed: %v, retrying with new connection", server.Address, err)
+			if log.IsDebug() {
+				log.Debugf("UPSTREAM: pooled DoQ query to %s failed: %v, retrying with new connection", server.Address, err)
+			}
 		}
 	}
 
@@ -303,7 +307,7 @@ func (c *Client) doQUICQuery(ctx context.Context, conn *quic.Conn, msg *dns.Msg,
 	if response.ID != 0 {
 		msg.ID = originalID
 		pool.DefaultMessage.Put(response)
-		return nil, errors.New("doq: response message ID is non-zero (RFC 9250 §4.2.1 violation)")
+		return nil, errors.New("response message ID is non-zero (RFC 9250 §4.2.1 violation)")
 	}
 
 	msg.ID = originalID

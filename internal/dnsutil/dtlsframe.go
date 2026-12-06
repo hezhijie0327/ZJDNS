@@ -95,7 +95,9 @@ func WriteDTLSFrame(conn net.Conn, resp *dns.Msg, safeMax, maxLen int, label str
 	wire := resp.Data
 	if len(wire) == 0 {
 		if err := resp.Pack(); err != nil {
-			log.Debugf("%s pack error: %v", label, err)
+			if log.IsDebug() {
+				log.Debugf("%s pack failed: %v", label, err)
+			}
 			return true
 		}
 		wire = resp.Data
@@ -104,12 +106,16 @@ func WriteDTLSFrame(conn net.Conn, resp *dns.Msg, safeMax, maxLen int, label str
 		wire = TruncateWire(wire)
 	}
 	if len(wire)-dns.MsgPrefixSize > maxLen {
-		log.Debugf("%s response too large (%d bytes)", label, len(wire)-dns.MsgPrefixSize)
+		if log.IsDebug() {
+			log.Debugf("%s response too large (%d bytes)", label, len(wire)-dns.MsgPrefixSize)
+		}
 		return true
 	}
 
 	if _, err := conn.Write(wire); err != nil {
-		log.Debugf("%s write error: %v", label, err)
+		if log.IsDebug() {
+			log.Debugf("%s write failed: %v", label, err)
+		}
 		return false
 	}
 	return true

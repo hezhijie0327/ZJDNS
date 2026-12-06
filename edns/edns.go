@@ -72,7 +72,7 @@ type Handler struct {
 func NewHandler(defaultECS config.ECSConfig) (*Handler, error) {
 	cg, err := NewCookieGenerator()
 	if err != nil {
-		return nil, fmt.Errorf("EDNS: %w", err)
+		return nil, err
 	}
 	h := &Handler{
 		defaultECSConfig: defaultECS,
@@ -85,7 +85,7 @@ func NewHandler(defaultECS config.ECSConfig) (*Handler, error) {
 	if !defaultECS.IsEmpty() {
 		if defaultECS.IPv4 != "" {
 			if config.IsAutoECSValue(defaultECS.IPv4) {
-				log.Infof("EDNS: Default ECS IPv4 set to auto; refresh will run in background")
+				log.Infof("EDNS: default ECS IPv4 set to auto; refresh will run in background")
 			} else {
 				ecs, err := h.parseECSConfig(defaultECS.IPv4, false)
 				if err != nil {
@@ -93,13 +93,13 @@ func NewHandler(defaultECS config.ECSConfig) (*Handler, error) {
 				}
 				if ecs != nil {
 					h.defaultECSIPv4.Store(ecs)
-					log.Infof("EDNS: Default ECS IPv4: %s/%d", ecs.Address, ecs.SourcePrefix)
+					log.Infof("EDNS: default ECS IPv4: %s/%d", ecs.Address, ecs.SourcePrefix)
 				}
 			}
 		}
 		if defaultECS.IPv6 != "" {
 			if config.IsAutoECSValue(defaultECS.IPv6) {
-				log.Infof("EDNS: Default ECS IPv6 set to auto; refresh will run in background")
+				log.Infof("EDNS: default ECS IPv6 set to auto; refresh will run in background")
 			} else {
 				ecs, err := h.parseECSConfig(defaultECS.IPv6, true)
 				if err != nil {
@@ -107,7 +107,7 @@ func NewHandler(defaultECS config.ECSConfig) (*Handler, error) {
 				}
 				if ecs != nil {
 					h.defaultECSIPv6.Store(ecs)
-					log.Infof("EDNS: Default ECS IPv6: %s/%d", ecs.Address, ecs.SourcePrefix)
+					log.Infof("EDNS: default ECS IPv6: %s/%d", ecs.Address, ecs.SourcePrefix)
 				}
 			}
 		}
@@ -148,7 +148,9 @@ func (h *Handler) ApplyToMessage(msg *dns.Msg, opt MessageOptions) {
 		if !addr.IsValid() {
 			// RFC 7871 §6: never serialize an option whose netmask claims
 			// address bytes that are not present.
-			log.Debugf("EDNS: skipping ECS option with invalid address")
+			if log.IsDebug() {
+				log.Debugf("EDNS: skipping ECS option with invalid address")
+			}
 			ecs = nil
 		}
 	}
@@ -202,8 +204,10 @@ func (h *Handler) ApplyToMessage(msg *dns.Msg, opt MessageOptions) {
 	}
 	paddingBytes = addPadding(msg, opt.IsSecure, paddingBlockSize, opt.ClientWantsPadding)
 
-	log.Debugf("EDNS: built OPT secure=%t ecs=%t cookie=%t opt.EDE=%t keepalive=%d padding=%d bytes block=%d req=%t wantPad=%t",
-		opt.IsSecure, ecs != nil, opt.Cookie != "", opt.EDE != nil, opt.TCPKeepalive, paddingBytes, paddingBlockSize, opt.IsRequest, opt.ClientWantsPadding)
+	if log.IsDebug() {
+		log.Debugf("EDNS: built OPT secure=%t ecs=%t cookie=%t opt.EDE=%t keepalive=%d padding=%d bytes block=%d req=%t want_pad=%t",
+			opt.IsSecure, ecs != nil, opt.Cookie != "", opt.EDE != nil, opt.TCPKeepalive, paddingBytes, paddingBlockSize, opt.IsRequest, opt.ClientWantsPadding)
+	}
 }
 
 // addrToNetip converts a net.IP to netip.Addr for v2 dns.SUBNET.Address.

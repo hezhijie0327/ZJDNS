@@ -43,7 +43,7 @@ func (c *Client) dohEndpointFor(server *config.UpstreamServer) (*dohEndpoint, er
 	// any other scheme would silently dial plaintext; a scheme-only URL
 	// (no host) would normalize to dialing ':443'.
 	if parsedURL.Scheme != "https" || parsedURL.Hostname() == "" {
-		return nil, fmt.Errorf("doh: upstream %q must be an https URL with a host (got scheme %q)", server.Address, parsedURL.Scheme)
+		return nil, fmt.Errorf("upstream %q must be an https URL with a host (got scheme %q)", server.Address, parsedURL.Scheme)
 	}
 	if parsedURL.Port() == "" {
 		// Hostname() strips IPv6 brackets — JoinHostPort on the raw Host

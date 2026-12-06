@@ -49,7 +49,7 @@ func (s *DNSStamp) MarshalStamp() (string, error) {
 	case ProtoODoHRelay:
 		return s.encodeSecure(ProtoODoHRelay, DefaultHTTPSPort, false), nil
 	default:
-		return "", fmt.Errorf("stamp: unknown protocol %d", s.Proto)
+		return "", fmt.Errorf("unknown protocol %d", s.Proto)
 	}
 }
 

@@ -66,7 +66,9 @@ func (s *Server) acceptTCP(ctx context.Context, listener net.Listener, handler e
 			if ctx.Err() != nil {
 				return
 			}
-			log.Debugf("PLAIN: TCP Accept failed: %v (type=%T)", err, err)
+			if log.IsDebug() {
+				log.Debugf("PLAIN: TCP accept failed: %v (type=%T)", err, err)
+			}
 			time.Sleep(config.DefaultAcceptRetryDelay)
 			continue
 		}

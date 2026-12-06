@@ -304,7 +304,9 @@ func (p *poolCore[C]) admit(key string, c C) (C, error) {
 		if !replaced {
 			p.mu.Unlock()
 			c.close()
-			log.Debugf("%s: pool for %s already at limit (%d), discarding extra %s", p.prefix, key, p.maxConns, p.noun)
+			if log.IsDebug() {
+				log.Debugf("%s: pool for %s already at limit (%d), discarding extra %s", p.prefix, key, p.maxConns, p.noun)
+			}
 			return zero, ErrMaxConnsReached
 		}
 		p.conns[key] = append(p.conns[key], c)
@@ -312,7 +314,9 @@ func (p *poolCore[C]) admit(key string, c C) (C, error) {
 		n := len(p.conns[key])
 		p.mu.Unlock()
 		dead.close()
-		log.Debugf("%s: dialed new %s to %s (pool=%d/%d)", p.prefix, p.noun, key, n, p.maxConns)
+		if log.IsDebug() {
+			log.Debugf("%s: dialed new %s to %s (pool=%d/%d)", p.prefix, p.noun, key, n, p.maxConns)
+		}
 		return c, nil
 	}
 
@@ -327,9 +331,13 @@ func (p *poolCore[C]) admit(key string, c C) (C, error) {
 	p.mu.Unlock()
 	for _, v := range evicted {
 		v.close()
-		log.Debugf("%s: evicted %s %s for capacity (total=%d/%d)", p.prefix, p.noun, v.poolKey(), total, p.maxTotal)
+		if log.IsDebug() {
+			log.Debugf("%s: evicted %s %s for capacity (total=%d/%d)", p.prefix, p.noun, v.poolKey(), total, p.maxTotal)
+		}
 	}
-	log.Debugf("%s: dialed new %s to %s (pool=%d/%d, total=%d/%d)", p.prefix, p.noun, key, n, p.maxConns, total, p.maxTotal)
+	if log.IsDebug() {
+		log.Debugf("%s: dialed new %s to %s (pool=%d/%d, total=%d/%d)", p.prefix, p.noun, key, n, p.maxConns, total, p.maxTotal)
+	}
 	return c, nil
 }
 

@@ -80,7 +80,7 @@ type Options struct {
 
 func New(opts *Options) (*Server, error) {
 	if opts == nil || opts.Certificate == nil {
-		return nil, errors.New("tlcp: nil options or certificate config")
+		return nil, errors.New("nil options or certificate config")
 	}
 	var signCert, encCert tlcp.Certificate
 	var dtlcpSignCert, dtlcpEncCert dtlcp.Certificate
@@ -91,7 +91,7 @@ func New(opts *Options) (*Server, error) {
 		if err != nil {
 			return nil, fmt.Errorf("generate self-signed SM2 certificates: %w", err)
 		}
-		log.Infof("TLCP: Using self-signed SM2 certificates")
+		log.Infof("TLCP: using self-signed SM2 certificates")
 	} else {
 		signCert, err = tlcp.LoadX509KeyPair(opts.Certificate.SignCertFile, opts.Certificate.SignKeyFile)
 		if err != nil {
@@ -109,7 +109,7 @@ func New(opts *Options) (*Server, error) {
 		if err != nil {
 			return nil, fmt.Errorf("load dtlcp enc certificate: %w", err)
 		}
-		log.Debugf("TLCP: Using SM2 certificates from files")
+		log.Debugf("TLCP: using SM2 certificates from files")
 	}
 
 	tlcpConfig := &tlcp.Config{
@@ -117,16 +117,18 @@ func New(opts *Options) (*Server, error) {
 		CurvePreferences: []tlcp.CurveID{tlcp.CurveSM2},
 		SessionCache:     tlcp.NewLRUSessionCache(config.DefaultTLCPSessionCacheSize),
 		VerifyConnection: func(cs tlcp.ConnectionState) error {
-			zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
-				Role:       "TLCP",
-				Direction:  "handshake from",
-				RemoteAddr: "client",
-				Version:    cs.Version,
-				Cipher:     tlcp.CipherSuiteName(cs.CipherSuite),
-				Group:      "SM2",
-				Resumed:    cs.DidResume,
-				ALPN:       cs.NegotiatedProtocol,
-			})
+			if log.IsDebug() {
+				zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
+					Role:       "TLCP",
+					Direction:  "handshake from",
+					RemoteAddr: "client",
+					Version:    cs.Version,
+					Cipher:     tlcp.CipherSuiteName(cs.CipherSuite),
+					Group:      "SM2",
+					Resumed:    cs.DidResume,
+					ALPN:       cs.NegotiatedProtocol,
+				})
+			}
 			return nil
 		},
 	}
@@ -136,16 +138,18 @@ func New(opts *Options) (*Server, error) {
 		CurvePreferences: []dtlcp.CurveID{dtlcp.CurveSM2},
 		SessionCache:     dtlcp.NewLRUSessionCache(config.DefaultDTLCPSessionCacheSize),
 		VerifyConnection: func(cs dtlcp.ConnectionState) error {
-			zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
-				Role:       "TLCP",
-				Direction:  "DTLCP handshake from",
-				RemoteAddr: "client",
-				Version:    cs.Version,
-				Cipher:     dtlcp.CipherSuiteName(cs.CipherSuite),
-				Group:      "SM2",
-				Resumed:    cs.DidResume,
-				ALPN:       cs.NegotiatedProtocol,
-			})
+			if log.IsDebug() {
+				zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
+					Role:       "TLCP",
+					Direction:  "DTLCP handshake from",
+					RemoteAddr: "client",
+					Version:    cs.Version,
+					Cipher:     dtlcp.CipherSuiteName(cs.CipherSuite),
+					Group:      "SM2",
+					Resumed:    cs.DidResume,
+					ALPN:       cs.NegotiatedProtocol,
+				})
+			}
 			return nil
 		},
 	}
@@ -186,17 +190,17 @@ func (s *Server) WrapTLCPConn(c net.Conn, nextProtos []string) net.Conn {
 // displayCertificateInfo logs the SM2 signing certificate details.
 func displayCertificateInfo(cert *tlcp.Certificate) {
 	if len(cert.Certificate) == 0 {
-		log.Errorf("TLCP: No certificate found")
+		log.Errorf("TLCP: no certificate found")
 		return
 	}
 
 	x509Cert, err := smx509.ParseCertificate(cert.Certificate[0])
 	if err != nil {
-		log.Errorf("TLCP: Failed to parse certificate: %v", err)
+		log.Errorf("TLCP: certificate parse failed: %v", err)
 		return
 	}
 
-	log.Infof("TLCP: Certificate: Subject: %s | Issuer: %s | Valid: %s -> %s | Algorithm: %s",
+	log.Infof("TLCP: certificate | subject=%s, issuer=%s, valid=%s -> %s, algorithm=%s",
 		x509Cert.Subject.CommonName,
 		x509Cert.Issuer.String(),
 		x509Cert.NotBefore.Format(time.DateOnly),
@@ -205,9 +209,9 @@ func displayCertificateInfo(cert *tlcp.Certificate) {
 
 	daysUntilExpiry := int(time.Until(x509Cert.NotAfter).Hours() / 24)
 	if daysUntilExpiry <= 0 {
-		log.Warnf("TLCP: Certificate has already expired!")
+		log.Errorf("TLCP: certificate expired")
 	} else if daysUntilExpiry <= config.DefaultCertExpiryWarnDays {
-		log.Warnf("TLCP: Certificate expires in %d days!", daysUntilExpiry)
+		log.Warnf("TLCP: certificate expires in %d days", daysUntilExpiry)
 	}
 }
 
@@ -248,7 +252,7 @@ func (s *Server) dohHandler() http.Handler {
 // exited or an error occurs.
 func (s *Server) Start(dnsHandler edns.DNSHandler) error {
 	if dnsHandler == nil {
-		return errors.New("tlcp: nil DNS handler")
+		return errors.New("nil DNS handler")
 	}
 	s.handler = dnsHandler
 
@@ -281,7 +285,7 @@ func (s *Server) Start(dnsHandler edns.DNSHandler) error {
 
 // Shutdown gracefully stops all TLCP listeners and HTTP servers.
 func (s *Server) Shutdown() error {
-	log.Infof("TLCP: Shutting down TLCP server")
+	log.Infof("TLCP: shutting down TLCP server")
 
 	s.cancel(errors.New("tlcp server shutdown"))
 
@@ -327,6 +331,6 @@ func (s *Server) Shutdown() error {
 	if err := s.serverGroup.Wait(); err != nil {
 		log.Errorf("TLCP: server goroutines finished with error: %v", err)
 	}
-	log.Infof("TLCP: TLCP server shut down")
+	log.Infof("TLCP: server shut down")
 	return nil
 }

@@ -236,8 +236,10 @@ func (r *Recursive) maybeRefreshDelegation(e *delegationEntry) {
 		return
 	}
 	zone := e.zone
-	log.Debugf("RECURSION: delegation %s entering refresh window (remaining=%ds/%ds) — background re-validation",
-		zone, remaining, e.ttl)
+	if log.IsDebug() {
+		log.Debugf("RECURSION: delegation %s entering refresh window (remaining=%ds/%ds) — background re-validation",
+			zone, remaining, e.ttl)
+	}
 	go func() {
 		defer zdnsutil.HandlePanic("Delegation refresh")
 		defer r.refreshInflight.Add(-1)

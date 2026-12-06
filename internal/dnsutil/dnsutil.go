@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"zjdns/internal/log"
 
 	"codeberg.org/miekg/dns"
@@ -45,6 +46,13 @@ const (
 
 var dangerousPrefixes = []string{"/etc/", "/proc/", "/sys/", "/dev/", "/run/"}
 
+// reportedPanics samples HandlePanic/LogPanic per operation: the first
+// occurrence of an operation logs the full stack at Warn, repeats stay
+// visible at Debug only — a crafted packet that reliably panics a parser
+// must not turn into an unbounded Warn + stack-dump stream (log flood and
+// CPU amplification under load).
+var reportedPanics sync.Map
+
 // IsSecureProtocol reports whether the protocol is an encrypted DNS transport.
 // Accepts the config.Proto* constant values (e.g. "tls", "quic", "dnscrypt").
 // Strings are hardcoded because this internal package cannot import the config
@@ -68,19 +76,30 @@ func CloseWithLog(c io.Closer, name, prefix string) {
 		return
 	}
 	if err := c.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-		log.Warnf("%s: Close %s failed: %v", prefix, name, err)
+		log.Warnf("%s: close %s failed: %v", prefix, name, err)
 	}
 }
 
-// HandlePanic recovers from a panic and logs the stack trace.
-// The 8KB stack buffer is allocated only inside the panic branch — the
-// hot path (no panic) performs zero allocation.
+// HandlePanic recovers from a panic and reports it via LogPanic.  The 8KB
+// stack buffer is allocated only inside the panic branch — the hot path
+// (no panic) performs zero allocation.
 func HandlePanic(operation string) {
 	if r := recover(); r != nil {
-		buf := make([]byte, defaultPanicStackBufSize)
-		n := runtime.Stack(buf, false)
-		log.Errorf("PANIC: Panic [%s]: %v\nStack:\n%s", operation, r, buf[:n])
+		LogPanic(operation, r)
 	}
+}
+
+// LogPanic reports an already-recovered panic value, sampled per operation:
+// the first occurrence logs the full stack at Warn, repeats at Debug only
+// (see reportedPanics).
+func LogPanic(operation string, r any) {
+	if _, dup := reportedPanics.LoadOrStore(operation, struct{}{}); dup {
+		log.Debugf("PANIC: [%s] recovered again: %v", operation, r)
+		return
+	}
+	buf := make([]byte, defaultPanicStackBufSize)
+	n := runtime.Stack(buf, false)
+	log.Warnf("PANIC: [%s] recovered: %v\nStack:\n%s", operation, r, buf[:n])
 }
 
 // IsValidFilePath validates a file path for security and existence.
