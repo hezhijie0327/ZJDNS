@@ -168,13 +168,16 @@ done
 
 > Run the loopback server at **info** log level (drop `log_level`) for
 > baselines: the debug config halves throughput (tcp 139k → 43k qps on the
-> M4 Max) and shifts the handshake-protocol failure rates. Nonzero fails on
-> tcp/tls/dtls/tlcp under 32-worker direct load are environmental — the
-> pre-round binary reproduces them (see the baseline NOTE). dtlcp is the
-> exception with a known cause: every handshake waits one gotlcp retransmit
-> interval (1 s) after HelloVerifyRequest, so above 8 workers the surplus
-> queries fail during each dial window (the upstream pool refuses to queue
-> behind 8 concurrent dials); compare dtlcp by its `ok` count or at 8 workers.
+> M4 Max). Every protocol is expected at **fail=0** with a `max` in the low
+> milliseconds at 32 workers, on a freshly started server (cold pools). A
+> non-zero fail count or a `max` equal to a timeout (9002 ms is the 9 s query
+> budget) is a regression to chase, not environmental noise: before Round 10
+> the cold-start dial window failed tcp/tls/quic/dtls/tlcp queries with
+> `pool: no available socket`, every DTLCP handshake stalled 1 s inside
+> gotlcp, and one DTLS/DTLCP query per cold start was dropped by the server
+> and waited out its whole budget. Absolute QPS depends on the machine state
+> and on whatever else runs beside it — compare binaries by an interleaved
+> A/B on an otherwise idle machine, never two rounds against each other.
 
 
 dnsperf comparison (UDP/TCP high concurrency; the client cannot expose pprof — it is a C program):
