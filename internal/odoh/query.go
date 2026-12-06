@@ -154,10 +154,22 @@ func OpenQuery(m *Message, ring *KeyRing) (*Plaintext, *ResponseContext, error) 
 // SealResponse encrypts a DNS answer for the client that sent the query
 // (RFC 9230 §6.2 derive_secrets + encrypt_response_body, §8 steps 6-9).  A
 // fresh random nonce (max(Nn, Nk) bytes) is carried in the response KeyID.
+// The message-level padding is empty: response padding is applied one layer
+// down as EDNS(0) PAD (RFC 7830 block sizes per RFC 8467), the same choice
+// the reference targets make.
 func (rc *ResponseContext) SealResponse(dnsMessage []byte) (*Message, error) {
 	nonce := make([]byte, rc.nonceLen)
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, fmt.Errorf("odoh: response nonce: %w", err)
+	}
+	return rc.sealResponse(dnsMessage, nil, nonce)
+}
+
+// sealResponse is SealResponse with an explicit response nonce and padding —
+// the deterministic core the cross-implementation vectors pin.
+func (rc *ResponseContext) sealResponse(dnsMessage, padding, nonce []byte) (*Message, error) {
+	if len(nonce) != rc.nonceLen {
+		return nil, fmt.Errorf("odoh: response nonce length %d, want %d", len(nonce), rc.nonceLen)
 	}
 	key, aeadNonce, err := deriveSecrets(rc.kdfID, rc.aeadID, rc.exporterSecret, rc.queryPlaintext, nonce)
 	if err != nil {
@@ -167,7 +179,7 @@ func (rc *ResponseContext) SealResponse(dnsMessage []byte) (*Message, error) {
 	if err != nil {
 		return nil, err
 	}
-	pt := (&Plaintext{DNSMessage: dnsMessage}).Marshal()
+	pt := (&Plaintext{DNSMessage: dnsMessage, Padding: padding}).Marshal()
 	ct := aead.Seal(nil, aeadNonce, pt, responseAAD(nonce))
 	if len(ct) > 0xFFFF {
 		return nil, errors.New("odoh: sealed response exceeds the uint16 wire limit")
