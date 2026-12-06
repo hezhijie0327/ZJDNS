@@ -1,11 +1,13 @@
 package upstream
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"zjdns/config"
 
 	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/dnsutil"
 )
 
 func TestNew(t *testing.T) {
@@ -94,5 +96,23 @@ func TestNeedsTCPFallback_Success(t *testing.T) {
 	r.Response.Response = true
 	if needsTCPFallback(r, config.ProtoUDP) {
 		t.Error("clean UDP response should NOT trigger fallback")
+	}
+}
+
+// TestExecuteSecureQuery_FallbackKeepsRootCause pins the cross-protocol
+// fallback's error: when DTLS fails and the TLS fallback fails too, the DTLS
+// failure stays in the result.  Returning only the fallback's error hid a
+// nine-second DTLS stall behind "connection refused" for two loadtest rounds.
+func TestExecuteSecureQuery_FallbackKeepsRootCause(t *testing.T) {
+	c := New()
+	defer c.Close()
+	msg := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
+	// An unparseable address fails both transports at once — no dial timeout.
+	server := &config.UpstreamServer{Address: "not an address", Protocol: config.ProtoDTLS}
+
+	result := c.execute(context.Background(), msg, server)
+	var joined interface{ Unwrap() []error }
+	if !errors.As(result.Error, &joined) || len(joined.Unwrap()) != 2 {
+		t.Fatalf("error = %v, want the DTLS failure joined with the fallback's", result.Error)
 	}
 }

@@ -198,7 +198,14 @@ func (c *Client) executeSecureQuery(ctx context.Context, msg *dns.Msg, server *c
 		// context values survive.
 		tlsCtx, tlsCancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeout)
 		defer tlsCancel()
-		return c.tlsClient.ExecuteTLS(tlsCtx, msg, server)
+		resp, tlsErr := c.tlsClient.ExecuteTLS(tlsCtx, msg, server)
+		if tlsErr != nil {
+			// Both transports failed — keep the DTLS failure: it is the root
+			// cause, and the fallback's own error ("connection refused" on a
+			// port without a TLS listener) says nothing about it.
+			return nil, errors.Join(err, fmt.Errorf("tls fallback failed: %w", tlsErr))
+		}
+		return resp, nil
 	case config.ProtoTLCP:
 		return c.tlcpClient.ExecuteTLCP(ctx, msg, server)
 	case config.ProtoHTTPTLCP:
@@ -220,7 +227,13 @@ func (c *Client) executeSecureQuery(ctx context.Context, msg *dns.Msg, server *c
 		// attempt exhausted the caller's deadline, but values survive.
 		tlcpCtx, tlcpCancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeout)
 		defer tlcpCancel()
-		return c.tlcpClient.ExecuteTLCP(tlcpCtx, msg, server)
+		resp, tlcpErr := c.tlcpClient.ExecuteTLCP(tlcpCtx, msg, server)
+		if tlcpErr != nil {
+			// Both transports failed — keep the DTLCP failure (same reason
+			// as the DTLS→TLS fallback).
+			return nil, errors.Join(err, fmt.Errorf("tlcp fallback failed: %w", tlcpErr))
+		}
+		return resp, nil
 	default:
 		return nil, fmt.Errorf("unsupported protocol: %s", protocol)
 	}
