@@ -60,11 +60,14 @@ func IsSecureProtocol(protocol string) bool {
 
 // CloseWithLog closes a resource and logs any error that occurs.
 // The prefix parameter sets the log component prefix (e.g., "SERVER", "TLS").
+// A resource that is already closed is the intended end state, not a
+// failure: the shutdown sweep closes its listeners a second time after
+// http.Server.Shutdown already did, so net.ErrClosed is not logged.
 func CloseWithLog(c io.Closer, name, prefix string) {
 	if c == nil {
 		return
 	}
-	if err := c.Close(); err != nil {
+	if err := c.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 		log.Warnf("%s: Close %s failed: %v", prefix, name, err)
 	}
 }

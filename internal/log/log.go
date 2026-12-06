@@ -119,6 +119,12 @@ func (m *Logger) Level() Level {
 	return Level(m.level.Load())
 }
 
+// SetOutput redirects the logger's output.  Startup-time only: the writer is
+// published lock-free, like the component filter.
+func (m *Logger) SetOutput(w io.Writer) {
+	m.writer = w
+}
+
 // NewTimeCache creates and starts a new TimeCache.
 func NewTimeCache() *TimeCache {
 	t := &TimeCache{

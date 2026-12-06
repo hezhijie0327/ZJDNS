@@ -1,8 +1,13 @@
 package dnsutil
 
 import (
+	"bytes"
+	"fmt"
+	"net"
 	"os"
+	"strings"
 	"testing"
+	"zjdns/internal/log"
 )
 
 type testCloser struct{ err error }
@@ -62,8 +67,33 @@ func TestCloseWithLog_Success(t *testing.T) {
 }
 
 func TestCloseWithLog_Error(t *testing.T) {
-	c := &testCloser{err: os.ErrClosed}
+	c := &testCloser{err: os.ErrNotExist}
 	CloseWithLog(c, "test-closer", "TEST")
+}
+
+// TestCloseWithLog_AlreadyClosedIsSilent pins the shutdown-sweep contract: a
+// resource another closer already closed — http.Server.Shutdown closes its
+// listeners before the sweep reaches them — is the intended end state, not a
+// warning, whether the error is the bare sentinel or wrapped by a library.
+func TestCloseWithLog_AlreadyClosedIsSilent(t *testing.T) {
+	var buf bytes.Buffer
+	logger := log.NewLogger()
+	logger.SetOutput(&buf)
+	prev := log.Default
+	log.Default = logger
+	t.Cleanup(func() { log.Default = prev })
+
+	for _, err := range []error{net.ErrClosed, fmt.Errorf("dtlcp: failed to send closeNotify alert: %w", net.ErrClosed)} {
+		CloseWithLog(&testCloser{err: err}, "test-closer", "TEST")
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("an already-closed resource was logged: %q", buf.String())
+	}
+
+	CloseWithLog(&testCloser{err: os.ErrNotExist}, "test-closer", "TEST")
+	if !strings.Contains(buf.String(), "Close test-closer failed") {
+		t.Fatal("a genuine close failure must still be logged")
+	}
 }
 
 // CloseWithLog now accepts io.Closer at compile time, so non-closable types
