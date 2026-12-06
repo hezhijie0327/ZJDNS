@@ -71,9 +71,12 @@ type dialWatch struct {
 // closed only AFTER unlocking — close() takes the connection's own mutex, and
 // closing under mu would form an ABBA deadlock with Remove.
 type poolCore[C pooledConn] struct {
-	mu       sync.Mutex
-	conns    map[string][]C
-	dialing  map[string]int
+	mu      sync.Mutex
+	conns   map[string][]C
+	dialing map[string]int
+	// watching holds the parked acquires per key; it is created by the first
+	// one — most pools never see a parked acquire, and reads through the nil
+	// map are free.
 	watching map[string]*dialWatch
 	maxConns int
 	maxPipe  int
@@ -133,7 +136,6 @@ func newPoolCore[C pooledConn](maxConns, maxPipe, maxTotal int, prefix, noun str
 	return poolCore[C]{
 		conns:    make(map[string][]C),
 		dialing:  make(map[string]int),
-		watching: make(map[string]*dialWatch),
 		maxConns: maxConns,
 		maxPipe:  maxPipe,
 		maxTotal: maxTotal,
@@ -221,6 +223,9 @@ func (p *poolCore[C]) waitForDial(ctx context.Context, key string) error {
 		w := p.watching[key]
 		if w == nil {
 			w = &dialWatch{ch: make(chan struct{})}
+			if p.watching == nil {
+				p.watching = make(map[string]*dialWatch)
+			}
 			p.watching[key] = w
 		}
 		p.mu.Unlock()
