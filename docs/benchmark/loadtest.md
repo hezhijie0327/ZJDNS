@@ -178,6 +178,17 @@ done
 > and waited out its whole budget. Absolute QPS depends on the machine state
 > and on whatever else runs beside it — compare binaries by an interleaved
 > A/B on an otherwise idle machine, never two rounds against each other.
+>
+> One known exception on a fresh server: a QUIC cold start sometimes reports
+> one query at **~203 ms**. The first burst from an unverified address owes a
+> Retry per Initial packet, the ClientHello (1524 bytes with the post-quantum
+> key share) spans two Initial packets, and quic-go's server drains Retries
+> through an 8-slot queue that silently drops the overflow — a connection
+> losing both its Retries waits one PTO (200 ms before any RTT sample), then
+> proceeds. It predates Round 10 and shows with the old client binary as well,
+> so it is a handshake property of the address validation, not a pool or
+> pipeline regression. To attribute a latency outlier, cross the server and
+> client binaries (four combinations) before reading the diff.
 
 
 dnsperf comparison (UDP/TCP high concurrency; the client cannot expose pprof — it is a C program):
