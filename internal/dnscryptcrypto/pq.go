@@ -24,9 +24,9 @@ type TicketPlaintext struct {
 	ProfileExtHash [32]byte
 }
 
-// pqSeedLabelV2 is the domain-separation label of the v2 PQ seed derivation
+// pqSeedLabel is the domain-separation label of the PQ seed derivation
 // used by DerivePQKeysFromSigningSeed.
-const pqSeedLabelV2 = "DNSCrypt-PQ-seed-v2"
+const pqSeedLabel = "DNSCrypt-PQ-seed-v2"
 
 // pqProfileExt is the pre-built, immutable PQ profile extension payload.
 // Content is invariant — allocated once to avoid per-certificate heap alloc.
@@ -182,8 +182,8 @@ func PQDecapsulate(ct, sk []byte) (kemSS []byte, err error) {
 // window), so a restart re-derives the same PQ keys matching the persisted
 // certificate without any on-disk format change.
 func DerivePQKeysFromSigningSeed(signingSeed []byte, tsStart uint32) (pk, sk []byte) {
-	input := make([]byte, 0, len(pqSeedLabelV2)+len(signingSeed)+4)
-	input = append(input, pqSeedLabelV2...)
+	input := make([]byte, 0, len(pqSeedLabel)+len(signingSeed)+4)
+	input = append(input, pqSeedLabel...)
 	input = append(input, signingSeed...)
 	input = binary.BigEndian.AppendUint32(input, tsStart)
 	seed := sha256.Sum256(input)

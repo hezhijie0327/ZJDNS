@@ -156,15 +156,13 @@ func (s *Server) encryptPQ(packet []byte, q *dnscryptcrypto.EncryptedQuery, r *d
 		if pqErr != nil {
 			return nil, fmt.Errorf("deriving PQ resume secret: %w", pqErr)
 		}
-		ticketExpiry := dnscryptcrypto.NowUnix32() + uint32(config.DefaultDNSCryptPQTicketLifetime/time.Second)
-		// The ticket must never authenticate past its certificate window:
-		// cap the plaintext expiry by the issuing certificate's NotAfter (the
-		// ts-end field already binds the ticket to that window; the window
-		// match below enforces it too — the cap keeps the Expiry check strict
-		// on its own for a short-lived certificate).
-		if curr.Classical.NotAfter < ticketExpiry {
-			ticketExpiry = curr.Classical.NotAfter
-		}
+		ticketExpiry := min(
+			// The ticket must never authenticate past its certificate window:
+			// cap the plaintext expiry by the issuing certificate's NotAfter (the
+			// ts-end field already binds the ticket to that window; the window
+			// match below enforces it too — the cap keeps the Expiry check strict
+			// on its own for a short-lived certificate).
+			curr.Classical.NotAfter, dnscryptcrypto.NowUnix32()+uint32(config.DefaultDNSCryptPQTicketLifetime/time.Second))
 		peHash := dnscryptcrypto.ProfileExtensionHash()
 		plaintext := dnscryptcrypto.EncodeTicketPlaintext(
 			resumeSecret, q.ClientMagic, curr.Classical.Serial,
