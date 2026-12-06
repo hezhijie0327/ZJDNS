@@ -131,16 +131,25 @@ func ServeDatagrams(conn net.Conn, handler edns.DNSHandler, cfg *DatagramConfig)
 
 		wg.Add(1)
 		go func(query *dns.Msg, buf []byte) {
-			defer func() { <-workerCap }()
 			defer zdnsutil.HandlePanic(workerLabel)
 			defer wg.Done()
 			defer pool.DefaultMessage.Put(query)
 			defer pool.DefaultBuffer.Put(buf)
 
-			response := handler.ServeDNS(query, meta)
-			if response == query { //nolint:revive // identity guard: ServeDNS must never return the request
-				response = nil
-			}
+			// The slot bounds handler concurrency only and is released once
+			// the handler returns, before the response is written: a client
+			// frees its own pipeline slot the moment it reads a response, so
+			// a slot freed after the write races the client's next datagram
+			// and drops it — one full-timeout stall per DTLS cold start, since
+			// the upstream client does not retransmit.
+			response := func() *dns.Msg {
+				defer func() { <-workerCap }()
+				response := handler.ServeDNS(query, meta)
+				if response == query { //nolint:revive // identity guard: ServeDNS must never return the request
+					return nil
+				}
+				return response
+			}()
 			if response == nil {
 				return
 			}

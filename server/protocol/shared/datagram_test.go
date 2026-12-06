@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"io"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -244,6 +245,45 @@ func TestServeDatagrams_SaturationDrops(t *testing.T) {
 	}
 	if resp := readDatagram(t, client); resp.ID != 500 {
 		t.Fatalf("response ID = %d, want 500 once the slots freed", resp.ID)
+	}
+}
+
+// TestServeDatagrams_SlotFreedBeforeWrite pins the slot-release ordering: a
+// worker slot is released when the handler returns, not after the response is
+// written.  A client frees its own pipeline slot the moment it reads a
+// response, so a slot held through the write drops that client's next
+// datagram at exactly maxPipe in flight — and the upstream client does not
+// retransmit, so the dropped query waits out its whole budget.
+func TestServeDatagrams_SlotFreedBeforeWrite(t *testing.T) {
+	var served atomic.Int32
+	writeGate := make(chan struct{})
+	handler := streamHandlerFunc(func(req *dns.Msg, _ edns.RequestMeta) *dns.Msg {
+		served.Add(1)
+		return zdnsutil.SetReply(new(dns.Msg), req)
+	})
+	cfg := testDatagramConfig()
+	cfg.Write = func(conn net.Conn, resp *dns.Msg) bool { // every response waits on the gate
+		<-writeGate
+		return writePlainFrame(conn, resp)
+	}
+	client, _ := startDatagramServer(t, handler, cfg)
+	openGate := sync.OnceFunc(func() { close(writeGate) })
+	t.Cleanup(openGate) // a failed assertion must not park the workers ServeDatagrams waits for
+
+	// Fill every slot: the handlers return, the responses stay unwritten.
+	writeDatagrams(t, client, config.DefaultMaxPipe)
+	waitForWorkers(t, &served, config.DefaultMaxPipe)
+	time.Sleep(50 * time.Millisecond) // the handlers return and release their slots
+
+	// The next datagram must find a free slot.
+	if _, err := client.Write(streamQuery(t, config.DefaultMaxPipe+1, "extra.example.org.")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	waitForWorkers(t, &served, config.DefaultMaxPipe+1)
+
+	openGate()
+	for range config.DefaultMaxPipe + 1 {
+		readDatagram(t, client)
 	}
 }
 
