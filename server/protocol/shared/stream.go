@@ -1,0 +1,315 @@
+// The RFC 7766 stream-connection server: the read/serve/write loop shared by
+// plain TCP, DoT and TLCP.
+
+package shared
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"sync"
+	"time"
+	"zjdns/config"
+	"zjdns/edns"
+	"zjdns/internal/log"
+	"zjdns/internal/pool"
+
+	zdnsutil "zjdns/internal/dnsutil"
+
+	"codeberg.org/miekg/dns"
+)
+
+// StreamConfig carries what the stream transports differ in.
+type StreamConfig struct {
+	// Prefix is the canonical log component ("PLAIN", "TLS", "TLCP").
+	Prefix string
+	// Meta is the request metadata every query of the connection carries;
+	// ServeStream fills in ClientIP and ClientName.
+	Meta edns.RequestMeta
+	// IdleTimeout bounds the wait for a frame (RFC 7766 §6.2.3), measured
+	// from the previous frame's arrival.
+	IdleTimeout time.Duration
+	// HandshakeTimeout bounds the first read, which triggers the lazy
+	// TLS/TLCP handshake: a flood of idle connections that never complete it
+	// must not hold their slot for the whole idle timeout.  Zero gives the
+	// first read IdleTimeout instead (plain TCP).
+	HandshakeTimeout time.Duration
+	// ClientName resolves the client-name credential ("{name}.{domain}"
+	// SNI) once the handshake is complete, after the first frame's length
+	// bytes arrive — ConnectionState() before that returns a zero state.
+	// Nil = none.
+	ClientName func(conn net.Conn) string
+}
+
+// writeTask is one queued response frame; pooled reports whether data
+// aliases a pool.DefaultBuffer allocation.
+type writeTask struct {
+	data   []byte
+	pooled bool
+}
+
+const (
+	// streamReadBufferSize is the connection reader's buffer size.
+	streamReadBufferSize = 4096
+	// maxWriteBatch caps the frames coalesced into one write.
+	maxWriteBatch = 16
+)
+
+// ServeStream reads RFC 1035 length-prefixed DNS frames from conn and serves
+// each query on a bounded worker goroutine — full RFC 7766 pipelining:
+// responses leave through a dedicated writer goroutine in completion order,
+// coalesced into batched writes.  It returns on a client half-close, a read
+// error or parent's cancellation, once the accepted queries' workers are
+// done.  The caller owns conn.
+func ServeStream(conn net.Conn, parent context.Context, handler edns.DNSHandler, cfg *StreamConfig) {
+	prefix := cfg.Prefix
+	reader := bufio.NewReaderSize(conn, streamReadBufferSize)
+	remote := conn.RemoteAddr()
+	meta := cfg.Meta
+	meta.ClientIP = zdnsutil.ClientIPFromAddr(remote)
+	writerLabel, workerLabel := prefix+" stream writer", prefix+" stream query worker"
+
+	connCtx, connCancel := context.WithCancel(parent)
+
+	writeCh := make(chan writeTask, config.DefaultDOTWriteChannelSize)
+
+	writerDone := make(chan struct{})
+	go func() {
+		defer zdnsutil.HandlePanic(writerLabel)
+		defer close(writerDone)
+		writeFrames(conn, writeCh, prefix, remote, connCancel)
+	}()
+
+	var wg sync.WaitGroup
+	// readClean marks a client half-close (io.EOF after complete frames):
+	// responses to already-received queries must still flush, so the
+	// workers' writeCh sends are not raced against connCancel.  A non-clean
+	// exit (error, reset) cancels first — the connection cannot carry the
+	// responses anyway.
+	readClean := false
+	defer func() {
+		if !readClean {
+			connCancel() // broken connection — abort in-flight workers first
+		}
+		wg.Wait()    // wait for workers to finish
+		connCancel() // workers done — release any residual Done selects
+
+		// Drain any remaining write tasks — the writer goroutine may have
+		// exited early on a write error, leaving pooled buffers in the
+		// channel.  Return those buffers to the pool.
+		draining := true
+		for draining {
+			select {
+			case task, ok := <-writeCh:
+				if !ok {
+					draining = false
+				} else if task.pooled {
+					pool.DefaultBuffer.Put(task.data)
+				}
+			default:
+				draining = false
+			}
+		}
+		close(writeCh) // now close writer channel
+		<-writerDone   // wait for writer to drain
+	}()
+
+	workerCap := make(chan struct{}, config.DefaultMaxPipe)
+
+	var lengthBuf [zdnsutil.DNSFramePrefixLen]byte
+	firstRead := true
+	for {
+		if connCtx.Err() != nil {
+			return
+		}
+
+		// The first ReadFull triggers the TLS handshake (lazy handshake in
+		// crypto/tls).  Use the HANDSHAKE timeout for the first read only;
+		// the idle deadline is re-armed as each frame arrives.
+		if firstRead {
+			timeout := cfg.HandshakeTimeout
+			if timeout <= 0 {
+				timeout = cfg.IdleTimeout
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(timeout))
+		}
+
+		if _, err := io.ReadFull(reader, lengthBuf[:]); err != nil {
+			if errors.Is(err, io.EOF) {
+				readClean = true
+			} else if !errors.Is(err, net.ErrClosed) && !zdnsutil.IsTemporaryError(err) {
+				log.Debugf("%s: stream read error remote=%s: %v", prefix, remote, err)
+			}
+			return
+		}
+
+		// The first read succeeded — the TLS handshake is complete.  Resolve
+		// the per-connection client name once: ConnectionState() takes the
+		// handshake mutex and copies the whole state, so per-frame
+		// recomputation is pure hot-path cost.
+		if firstRead {
+			firstRead = false
+			if cfg.ClientName != nil {
+				meta.ClientName = cfg.ClientName(conn)
+			}
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(cfg.IdleTimeout))
+
+		msgLength := binary.BigEndian.Uint16(lengthBuf[:])
+		if msgLength == 0 || msgLength > dns.MaxMsgSize {
+			return
+		}
+
+		var pooledBuf []byte // non-nil when using a pool buffer, for later Put
+		var msgBuf []byte
+		// The frame (length prefix + body) is read into one buffer so the
+		// delivered req.Data is fork-style: prefix + message, what Unpack wants.
+		frameLen := zdnsutil.DNSFramePrefixLen + int(msgLength)
+		if frameLen <= pool.SecureBufferSize {
+			pooledBuf = pool.DefaultBuffer.Get()
+			msgBuf = pooledBuf[:frameLen]
+		} else {
+			msgBuf = make([]byte, frameLen)
+		}
+		copy(msgBuf, lengthBuf[:])
+		if _, err := io.ReadFull(reader, msgBuf[zdnsutil.DNSFramePrefixLen:]); err != nil {
+			if pooledBuf != nil {
+				pool.DefaultBuffer.Put(pooledBuf)
+			}
+			return
+		}
+
+		req := pool.DefaultMessage.Get()
+		req.Data = msgBuf
+		if err := req.Unpack(); err != nil {
+			log.Debugf("%s: stream unpack error remote=%s: %v", prefix, remote, err)
+			pool.DefaultMessage.Put(req)
+			if pooledBuf != nil {
+				pool.DefaultBuffer.Put(pooledBuf)
+			}
+			continue
+		}
+		// pooledBuf must NOT be returned to the pool here: req.Data points
+		// into it and the query worker re-reads it during processing.
+		// Ownership transfers to the worker goroutine.
+		isPooled := pooledBuf != nil
+
+		select {
+		case workerCap <- struct{}{}:
+		case <-connCtx.Done():
+			pool.DefaultMessage.Put(req)
+			if pooledBuf != nil {
+				pool.DefaultBuffer.Put(pooledBuf)
+			}
+			return
+		}
+
+		wg.Add(1)
+		go func(query *dns.Msg, meta edns.RequestMeta, pooledBuf []byte, isPooled bool) {
+			defer func() { <-workerCap }()
+			defer zdnsutil.HandlePanic(workerLabel)
+			defer wg.Done()
+			defer pool.DefaultMessage.Put(query)
+			defer func() {
+				if isPooled {
+					pool.DefaultBuffer.Put(pooledBuf)
+				}
+			}()
+
+			response := handler.ServeDNS(query, meta)
+			if response == query { //nolint:revive // identity guard: ServeDNS must never return the request
+				response = nil
+			}
+			if response == nil {
+				return
+			}
+			defer pool.DefaultMessage.Put(response)
+
+			// Build the framed wire: pack straight into the frame's spare
+			// capacity, or copy a pre-packed cache-hit wire verbatim (Pack
+			// would re-serialize its nil RR sections into a header-only
+			// frame).  A pooled frame is released exactly once — after the
+			// writer's writev (Message.Put's ReleaseWire skips cleared Data).
+			frameBuf := pool.DefaultBuffer.Get()
+			writeBuf, pooled, ok := zdnsutil.PackStreamFrame(frameBuf, response)
+			if !ok {
+				log.Debugf("%s: stream response pack/size error", prefix)
+				pool.DefaultBuffer.Put(frameBuf)
+				return
+			}
+			if !pooled {
+				pool.DefaultBuffer.Put(frameBuf) // response outgrew the frame — heap frame in use
+			}
+
+			select {
+			case writeCh <- writeTask{data: writeBuf, pooled: pooled}:
+			case <-connCtx.Done():
+				// Abnormal in every normal flow (idle closes happen after
+				// writes flush): the connection's context died with a
+				// response in hand — e.g. a server errgroup cancellation (a
+				// startup error elsewhere tears down this ctx).
+				if log.IsDebug() {
+					if len(query.Question) > 0 {
+						log.Debugf("%s: stream response for %s discarded — connection context cancelled", prefix, query.Question[0].Header().Name)
+					} else {
+						log.Debugf("%s: stream response discarded — connection context cancelled", prefix)
+					}
+				}
+				if pooled {
+					pool.DefaultBuffer.Put(writeBuf)
+				}
+				// else: the frame was already returned, and writeBuf is a
+				// separately allocated slice that will be GC'd.
+			}
+		}(req, meta, pooledBuf, isPooled)
+	}
+}
+
+// writeFrames drains writeCh and flushes queued frames to conn in batched
+// net.Buffers rounds — up to maxWriteBatch frames per flush with ONE write
+// deadline per batch.  The loaded-server profile is syscall-bound, and
+// pipelined bursts otherwise pay a deadline-set plus a Write per frame (one
+// TLS/TLCP record each).  A flush error aborts the writer after returning
+// every pooled buffer of the batch; the caller's drain path recovers
+// whatever was still queued behind the failure.
+func writeFrames(conn net.Conn, writeCh <-chan writeTask, prefix string, remote net.Addr, connCancel context.CancelFunc) {
+	frames := make(net.Buffers, 0, maxWriteBatch)
+	tasks := make([]writeTask, 0, maxWriteBatch)
+	flush := func() error {
+		_ = conn.SetWriteDeadline(time.Now().Add(config.DefaultDNSQueryTimeout))
+		_, err := frames.WriteTo(conn)
+		for _, t := range tasks {
+			if t.pooled {
+				pool.DefaultBuffer.Put(t.data)
+			}
+		}
+		frames = frames[:0]
+		tasks = tasks[:0]
+		return err
+	}
+	for task := range writeCh {
+		frames = append(frames, task.data)
+		tasks = append(tasks, task)
+	drain:
+		for len(frames) < maxWriteBatch {
+			select {
+			case t, ok := <-writeCh:
+				if !ok {
+					break drain
+				}
+				frames = append(frames, t.data)
+				tasks = append(tasks, t)
+			default:
+				break drain
+			}
+		}
+		if err := flush(); err != nil {
+			log.Debugf("%s: stream write error remote=%s: %v", prefix, remote, err)
+			connCancel()
+			return
+		}
+	}
+}

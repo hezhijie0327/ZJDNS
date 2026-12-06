@@ -1,7 +1,8 @@
 // Package shared implements port multiplexing for TLS+TLCP (TCP) and
 // QUIC+DTLS+DTLCP (UDP).  Multiple protocols share a single port via
 // record-layer demultiplexing without coupling to any specific protocol
-// server implementation.
+// server implementation.  It also hosts the RFC 7766 stream-connection
+// server loop shared by plain TCP, DoT and TLCP.
 package shared
 
 import (

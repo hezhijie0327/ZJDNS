@@ -111,11 +111,6 @@ type debugListener struct {
 	name string
 }
 
-const (
-	// TLSConnBufferSize is the buffer size for TLS connection readers.
-	TLSConnBufferSize = 4096
-)
-
 func (d *debugListener) Accept() (net.Conn, error) {
 	conn, err := d.Listener.Accept()
 	if err != nil {
