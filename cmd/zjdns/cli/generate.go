@@ -35,7 +35,14 @@ func generateExampleConfig() (string, error) {
 	// on TCP, HTTP-over-TLCP on TCP, HTTP3 on UDP); mode is "target"
 	// (default), "relay", or "dual".  KeySeed stays empty: a fresh key per
 	// boot, clients re-fetch configs automatically.
-	cfg.Server.Protocol.ODOH = config.ODoHEndpoint{Port: config.DefaultHTTPSPort, Endpoint: config.DefaultQueryPath, Mode: config.ODoHModeDual}
+	cfg.Server.Protocol.ODOH = config.ODoHEndpoint{
+		Port: config.DefaultHTTPSPort, Endpoint: config.DefaultQueryPath, Mode: config.ODoHModeDual,
+		// Rotate the target key weekly; a rotated-out key stays
+		// decryptable for a configs-cache lifetime (24h), so clients
+		// holding the old blob get answers instead of a 401 refetch.
+		KeyRotationPeriod:  "168h",
+		KeyRotationOverlap: "24h",
+	}
 
 	cfg.Server.Certificate.Domain = "dns.example.com"
 	cfg.Server.Certificate.TLS = config.TLSCertificate{

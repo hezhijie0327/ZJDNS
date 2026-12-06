@@ -77,6 +77,17 @@ type ODoHEndpoint struct {
 	// ObliviousDoHConfigs across restarts; empty generates a fresh key at
 	// boot (clients re-fetch configs automatically).
 	KeySeed string `json:"key_seed,omitzero"`
+	// KeyRotationPeriod rotates the target key: a fresh random keypair
+	// every period, published immediately at /.well-known/odohconfigs
+	// (clients adopt it on their next fetch).  Off by default — one key
+	// per process.  Go duration string, minimum 1m.
+	KeyRotationPeriod string `json:"key_rotation_period,omitzero"`
+	// KeyRotationOverlap keeps each retired key DECRYPTABLE for this long
+	// after rotation: clients may cache configs for up to the configs
+	// Cache-Control lifetime and still seal queries to the old key, which
+	// then answers 401 and refetches.  Default 24h when rotation is on;
+	// Go duration string, minimum 1m.
+	KeyRotationOverlap string `json:"key_rotation_overlap,omitzero"`
 	// RelayAllowPrivate lets the relay (relay/dual modes) forward to
 	// private, loopback, link-local, and shared-address targets.  Off by
 	// default: a relay is reachable by any client, and forwarding to

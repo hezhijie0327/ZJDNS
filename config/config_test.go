@@ -1036,3 +1036,38 @@ func TestResolveStamp_DNSCryptRelayTarget(t *testing.T) {
 		t.Errorf("anonymized_relay = %q, want the relay stamp address", server.AnonymizedRelay)
 	}
 }
+
+// The key rotation knobs accept Go durations above the floor and reject
+// anything a ticker cannot honor.
+func TestValidateConfig_ODOHKeyRotation(t *testing.T) {
+	const body = `{"server":{"protocol":{"udp":"53535","odoh":{"port":"8443","mode":"target","key_rotation_%s":"%s"}},"certificate":{"domain":"test.example.com","tls":{"self_signed":true}}},"upstream":[{"address":"8.8.8.8:53"}]}`
+	tests := []struct {
+		name, field, value, wantErr string
+	}{
+		{"period ok", "period", "168h", ""},
+		{"period at the floor", "period", "1m", ""},
+		{"period below the floor", "period", "30s", "at least 1m0s"},
+		{"period not a duration", "period", "weekly", "must be a duration"},
+		{"overlap ok", "overlap", "24h", ""},
+		{"overlap below the floor", "overlap", "0", "at least 1m0s"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			cfg := fmt.Sprintf(body, tc.field, tc.value)
+			if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadConfig(path)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)
+			}
+		})
+	}
+}

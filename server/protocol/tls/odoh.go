@@ -85,7 +85,7 @@ func (s *Server) startODoHServer(port string) error {
 func (s *Server) serveODoH(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case s.odohQueryPath:
-		if s.odohKeys == nil {
+		if s.odohTargetRing() == nil {
 			http.NotFound(w, r)
 			return
 		}
@@ -144,7 +144,26 @@ func (s *Server) serveODoHConfigs(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", config.MimeTypeODOHConfigs)
 	w.Header().Set("Cache-Control", config.ODoHConfigsCacheControl)
 	//nolint:gosec // G705: HPKE key-config wire format, not user-facing HTML
-	_, _ = w.Write(s.odohConfigs)
+	_, _ = w.Write(s.odohConfigBlob())
+}
+
+// odohConfigBlob returns the published ObliviousDoHConfigs: the rotator's
+// current blob when rotation is on, the static one otherwise.
+func (s *Server) odohConfigBlob() []byte {
+	if s.odohRotator != nil {
+		return s.odohRotator.Configs()
+	}
+	return s.odohConfigs
+}
+
+// odohTargetRing returns the decryptable key ring: the rotator's (current
+// plus retired within overlap) when rotation is on, the static ring
+// otherwise.  nil outside target/dual mode.
+func (s *Server) odohTargetRing() *odoh.KeyRing {
+	if s.odohRotator != nil {
+		return s.odohRotator.Ring()
+	}
+	return s.odohKeys
 }
 
 // serveODoHQuery handles an oDoH target exchange: validate the HTTP envelope
@@ -176,7 +195,7 @@ func (s *Server) serveODoHQuery(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "error while parsing oblivious query", http.StatusBadRequest)
 		return
 	}
-	plain, rctx, err := odoh.OpenQuery(msg, s.odohKeys)
+	plain, rctx, err := odoh.OpenQuery(msg, s.odohTargetRing())
 	if errors.Is(err, odoh.ErrUnknownKeyID) {
 		// RFC 9230 §8 step 1: unknown key_id is an authorization failure.
 		http.Error(w, "unknown key id", http.StatusUnauthorized)

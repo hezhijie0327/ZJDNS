@@ -125,6 +125,18 @@ func validateODoHEndpoint(cfg *ServerConfig) error {
 			return fmt.Errorf("server.protocol.odoh.key_seed must be at least 16 bytes of hex, got %d", len(seed))
 		}
 	}
+	if odoh.KeyRotationPeriod != "" {
+		d, err := time.ParseDuration(odoh.KeyRotationPeriod)
+		if err != nil || d < DefaultODoHKeyRotationMin {
+			return fmt.Errorf("server.protocol.odoh.key_rotation_period must be a duration of at least %s, got %q", DefaultODoHKeyRotationMin, odoh.KeyRotationPeriod)
+		}
+	}
+	if odoh.KeyRotationOverlap != "" {
+		d, err := time.ParseDuration(odoh.KeyRotationOverlap)
+		if err != nil || d < DefaultODoHKeyRotationMin {
+			return fmt.Errorf("server.protocol.odoh.key_rotation_overlap must be a duration of at least %s, got %q", DefaultODoHKeyRotationMin, odoh.KeyRotationOverlap)
+		}
+	}
 	return nil
 }
 

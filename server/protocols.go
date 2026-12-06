@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	_ "net/http/pprof" //nolint:gosec // G108: pprof is off unless configured
+	"time"
 	"zjdns/config"
 	"zjdns/internal/log"
 	"zjdns/server/handler"
@@ -92,17 +93,19 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 
 	if cfg.Server.Certificate.TLS.IsEnabled() {
 		tlsCfg := tls.Config{
-			TLSPort:       cfg.Server.Protocol.TLS,
-			QUICPort:      cfg.Server.Protocol.QUIC,
-			DTLSPort:      cfg.Server.Protocol.DTLS,
-			HTTPSPort:     cfg.Server.Protocol.HTTPS.Port,
-			HTTP3Port:     cfg.Server.Protocol.HTTP3.Port,
-			ODoHPort:      cfg.Server.Protocol.ODOH.Port,
-			HTTPSEndpoint: cfg.Server.Protocol.HTTPS.Endpoint,
-			HTTP3Endpoint: cfg.Server.Protocol.HTTP3.Endpoint,
-			ODoHEndpoint:  cfg.Server.Protocol.ODOH.Endpoint,
-			ODoHMode:      cfg.Server.Protocol.ODOH.Mode,
-			ODoHKeySeed:   cfg.Server.Protocol.ODOH.KeySeed,
+			TLSPort:           cfg.Server.Protocol.TLS,
+			QUICPort:          cfg.Server.Protocol.QUIC,
+			DTLSPort:          cfg.Server.Protocol.DTLS,
+			HTTPSPort:         cfg.Server.Protocol.HTTPS.Port,
+			HTTP3Port:         cfg.Server.Protocol.HTTP3.Port,
+			ODoHPort:          cfg.Server.Protocol.ODOH.Port,
+			HTTPSEndpoint:     cfg.Server.Protocol.HTTPS.Endpoint,
+			HTTP3Endpoint:     cfg.Server.Protocol.HTTP3.Endpoint,
+			ODoHEndpoint:      cfg.Server.Protocol.ODOH.Endpoint,
+			ODoHMode:          cfg.Server.Protocol.ODOH.Mode,
+			ODoHKeySeed:       cfg.Server.Protocol.ODOH.KeySeed,
+			ODoHRotatePeriod:  parseODoHDuration(cfg.Server.Protocol.ODOH.KeyRotationPeriod),
+			ODoHRotateOverlap: parseODoHDuration(cfg.Server.Protocol.ODOH.KeyRotationOverlap),
 
 			ODoHRelayAllowPrivate:  cfg.Server.Protocol.ODOH.RelayAllowPrivate,
 			ODoHRelaySkipTLSVerify: cfg.Server.Protocol.ODOH.RelaySkipTLSVerify,
@@ -329,3 +332,11 @@ func (s *Server) initPprof(cfg *config.ServerConfig) {
 
 // ServeDNS delegates to the query handler. Required by server/tls.DNSHandler
 // interface and external benchmarks.
+
+// parseODoHDuration converts a validated key_rotation_* config value to a
+// duration; "" parses to 0 (rotation off / overlap default).  The value
+// passed LoadConfig's validation already.
+func parseODoHDuration(v string) time.Duration {
+	d, _ := time.ParseDuration(v)
+	return d
+}

@@ -195,6 +195,14 @@ const (
 	// key-config blob (RFC 9230 §5: the format carries no TTL, so the
 	// HTTP header is the only freshness signal).
 	ODoHConfigsCacheControl = "max-age=3600"
+	// DefaultODoHKeyRotationMin is the floor for both key_rotation knobs: a
+	// faster rotation would churn configs faster than clients can fetch.
+	DefaultODoHKeyRotationMin = time.Minute
+	// DefaultODoHKeyRotationOverlap keeps a retired key decryptable for a
+	// full configs-cache lifetime: clients holding the old blob seal to the
+	// old key until their Cache-Control expires, and that query must answer
+	// instead of 401-refetching.
+	DefaultODoHKeyRotationOverlap = 24 * time.Hour
 	// oDoH listener modes (protocol.odoh.mode).
 	ODoHModeTarget = "target"
 	ODoHModeRelay  = "relay"

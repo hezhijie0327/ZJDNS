@@ -345,6 +345,24 @@ func (c *Client) WarmUpHTTPS(_ context.Context, server *config.UpstreamServer) {
 	log.Debugf("UPSTREAM: pre-warmed DoH transport for %s (key=%s)", server.Address, ep.key)
 }
 
+// WarmUpODOH pre-creates an oDoH transport and prefetches the target's key
+// configs, so the first query skips the discovery GET (and, through a
+// relay, the extra hop it would pay).  Same transport the exchange builds,
+// keyed identically.
+func (c *Client) WarmUpODOH(ctx context.Context, server *config.UpstreamServer) {
+	ep, err := c.odohEndpointFor(server)
+	if err != nil {
+		log.Debugf("UPSTREAM: pre-warm oDoH parse %s: %v", server.Address, err)
+		return
+	}
+	transport := c.tlsODOHTransport(server, ep.eTLSCfg)
+	if _, err := c.odohConfigFor(ctx, ep, server, transport); err != nil {
+		log.Debugf("UPSTREAM: pre-warm oDoH configs %s: %v", server.Address, err)
+		return
+	}
+	log.Debugf("UPSTREAM: pre-warmed oDoH for %s (POST %s)", server.Address, ep.postURL.Host)
+}
+
 // WarmUpHTTP3 pre-creates a DoH3 transport.  The ctx parameter is unused
 // (HTTP/3 transports dial lazily) but kept for signature consistency with
 // the other WarmUp* methods (see WarmUpHTTPS).

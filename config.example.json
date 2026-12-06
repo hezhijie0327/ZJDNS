@@ -26,7 +26,9 @@
       "odoh": {
         "port": "443",
         "endpoint": "/dns-query",
-        "mode": "dual"
+        "mode": "dual",
+        "key_rotation_period": "168h",
+        "key_rotation_overlap": "24h"
       }
     },
     "certificate": {

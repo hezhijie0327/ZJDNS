@@ -47,6 +47,10 @@ type Config struct {
 	ODoHEndpoint  string
 	// ODoHMode is one of "target" (default), "relay", or "dual".
 	ODoHMode string
+	// ODoHRotatePeriod rotates the target key every period (0 = off);
+	// ODoHRotateOverlap keeps each retired key decryptable that long.
+	ODoHRotatePeriod  time.Duration
+	ODoHRotateOverlap time.Duration
 	// ODoHKeySeed is the optional hex HPKE key seed; empty generates a
 	// random key per boot.
 	ODoHKeySeed string
@@ -125,9 +129,17 @@ type Server struct {
 	// oDoH (RFC 9230) state: serving mode, normalized query endpoint, the
 	// target key ring + published configs (target/dual), and the relay
 	// forwarding client (relay/dual).
-	odohMode        string
-	odohQueryPath   string
-	odohKeys        *odoh.KeyRing
+	odohMode      string
+	odohQueryPath string
+	odohKeys      *odoh.KeyRing
+	// Target-key rotation state: odohCurrent is the published keypair
+	// (odohConfigs its blob), odohRetired are rotated-out keys still
+	// decryptable within the overlap window.  odohMu guards all three —
+	// the rotator swaps them while queries look up odohKeys.
+	// odohRotator replaces odohKeys when key rotation is on: it owns the
+	// published keypair (odohConfigs), the retired keys within their
+	// overlap, and the decryptable ring — swapped atomically per rotation.
+	odohRotator     *odoh.Rotator
 	odohConfigs     []byte
 	odohRelayClient *http.Client
 	// odohRelayAllowPrivate records the relay destination policy: false =
@@ -328,6 +340,14 @@ func (s *Server) initODoH() error {
 		}
 		s.odohKeys = odoh.NewKeyRing(kp)
 		s.odohConfigs = kp.Configs()
+		if s.cfg.ODoHRotatePeriod > 0 {
+			overlap := s.cfg.ODoHRotateOverlap
+			if overlap == 0 {
+				overlap = config.DefaultODoHKeyRotationOverlap
+			}
+			s.odohRotator = odoh.NewRotator(kp, overlap)
+			log.Infof("TLS: oDoH key rotation every %s (overlap %s)", s.cfg.ODoHRotatePeriod, overlap)
+		}
 		log.Infof("TLS: oDoH target key ready (key_id %x)", kp.KeyID())
 	}
 	if s.odohMode == config.ODoHModeRelay || s.odohMode == config.ODoHModeDual {
@@ -381,6 +401,24 @@ func (s *Server) Start() error {
 			}
 			<-ctx.Done()
 			return nil
+		})
+	}
+
+	if s.odohRotator != nil {
+		period := s.cfg.ODoHRotatePeriod
+		g.Go(func() error {
+			defer zdnsutil.HandlePanic("oDoH key rotation")
+			ticker := time.NewTicker(period)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return nil
+				case now := <-ticker.C:
+					fresh := s.odohRotator.Rotate(now)
+					log.Infof("TLS: oDoH target key rotated (key_id %x, %d retired key(s) decryptable)", fresh.KeyID(), s.odohRotator.RetiredCount())
+				}
+			}
 		})
 	}
 
