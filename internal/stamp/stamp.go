@@ -283,3 +283,11 @@ func (s *DNSStamp) BuildDoHURL() string {
 	}
 	return "https://" + net.JoinHostPort(host, port) + path
 }
+
+// Hostname is the provider name without its port — the name a certificate is
+// issued for.  Stamps carry a non-default port on the provider name
+// ("host:port"), which is not part of the identity a TLS client verifies.
+func (s *DNSStamp) Hostname() string {
+	host, _ := stripAndValidatePort(s.ProviderName)
+	return host
+}

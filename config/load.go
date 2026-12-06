@@ -120,9 +120,12 @@ func resolveStamp(server *UpstreamServer, index int, category string) error {
 		server.Address = s.Address
 	}
 
-	// ServerName: use stamp's ProviderName only if not explicitly set.
+	// ServerName: the stamp's provider name minus its port, only if not
+	// explicitly set.  The port is part of the provider name for stamps on a
+	// non-default port (and Quad9's DoH stamp carries ":443" outright); left
+	// in, certificate verification fails against the bare hostname.
 	if server.ServerName == "" && s.ProviderName != "" {
-		server.ServerName = s.ProviderName
+		server.ServerName = s.Hostname()
 	}
 
 	// PublicKey: for DNSCrypt, populate from stamp if not explicitly set.

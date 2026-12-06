@@ -42,10 +42,11 @@ func RunDNSStampDecode(stampStr string) error {
 		entry.Address = s.Address
 	}
 
-	// TLS SNI / DNSCrypt provider name. The ODoH-target guard is unnecessary:
-	// those stamps already returned an error above.
+	// TLS SNI / DNSCrypt provider name, without the port stamps carry on it.
+	// The ODoH-target guard is unnecessary: those stamps already returned an
+	// error above.
 	if s.ProviderName != "" {
-		entry.ServerName = s.ProviderName
+		entry.ServerName = s.Hostname()
 	}
 
 	// DNSCrypt public key.

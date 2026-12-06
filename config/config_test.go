@@ -875,3 +875,28 @@ func TestValidateConfig_ODOHTLCPUpstream(t *testing.T) {
 		})
 	}
 }
+
+// A stamp's provider name carries its port ("host:port", and Quad9's DoH
+// stamp carries ":443"); a certificate is issued for the hostname alone.
+func TestResolveStamp_ServerNameDropsPort(t *testing.T) {
+	tests := []struct {
+		name  string
+		stamp *zstamp.DNSStamp
+		want  string
+	}{
+		{"DoH with an explicit default port", &zstamp.DNSStamp{Proto: zstamp.ProtoDOH, Address: "9.9.9.9:443", ProviderName: "dns.quad9.net:443", Path: "/dns-query"}, "dns.quad9.net"},
+		{"DoH on another port", &zstamp.DNSStamp{Proto: zstamp.ProtoDOH, Address: "9.9.9.9:8443", ProviderName: "dns.quad9.net:8443", Path: "/dns-query"}, "dns.quad9.net"},
+		{"DoT", &zstamp.DNSStamp{Proto: zstamp.ProtoDOT, Address: "9.9.9.9:853", ProviderName: "dns.quad9.net:853"}, "dns.quad9.net"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := &UpstreamServer{Address: tc.stamp.String()}
+			if err := resolveStamp(server, 0, "upstream"); err != nil {
+				t.Fatalf("resolveStamp: %v", err)
+			}
+			if server.ServerName != tc.want {
+				t.Errorf("server_name = %q, want %q", server.ServerName, tc.want)
+			}
+		})
+	}
+}
