@@ -46,7 +46,7 @@ func (m *Resolution) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		// response even when validation failed, CD=0 still SERVFAILs.
 		cd := qctx.Req.CheckingDisabled
 
-		question := handler.Question{Name: qname, Qtype: qtype, Qclass: qclass, CD: cd}
+		question := handler.Question{Name: qname, Qtype: qtype, Qclass: qclass, CD: cd, Algo: qctx.AlgoSignal}
 
 		// Singleflight dedup: if another goroutine is already resolving the
 		// same query, wait for its result.  dnssecOK never reaches the

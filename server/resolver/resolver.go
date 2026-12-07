@@ -33,6 +33,11 @@ type Question struct {
 	// response even when validation failed (no AD assertion, never cached),
 	// while CD=0 still fails closed (SERVFAIL).
 	CD bool
+	// AlgoSignal carries the validating downstream client's RFC 6975
+	// DAU/DHU/N3U options — copied onto outbound queries only when the
+	// resolver itself does not validate (§4.2.2 MUST); nil when the client
+	// sent none of them.
+	Algo *edns.AlgoSignal
 }
 
 // DNSSECError wraps a DNSSEC validation failure with the RFC 8914 EDE code.
@@ -206,6 +211,21 @@ func New(cfg *Config) (*Resolver, error) {
 	}
 	if cfg.Cache == nil {
 		return nil, errors.New("cache is required")
+	}
+	// RFC 6975 §4.2.2: a recursive resolver that does not do validation MUST
+	// copy the downstream client's DAU/DHU/N3U options onto its outgoing
+	// queries — they represent the wishes of the validating downstream
+	// resolver.  A validating resolver (dnssec_enforce on) follows §4.2.1
+	// instead, whose advertisement is only a MAY: ZJDNS never advertises —
+	// authorities were observed silently dropping queries carrying the
+	// options together with unknown EDNS options.
+	if !cfg.DNSSECEnforce {
+		inner := cfg.BuildMsg
+		cfg.BuildMsg = func(q Question, ecs *edns.ECSOption, rd, secure bool) *dns.Msg {
+			msg := inner(q, ecs, rd, secure)
+			edns.AttachAlgoSignal(msg, q.Algo)
+			return msg
+		}
 	}
 	r := &Resolver{
 		queryClient:     cfg.QueryClient,

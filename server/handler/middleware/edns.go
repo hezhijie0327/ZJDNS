@@ -197,6 +197,13 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		// would false-fail against a client /32.
 		qctx.ECSOutbound = edns.OutboundECS(qctx.ECSOpt)
 
+		// RFC 6975: preserve the client's algorithm-understanding options —
+		// Resolution rides them on the Question, and the resolver relays
+		// them onto outbound queries when it does not validate itself
+		// (§4.2.2 MUST; a validating resolver follows §4.2.1 and never
+		// advertises).
+		qctx.AlgoSignal = edns.ParseAlgoSignal(qctx.Req)
+
 		return next.ServeDNS(ctx, qctx)
 	})
 }
