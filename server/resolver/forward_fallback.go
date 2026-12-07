@@ -131,11 +131,15 @@ func (r *Resolver) fillCacheFromResult(coord *fallbackCoord, res *QueryResult) {
 // An unvalidated response carrying a bogus-class EDE (6/7/8/1/12) must
 // never be cached: a dnssec_enforce instance reading a shared cache would
 // otherwise serve the unauthenticated answer, bypassing the enforce gate.
-// RRSIGs-missing keeps the existing insecure treatment and stays cacheable.
+// RRSIGs-missing (EDE 15) is in that class too: a zone the chain proves
+// signed must carry signatures on every RRset (RFC 4035 §5.2) — serving a
+// signature-stripped response from cache would hand interception a cache
+// lifetime.  EDE 0 stays the sole cacheable unvalidated verdict (clean
+// insecure delegations).
 // Shared by the CacheStore middleware and the fallback background fill.
 func DNSSECCacheable(validated bool, ede uint16) bool {
 	if validated {
 		return true
 	}
-	return ede == 0 || ede == dns.ExtendedErrorRRSIGsMissing
+	return ede == 0
 }

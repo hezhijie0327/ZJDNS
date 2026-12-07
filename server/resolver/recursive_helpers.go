@@ -313,15 +313,24 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 	}
 
 	if (len(chain.childDS) > 0 || chain.dsPresentButUnverified) && !*validated {
-		// RRSIGs missing from an otherwise-valid DNSSEC chain means the
-		// zone has verified DNSKEYs but the individual records aren't
-		// signed (e.g. Cloudflare challenge subdomains).  Treat as
-		// insecure, not bogus — same behaviour as 1.1.1.1.
-		// RFC 4035 §5.5: with CD=1 the full response is served even when
-		// validation failed — no AD assertion (Validated stays false), and
-		// the bogus-class DNSSECEDE on the served result keeps it out of
-		// every cache (resolver.DNSSECCacheable).  CD=0 fails closed.
-		if r.resolver.DNSSECEnforce && chain.lastEDECode != dns.ExtendedErrorRRSIGsMissing && !question.CD {
+		// The chain claims this zone is signed (a parent DS or an earlier
+		// verified DNSKEY set exists) yet the answer did not validate.
+		// RFC 4035 §5.2: every RRset in a signed zone MUST carry a
+		// verifiable RRSIG — missing signatures on an alleged-signed zone
+		// are a broken chain of trust, not an insecure delegation (an
+		// insecure one is proven no-DS and never reaches this branch).
+		// dnssec_enforce fails closed (RFC 4035 §5.5); with CD=1 the full
+		// response is still served — no AD assertion (Validated stays
+		// false), and the bogus-class DNSSECEDE keeps it out of every
+		// cache (resolver.DNSSECCacheable).
+		//
+		// The RRSIGs-missing verdict is NOT exempted here: tryRRSIGRetry
+		// has already re-asked a different NS, and a response that still
+		// lacks signatures after that retry is precisely the injected /
+		// stripped form an on-path interferer produces — serving it would
+		// make dnssec_enforce ineffective exactly where interception
+		// happens.
+		if r.resolver.DNSSECEnforce && !question.CD {
 			pool.DefaultMessage.Put(response)
 			return &QueryResult{
 				Cacheable: true,
