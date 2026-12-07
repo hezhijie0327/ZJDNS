@@ -284,6 +284,17 @@ const (
 	// DefaultDNSCryptRelayMaxPacketSize is the relay encapsulated-query and
 	// response datagram budget (matches ref DNS_MAX_PACKET_SIZE 0x1600).
 	DefaultDNSCryptRelayMaxPacketSize = 5632
+	// DefaultDNSCryptRelaySelfAddrRefresh bounds how often the relay's
+	// isSelf gate re-scans the host's interface addresses — a per-packet
+	// InterfaceAddrs() syscall would run at the attacker-chosen rate of
+	// own-port relay queries.
+	DefaultDNSCryptRelaySelfAddrRefresh = 30 * time.Second
+	// DefaultDNSCryptRelaySocketPoolIdle is how many wildcard UDP sockets
+	// the anonymized relay recycles across exchanges: per-query socket
+	// create/close is pure fd churn under relay load, and the cap bounds
+	// the idle-fd footprint (in-flight sockets are bounded by the worker
+	// pool above this).
+	DefaultDNSCryptRelaySocketPoolIdle = 64
 )
 
 // =============================================================================

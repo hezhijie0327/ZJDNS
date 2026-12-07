@@ -502,42 +502,52 @@ func TestRelayDisabled(t *testing.T) {
 
 // TestRelayCertResponseClassification mirrors the reference unit test
 // only_txt_in_answers_are_certificate_responses: only TXT/IN matching
-// question/answer pairs count as certificate responses.
+// question/answer pairs count as certificate responses.  The query-side
+// gate is relayCertQueryInfo (production only reaches the response matcher
+// for a recognized certificate query); the matcher takes the query's
+// parsed qname.
 func TestRelayCertResponseClassification(t *testing.T) {
 	certName := "2.dnscrypt-cert.example.com"
 	txtQuery := certPacket(0x1234, false, certName, dns.TypeTXT)
 	txtResp := certPacket(0x1234, true, certName, dns.TypeTXT)
-	if !relayIsCertificateResponse(txtResp, txtQuery) {
+	txtQname, isCert := relayCertQueryInfo(txtQuery)
+	if !isCert {
+		t.Fatal("TXT certificate query not recognized")
+	}
+	if !relayIsCertificateResponse(txtResp, txtQuery, txtQname) {
 		t.Fatal("TXT certificate response not recognized")
 	}
 
 	aQuery := certPacket(0x1234, false, certName, dns.TypeA)
 	aResp := certPacket(0x1234, true, certName, dns.TypeA)
-	if relayIsCertificateResponse(aResp, aQuery) {
+	if _, isCert := relayCertQueryInfo(aQuery); isCert {
 		t.Fatal("A query classified as certificate exchange")
 	}
-	if relayIsCertificateResponse(aResp, txtQuery) {
+	if relayIsCertificateResponse(aResp, txtQuery, txtQname) {
 		t.Fatal("response/question qtype mismatch not detected")
 	}
 
 	badTid := certPacket(0x4321, true, certName, dns.TypeTXT)
-	if relayIsCertificateResponse(badTid, txtQuery) {
+	if relayIsCertificateResponse(badTid, txtQuery, txtQname) {
 		t.Fatal("tid mismatch not detected")
 	}
 	respQuery := certPacket(0x1234, true, certName, dns.TypeTXT)
-	if relayIsCertificateResponse(txtResp, respQuery) {
+	if _, isCert := relayCertQueryInfo(respQuery); isCert {
 		t.Fatal("query carrying QR classified as certificate query")
 	}
 
 	nonCert := certPacket(0x1234, false, "www.example.com", dns.TypeTXT)
-	if relayIsCertificateResponse(txtResp, nonCert) {
+	if _, isCert := relayCertQueryInfo(nonCert); isCert {
 		t.Fatal("qname without the certificate prefix classified as cert query")
 	}
 
 	nameQuery := certPacket(0x1234, false, "www.example.com", dns.TypeTXT)
 	nameResp := certPacket(0x1234, true, "www.example.com", dns.TypeTXT)
-	if relayIsCertificateResponse(nameResp, nameQuery) {
-		t.Fatal("non-certificate qname classified as cert response")
+	if _, isCert := relayCertQueryInfo(nameQuery); isCert {
+		t.Fatal("non-certificate qname classified as cert query")
+	}
+	if _, isCert := relayCertQueryInfo(nameResp); isCert {
+		t.Fatal("non-certificate response classified as cert response")
 	}
 }
 

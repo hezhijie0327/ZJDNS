@@ -28,6 +28,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"zjdns/config"
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
@@ -45,6 +46,13 @@ type certCacheEntry struct {
 	expiry int64 // unix seconds (log.NowUnix clock)
 }
 
+// relaySelfAddrs is a snapshot of the host's interface addresses for the
+// isSelf gate, valid until its refresh deadline.
+type relaySelfAddrs struct {
+	ips  []netip.Addr
+	next int64 // unix seconds (log.NowUnix clock) of the next refresh
+}
+
 // relayConfig is the compiled Anonymized DNSCrypt relay policy.  A nil
 // relayConfig on the Server disables the relay: relay-magic datagrams then
 // fall through to the regular handshake path and are dropped there (the
@@ -55,10 +63,31 @@ type relayConfig struct {
 	blacklist             []netip.Prefix
 	ownPort               uint16
 	certCache             *lrumap.Map[string, certCacheEntry]
+	// ownAddrs snapshots the interface addresses isSelf matches against —
+	// refreshed at most every DefaultDNSCryptRelaySelfAddrRefresh, never
+	// per packet.
+	ownAddrs atomic.Pointer[relaySelfAddrs]
+	// sockets recycles the per-exchange forwarding sockets; nil (direct
+	// struct literals in tests) falls back to create-per-exchange.
+	sockets *relaySockets
 	// isGlobal is the target-address gate.  Indirection exists so tests can
 	// accept loopback targets — dev/CI hosts rarely hold a globally
 	// routable address to bind a mock target on.
 	isGlobal func(netip.Addr) bool
+}
+
+// relaySockets recycles the relay's forwarding sockets: under load each
+// exchange would otherwise create and close one wildcard UDP socket — pure
+// fd churn.  A checked-out socket is exclusive; release drains its pending
+// datagrams so a late response from a previous exchange is never readable
+// by the next borrower (the source-address filter would mask a
+// different-target straggler, but a same-target late response is
+// indistinguishable on the wire from a fresh one).  Idle sockets stay open
+// up to the pool cap — bounded by DefaultDNSCryptRelaySocketPoolIdle; a nil
+// pool (direct struct literals in tests) falls back to
+// create-per-exchange.
+type relaySockets struct {
+	free chan *net.UDPConn
 }
 
 const (
@@ -136,6 +165,7 @@ func newRelayConfig(cfg *config.Anonymized, port string) (*relayConfig, error) {
 		allowedPorts:          make(map[uint16]struct{}, len(cfg.AllowedPorts)),
 		ownPort:               uint16(ownPort), //nolint:gosec // G115: ParseUint(_, 10, 16) bounds the value
 		certCache:             lrumap.New[string, certCacheEntry](config.DefaultDNSCryptRelayCertCacheSize),
+		sockets:               newRelaySockets(config.DefaultDNSCryptRelaySocketPoolIdle),
 		isGlobal:              isGlobalTarget,
 	}
 	if cfg.AllowPrivateTargets {
@@ -162,6 +192,14 @@ func newRelayConfig(cfg *config.Anonymized, port string) (*relayConfig, error) {
 // (ref starts_with_relay_magic).
 func startsRelayQuery(b []byte) bool {
 	return len(b) >= len(relayQueryMagic) && bytes.Equal(b[:len(relayQueryMagic)], relayQueryMagic[:])
+}
+
+// relayHandles reports whether the datagram or frame is an anonymized relay
+// query and the relay is configured — the single gate the standalone read
+// loop, the saturated inline path, and the shared-port demux path take
+// before handing work to the relay core.
+func (s *Server) relayHandles(b []byte) bool {
+	return s.relay != nil && startsRelayQuery(b)
 }
 
 // handleAnonymizedDNS serves an anonymized relay query arriving over UDP:
@@ -267,29 +305,38 @@ func (s *Server) relayExchange(ctx context.Context, b []byte, clientAddr net.Add
 		return
 	}
 
-	// Certificate-response cache: an unexpired entry for the same target +
-	// question is served directly, re-stamped with the current tid and
-	// bounded by the same anti-amplification rule.  Deviation from the
-	// reference (documented): encrypted-dns-server always forwards and
-	// substitutes the cached certificate post-hoc — identical from the
-	// client's point of view (the fresh answer is discarded on a hit), but
-	// cache-first also skips the upstream round trip and keeps serving a
-	// warm certificate while the target is unreachable.
-	if response := r.cachedCertResponse(target, port, inner); response != nil {
-		sink(response, false)
-		return
+	// Certificate queries are the only cache-eligible class (§10.3): parse
+	// the question once — the cache lookup, the response match, and the
+	// cache store all read the same wire fields.
+	queryQname, certQuery := relayCertQueryInfo(inner)
+	if certQuery {
+		// Certificate-response cache: an unexpired entry for the same
+		// target + question is served directly, re-stamped with the current
+		// tid and bounded by the same anti-amplification rule.  Deviation
+		// from the reference (documented): encrypted-dns-server always
+		// forwards and substitutes the cached certificate post-hoc —
+		// identical from the client's point of view (the fresh answer is
+		// discarded on a hit), but cache-first also skips the upstream
+		// round trip and keeps serving a warm certificate while the target
+		// is unreachable.
+		if response := r.cachedCertResponse(target, port, inner, queryQname); response != nil {
+			sink(response, false)
+			return
+		}
 	}
 
-	// Per-query wildcard socket: responses are accepted only from the exact
-	// target below (ref upstream_udp_socket + response_addr filter).
-	sock, err := net.ListenUDP("udp", nil)
-	if err != nil {
+	// Forwarding socket: recycled across exchanges by the pool (per-query
+	// create/close is pure fd churn under relay load).  Responses are
+	// accepted only from the exact target below (ref upstream_udp_socket +
+	// response_addr filter).
+	sock := r.sockets.acquire()
+	if sock == nil {
 		if log.IsDebug() {
-			log.Debugf("DNSCRYPT: relay socket setup failed: %v", err)
+			log.Debugf("DNSCRYPT: relay socket setup failed")
 		}
 		return
 	}
-	defer func() { _ = sock.Close() }()
+	defer r.sockets.release(sock)
 
 	upAddr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(target, port))
 	if _, err := sock.WriteToUDP(inner, upAddr); err != nil {
@@ -337,7 +384,7 @@ func (s *Server) relayExchange(ctx context.Context, b []byte, clientAddr net.Add
 			responseLen = n
 			break
 		}
-		if relayIsCertificateResponse(buf[:n], inner) {
+		if certQuery && relayIsCertificateResponse(buf[:n], inner, queryQname) {
 			responseLen, isCert = n, true
 			break
 		}
@@ -353,7 +400,7 @@ func (s *Server) relayExchange(ctx context.Context, b []byte, clientAddr net.Add
 
 	response := buf[:responseLen]
 	if isCert {
-		response = r.cacheCertificateResponse(target, port, inner, response)
+		response = r.cacheCertificateResponse(target, port, queryQname, response)
 	}
 	if log.IsDebug() {
 		kind := "encrypted"
@@ -367,11 +414,11 @@ func (s *Server) relayExchange(ctx context.Context, b []byte, clientAddr net.Add
 
 // cacheCertificateResponse stores a freshly received certificate response,
 // keyed by target and question.  Only complete (non-truncated) answers
-// populate the cache (ref: the None-if-truncated match arm).  The query is
-// known well-formed — relayIsCertificateResponse matched before this call.
-func (r *relayConfig) cacheCertificateResponse(target netip.Addr, port uint16, query, response []byte) []byte {
-	qname, ok := relayQname(query)
-	if !ok || relayIsTruncated(response) {
+// populate the cache (ref: the None-if-truncated match arm).  qname comes
+// from relayCertQueryInfo — the caller only reaches here for a matched
+// certificate query.
+func (r *relayConfig) cacheCertificateResponse(target netip.Addr, port uint16, qname, response []byte) []byte {
+	if relayIsTruncated(response) {
 		return response
 	}
 	r.certCache.Set(relayCertCacheKey(target, port, qname), certCacheEntry{
@@ -384,15 +431,9 @@ func (r *relayConfig) cacheCertificateResponse(target netip.Addr, port uint16, q
 // cachedCertResponse returns the cached certificate for a certificate query,
 // re-stamped with the current transaction ID and re-checked against the
 // amplification bound; nil when nothing usable is cached (ref: the same
-// constraints the reference applies to its post-hoc substitute).
-func (r *relayConfig) cachedCertResponse(target netip.Addr, port uint16, query []byte) []byte {
-	if !relayIsCertQuery(query) {
-		return nil
-	}
-	qname, ok := relayQname(query)
-	if !ok {
-		return nil
-	}
+// constraints the reference applies to its post-hoc substitute).  qname is
+// the query's wire question from relayCertQueryInfo.
+func (r *relayConfig) cachedCertResponse(target netip.Addr, port uint16, query, qname []byte) []byte {
 	entry, ok := r.certCache.Get(relayCertCacheKey(target, port, qname))
 	if !ok || entry.expiry <= log.NowUnix() {
 		return nil
@@ -427,31 +468,34 @@ func isRelayEncryptedResponse(b []byte) bool {
 		bytes.Equal(b[:dnscryptcrypto.ResolverMagicSize], dnscryptcrypto.ResolverMagic[:])
 }
 
-// relayIsCertQuery reports whether the encapsulated query is a provider
-// certificate TXT query ("2.dnscrypt-cert.*" qname, TXT/IN, QR clear) — the
-// only relayed query class eligible for the certificate cache.
-func relayIsCertQuery(query []byte) bool {
+// relayCertQueryInfo reports whether query is a provider certificate TXT
+// query ("2.dnscrypt-cert.*" qname, TXT/IN, QR clear — the only relayed
+// query class eligible for the certificate cache) and, when it is, its
+// wire-format qname — parsed once per exchange, since the cache lookup, the
+// response match, and the cache store all read the same question.
+func relayCertQueryInfo(query []byte) (qname []byte, isCertQuery bool) {
 	if len(query) < relayCertQueryMinSize || len(query) > config.DefaultDNSCryptRelayMaxPacketSize ||
 		query[2]&0x80 != 0 {
-		return false
+		return nil, false
 	}
 	qtype, qclass, ok := relayQtypeQclass(query)
 	if !ok || qtype != dns.TypeTXT || qclass != dns.ClassINET {
-		return false
+		return nil, false
 	}
-	qname, ok := relayQname(query)
-	return ok && len(qname) > len(relayCertWirePrefix) &&
-		string(qname[:len(relayCertWirePrefix)]) == relayCertWirePrefix
+	qname, ok = relayQname(query)
+	if !ok || len(qname) <= len(relayCertWirePrefix) ||
+		string(qname[:len(relayCertWirePrefix)]) != relayCertWirePrefix {
+		return nil, false
+	}
+	return qname, true
 }
 
 // relayIsCertificateResponse reports whether resp is the TXT certificate
 // answer for the relayed certificate query: matching transaction ID, QR bit
 // set, TXT/IN question, identical qname with the standard prefix (ref
-// is_certificate_response).
-func relayIsCertificateResponse(resp, query []byte) bool {
-	if !relayIsCertQuery(query) {
-		return false
-	}
+// is_certificate_response).  queryQname is the query's wire question from
+// relayCertQueryInfo — the caller only reaches here for a certificate query.
+func relayIsCertificateResponse(resp, query, queryQname []byte) bool {
 	if len(resp) < relayCertQueryMinSize || len(resp) > config.DefaultDNSCryptRelayMaxPacketSize ||
 		binary.BigEndian.Uint16(resp[0:2]) != binary.BigEndian.Uint16(query[0:2]) ||
 		resp[2]&0x80 == 0 {
@@ -462,8 +506,7 @@ func relayIsCertificateResponse(resp, query []byte) bool {
 		return false
 	}
 	respQname, ok := relayQname(resp)
-	queryQname, okQ := relayQname(query)
-	return ok && okQ && bytes.Equal(respQname, queryQname)
+	return ok && bytes.Equal(respQname, queryQname)
 }
 
 // relayQname extracts the uncompressed wire-format question name from a
@@ -590,26 +633,100 @@ func (r *relayConfig) portAllowed(port uint16) bool {
 // isSelf reports whether the target is this machine's own DNSCrypt listener
 // (ref "Would be relaying to self" — listen_addrs + external_addr; ZJDNS
 // uses the simpler rule: target port == our DNSCrypt UDP port and the
-// target IP is one of the host's interface addresses).
+// target IP is one of the host's interface addresses).  The interface scan
+// is a syscall — it reads a snapshot refreshed at most every
+// DefaultDNSCryptRelaySelfAddrRefresh, never per packet.
 func (r *relayConfig) isSelf(target netip.Addr, port uint16) bool {
 	if port != r.ownPort {
 		return false
 	}
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return false
-	}
-	for _, a := range addrs {
-		ipnet, ok := a.(*net.IPNet)
-		if !ok {
-			continue
+	now := log.NowUnix()
+	snap := r.ownAddrs.Load()
+	if snap == nil || now >= snap.next {
+		addrs, err := net.InterfaceAddrs()
+		if err != nil {
+			return false
 		}
-		own, ok := netip.AddrFromSlice(ipnet.IP)
-		if ok && own.Unmap() == target.Unmap() {
+		ips := make([]netip.Addr, 0, len(addrs))
+		for _, a := range addrs {
+			ipnet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			own, ok := netip.AddrFromSlice(ipnet.IP)
+			if ok {
+				ips = append(ips, own)
+			}
+		}
+		fresh := &relaySelfAddrs{ips: ips, next: now + int64(config.DefaultDNSCryptRelaySelfAddrRefresh/time.Second)} //nolint:gosec // G115: the refresh interval is a small constant
+		r.ownAddrs.Store(fresh)
+		snap = fresh
+	}
+	for _, own := range snap.ips {
+		if own.Unmap() == target.Unmap() {
 			return true
 		}
 	}
 	return false
+}
+
+func newRelaySockets(idle int) *relaySockets {
+	return &relaySockets{free: make(chan *net.UDPConn, idle)}
+}
+
+// acquire returns an idle socket or dials a fresh one; nil when dialing
+// failed.
+func (p *relaySockets) acquire() *net.UDPConn {
+	select {
+	case c := <-p.free:
+		return c
+	default:
+	}
+	c, err := net.ListenUDP("udp", nil)
+	if err != nil {
+		return nil
+	}
+	return c
+}
+
+// release drains a returned socket and parks it for reuse, closing it when
+// the pool is full.
+func (p *relaySockets) release(c *net.UDPConn) {
+	if p == nil {
+		_ = c.Close()
+		return
+	}
+	// Non-blocking drain: a deadline of now turns any pending datagram read
+	// into an immediate timeout error.
+	_ = c.SetReadDeadline(time.Now())
+	var drop [1500]byte
+	for {
+		if _, _, err := c.ReadFromUDP(drop[:]); err != nil {
+			break
+		}
+	}
+	select {
+	case p.free <- c:
+	default:
+		_ = c.Close()
+	}
+}
+
+// closeAll closes every parked socket — the shutdown sweep (in-flight
+// exchanges are gone by the time it runs; a straggler release after it
+// re-parks or closes, both harmless on a stopped server).
+func (p *relaySockets) closeAll() {
+	if p == nil {
+		return
+	}
+	for {
+		select {
+		case c := <-p.free:
+			_ = c.Close()
+		default:
+			return
+		}
+	}
 }
 
 // parseRelayCIDR accepts a CIDR prefix or a bare IP (a single-host prefix).

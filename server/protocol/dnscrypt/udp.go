@@ -157,7 +157,7 @@ func (s *Server) handleSaturated(ctx context.Context, b []byte, addr net.Addr, p
 	if len(b) < dnscryptcrypto.MinDNSPacketSize {
 		return // short-datagram gate, mirrors processUDPPacket
 	}
-	if s.relay != nil && startsRelayQuery(b) {
+	if s.relayHandles(b) {
 		// Relay forwarding is a full upstream round trip bounded by
 		// DefaultDNSCryptRelayTimeout — never "cheap work" — and this runs
 		// on the read loop: serving it inline would stall every later
@@ -232,7 +232,7 @@ func (s *Server) processUDPPacket(ctx context.Context, b []byte, src net.Addr, p
 	// (the relayed payload is opaque — never handed to the handshake or
 	// decrypt paths).  Sits after the length gate and before the client
 	// magic checks so relay queries cannot collide with either.
-	if s.relay != nil && startsRelayQuery(b) {
+	if s.relayHandles(b) {
 		s.handleAnonymizedDNS(ctx, b, src, pc)
 		return
 	}

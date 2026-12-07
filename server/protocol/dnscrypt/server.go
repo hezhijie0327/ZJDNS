@@ -497,6 +497,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		return ctx.Err()
 	}
 
+	// Relay forwarding sockets are parked between exchanges — close them
+	// once no exchange can still hold one.
+	if s.relay != nil {
+		s.relay.sockets.closeAll()
+	}
+
 	return nil
 }
 
