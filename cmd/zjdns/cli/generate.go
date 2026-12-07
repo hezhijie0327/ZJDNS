@@ -72,11 +72,24 @@ func generateExampleConfig() (string, error) {
 		KeyRotationPeriod: "8h",
 	}
 
-	cfg.Server.Features.KTLS = &config.KTLSSettings{KernelTX: true}
+	cfg.Server.Features.KTLS = &config.KTLSSettings{KernelTX: true, KernelRX: true}
 	// One unified state file persists cache entries, latency samples,
 	// delegation snapshots and the DNSCrypt identity ("" = memory-only).
 	cfg.Server.Features.StateFile = "./zjdns.state"
+	// Reverse-proxy header trust is fail-closed: only peers inside
+	// trusted_proxies may set CF-Connecting-IP / X-Forwarded-For; everyone
+	// else keeps the socket address.  Unset (default) trusts no headers.
+	// Non-public addresses keep copy-paste deployments off the public
+	// internet — no advertised public IP, no DDoS-amplification surface.
+	cfg.Server.TrustedProxies = []string{"10.0.0.254/32"}
+	// Deny-only ACL = blacklist model: listed networks/names are refused
+	// (REFUSED + EDE 18 Prohibited), everything else passes.  A non-empty
+	// allow list would flip the ACL to default-deny allowlist mode.
+	cfg.Server.ACL = config.ACLSettings{Deny: []string{"203.0.113.0/24"}}
 	cfg.Server.Features.Cache = config.CacheSettings{
+		// RFC 8198 aggressive use of DNSSEC-validated NSEC/NXDOMAIN — on by
+		// default; explicit here so the knob is visible in the example.
+		AggressiveNSEC: new(true),
 		Entries: config.CacheStoreSettings{
 			Limit: config.LimitSettings{
 				Mem:  config.DefaultMaxCacheEntries,
@@ -97,7 +110,12 @@ func generateExampleConfig() (string, error) {
 			},
 		},
 	}
-	cfg.Server.Features.DDR = config.DDRSettings{IPv4: "127.0.0.1", IPv6: "::1"}
+	// DDR advertises this server as the designated resolver for its
+	// certificate domain — the IPs are the addresses clients should reach
+	// (LAN/ULA here, not loopback, and not a public IP: the example must
+	// not hand deployments a publicly reachable DDoS target).  InfoURL is
+	// the optional RFC 9606 diagnostic page.
+	cfg.Server.Features.DDR = config.DDRSettings{IPv4: "192.168.1.1", IPv6: "fd00::1", InfoURL: "https://dns.example.com/resolver-info"}
 	cfg.Server.Features.AddressFamily = "dual"
 	cfg.Server.Features.DNSSECEnforce = true
 	cfg.Server.Features.ECS = config.ECSConfig{IPv4: "auto", IPv6: "auto"}
@@ -110,31 +128,37 @@ func generateExampleConfig() (string, error) {
 		{Protocol: config.ProtoHTTPS, Port: config.DefaultProbePortHTTPS, Timeout: int(config.DefaultLatencyProbeTimeout.Milliseconds())},
 		{Protocol: config.ProtoHTTP3, Port: config.DefaultProbePortHTTPS, Timeout: int(config.DefaultLatencyProbeTimeout.Milliseconds())},
 	}
+	// DNS64 (RFC 6147) AAAA synthesis for IPv6-only / NAT64 networks; the
+	// RFC 6052 well-known prefix is the default when prefix is empty.
+	cfg.Server.Features.DNS64 = &config.DNS64Config{Prefix: "64:ff9b::/96"}
 
 	// ── upstream ────────────────────────────────────────────────────────────
 
+	// Every address, name and stamp below is a placeholder (RFC 5737
+	// TEST-NET-3, RFC 2606 example domains, self-encoded dummy stamps) —
+	// the example advertises the config surface, not any real provider.
 	cfg.Upstream = []config.UpstreamServer{
-		{Address: "223.5.5.5:53", Protocol: config.ProtoTCP, Proxy: "socks5://127.0.0.1:1080"},
-		{Address: "223.6.6.6:53", Protocol: config.ProtoUDP},
-		{Address: "223.5.5.5:853", Protocol: config.ProtoTLS, ServerName: "dns.alidns.com"},
-		{Address: "223.6.6.6:853", Protocol: config.ProtoQUIC, ServerName: "dns.alidns.com", SkipTLSVerify: true},
-		{Address: "https://223.5.5.5:443/dns-query", Protocol: config.ProtoHTTPS, ServerName: "dns.alidns.com", Match: []string{"corp-net"}},
-		{Address: "https://223.6.6.6:443/dns-query", Protocol: config.ProtoHTTP3, ServerName: "dns.alidns.com", Match: []string{"!corp-net"}},
+		{Address: "203.0.113.1:53", Protocol: config.ProtoTCP, Proxy: "socks5://127.0.0.1:1080"},
+		{Address: "203.0.113.2:53", Protocol: config.ProtoUDP},
+		{Address: "203.0.113.1:853", Protocol: config.ProtoTLS, ServerName: "dns.example.net"},
+		{Address: "203.0.113.2:853", Protocol: config.ProtoQUIC, ServerName: "dns.example.net"},
+		{Address: "https://203.0.113.1:443/dns-query", Protocol: config.ProtoHTTPS, ServerName: "dns.example.net", Match: []string{"corp-net"}},
+		{Address: "https://203.0.113.2:443/dns-query", Protocol: config.ProtoHTTP3, ServerName: "dns.example.net", Match: []string{"!corp-net"}},
 		// DNS stamps — protocol auto-detected by normalizeStamps
-		{Address: "sdns://AQMAAAAAAAAADDkuOS45Ljk6ODQ0MyBnyEe4yHWM0SAkVUO-dWdG3zTfHYTAC4xHA2jfgh2GPhkyLmRuc2NyeXB0LWNlcnQucXVhZDkubmV0"},
-		{Address: "sdns://AgMAAAAAAAAABzkuOS45LjkgKhX11qy258CQGt5Ou8dDsszUiQMrRuFkLwaTaDABJYoSZG5zOS5xdWFkOS5uZXQ6NDQzCi9kbnMtcXVlcnk"},
+		{Address: "sdns://AQAAAAAAAAAAETIwMy4wLjExMy4xMDo4NDQzIBSYrMOavqmgEC-mVdpr50CEzvSvyZkuQ_2uNk7RVt5TGzIuZG5zY3J5cHQtY2VydC5leGFtcGxlLmNvbQ"},
+		{Address: "sdns://AgAAAAAAAAAADDIwMy4wLjExMy4xMAAPZG5zLmV4YW1wbGUubmV0Ci9kbnMtcXVlcnkA"},
 		// TLCP family (GB/T 38636-2020) and DTLS family (GM/T 0128-2023).
-		{Address: "223.5.5.5:853", Protocol: config.ProtoTLCP, ServerName: "dns.alidns.com"},
-		{Address: "https://223.5.5.5:443/dns-query", Protocol: config.ProtoHTTPTLCP, ServerName: "dns.alidns.com"},
-		{Address: "223.6.6.6:853", Protocol: config.ProtoDTLCP, ServerName: "dns.alidns.com"},
-		{Address: "223.6.6.6:853", Protocol: config.ProtoDTLS, ServerName: "dns.alidns.com"},
+		{Address: "203.0.113.1:853", Protocol: config.ProtoTLCP, ServerName: "dns.example.net"},
+		{Address: "https://203.0.113.1:443/dns-query", Protocol: config.ProtoHTTPTLCP, ServerName: "dns.example.net", SkipTLSVerify: true},
+		{Address: "203.0.113.2:853", Protocol: config.ProtoDTLCP, ServerName: "dns.example.net"},
+		{Address: "203.0.113.2:853", Protocol: config.ProtoDTLS, ServerName: "dns.example.net"},
 		// Oblivious DoH (RFC 9230): the query is HPKE-sealed for the target;
 		// the optional relay forwards it so the target never sees this
 		// server's address.  The relay template must carry exactly the
 		// targethost and targetpath variables.  odoh3 rides QUIC, odoh-tlcp
 		// rides TLCP.
 		{Address: "https://odoh.example.com/dns-query", Protocol: config.ProtoODOH, ServerName: "odoh.example.com"},
-		{Address: "https://odoh.example.com/dns-query", Protocol: config.ProtoODOHTLCP, ServerName: "odoh.example.com"},
+		{Address: "https://odoh.example.com/dns-query", Protocol: config.ProtoODOHTLCP, ServerName: "odoh.example.com", SkipTLSVerify: true},
 		{Address: "https://odoh.example.com/dns-query", Protocol: config.ProtoODOH3, ServerName: "odoh.example.com", Relay: "https://odoh-proxy.example.com/proxy{?targethost,targetpath}"},
 		// DNSCrypt with explicit fields, anonymized through a relay: the
 		// target sees the relay, the relay cannot decrypt.  pqdnscrypt
@@ -152,22 +176,22 @@ func generateExampleConfig() (string, error) {
 		},
 		// The same through stamps: sdns://<dnscrypt-relay>/<dnscrypt-server>
 		// is the anonymized pair; protocol is auto-detected.
-		{Address: "sdns://gQ8yMDMuMC4xMTMuNzo0NDM/AQMAAAAAAAAADDkuOS45Ljk6ODQ0MyBnyEe4yHWM0SAkVUO-dWdG3zTfHYTAC4xHA2jfgh2GPhkyLmRuc2NyeXB0LWNlcnQucXVhZDkubmV0"},
+		{Address: "sdns://gQ8yMDMuMC4xMTMuNzo0NDM/AQAAAAAAAAAAETIwMy4wLjExMy4xMDo4NDQzIBSYrMOavqmgEC-mVdpr50CEzvSvyZkuQ_2uNk7RVt5TGzIuZG5zY3J5cHQtY2VydC5leGFtcGxlLmNvbQ"},
 		// Defense mechanisms are per-upstream: poisonguard cross-validates
 		// recursive answers; spoofguard/hopguard/capsguard fingerprint UDP
 		// responses; splitguard segments TCP; mqtype bundles QTYPEs per
 		// RFC 10029; privacy_profile relaxes certificate checking.
 		{
-			Address: "9.9.9.9:53", Protocol: config.ProtoUDP, Poisonguard: true, Spoofguard: true, HopGuard: true, CapsGuard: true,
+			Address: "203.0.113.10:53", Protocol: config.ProtoUDP, Poisonguard: true, Spoofguard: true, HopGuard: true, CapsGuard: true,
 			MQType: []uint16{1, 28}, PrivacyProfile: "strict", SkipCache: true,
 		},
-		{Address: "9.9.9.9:53", Protocol: config.ProtoTCP, Splitguard: true},
+		{Address: "203.0.113.10:53", Protocol: config.ProtoTCP, Splitguard: true},
 		// Built-in recursion: resolve from the root hints, no upstream.
 		{Protocol: config.ProtoRecursive},
 		// Fallback upstream: results adopted only after DefaultFallbackTimeout
 		// (or when every primary has exited without a result) — EDE 65280
 		// marks fallback-served answers, which are never cached.
-		{Address: "https://1.1.1.1/dns-query", Protocol: config.ProtoHTTPS, ServerName: "one.one.one.one", Fallback: true},
+		{Address: "https://203.0.113.10/dns-query", Protocol: config.ProtoHTTPS, ServerName: "dns.example.net", Fallback: true},
 	}
 
 	// ── zone / ruleset ──────────────────────────────────────────────────────

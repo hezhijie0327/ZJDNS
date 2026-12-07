@@ -25,6 +25,11 @@
     }
   ],
   "server": {
+    "acl": {
+      "deny": [
+        "203.0.113.0/24"
+      ]
+    },
     "certificate": {
       "dnscrypt": {
         "anonymized": {
@@ -48,6 +53,7 @@
     "features": {
       "address_family": "dual",
       "cache": {
+        "aggressive_nsec": true,
         "delegation": {
           "limit": {
             "disk": 20000,
@@ -69,8 +75,12 @@
         }
       },
       "ddr": {
-        "ipv4": "127.0.0.1",
-        "ipv6": "::1"
+        "infourl": "https://dns.example.com/resolver-info",
+        "ipv4": "192.168.1.1",
+        "ipv6": "fd00::1"
+      },
+      "dns64": {
+        "prefix": "64:ff9b::/96"
       },
       "dnssec_enforce": true,
       "ecs_subnet": {
@@ -78,6 +88,7 @@
         "ipv6": "auto"
       },
       "ktls": {
+        "kernel_rx": true,
         "kernel_tx": true
       },
       "latency_probe": [
@@ -150,70 +161,73 @@
       "tlcp": "853",
       "tls": "853",
       "udp": "53"
-    }
+    },
+    "trusted_proxies": [
+      "10.0.0.254/32"
+    ]
   },
   "upstream": [
     {
-      "address": "223.5.5.5:53",
+      "address": "203.0.113.1:53",
       "protocol": "tcp",
       "proxy": "socks5://127.0.0.1:1080"
     },
     {
-      "address": "223.6.6.6:53",
+      "address": "203.0.113.2:53",
       "protocol": "udp"
     },
     {
-      "address": "223.5.5.5:853",
+      "address": "203.0.113.1:853",
       "protocol": "tls",
-      "server_name": "dns.alidns.com"
+      "server_name": "dns.example.net"
     },
     {
-      "address": "223.6.6.6:853",
+      "address": "203.0.113.2:853",
       "protocol": "quic",
-      "server_name": "dns.alidns.com",
-      "skip_tls_verify": true
+      "server_name": "dns.example.net"
     },
     {
-      "address": "https://223.5.5.5:443/dns-query",
+      "address": "https://203.0.113.1:443/dns-query",
       "match": [
         "corp-net"
       ],
       "protocol": "https",
-      "server_name": "dns.alidns.com"
+      "server_name": "dns.example.net"
     },
     {
-      "address": "https://223.6.6.6:443/dns-query",
+      "address": "https://203.0.113.2:443/dns-query",
       "match": [
         "!corp-net"
       ],
       "protocol": "http3",
-      "server_name": "dns.alidns.com"
+      "server_name": "dns.example.net"
     },
     {
-      "address": "sdns://AQMAAAAAAAAADDkuOS45Ljk6ODQ0MyBnyEe4yHWM0SAkVUO-dWdG3zTfHYTAC4xHA2jfgh2GPhkyLmRuc2NyeXB0LWNlcnQucXVhZDkubmV0"
+      "address": "sdns://AQAAAAAAAAAAETIwMy4wLjExMy4xMDo4NDQzIBSYrMOavqmgEC-mVdpr50CEzvSvyZkuQ_2uNk7RVt5TGzIuZG5zY3J5cHQtY2VydC5leGFtcGxlLmNvbQ"
     },
     {
-      "address": "sdns://AgMAAAAAAAAABzkuOS45LjkgKhX11qy258CQGt5Ou8dDsszUiQMrRuFkLwaTaDABJYoSZG5zOS5xdWFkOS5uZXQ6NDQzCi9kbnMtcXVlcnk"
+      "address": "sdns://AgAAAAAAAAAADDIwMy4wLjExMy4xMAAPZG5zLmV4YW1wbGUubmV0Ci9kbnMtcXVlcnkA"
     },
     {
-      "address": "223.5.5.5:853",
+      "address": "203.0.113.1:853",
       "protocol": "tlcp",
-      "server_name": "dns.alidns.com"
+      "server_name": "dns.example.net"
     },
     {
-      "address": "https://223.5.5.5:443/dns-query",
+      "address": "https://203.0.113.1:443/dns-query",
       "protocol": "http-tlcp",
-      "server_name": "dns.alidns.com"
+      "server_name": "dns.example.net",
+      "skip_tls_verify": true
     },
     {
-      "address": "223.6.6.6:853",
+      "address": "203.0.113.2:853",
       "protocol": "dtlcp",
-      "server_name": "dns.alidns.com"
+      "server_name": "dns.example.net"
     },
     {
-      "address": "223.6.6.6:853",
+      "address": "203.0.113.2:853",
       "protocol": "dtls",
-      "server_name": "dns.alidns.com"
+      "server_name": "dns.example.net"
     },
     {
       "address": "https://odoh.example.com/dns-query",
@@ -223,7 +237,8 @@
     {
       "address": "https://odoh.example.com/dns-query",
       "protocol": "odoh-tlcp",
-      "server_name": "odoh.example.com"
+      "server_name": "odoh.example.com",
+      "skip_tls_verify": true
     },
     {
       "address": "https://odoh.example.com/dns-query",
@@ -247,10 +262,10 @@
       "server_name": "2.dnscrypt-cert.example.com"
     },
     {
-      "address": "sdns://gQ8yMDMuMC4xMTMuNzo0NDM/AQMAAAAAAAAADDkuOS45Ljk6ODQ0MyBnyEe4yHWM0SAkVUO-dWdG3zTfHYTAC4xHA2jfgh2GPhkyLmRuc2NyeXB0LWNlcnQucXVhZDkubmV0"
+      "address": "sdns://gQ8yMDMuMC4xMTMuNzo0NDM/AQAAAAAAAAAAETIwMy4wLjExMy4xMDo4NDQzIBSYrMOavqmgEC-mVdpr50CEzvSvyZkuQ_2uNk7RVt5TGzIuZG5zY3J5cHQtY2VydC5leGFtcGxlLmNvbQ"
     },
     {
-      "address": "9.9.9.9:53",
+      "address": "203.0.113.10:53",
       "capsguard": true,
       "hopguard": true,
       "mqtype": [
@@ -264,7 +279,7 @@
       "spoofguard": true
     },
     {
-      "address": "9.9.9.9:53",
+      "address": "203.0.113.10:53",
       "protocol": "tcp",
       "splitguard": true
     },
@@ -272,10 +287,10 @@
       "protocol": "recursive"
     },
     {
-      "address": "https://1.1.1.1/dns-query",
+      "address": "https://203.0.113.10/dns-query",
       "fallback": true,
       "protocol": "https",
-      "server_name": "one.one.one.one"
+      "server_name": "dns.example.net"
     }
   ],
   "zone": [
