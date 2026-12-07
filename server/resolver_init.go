@@ -67,49 +67,60 @@ func makeFlushFunc(op func() (int64, error), verb string) func(net.IP) []string 
 	}
 }
 
-// wireZoneDynamicContent assigns dynamic content functions to zone rules that
-// reference .stats, .*.clear, and related CHAOS names.
-// resetDNSCrypt is the DNSCrypt key-reset callback (nil when the DNSCrypt
-// server is not enabled); it is resolved lazily because the DNSCrypt server
-// is constructed after the zone rules are wired.
+// zoneDynamicContent is the CHAOS control-endpoint registry: canonical
+// rule name → content function.  Adding an endpoint = one map entry; the
+// canonical keys fold case and the trailing dot, so a raw config rule
+// carrying case variants never silently misses the wiring.
+func zoneDynamicContent(store cache.Store, resetDNSCrypt func() error) map[string]func(net.IP) []string {
+	brand := dnsutil.Canonical(config.DefaultProjectName)
+	return map[string]func(net.IP) []string{
+		brand + ".stats.":          func(net.IP) []string { return store.Stats() },
+		brand + ".stats.rcode.":    func(net.IP) []string { return store.StatsRcode() },
+		brand + ".whoami.":         whoamiContent,
+		brand + ".cache.clear.":    makeFlushFunc(func() (int64, error) { return store.FlushDB("cache") }, "flushed"),
+		brand + ".stats.clear.":    makeFlushFunc(func() (int64, error) { return store.FlushDB("stats") }, "reset"),
+		brand + ".latency.clear.":  makeFlushFunc(func() (int64, error) { return store.FlushDB("latency") }, "flushed"),
+		brand + ".querylog.clear.": makeFlushFunc(func() (int64, error) { return store.FlushDB("querylog") }, "flushed"),
+		brand + ".dnscrypt.clear.": resetDNSCryptContent(resetDNSCrypt),
+		// No delegation flush endpoint: the cache store does not own the
+		// delegation cache.
+	}
+}
+
+// whoamiContent answers the CHAOS whoami endpoint with the client's address.
+func whoamiContent(clientIP net.IP) []string {
+	if clientIP == nil {
+		return nil
+	}
+	return []string{clientIP.String()}
+}
+
+// resetDNSCryptContent answers the DNSCrypt key-reset endpoint; the
+// callback is resolved lazily because the DNSCrypt server is constructed
+// after the zone rules are wired (nil = DNSCrypt not enabled).
+func resetDNSCryptContent(reset func() error) func(net.IP) []string {
+	return func(net.IP) []string {
+		if reset == nil {
+			return []string{"error=dnscrypt not enabled"}
+		}
+		if err := reset(); err != nil {
+			return []string{fmt.Sprintf("error=%v", err)}
+		}
+		return []string{"reset=1"}
+	}
+}
+
+// wireZoneDynamicContent assigns dynamic content functions to zone rules
+// that reference the registry names.
 func wireZoneDynamicContent(store cache.Store, rules []config.ZoneRule, resetDNSCrypt func() error) {
+	registry := zoneDynamicContent(store, resetDNSCrypt)
 	for i := range rules {
-		// Canonicalize both sides: zone.LoadRules stores canonical names,
+		// Canonicalize the rule name: zone.LoadRules stores canonical names,
 		// but the raw config rule may carry case variants or omit the
 		// trailing dot — an exact-string match silently never wires the
 		// dynamic function.
-		switch dnsutil.Canonical(rules[i].Name) {
-		case dnsutil.Canonical(config.DefaultProjectName + ".stats"):
-			rules[i].DynamicContent = func(net.IP) []string { return store.Stats() }
-		case dnsutil.Canonical(config.DefaultProjectName + ".stats.rcode"):
-			rules[i].DynamicContent = func(net.IP) []string { return store.StatsRcode() }
-		case dnsutil.Canonical(config.DefaultProjectName + ".whoami"):
-			rules[i].DynamicContent = func(clientIP net.IP) []string {
-				if clientIP == nil {
-					return nil
-				}
-				return []string{clientIP.String()}
-			}
-		case dnsutil.Canonical(config.DefaultProjectName + ".cache.clear"):
-			rules[i].DynamicContent = makeFlushFunc(func() (int64, error) { return store.FlushDB("cache") }, "flushed")
-		case dnsutil.Canonical(config.DefaultProjectName + ".stats.clear"):
-			rules[i].DynamicContent = makeFlushFunc(func() (int64, error) { return store.FlushDB("stats") }, "reset")
-		case dnsutil.Canonical(config.DefaultProjectName + ".latency.clear"):
-			rules[i].DynamicContent = makeFlushFunc(func() (int64, error) { return store.FlushDB("latency") }, "flushed")
-		// No delegation flush endpoint: the cache store does not own the
-		// delegation cache.
-		case dnsutil.Canonical(config.DefaultProjectName + ".querylog.clear"):
-			rules[i].DynamicContent = makeFlushFunc(func() (int64, error) { return store.FlushDB("querylog") }, "flushed")
-		case dnsutil.Canonical(config.DefaultProjectName + ".dnscrypt.clear"):
-			rules[i].DynamicContent = func(net.IP) []string {
-				if resetDNSCrypt == nil {
-					return []string{"error=dnscrypt not enabled"}
-				}
-				if err := resetDNSCrypt(); err != nil {
-					return []string{fmt.Sprintf("error=%v", err)}
-				}
-				return []string{"reset=1"}
-			}
+		if content, ok := registry[dnsutil.Canonical(rules[i].Name)]; ok {
+			rules[i].DynamicContent = content
 		}
 	}
 }
