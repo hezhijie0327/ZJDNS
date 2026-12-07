@@ -34,7 +34,7 @@ func TestCacheStore_MissEchoAuthoritativeScope(t *testing.T) {
 	defer func() { _ = store.Close() }()
 
 	client := ecsOption(24, 0)
-	qctx := (&handler.QueryContext{
+	qctx := initQuestion((&handler.QueryContext{
 		Req:           testQuery(t),
 		Qname:         "example.com.",
 		Qtype:         dns.TypeA,
@@ -50,7 +50,7 @@ func TestCacheStore_MissEchoAuthoritativeScope(t *testing.T) {
 			// The upstream echo: our clamped query + the authoritative's scope.
 			ECS: &edns.ECSOption{Family: 1, SourcePrefix: 24, ScopePrefix: 24, Address: client.Address},
 		},
-	}).InitQuestion()
+	}))
 
 	buildFreshResponse(qctx, qctx.ResolutionResult, store, nil)
 
@@ -74,7 +74,7 @@ func TestCacheStore_MissEchoSilentScope0(t *testing.T) {
 	defer func() { _ = store.Close() }()
 
 	client := ecsOption(24, 5) // client hint — must not become the echo
-	qctx := (&handler.QueryContext{
+	qctx := initQuestion((&handler.QueryContext{
 		Req:           testQuery(t),
 		Qname:         "quiet.example.com.",
 		Qtype:         dns.TypeA,
@@ -89,7 +89,7 @@ func TestCacheStore_MissEchoSilentScope0(t *testing.T) {
 			Cacheable: true,
 			ECS:       nil, // authoritative silent
 		},
-	}).InitQuestion()
+	}))
 
 	buildFreshResponse(qctx, qctx.ResolutionResult, store, nil)
 
@@ -114,7 +114,7 @@ func TestCacheStore_MissEchoNoClientECS(t *testing.T) {
 	defer func() { _ = store.Close() }()
 
 	defaultECS := ecsOption(24, 0)
-	qctx := (&handler.QueryContext{
+	qctx := initQuestion((&handler.QueryContext{
 		Req:           testQuery(t),
 		Qname:         "bare.example.com.",
 		Qtype:         dns.TypeA,
@@ -129,7 +129,7 @@ func TestCacheStore_MissEchoNoClientECS(t *testing.T) {
 			Cacheable: true,
 			ECS:       nil,
 		},
-	}).InitQuestion()
+	}))
 
 	buildFreshResponse(qctx, qctx.ResolutionResult, store, nil)
 

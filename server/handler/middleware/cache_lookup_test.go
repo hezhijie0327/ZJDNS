@@ -38,12 +38,12 @@ func TestCacheLookup_HitRecordsCachedRcode(t *testing.T) {
 		return nil
 	})
 	m := (&Stats{store: store}).Wrap((&CacheLookup{store: store}).Wrap(next))
-	qctx := (&handler.QueryContext{
+	qctx := initQuestion(&handler.QueryContext{
 		Req:      testQuery(t),
 		Qname:    "example.com.",
 		Qtype:    dns.TypeA,
 		Protocol: "udp",
-	}).InitQuestion()
+	})
 	if err := m.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -83,12 +83,12 @@ func TestCacheLookup_StaleRecordsCachedRcode(t *testing.T) {
 		return nil // miss path — unreachable for an expired-but-servable entry
 	})
 	m := (&Stats{store: store}).Wrap((&CacheLookup{store: store}).Wrap(next))
-	qctx := (&handler.QueryContext{
+	qctx := initQuestion(&handler.QueryContext{
 		Req:      testQuery(t),
 		Qname:    "example.com.",
 		Qtype:    dns.TypeA,
 		Protocol: "udp",
-	}).InitQuestion()
+	})
 	if err := m.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}

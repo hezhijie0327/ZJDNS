@@ -17,6 +17,7 @@ import (
 	"zjdns/edns"
 	"zjdns/internal/dns64"
 	"zjdns/internal/log"
+	"zjdns/internal/pending"
 	"zjdns/ruleset"
 	"zjdns/server/defense"
 	"zjdns/server/handler"
@@ -32,11 +33,6 @@ import (
 
 	zdnsutil "zjdns/internal/dnsutil"
 )
-
-// initEDNS creates the EDNS handler and auto-detects ECS subnets.
-func (s *Server) initEDNS(cfg *config.ServerConfig) (*edns.Handler, error) {
-	return edns.NewHandler(cfg.Server.Features.ECS)
-}
 
 // initZoneAndRulesets loads zone-file rules and CIDR/domain matching rulesets
 // from config.  Returns the ruleset engine (nil if none configured) and any
@@ -175,7 +171,7 @@ func (s *Server) initHandler(cfg *config.ServerConfig, cacheStore cache.Store, e
 		Resolver:         dnsResolver,
 		Prober:           prober,
 		PendingReqs:      handler.NewPendingRequests(),
-		PendingRefrs:     handler.NewRefreshGroup(),
+		PendingRefrs:     pending.NewGroup[handler.PendingKey](),
 		DNS64:            nil,
 		Closed:           func() bool { return isClosed() },
 		RefreshGroup:     cacheRefreshGroup,

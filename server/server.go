@@ -112,7 +112,9 @@ func New(cfg *config.ServerConfig) (*Server, error) {
 	)
 	zoneEvaluator := zone.New()
 
-	ednsH, err := s.initEDNS(cfg)
+	// The EDNS handler parses ECS/cookie options and auto-detects the
+	// host's ECS subnets.
+	ednsH, err := edns.NewHandler(cfg.Server.Features.ECS)
 	if err != nil {
 		cancel(err)
 		return nil, fmt.Errorf("EDNS handler init: %w", err)

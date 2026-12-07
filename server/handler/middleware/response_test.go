@@ -55,7 +55,7 @@ func newResponseChain(t *testing.T, secure bool) (handler.QueryHandler, *dns.Msg
 func TestResponseMiddleware_PrePackedFastPath(t *testing.T) {
 	chain, req := newResponseChain(t, false)
 
-	qctx := (&handler.QueryContext{Req: req}).InitQuestion()
+	qctx := initQuestion(&handler.QueryContext{Req: req})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestResponseMiddleware_PrePackedEDNSPath(t *testing.T) {
 	chain, req := newResponseChain(t, false)
 	req.UDPSize = 1232
 
-	qctx := (&handler.QueryContext{Req: req, EDE: &dns.EDE{InfoCode: dns.ExtendedErrorNetworkError}}).InitQuestion()
+	qctx := initQuestion(&handler.QueryContext{Req: req, EDE: &dns.EDE{InfoCode: dns.ExtendedErrorNetworkError}})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestResponseMiddleware_PrePackedUnpackFailure(t *testing.T) {
 	// An EDE forces shouldAddEDNS (the request carries EDNS), driving the
 	// unpack-for-modify path.
 	req.UDPSize = 1232
-	qctx := (&handler.QueryContext{Req: req, EDE: &dns.EDE{InfoCode: dns.ExtendedErrorNetworkError}}).InitQuestion()
+	qctx := initQuestion(&handler.QueryContext{Req: req, EDE: &dns.EDE{InfoCode: dns.ExtendedErrorNetworkError}})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestResponseMiddleware_SecurePaddingSinglePack(t *testing.T) {
 	req.UDPSize = 1232
 	req.Pseudo = append(req.Pseudo, &dns.PADDING{}) // explicit opt-in
 
-	qctx := (&handler.QueryContext{Req: req, IsSecure: true}).InitQuestion()
+	qctx := initQuestion(&handler.QueryContext{Req: req, IsSecure: true})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestResponseMiddleware_DNSSECFilterDO0(t *testing.T) {
 	})
 	chain := (&Response{edns: ednsH}).Wrap(next)
 
-	qctx := (&handler.QueryContext{Req: req}).InitQuestion() // DO=0
+	qctx := initQuestion(&handler.QueryContext{Req: req}) // DO=0
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +273,7 @@ func TestResponseMiddleware_DNSSECFilterDO1(t *testing.T) {
 	})
 	chain := (&Response{edns: ednsH}).Wrap(next)
 
-	qctx := (&handler.QueryContext{Req: req, ClientRequestedDNSSEC: true}).InitQuestion()
+	qctx := initQuestion(&handler.QueryContext{Req: req, ClientRequestedDNSSEC: true})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestResponseMiddleware_EDENeedsRequestEDNS(t *testing.T) {
 				t.Fatal(err)
 			}
 			full := (&Response{edns: ednsH}).Wrap((&EDNS{edns: ednsH}).Wrap(next))
-			qctx := (&handler.QueryContext{Req: req}).InitQuestion()
+			qctx := initQuestion(&handler.QueryContext{Req: req})
 			if err := full.ServeDNS(context.Background(), qctx); err != nil {
 				t.Fatal(err)
 			}
@@ -360,7 +360,7 @@ func TestResponseMiddleware_CacheHitDOEcho(t *testing.T) {
 			req.UDPSize = 1232
 			req.Security = tc.do
 
-			qctx := (&handler.QueryContext{Req: req}).InitQuestion()
+			qctx := initQuestion(&handler.QueryContext{Req: req})
 			if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 				t.Fatal(err)
 			}
@@ -380,7 +380,7 @@ func TestResponseMiddleware_CacheHitCDEcho(t *testing.T) {
 	chain, req := newResponseChain(t, false)
 	req.UDPSize = 1232
 	req.CheckingDisabled = true
-	qctx := (&handler.QueryContext{Req: req}).InitQuestion()
+	qctx := initQuestion(&handler.QueryContext{Req: req})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +391,7 @@ func TestResponseMiddleware_CacheHitCDEcho(t *testing.T) {
 	// Wire fast path: legacy + CD — the CD bit is patched in the header.
 	chain, req = newResponseChain(t, false)
 	req.CheckingDisabled = true
-	qctx = (&handler.QueryContext{Req: req}).InitQuestion()
+	qctx = initQuestion(&handler.QueryContext{Req: req})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +413,7 @@ func TestResponseMiddleware_EDNSClientGetsOPT(t *testing.T) {
 	chain, req := newResponseChain(t, false)
 	req.UDPSize = 1232 // bare EDNS, no options, no DO
 
-	qctx := (&handler.QueryContext{Req: req, IsSecure: true}).InitQuestion()
+	qctx := initQuestion(&handler.QueryContext{Req: req, IsSecure: true})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +440,7 @@ func TestResponseMiddleware_EDNSClientGetsOPT(t *testing.T) {
 func TestResponseMiddleware_LegacyClientNoOPT(t *testing.T) {
 	chain, req := newResponseChain(t, false)
 
-	qctx := (&handler.QueryContext{Req: req, IsSecure: true}).InitQuestion()
+	qctx := initQuestion(&handler.QueryContext{Req: req, IsSecure: true})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -471,7 +471,7 @@ func TestResponseMiddleware_TCPKeepalive(t *testing.T) {
 		if withOption {
 			req.Pseudo = append(req.Pseudo, &dns.TCPKEEPALIVE{})
 		}
-		return (&handler.QueryContext{Req: req, Protocol: protocol}).InitQuestion()
+		return initQuestion(&handler.QueryContext{Req: req, Protocol: protocol})
 	}
 	next := handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
 		res := new(dns.Msg)

@@ -54,7 +54,7 @@ func TestDNS64_CDGatesSynthesis(t *testing.T) {
 		req.Question = []dns.RR{&dns.AAAA{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET}}}
 		req.CheckingDisabled = cd
 		req.Security = do
-		return (&handler.QueryContext{
+		return initQuestion(&handler.QueryContext{
 			Req:    req,
 			Qname:  "example.com.",
 			Qtype:  dns.TypeAAAA,
@@ -66,7 +66,7 @@ func TestDNS64_CDGatesSynthesis(t *testing.T) {
 			// synthesis-eligible shape.
 			Resolved:         true,
 			ResolutionResult: &resolver.QueryResult{Rcode: dns.RcodeSuccess, Cacheable: true},
-		}).InitQuestion()
+		})
 	}
 
 	t.Run("CD+DO skips synthesis", func(t *testing.T) {

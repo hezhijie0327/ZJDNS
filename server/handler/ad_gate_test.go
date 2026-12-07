@@ -51,9 +51,9 @@ func TestDNSSECIncluded(t *testing.T) {
 	}
 }
 
-// TestBuildCacheEntryResponseADGate drives the cache-hit path: a validated
+// TestBuildPrePackedResponseADGate drives the cache-hit path: a validated
 // entry asserts AD only when the requester set DO or AD (RFC 6840 §5.8).
-func TestBuildCacheEntryResponseADGate(t *testing.T) {
+func TestBuildPrePackedResponseADGate(t *testing.T) {
 	entry := &cache.Entry{
 		Timestamp:    time.Now().Unix(),
 		TTL:          300,
@@ -66,14 +66,14 @@ func TestBuildCacheEntryResponseADGate(t *testing.T) {
 	doReq := new(dns.Msg)
 	dnsutil.SetQuestion(doReq, "example.com.", dns.TypeA)
 	doReq.Security = true
-	msg := BuildCacheEntryResponse(doReq, entry, true, false)
+	msg := BuildPrePackedResponse(doReq, entry, false)
 	if !msg.AuthenticatedData {
 		t.Error("DO requester must see AD on a validated entry")
 	}
 
 	plainReq := new(dns.Msg)
 	dnsutil.SetQuestion(plainReq, "example.com.", dns.TypeA)
-	msg = BuildCacheEntryResponse(plainReq, entry, true, false)
+	msg = BuildPrePackedResponse(plainReq, entry, false)
 	if msg.AuthenticatedData {
 		t.Error("plain requester must not see AD (RFC 6840 §5.8)")
 	}

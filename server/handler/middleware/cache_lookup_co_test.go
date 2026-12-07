@@ -69,9 +69,9 @@ func TestCacheLookup_CompactRestoredNonCO(t *testing.T) {
 	req := testQuery(t)
 	req.Question[0].Header().Name = name
 	req.UDPSize = 1232 // EDNS client without the CO bit
-	qctx := runCacheLookupQctx(t, store, (&handler.QueryContext{
+	qctx := runCacheLookupQctx(t, store, initQuestion(&handler.QueryContext{
 		Req: req, Qname: name, Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "udp",
-	}).InitQuestion())
+	}))
 
 	if qctx.Res == nil {
 		t.Fatal("compact-restored entry not served")
@@ -102,9 +102,9 @@ func TestCacheLookup_CompactRestoredCOClient(t *testing.T) {
 	req.Question[0].Header().Name = name
 	req.UDPSize = 1232
 	req.CompactAnswers = true // CO signaled
-	qctx := runCacheLookupQctx(t, store, (&handler.QueryContext{
+	qctx := runCacheLookupQctx(t, store, initQuestion(&handler.QueryContext{
 		Req: req, Qname: name, Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "udp",
-	}).InitQuestion())
+	}))
 
 	if qctx.Res == nil || qctx.Res.Rcode != dns.RcodeNameError {
 		t.Fatalf("CO client rcode = %v (resp %v), want NXDOMAIN preserved", qctx.Res, qctx.Res.Rcode)
@@ -124,9 +124,9 @@ func TestCacheLookup_PlainNXDOMAINUnaffected(t *testing.T) {
 	req := testQuery(t)
 	req.Question[0].Header().Name = name
 	req.UDPSize = 1232
-	qctx := runCacheLookupQctx(t, store, (&handler.QueryContext{
+	qctx := runCacheLookupQctx(t, store, initQuestion(&handler.QueryContext{
 		Req: req, Qname: name, Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "udp",
-	}).InitQuestion())
+	}))
 
 	if qctx.Res == nil || qctx.Res.Rcode != dns.RcodeNameError {
 		t.Fatalf("plain NXDOMAIN rcode = %v, want NXDOMAIN for a non-CO client too", qctx.Res)
@@ -147,11 +147,11 @@ func TestCacheLookup_ScopeEcho(t *testing.T) {
 
 		req := testQuery(t)
 		req.Question[0].Header().Name = name
-		qctx := runCacheLookupQctx(t, store, (&handler.QueryContext{
+		qctx := runCacheLookupQctx(t, store, initQuestion(&handler.QueryContext{
 			Req: req, Qname: name, Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "udp",
 			ECSOpt:        ecsOption(24, 0),
 			ECSFromClient: true,
-		}).InitQuestion())
+		}))
 
 		if qctx.Res == nil {
 			t.Fatal("entry not served")
@@ -167,11 +167,11 @@ func TestCacheLookup_ScopeEcho(t *testing.T) {
 
 		req := testQuery(t)
 		req.Question[0].Header().Name = name
-		qctx := runCacheLookupQctx(t, store, (&handler.QueryContext{
+		qctx := runCacheLookupQctx(t, store, initQuestion(&handler.QueryContext{
 			Req: req, Qname: name, Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "udp",
 			ECSOpt:        ecsOption(24, 8), // nonconformant client hint must not leak into the echo
 			ECSFromClient: true,
-		}).InitQuestion())
+		}))
 
 		if qctx.Res == nil {
 			t.Fatal("entry not served")
@@ -190,10 +190,10 @@ func TestCacheLookup_ScopeEcho(t *testing.T) {
 
 		req := testQuery(t)
 		req.Question[0].Header().Name = name
-		qctx := runCacheLookupQctx(t, store, (&handler.QueryContext{
+		qctx := runCacheLookupQctx(t, store, initQuestion(&handler.QueryContext{
 			Req: req, Qname: name, Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "udp",
 			ECSOpt: defaultECS, // default-ECS injection flows outbound only
-		}).InitQuestion())
+		}))
 
 		if qctx.Res == nil {
 			t.Fatal("entry not served")

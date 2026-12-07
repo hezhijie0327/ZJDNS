@@ -354,9 +354,6 @@ func (s *Server) initPprof(cfg *config.ServerConfig) {
 	}
 }
 
-// ServeDNS delegates to the query handler. Required by server/tls.DNSHandler
-// interface and external benchmarks.
-
 // parseODoHDuration converts a validated key_rotation_* config value to a
 // duration; "" parses to 0 (overlap default).  The value passed LoadConfig's
 // validation already.

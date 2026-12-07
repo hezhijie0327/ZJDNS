@@ -57,11 +57,6 @@ func NewPendingRequests() *PendingRequests {
 	}
 }
 
-// NewRefreshGroup creates a pending group for cache refresh deduplication.
-func NewRefreshGroup() *pending.Group[PendingKey] {
-	return pending.NewGroup[PendingKey]()
-}
-
 // --- Exported methods ---
 
 // Join checks whether an identical query is already in flight.  If so, it

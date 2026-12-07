@@ -44,10 +44,10 @@ func TestZone_MatchNegation(t *testing.T) {
 	}))
 
 	newQctx := func(ip string) *handler.QueryContext {
-		return (&handler.QueryContext{
+		return initQuestion((&handler.QueryContext{
 			Req:      newMsg("example.com.", &dns.A{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET}}),
 			ClientIP: net.ParseIP(ip),
-		}).InitQuestion()
+		}))
 	}
 
 	// 127.0.0.1 has "admin" -> !admin NOT satisfied -> rule doesn't match -> falls through.
@@ -103,10 +103,10 @@ func TestZone_MatchNegation_TwoIPs(t *testing.T) {
 	}))
 
 	newQctx := func(ip string) *handler.QueryContext {
-		return (&handler.QueryContext{
+		return initQuestion((&handler.QueryContext{
 			Req:      newMsg("example.com.", &dns.A{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET}}),
 			ClientIP: net.ParseIP(ip),
-		}).InitQuestion()
+		}))
 	}
 
 	for _, ip := range []string{"10.192.0.1", "10.192.32.1"} {
@@ -145,9 +145,9 @@ func TestZone_RecordsLessNODATA(t *testing.T) {
 		nextCalled = true
 		return nil
 	}))
-	qctx := (&handler.QueryContext{
+	qctx := initQuestion((&handler.QueryContext{
 		Req: newMsg("resolver.arpa.", &dns.A{Hdr: dns.Header{Name: "resolver.arpa.", Class: dns.ClassINET}}),
-	}).InitQuestion()
+	}))
 	if err := h.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}

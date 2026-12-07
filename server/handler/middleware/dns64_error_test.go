@@ -60,14 +60,14 @@ func TestDNS64_ErrorRcodesSynthesize(t *testing.T) {
 			res := &aOnlyResolver{}
 			m := &DNS64{synthesizer: synth, secondary: handler.NewSecondary(nil, res, nil)}
 			qr := &resolver.QueryResult{Rcode: tc.rcode, Cacheable: false, Err: tc.queryErr}
-			qctx := (&handler.QueryContext{
+			qctx := initQuestion(&handler.QueryContext{
 				Req:              newAAAAQuery(t),
 				Qname:            "err.example.com.",
 				Qtype:            dns.TypeAAAA,
 				Qclass:           dns.ClassINET,
 				Resolved:         true,
 				ResolutionResult: qr,
-			}).InitQuestion()
+			})
 			runDNS64(t, m, qctx)
 
 			if res.called != 1 {
@@ -96,14 +96,14 @@ func TestDNS64_NXDOMAINNotSynthesized(t *testing.T) {
 	res := &aOnlyResolver{}
 	m := &DNS64{synthesizer: synth, secondary: handler.NewSecondary(nil, res, nil)}
 	qr := &resolver.QueryResult{Rcode: dns.RcodeNameError, Cacheable: true}
-	qctx := (&handler.QueryContext{
+	qctx := initQuestion(&handler.QueryContext{
 		Req:              newAAAAQuery(t),
 		Qname:            "nx.example.com.",
 		Qtype:            dns.TypeAAAA,
 		Qclass:           dns.ClassINET,
 		Resolved:         true,
 		ResolutionResult: qr,
-	}).InitQuestion()
+	})
 	runDNS64(t, m, qctx)
 
 	if res.called != 0 {
@@ -129,7 +129,7 @@ func TestDNS64_CDDOErrorNotSynthesized(t *testing.T) {
 	req := newAAAAQuery(t)
 	req.CheckingDisabled = true
 	req.Security = true
-	qctx := (&handler.QueryContext{
+	qctx := initQuestion(&handler.QueryContext{
 		Req:                   req,
 		Qname:                 "cd.example.com.",
 		Qtype:                 dns.TypeAAAA,
@@ -137,7 +137,7 @@ func TestDNS64_CDDOErrorNotSynthesized(t *testing.T) {
 		Resolved:              true,
 		ResolutionResult:      qr,
 		ClientRequestedDNSSEC: true,
-	}).InitQuestion()
+	})
 	runDNS64(t, m, qctx)
 
 	if res.called != 0 {

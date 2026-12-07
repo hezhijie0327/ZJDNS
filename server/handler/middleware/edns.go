@@ -142,7 +142,7 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 					log.Debugf("EDNS: bad server cookie length %d (expected %d) from %s, returning BADCOOKIE", len(cookieOpt.ServerCookie), edns.DefaultCookieServerLen, qctx.ClientIP)
 				}
 				qctx.Result = "badcookie"
-				qctx.Res = m.buildBadCookieResponse(req, qctx.ClientIP, cookieOpt, qctx.ECSOpt, qctx.ClientWantsPadding, m.keepaliveFor(qctx), qctx.ClientRequestedDNSSEC)
+				qctx.Res = m.buildBadCookieResponse(req, qctx.ClientIP, cookieOpt, qctx.ECSOpt, qctx.ClientWantsPadding, keepaliveFor(qctx), qctx.ClientRequestedDNSSEC)
 				return nil
 			}
 		}
@@ -166,7 +166,7 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 						log.Debugf("EDNS: bad server cookie (status=%d) from %s, returning BADCOOKIE", cookieStatus, qctx.ClientIP)
 					}
 					qctx.Result = "badcookie"
-					qctx.Res = m.buildBadCookieResponse(req, qctx.ClientIP, cookieOpt, qctx.ECSOpt, qctx.ClientWantsPadding, m.keepaliveFor(qctx), qctx.ClientRequestedDNSSEC)
+					qctx.Res = m.buildBadCookieResponse(req, qctx.ClientIP, cookieOpt, qctx.ECSOpt, qctx.ClientWantsPadding, keepaliveFor(qctx), qctx.ClientRequestedDNSSEC)
 					return nil
 				}
 			}
@@ -212,8 +212,10 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 }
 
 // keepaliveFor computes the RFC 7828 response option value for a query that
-// negotiated TCP keepalive on a stream transport (0 otherwise).
-func (m *EDNS) keepaliveFor(qctx *handler.QueryContext) uint16 {
+// negotiated TCP keepalive on a stream transport (0 otherwise) — shared by
+// the EDNS middleware's BADCOOKIE paths and the Response middleware's
+// general path (one computation, two consumers).
+func keepaliveFor(qctx *handler.QueryContext) uint16 {
 	if edns.QueryTCPKeepalive(qctx.Req) {
 		return edns.TCPKeepaliveTimeout(qctx.Protocol)
 	}

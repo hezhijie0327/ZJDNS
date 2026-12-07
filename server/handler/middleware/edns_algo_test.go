@@ -40,7 +40,7 @@ func TestEDNSMiddleware_ParsesAlgoSignal(t *testing.T) {
 		&dns.DHU{AlgCode: []byte{2}},
 		&dns.N3U{AlgCode: []byte{1}},
 	)
-	qctx := (&handler.QueryContext{Req: req}).InitQuestion()
+	qctx := initQuestion(&handler.QueryContext{Req: req})
 	if err := full.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatalf("ServeDNS: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestEDNSMiddleware_ParsesAlgoSignal(t *testing.T) {
 	// Option-free request → no signal anywhere.
 	capture.question = handler.Question{}
 	req = queryMsg(t)
-	qctx = (&handler.QueryContext{Req: req}).InitQuestion()
+	qctx = initQuestion(&handler.QueryContext{Req: req})
 	if err := full.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatalf("ServeDNS: %v", err)
 	}

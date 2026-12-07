@@ -42,10 +42,6 @@ const (
 	labelNonce   = "odoh nonce"
 )
 
-// suiteSize is the KDF output length Nh for HKDF-SHA256 — the only suite KDF
-// used for the key_id and response derivations by the default configuration.
-const suiteSize = 32
-
 // ErrUnknownKeyID reports a query carrying a key_id no loaded target key
 // matches (RFC 9230 §8: the Target answers 401 Unauthorized).
 var ErrUnknownKeyID = errors.New("unknown key id")

@@ -89,14 +89,14 @@ func TestServeExpiredWithRefresh_BackgroundExitNeverReleasesGate(t *testing.T) {
 		t.Fatal("gate must be free at start")
 	}
 
-	qctx := (&handler.QueryContext{
+	qctx := initQuestion(&handler.QueryContext{
 		Req:       testQuery(t),
 		Qname:     qname,
 		Qtype:     qtype,
 		StartTime: time.Now().Unix(),
 		Protocol:  "udp",
 		Res:       handler.BuildResponseMsg(testQuery(t)),
-	}).InitQuestion()
+	})
 	_ = c.serveExpiredWithRefresh(qctx, qname, qtype, qclass, nil, nil)
 
 	// serveExpiredWithRefresh returned via the timer path — the foreground
@@ -146,7 +146,7 @@ func serveExpiredFast(t *testing.T, qr *resolver.QueryResult, outbound *edns.ECS
 	}
 
 	qname, qtype, qclass := "example.com.", dns.TypeA, uint16(dns.ClassINET)
-	qctx := (&handler.QueryContext{
+	qctx := initQuestion(&handler.QueryContext{
 		Req:         testQuery(t),
 		Qname:       qname,
 		Qtype:       qtype,
@@ -154,7 +154,7 @@ func serveExpiredFast(t *testing.T, qr *resolver.QueryResult, outbound *edns.ECS
 		Protocol:    "udp",
 		Res:         handler.BuildResponseMsg(testQuery(t)),
 		ECSOutbound: outbound,
-	}).InitQuestion()
+	})
 	_ = c.serveExpiredWithRefresh(qctx, qname, qtype, qclass, nil, nil)
 	if err := g.Wait(); err != nil {
 		t.Fatalf("refresh group: %v", err)

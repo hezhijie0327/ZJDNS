@@ -49,7 +49,7 @@ func BenchmarkResponseServePrePacked(b *testing.B) {
 	chain := m.Wrap(next)
 
 	b.Run("direct-wire", func(b *testing.B) {
-		qctx := (&handler.QueryContext{Req: req}).InitQuestion()
+		qctx := initQuestion(&handler.QueryContext{Req: req})
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
@@ -62,7 +62,7 @@ func BenchmarkResponseServePrePacked(b *testing.B) {
 		}
 	})
 	b.Run("unpack-EDNS", func(b *testing.B) {
-		qctx := (&handler.QueryContext{Req: req, EDE: &dns.EDE{InfoCode: dns.ExtendedErrorNetworkError}}).InitQuestion()
+		qctx := initQuestion(&handler.QueryContext{Req: req, EDE: &dns.EDE{InfoCode: dns.ExtendedErrorNetworkError}})
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
@@ -118,7 +118,7 @@ func BenchmarkResponseServeLargeWire(b *testing.B) {
 	})
 	chain := m.Wrap(next)
 
-	qctx := (&handler.QueryContext{Req: req}).InitQuestion() // DO=0, ResHasDNSSEC unset → pure fast path
+	qctx := initQuestion(&handler.QueryContext{Req: req}) // DO=0, ResHasDNSSEC unset → pure fast path
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

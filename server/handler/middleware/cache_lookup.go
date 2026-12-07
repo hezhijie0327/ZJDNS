@@ -179,7 +179,7 @@ func (m *CacheLookup) serveSynthesized(ctx context.Context, qctx *handler.QueryC
 // CacheLookup and CacheStore.
 func buildCacheResponse(qctx *handler.QueryContext, entry *cache.Entry, isExpired bool) *dns.Msg {
 	qctx.ResHasDNSSEC = entry.HasDNSSEC
-	msg := handler.BuildCacheEntryResponse(qctx.Req, entry, qctx.ClientRequestedDNSSEC, isExpired)
+	msg := handler.BuildPrePackedResponse(qctx.Req, entry, isExpired)
 
 	// RFC 9824 §5.1: EDNS is a hop-by-hop signal — a cached NXDOMAIN whose
 	// rcode was restored from a compact answer's NXNAME signal may be shown

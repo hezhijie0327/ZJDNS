@@ -22,7 +22,7 @@ func TestValidation_NoQuestions(t *testing.T) {
 		nextCalled = true
 		return nil
 	}))
-	qctx := (&handler.QueryContext{Req: new(dns.Msg)}).InitQuestion()
+	qctx := initQuestion(&handler.QueryContext{Req: new(dns.Msg)})
 	_ = h.ServeDNS(context.Background(), qctx)
 	if nextCalled {
 		t.Error("next should not be called for empty questions")
@@ -36,9 +36,9 @@ func TestValidation_ValidQuery(t *testing.T) {
 		nextCalled = true
 		return nil
 	}))
-	qctx := (&handler.QueryContext{
+	qctx := initQuestion((&handler.QueryContext{
 		Req: newMsg("example.com.", &dns.A{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET}}),
-	}).InitQuestion()
+	}))
 	_ = h.ServeDNS(context.Background(), qctx)
 	if !nextCalled {
 		t.Error("next should be called for valid query")
@@ -55,9 +55,9 @@ func TestValidation_ANY_PassesThrough(t *testing.T) {
 		nextCalled = true
 		return nil
 	}))
-	qctx := (&handler.QueryContext{
+	qctx := initQuestion((&handler.QueryContext{
 		Req: newMsg("example.com.", &dns.ANY{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET}}),
-	}).InitQuestion()
+	}))
 	_ = h.ServeDNS(context.Background(), qctx)
 	if !nextCalled {
 		t.Error("next should be called for ANY query (RFC 8482 minimal response)")
@@ -74,9 +74,9 @@ func TestValidation_NXNAME_Rejected(t *testing.T) {
 		nextCalled = true
 		return nil
 	}))
-	qctx := (&handler.QueryContext{
+	qctx := initQuestion((&handler.QueryContext{
 		Req: newMsg("example.com.", &dns.NXNAME{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET}}),
-	}).InitQuestion()
+	}))
 	_ = h.ServeDNS(context.Background(), qctx)
 	if nextCalled {
 		t.Error("next should not be called for NXNAME query")
@@ -97,9 +97,9 @@ func TestValidation_LongDomain(t *testing.T) {
 		return nil
 	}))
 	longName := strings.Repeat("a", 260) + ".com."
-	qctx := (&handler.QueryContext{
+	qctx := initQuestion((&handler.QueryContext{
 		Req: newMsg(longName, &dns.A{Hdr: dns.Header{Name: longName, Class: dns.ClassINET}}),
-	}).InitQuestion()
+	}))
 	_ = h.ServeDNS(context.Background(), qctx)
 	if nextCalled {
 		t.Error("long domain should be rejected")

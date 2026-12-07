@@ -10,7 +10,10 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
-// Response is the outermost middleware.  It applies EDNS options
+// Response finalises every response: pre-packed wires serve directly;
+// anything else unpacks for modification and re-applies the negotiated EDNS
+// options (ECS echo, cookie, EDE, padding, keepalive, NSID).  It sits inside
+// Stats (the journal wraps the full chain) and outside EDNS.
 // (ECS, Cookie, EDE, padding, TCP keepalive) to the final response.
 // It always runs — for short-circuited and freshly resolved responses alike.
 type Response struct {
@@ -130,10 +133,7 @@ func (m *Response) ednsStateFor(qctx *handler.QueryContext) ednsState {
 	if qctx.ECSFromClient {
 		ecsOpt = qctx.ECSOpt
 	}
-	var keepalive uint16
-	if edns.QueryTCPKeepalive(qctx.Req) {
-		keepalive = edns.TCPKeepaliveTimeout(qctx.Protocol)
-	}
+	keepalive := keepaliveFor(qctx)
 	// RFC 5001 §2.2: option-in → option-out — NSID is emitted only for
 	// queries that carried the option (any query payload ignored per
 	// §2.2); emission additionally rides shouldAddEDNS (the RFC 6891

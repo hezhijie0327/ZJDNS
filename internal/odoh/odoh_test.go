@@ -34,6 +34,11 @@ const (
 // verified against the specification rather than merely against themselves.
 
 // refLabeledExtract implements RFC 9180 §4 LabeledExtract.
+// suiteSize is the KDF output length Nh for HKDF-SHA256 — the only suite
+// KDF used by the default configuration (the cross-implementation vectors
+// expand to this length).
+const suiteSize = 32
+
 func refLabeledExtract(t *testing.T, suiteID, salt []byte, label string, ikm []byte) []byte {
 	t.Helper()
 	labeled := make([]byte, 0, len("HPKE-v1")+len(suiteID)+len(label)+len(ikm))

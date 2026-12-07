@@ -176,7 +176,15 @@ func New(opts *Options) (*Server, error) {
 		serverCtx:   serverCtx,
 		dotConns:    make(map[net.Conn]struct{}),
 	}
-	s.dohHTTP = applyODOH(opts.ODOHMiddleware, http.HandlerFunc(s.serveDOH))
+	// The oDoH TLCP family rides this DoH handler as a plain HTTP middleware
+	// (built by the shared service in server/protocol/odoh — one HPKE
+	// identity across the TLS, QUIC, and TLCP families); nil = family off on
+	// this listener.  This package owns the integration point and never
+	// touches oDoH state.
+	s.dohHTTP = http.HandlerFunc(s.serveDOH)
+	if opts.ODOHMiddleware != nil {
+		s.dohHTTP = opts.ODOHMiddleware(s.dohHTTP)
+	}
 
 	displayCertificateInfo(&signCert)
 

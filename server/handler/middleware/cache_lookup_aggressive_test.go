@@ -52,12 +52,12 @@ func runCacheLookup(t *testing.T, store cache.Store, aggressive, dns64 bool, req
 		aggressiveNSEC: aggressive,
 		dns64:          dns64,
 	}).Wrap(next))
-	qctx := (&handler.QueryContext{
+	qctx := initQuestion(&handler.QueryContext{
 		Req:      req,
 		Qname:    qname,
 		Qtype:    qtype,
 		Protocol: "udp",
-	}).InitQuestion()
+	})
 	err := m.ServeDNS(context.Background(), qctx)
 	return qctx, nextRan, err
 }

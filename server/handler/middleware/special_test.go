@@ -23,7 +23,7 @@ func specialQctx(t *testing.T, qname string, rr dns.RR) *handler.QueryContext {
 	rr.Header().Class = dns.ClassINET
 	req := new(dns.Msg)
 	req.Question = []dns.RR{rr}
-	return (&handler.QueryContext{Req: req}).InitQuestion()
+	return initQuestion(&handler.QueryContext{Req: req})
 }
 
 // TestSpecialDomain_Standalone verifies the registry handling works without

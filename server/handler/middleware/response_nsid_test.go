@@ -52,7 +52,7 @@ func TestResponseMiddleware_NSIDOptionInOut(t *testing.T) {
 	req.UDPSize = 1232 // EDNS client
 	req.Pseudo = []dns.RR{&dns.NSID{}}
 
-	qctx := (&handler.QueryContext{Req: req}).InitQuestion()
+	qctx := initQuestion(&handler.QueryContext{Req: req})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestResponseMiddleware_NSIDOptionInOut(t *testing.T) {
 	req2 := new(dns.Msg)
 	req2.Question = []dns.RR{&dns.A{Hdr: dns.Header{Name: "plain.example.com.", Class: dns.ClassINET}}}
 	req2.UDPSize = 1232
-	qctx2 := (&handler.QueryContext{Req: req2}).InitQuestion()
+	qctx2 := initQuestion(&handler.QueryContext{Req: req2})
 	if err := chain.ServeDNS(context.Background(), qctx2); err != nil {
 		t.Fatal(err)
 	}

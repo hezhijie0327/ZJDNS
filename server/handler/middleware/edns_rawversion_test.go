@@ -78,7 +78,7 @@ func TestEDNSMiddleware_RawVersionBADVERS(t *testing.T) {
 		if req.Version != v {
 			t.Fatalf("v=%d: EnsureFullUnpack lost Version (now %d)", v, req.Version)
 		}
-		qctx := (&handler.QueryContext{Req: req}).InitQuestion()
+		qctx := initQuestion(&handler.QueryContext{Req: req})
 		if err := h.ServeDNS(context.Background(), qctx); err != nil {
 			t.Fatalf("v=%d: serve: %v", v, err)
 		}

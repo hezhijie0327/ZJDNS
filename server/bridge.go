@@ -102,7 +102,7 @@ func truncateWire(wire []byte) []byte {
 // within the kept prefix.
 func truncateWireStaged(data []byte, budget int) []byte {
 	if len(data) < dns.MsgPrefixSize+dns.MsgHeaderSize {
-		return truncateWire(data)
+		return zdnsutil.TruncateWire(data)
 	}
 	// Caller contract is "called only over budget"; stay byte-neutral below it.
 	if len(data)-dns.MsgPrefixSize <= budget {
@@ -119,7 +119,7 @@ func truncateWireStaged(data []byte, budget int) []byte {
 		if !ok || off+4 > len(wire) {
 			// Malformed (or incomplete) question — the TC fallback owns the
 			// wire from here.
-			return truncateWire(data)
+			return zdnsutil.TruncateWire(data)
 		}
 		pos = off + 4 // QTYPE(2) + QCLASS(2)
 	}
@@ -144,7 +144,7 @@ func truncateWireStaged(data []byte, budget int) []byte {
 			}
 		}
 	}
-	return truncateWire(data) // malformed or answer itself over budget — TC path
+	return zdnsutil.TruncateWire(data) // malformed or answer itself over budget — TC path
 }
 
 // cutWireSections produces the staged view of data keeping everything

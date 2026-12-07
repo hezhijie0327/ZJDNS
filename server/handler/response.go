@@ -54,19 +54,13 @@ func DNSSECIncluded(qctx *QueryContext) bool {
 	return false
 }
 
-// BuildCacheEntryResponse builds a DNS response from a cache entry, applying
-// TTL deduction for fresh entries or cyclical stale-TTL for expired entries.
-// When isExpired is true, the caller should set qctx.EDE after calling.
-func BuildCacheEntryResponse(req *dns.Msg, entry *cache.Entry, dnssecOK, isExpired bool) *dns.Msg {
-	return buildFromPrePacked(req, entry, isExpired)
-}
-
-// buildFromPrePacked adjusts TTLs in the pre-packed response wire, restores
-// the client's original question case, and returns a dns.Msg with Data
-// already populated — the Response middleware serves the wire directly when
-// no EDNS modification is needed (bridge.go then skips packSafe for such
-// messages).
-func buildFromPrePacked(req *dns.Msg, entry *cache.Entry, isExpired bool) *dns.Msg {
+// BuildPrePackedResponse adjusts TTLs in a cache entry's pre-packed response
+// wire, restores the client's original question case, and returns a dns.Msg
+// with Data already populated — the Response middleware serves the wire
+// directly when no EDNS modification is needed (bridge.go then skips
+// packSafe for such messages).  When isExpired is true the caller should set
+// qctx.EDE after calling.
+func BuildPrePackedResponse(req *dns.Msg, entry *cache.Entry, isExpired bool) *dns.Msg {
 	// The entry is per-Get memory (never shared or re-read after this call) —
 	// adjust TTLs in place instead of copying the wire.
 	wire := entry.ResponseWire

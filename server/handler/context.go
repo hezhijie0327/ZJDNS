@@ -2,7 +2,6 @@ package handler
 
 import (
 	"net"
-	"strings"
 	"zjdns/edns"
 	"zjdns/server/resolver"
 
@@ -85,28 +84,4 @@ type QueryContext struct {
 	Qname  string // canonical question name (lowercased FQDN)
 	Qtype  uint16 // question type (A, AAAA, etc.)
 	Qclass uint16 // question class (IN, CHAOS, ...)
-}
-
-// InitQuestion pre-extracts the canonical question fields from Req.  It is
-// the constructor contract of QueryContext: ServeDNS performs the equivalent
-// inline on entry (pool reuse — zero extra calls on the hot path), and any
-// code that hand-builds a QueryContext — tests — must call it after setting
-// Req.  Each field is derived independently when unset (Qname "" / Qtype 0 /
-// Qclass 0 are never valid question values); a Req without a question is a
-// no-op.
-func (qctx *QueryContext) InitQuestion() *QueryContext {
-	if qctx.Req == nil || len(qctx.Req.Question) == 0 {
-		return qctx
-	}
-	qd := qctx.Req.Question[0]
-	if qctx.Qname == "" {
-		qctx.Qname = strings.ToLower(qd.Header().Name)
-	}
-	if qctx.Qtype == 0 {
-		qctx.Qtype = dns.RRToType(qd)
-	}
-	if qctx.Qclass == 0 {
-		qctx.Qclass = qd.Header().Class
-	}
-	return qctx
 }

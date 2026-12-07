@@ -42,53 +42,53 @@ func unpackedQuestion(t *testing.T, msg *dns.Msg) string {
 	return got.Question[0].Header().Name
 }
 
-func TestBuildCacheEntryResponse_EchoesClientCase(t *testing.T) {
+func TestBuildPrePackedResponse_EchoesClientCase(t *testing.T) {
 	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	entry := newCachedEntry(t, store, "www.example.com.", 300)
 
 	req := new(dns.Msg)
 	dnsutil.SetQuestion(req, "wWw.ExAmPle.CoM.", dns.TypeA, dns.ClassINET)
 
-	msg := BuildCacheEntryResponse(req, entry, false, false)
+	msg := BuildPrePackedResponse(req, entry, false)
 	if got := unpackedQuestion(t, msg); got != "wWw.ExAmPle.CoM." {
 		t.Fatalf("fresh hit echoes %q, want client case %q", got, "wWw.ExAmPle.CoM.")
 	}
 }
 
-func TestBuildCacheEntryResponse_StaleEchoesClientCase(t *testing.T) {
+func TestBuildPrePackedResponse_StaleEchoesClientCase(t *testing.T) {
 	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	entry := newCachedEntry(t, store, "www.example.com.", 300)
 
 	req := new(dns.Msg)
 	dnsutil.SetQuestion(req, "wWw.ExAmPle.CoM.", dns.TypeA, dns.ClassINET)
 
-	msg := BuildCacheEntryResponse(req, entry, false, true)
+	msg := BuildPrePackedResponse(req, entry, true)
 	if got := unpackedQuestion(t, msg); got != "wWw.ExAmPle.CoM." {
 		t.Fatalf("stale hit echoes %q, want client case %q", got, "wWw.ExAmPle.CoM.")
 	}
 }
 
-func TestBuildCacheEntryResponse_NilReqServesCanonical(t *testing.T) {
+func TestBuildPrePackedResponse_NilReqServesCanonical(t *testing.T) {
 	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	entry := newCachedEntry(t, store, "www.example.com.", 300)
 
-	msg := BuildCacheEntryResponse(nil, entry, false, false)
+	msg := BuildPrePackedResponse(nil, entry, false)
 	if got := unpackedQuestion(t, msg); got != "www.example.com." {
 		t.Fatalf("nil req serves %q, want canonical %q", got, "www.example.com.")
 	}
 }
 
-func TestBuildCacheEntryResponse_EmptyQuestionServesCanonical(t *testing.T) {
+func TestBuildPrePackedResponse_EmptyQuestionServesCanonical(t *testing.T) {
 	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	entry := newCachedEntry(t, store, "www.example.com.", 300)
 
-	msg := BuildCacheEntryResponse(new(dns.Msg), entry, false, false)
+	msg := BuildPrePackedResponse(new(dns.Msg), entry, false)
 	if got := unpackedQuestion(t, msg); got != "www.example.com." {
 		t.Fatalf("empty question serves %q, want canonical %q", got, "www.example.com.")
 	}
 }
 
-func TestBuildCacheEntryResponse_DigitsLabel(t *testing.T) {
+func TestBuildPrePackedResponse_DigitsLabel(t *testing.T) {
 	// Digit labels are non-letter bytes that must byte-match the stored
 	// canonical name; letters still adopt the client case.
 	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
@@ -97,23 +97,23 @@ func TestBuildCacheEntryResponse_DigitsLabel(t *testing.T) {
 	req := new(dns.Msg)
 	dnsutil.SetQuestion(req, "wWw.ExAmPle.123.CoM.", dns.TypeA, dns.ClassINET)
 
-	msg := BuildCacheEntryResponse(req, entry, false, false)
+	msg := BuildPrePackedResponse(req, entry, false)
 	if got := unpackedQuestion(t, msg); got != "wWw.ExAmPle.123.CoM." {
 		t.Fatalf("digit-label name echoes %q, want client case %q", got, "wWw.ExAmPle.123.CoM.")
 	}
 }
 
-func TestBuildCacheEntryResponse_RootServesCanonical(t *testing.T) {
+func TestBuildPrePackedResponse_RootServesCanonical(t *testing.T) {
 	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	entry := newCachedEntry(t, store, ".", 300)
 
-	msg := BuildCacheEntryResponse(new(dns.Msg), entry, false, false)
+	msg := BuildPrePackedResponse(new(dns.Msg), entry, false)
 	if got := unpackedQuestion(t, msg); got != "." {
 		t.Fatalf("root name serves %q, want canonical %q", got, ".")
 	}
 }
 
-func TestBuildCacheEntryResponse_MismatchedCaseLengthServesCanonical(t *testing.T) {
+func TestBuildPrePackedResponse_MismatchedCaseLengthServesCanonical(t *testing.T) {
 	// A defensive case: a request whose packed question does not match the
 	// stored wire's question length must leave the wire untouched (never
 	// corrupt the response) — the canonical name is served.
@@ -123,7 +123,7 @@ func TestBuildCacheEntryResponse_MismatchedCaseLengthServesCanonical(t *testing.
 	req := new(dns.Msg)
 	dnsutil.SetQuestion(req, "www.other-example.com.", dns.TypeA, dns.ClassINET)
 
-	msg := BuildCacheEntryResponse(req, entry, false, false)
+	msg := BuildPrePackedResponse(req, entry, false)
 	if got := unpackedQuestion(t, msg); got != "www.example.com." {
 		t.Fatalf("length-mismatched question serves %q, want stored canonical %q", got, "www.example.com.")
 	}

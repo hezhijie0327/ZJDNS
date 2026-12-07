@@ -58,7 +58,7 @@ func TestEDNSMiddleware_BadCookieSingleOption(t *testing.T) {
 	// 8-byte client cookie + 15-byte server cookie (hex): the server cookie
 	// length != 16 triggers the RFC 7873 BADCOOKIE path.
 	req := queryMsg(t, &dns.COOKIE{Cookie: "0123456789abcdef0123456789abcde0"}) // 16 + 15 hex chars
-	qctx := (&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1)}).InitQuestion()
+	qctx := initQuestion(&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1)})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestEDNSMiddleware_BadVers(t *testing.T) {
 		t.Fatalf("entry unpack: %v", err)
 	}
 
-	qctx := (&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1)}).InitQuestion()
+	qctx := initQuestion(&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1)})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestEDNSMiddleware_BadVersPadding(t *testing.T) {
 	// the PADDING bytes persist in Pseudo, so the wire stays aligned).
 	_, chain := newEDNSChain(t)
 	req := badVersRequest(t, &dns.PADDING{})
-	qctx := (&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1), IsSecure: true}).InitQuestion()
+	qctx := initQuestion(&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1), IsSecure: true})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestEDNSMiddleware_BadVersPadding(t *testing.T) {
 	// Plaintext: zero-length carrier, no alignment.
 	_, chain = newEDNSChain(t)
 	req = badVersRequest(t, &dns.PADDING{})
-	qctx = (&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1)}).InitQuestion()
+	qctx = initQuestion(&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1)})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestEDNSMiddleware_BadVersPadding(t *testing.T) {
 	// Secure but opted out: still just the carrier, no alignment.
 	_, chain = newEDNSChain(t)
 	req = badVersRequest(t) // no PADDING option — explicit opt-out
-	qctx = (&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1), IsSecure: true}).InitQuestion()
+	qctx = initQuestion(&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1), IsSecure: true})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestEDNSMiddleware_MalformedECSFormErrCarriesOPT(t *testing.T) {
 	chain := (&Response{edns: ednsH}).Wrap((&EDNS{edns: stub}).Wrap(next))
 
 	req := queryMsg(t) // EDNS present, no SUBNET on the wire
-	qctx := (&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1)}).InitQuestion()
+	qctx := initQuestion(&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1)})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +271,7 @@ func TestEDNSMiddleware_DefaultECSNotEchoed(t *testing.T) {
 
 	t.Run("no client ECS", func(t *testing.T) {
 		req := queryMsg(t) // EDNS, no SUBNET
-		qctx := (&handler.QueryContext{Req: req}).InitQuestion()
+		qctx := initQuestion(&handler.QueryContext{Req: req})
 		if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 			t.Fatal(err)
 		}
@@ -288,7 +288,7 @@ func TestEDNSMiddleware_DefaultECSNotEchoed(t *testing.T) {
 
 	t.Run("client ECS echoed", func(t *testing.T) {
 		req := queryMsg(t, &dns.SUBNET{Family: 1, Netmask: 32, Address: netip.MustParseAddr("203.0.113.77")})
-		qctx := (&handler.QueryContext{Req: req}).InitQuestion()
+		qctx := initQuestion(&handler.QueryContext{Req: req})
 		if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 			t.Fatal(err)
 		}

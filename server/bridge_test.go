@@ -29,7 +29,7 @@ func TestTruncateWire(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	truncated := truncateWire(msg.Data)
+	truncated := zdnsutil.TruncateWire(msg.Data)
 
 	// TC bit set (flags byte 2, bit 0x02).
 	if truncated[dns.MsgPrefixSize+2]&0x02 == 0 {
@@ -76,7 +76,7 @@ func TestTruncateWire_KeepsOPT(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	truncated := truncateWire(msg.Data)
+	truncated := zdnsutil.TruncateWire(msg.Data)
 
 	if ar := binary.BigEndian.Uint16(truncated[dns.MsgPrefixSize+10 : dns.MsgPrefixSize+12]); ar != 1 {
 		t.Errorf("ARCOUNT = %d, want 1 (OPT preserved)", ar)
@@ -113,11 +113,11 @@ func TestTruncateWire_KeepsOPT(t *testing.T) {
 
 // TestTruncateWire_Malformed verifies defensive handling of short wires.
 func TestTruncateWire_Malformed(t *testing.T) {
-	if got := truncateWire(nil); got != nil {
+	if got := zdnsutil.TruncateWire(nil); got != nil {
 		t.Error("nil wire must stay nil")
 	}
 	short := []byte{0, 1, 2, 3}
-	if got := truncateWire(short); len(got) != len(short) {
+	if got := zdnsutil.TruncateWire(short); len(got) != len(short) {
 		t.Errorf("short wire changed length: %d → %d", len(short), len(got))
 	}
 }

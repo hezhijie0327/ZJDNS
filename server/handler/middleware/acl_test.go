@@ -129,7 +129,7 @@ func TestACL_ChainRefusal(t *testing.T) {
 
 	// Denied by IP: REFUSED + EDE 18 Prohibited + Result "acl", next not reached.
 	req := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
-	qctx := (&handler.QueryContext{Req: req, ClientIP: net.ParseIP("192.0.2.9"), Qname: "example.com.", Qtype: dns.TypeA}).InitQuestion()
+	qctx := initQuestion(&handler.QueryContext{Req: req, ClientIP: net.ParseIP("192.0.2.9"), Qname: "example.com.", Qtype: dns.TypeA})
 	if err := h.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatalf("ServeDNS error = %v", err)
 	}
@@ -147,7 +147,7 @@ func TestACL_ChainRefusal(t *testing.T) {
 	}
 
 	// Denied by name while the IP itself is unlisted.
-	qctxN := (&handler.QueryContext{Req: req, ClientIP: net.ParseIP("198.51.100.1"), ClientName: "badclient", Qname: "example.com.", Qtype: dns.TypeA}).InitQuestion()
+	qctxN := initQuestion(&handler.QueryContext{Req: req, ClientIP: net.ParseIP("198.51.100.1"), ClientName: "badclient", Qname: "example.com.", Qtype: dns.TypeA})
 	if err := h.ServeDNS(context.Background(), qctxN); err != nil {
 		t.Fatalf("ServeDNS error = %v", err)
 	}
@@ -156,7 +156,7 @@ func TestACL_ChainRefusal(t *testing.T) {
 	}
 
 	// Permitted client reaches next untouched.
-	qctx2 := (&handler.QueryContext{Req: req, ClientIP: net.ParseIP("203.0.113.5"), Qname: "example.com.", Qtype: dns.TypeA}).InitQuestion()
+	qctx2 := initQuestion(&handler.QueryContext{Req: req, ClientIP: net.ParseIP("203.0.113.5"), Qname: "example.com.", Qtype: dns.TypeA})
 	if err := h.ServeDNS(context.Background(), qctx2); err != nil {
 		t.Fatalf("ServeDNS error = %v", err)
 	}

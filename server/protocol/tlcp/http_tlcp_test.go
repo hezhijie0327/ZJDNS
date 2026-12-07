@@ -150,7 +150,9 @@ func TestODOHRoutesOnDOHTLCP(t *testing.T) {
 		})
 	}
 	s := &Server{handler: &ipCaptureHandler{}}
-	s.dohHTTP = applyODOH(oDoHMW, http.HandlerFunc(s.serveDOH))
+	// The production wrap lives inline in New (nil middleware = family off).
+	s.dohHTTP = http.HandlerFunc(s.serveDOH)
+	s.dohHTTP = oDoHMW(s.dohHTTP)
 
 	proxy := func(h http.Handler) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()

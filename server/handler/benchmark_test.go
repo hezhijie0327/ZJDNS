@@ -31,7 +31,7 @@ func BenchmarkPatchQuestionCase(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		msg := BuildCacheEntryResponse(req, entry, false, false)
+		msg := BuildPrePackedResponse(req, entry, false)
 		if msg == nil {
 			b.Fatal("nil response")
 		}
