@@ -236,6 +236,25 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 					queryResult = r.queryClient.ExecuteQuery(retryCtx, msg, server)
 					retryCancel()
 				}
+				// RFC 7871 §7.1.2: a REFUSED response to an ECS-bearing query
+				// is retried without ECS — the upstream may reject the option
+				// itself, and the optionless retry distinguishes that from a
+				// plain "not responsible for the name" refusal.  Same fresh
+				// request-ctx budget as the MQTYPE fallback above: an
+				// exhausted or fan-out-cancelled execCtx must not block the
+				// retry, while a client disconnect still propagates.
+				if queryResult.Response != nil &&
+					queryResult.Response.Rcode == dns.RcodeRefused &&
+					hasSUBNET(msg.Pseudo) {
+					pool.DefaultMessage.Put(queryResult.Response)
+					msg.Pseudo = removeSUBNET(msg.Pseudo)
+					if log.IsDebug() {
+						log.Debugf("UPSTREAM: %s REFUSED with ECS for %s %s — retrying without ECS (RFC 7871 §7.1.2)", server.Address, question.Name, dns.TypeToString[question.Qtype])
+					}
+					retryCtx, retryCancel := context.WithTimeout(ctx, config.DefaultDNSQueryTimeout)
+					queryResult = r.queryClient.ExecuteQuery(retryCtx, msg, server)
+					retryCancel()
+				}
 				pool.DefaultMessage.Put(msg)
 
 				if queryResult.Error == nil && queryResult.Response != nil {

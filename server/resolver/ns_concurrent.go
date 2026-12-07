@@ -189,6 +189,24 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 				result = r.resolver.queryClient.ExecuteQuery(retryCtx, msg, server)
 				retryCancel()
 			}
+			// RFC 7871 §7.3: a REFUSED response from an authority to an
+			// ECS-bearing query is retried without ECS — REFUSED is the
+			// common convention for "not responsible for the name", and the
+			// optionless retry distinguishes an ECS-rejecting authority from
+			// a plain zone-cut refusal.  Same root-ctx budget as the MQTYPE
+			// fallback above.
+			if result.Response != nil &&
+				result.Response.Rcode == dns.RcodeRefused &&
+				hasSUBNET(msg.Pseudo) {
+				if log.IsDebug() {
+					log.Debugf("RECURSION: ns=%s REFUSED with ECS for %s %s — retrying without ECS (RFC 7871 §7.3)", server.Address, question.Name, dns.TypeToString[question.Qtype])
+				}
+				pool.DefaultMessage.Put(result.Response)
+				msg.Pseudo = removeSUBNET(msg.Pseudo)
+				retryCtx, retryCancel := context.WithTimeout(ctx, config.DefaultDNSQueryTimeout)
+				result = r.resolver.queryClient.ExecuteQuery(retryCtx, msg, server)
+				retryCancel()
+			}
 			if result.Error == nil && result.Response != nil {
 				// RFC 5452 §9.3: reject responses that do not echo the query's
 				// question — a replayed signed response for a different name
