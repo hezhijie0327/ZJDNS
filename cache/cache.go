@@ -37,6 +37,11 @@ type StoreReader interface {
 	// answer (positive only) and authority proof records.
 	SynthesizeWildcard(qname string, qtype, qclass uint16) (answer, authority []dns.RR, ok bool)
 	LatencyLastProbe(ip string) (int64, bool)
+	// Latency returns the smoothed probe latency for an IP in milliseconds.
+	// ok is false when the IP has never been probed or the entry is past
+	// the stale window — consumers rank by latency, NOT by LatencyLastProbe
+	// (which carries the probe timestamp and would order by probe recency).
+	Latency(ip string) (int, bool)
 }
 
 // StoreWriter is the write subset of Store.  Consumers that only need to

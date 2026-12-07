@@ -181,7 +181,7 @@ func (r *Recursive) sortAddrsByLatency(addrs []string) []string {
 	// O(n log n) times. Sort an index slice so the pre-resolved hosts stay
 	// positionally aligned with addrs.
 	hosts := make([]string, len(addrs))
-	lat := make(map[string]int64, len(addrs))
+	lat := make(map[string]int, len(addrs))
 	probed := make(map[string]bool, len(addrs))
 	for i, a := range addrs {
 		host, _, err := net.SplitHostPort(a)
@@ -189,7 +189,7 @@ func (r *Recursive) sortAddrsByLatency(addrs []string) []string {
 			host = a
 		}
 		hosts[i] = host
-		if ms, ok := r.cache.LatencyLastProbe(host); ok {
+		if ms, ok := r.cache.Latency(host); ok {
 			lat[host] = ms
 			probed[host] = true
 		}

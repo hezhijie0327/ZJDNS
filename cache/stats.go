@@ -251,6 +251,25 @@ func (s *Cache) LatencyLastProbe(ip string) (int64, bool) {
 	return e.lastProbe, true
 }
 
+// Latency returns the smoothed probe latency for an IP in milliseconds.
+// A memory miss is retried against the latency spill tier (promoting on
+// hit); entries past the stale window read as a miss (lazy expiry).
+func (s *Cache) Latency(ip string) (int, bool) {
+	e, ok := s.latencies.Get(ip)
+	if !ok && s.spillLat != nil {
+		if lat, spillOK := s.getLatencyFromSpill(ip); spillOK {
+			e, ok = lat, true
+		}
+	}
+	if !ok {
+		return 0, false
+	}
+	if e.lastProbe == 0 || e.lastProbe < log.NowUnix()-defaultStaleMaxAge {
+		return 0, false
+	}
+	return e.latency, true
+}
+
 // PruneQueryJournal is a no-op: the query journal is pure memory (per-RCODE
 // top-N counters, bounded by topk capacity) and never grows beyond its bound,
 // so there is nothing to prune.  Kept to satisfy StoreLifecycle and its
