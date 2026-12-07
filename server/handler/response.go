@@ -116,7 +116,7 @@ func BuildPrePackedResponse(req *dns.Msg, entry *cache.Entry, isExpired bool) *d
 }
 
 // UnpackPrePackedForModify unpacks a pre-packed response (Data populated by
-// BuildCacheEntryResponse) into its RR sections so middleware can modify it:
+// BuildPrePackedResponse) into its RR sections so middleware can modify it:
 // patches in the client's message ID and RD bit (the cached wire carries the
 // values from Set() time), filters DNSSEC proofs for DO=0 clients (RFC 3225
 // §4.4) unless the QTYPE itself is a DNSSEC type, and clears Data so the

@@ -46,6 +46,6 @@ func BenchmarkUDPTruncateOversized(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		msg.Data = wire
-		msg.Data = truncateWire(msg.Data)
+		msg.Data = zdnsutil.TruncateWire(msg.Data)
 	}
 }

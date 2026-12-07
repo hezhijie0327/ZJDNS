@@ -82,13 +82,6 @@ func (s *Server) handleDNSRequest(w dns.ResponseWriter, req *dns.Msg) {
 	}
 }
 
-// truncateWire shrinks a packed response to header + question (+ trailing
-// OPT) with TC set — see dnsutil.TruncateWire for the semantics (OPT
-// preserved per RFC 6891 §6.2.5 so EDE inside it survives).
-func truncateWire(wire []byte) []byte {
-	return zdnsutil.TruncateWire(wire)
-}
-
 // truncateWireStaged shrinks an over-budget packed response by dropping
 // non-required sections first (RFC 2181 §9: the TC bit "should not be set
 // merely because some extra information could have been included"): the

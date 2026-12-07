@@ -68,20 +68,23 @@ func makeFlushFunc(op func() (int64, error), verb string) func(net.IP) []string 
 }
 
 // zoneDynamicContent is the CHAOS control-endpoint registry: canonical
-// rule name → content function.  Adding an endpoint = one map entry; the
-// canonical keys fold case and the trailing dot, so a raw config rule
-// carrying case variants never silently misses the wiring.
+// rule name → content function.  Adding an endpoint = one map entry.  The
+// keys canonicalize the FULL rule name (brand fragment + endpoint) — a
+// double dot from concatenating a canonicalized fragment with a dotted
+// suffix would silently never match.
 func zoneDynamicContent(store cache.Store, resetDNSCrypt func() error) map[string]func(net.IP) []string {
-	brand := dnsutil.Canonical(config.DefaultProjectName)
+	key := func(endpoint string) string {
+		return dnsutil.Canonical(config.DefaultProjectName + "." + endpoint)
+	}
 	return map[string]func(net.IP) []string{
-		brand + ".stats.":          func(net.IP) []string { return store.Stats() },
-		brand + ".stats.rcode.":    func(net.IP) []string { return store.StatsRcode() },
-		brand + ".whoami.":         whoamiContent,
-		brand + ".cache.clear.":    makeFlushFunc(func() (int64, error) { return store.FlushDB("cache") }, "flushed"),
-		brand + ".stats.clear.":    makeFlushFunc(func() (int64, error) { return store.FlushDB("stats") }, "reset"),
-		brand + ".latency.clear.":  makeFlushFunc(func() (int64, error) { return store.FlushDB("latency") }, "flushed"),
-		brand + ".querylog.clear.": makeFlushFunc(func() (int64, error) { return store.FlushDB("querylog") }, "flushed"),
-		brand + ".dnscrypt.clear.": resetDNSCryptContent(resetDNSCrypt),
+		key("stats"):          func(net.IP) []string { return store.Stats() },
+		key("stats.rcode"):    func(net.IP) []string { return store.StatsRcode() },
+		key("whoami"):         whoamiContent,
+		key("cache.clear"):    makeFlushFunc(func() (int64, error) { return store.FlushDB("cache") }, "flushed"),
+		key("stats.clear"):    makeFlushFunc(func() (int64, error) { return store.FlushDB("stats") }, "reset"),
+		key("latency.clear"):  makeFlushFunc(func() (int64, error) { return store.FlushDB("latency") }, "flushed"),
+		key("querylog.clear"): makeFlushFunc(func() (int64, error) { return store.FlushDB("querylog") }, "flushed"),
+		key("dnscrypt.clear"): resetDNSCryptContent(resetDNSCrypt),
 		// No delegation flush endpoint: the cache store does not own the
 		// delegation cache.
 	}
