@@ -58,13 +58,21 @@ func (m *CacheStore) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			return err
 		}
 
-		qctx.Res = m.buildSuccess(qctx)
+		qctx.Res = buildFreshResponse(qctx, qr, m.store, m.prober)
 		return err
 	})
 }
 
-func (m *CacheStore) buildSuccess(qctx *handler.QueryContext) *dns.Msg {
-	qr := qctx.ResolutionResult
+// buildFreshResponse completes the post-resolution pipeline for a fresh
+// result — the single implementation shared by the miss path (CacheStore)
+// and the stale-refresh fast path (serveExpiredWithRefresh): resolution
+// rcode + TC propagation, DNSSEC EDE, the RFC 6840 §5.8 AD gate, RFC 7871
+// §7.2.1 ECS echo verification (mismatch → SERVFAIL, never cached) and the
+// §7.3.2 scope echo, cache population through the single cacheability gate,
+// the latency probe, DNSSEC-aware record filtering, and the upstream EDE
+// pass-through.  Classifies the query as "miss" (or "error" on the ECS
+// mismatch branch).
+func buildFreshResponse(qctx *handler.QueryContext, qr *resolver.QueryResult, store cache.Store, prober handler.LatencyProber) *dns.Msg {
 	qname := qctx.Qname
 	qtype := qctx.Qtype
 	qclass := qctx.Qclass
@@ -149,15 +157,15 @@ func (m *CacheStore) buildSuccess(qctx *handler.QueryContext) *dns.Msg {
 
 	// Cache population — the single cacheability gate (bogus results never
 	// cached; validated RRsets TTL-capped per RFC 4035 §5.3.3).
-	if handler.StoreIfCacheable(m.store, qname, qtype, qclass, ecsOpt, qr) && log.IsDebug() {
+	if handler.StoreIfCacheable(store, qname, qtype, qclass, ecsOpt, qr) && log.IsDebug() {
 		log.Debugf("CACHE: populating cache for %s", qname)
 	}
 
 	qctx.Result = "miss"
 
 	// Latency probe.
-	if m.prober != nil {
-		m.prober.Start(qname, qtype, qr.Answer, qr.Authority, qr.Additional, validated, responseECS)
+	if prober != nil {
+		prober.Start(qname, qtype, qr.Answer, qr.Authority, qr.Additional, validated, responseECS)
 	}
 
 	// Build response records.

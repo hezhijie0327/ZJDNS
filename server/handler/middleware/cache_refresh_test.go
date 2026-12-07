@@ -14,10 +14,21 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+// cannedResolver returns a canned result without blocking — it simulates a
+// fast upstream so the serve-expired foreground refresh completes before the
+// timer fires and the done path rebuilds the response.
+type cannedResolver struct{ qr *resolver.QueryResult }
+
 // blockingResolver is a Resolver stub whose Query blocks until released —
 // it simulates a slow upstream so the foreground refresh is still running
 // when the serve-expired timer fires.
 type blockingResolver struct{ release chan struct{} }
+
+func (c *cannedResolver) Query(context.Context, handler.Question, *edns.ECSOption) *resolver.QueryResult {
+	return c.qr
+}
+
+func (c *cannedResolver) UpstreamServers() []*config.UpstreamServer { return nil }
 
 func (b *blockingResolver) Query(_ context.Context, _ handler.Question, _ *edns.ECSOption) *resolver.QueryResult {
 	<-b.release
@@ -115,4 +126,83 @@ func TestServeExpiredWithRefresh_BackgroundExitNeverReleasesGate(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("foreground release never freed the gate")
+}
+
+// serveExpiredFast builds a coordinator whose resolver answers immediately
+// (the stale-refresh fast path) and runs serveExpiredWithRefresh on a qctx
+// holding a stale response.
+func serveExpiredFast(t *testing.T, qr *resolver.QueryResult, outbound *edns.ECSOption) *handler.QueryContext {
+	t.Helper()
+	store := testStore(t)
+	defer func() { _ = store.Close() }()
+
+	g, _ := errgroup.WithContext(context.Background())
+	g.SetLimit(4)
+	c := &refreshCoordinator{
+		store:    store,
+		resolver: &cannedResolver{qr: qr},
+		group:    g,
+		ctx:      context.Background(),
+	}
+
+	qname, qtype, qclass := "example.com.", dns.TypeA, uint16(dns.ClassINET)
+	qctx := (&handler.QueryContext{
+		Req:         testQuery(t),
+		Qname:       qname,
+		Qtype:       qtype,
+		StartTime:   time.Now().Unix(),
+		Protocol:    "udp",
+		Res:         handler.BuildResponseMsg(testQuery(t)),
+		ECSOutbound: outbound,
+	}).InitQuestion()
+	_ = c.serveExpiredWithRefresh(qctx, qname, qtype, qclass, nil, nil)
+	if err := g.Wait(); err != nil {
+		t.Fatalf("refresh group: %v", err)
+	}
+	return qctx
+}
+
+// TestServeExpiredWithRefresh_FastRefreshPropagatesTC locks the TC
+// propagation on the fast-refresh path: a truncated fresh result must serve
+// TC=1 (the client retries over TCP) — the pre-shared-pipeline rebuild
+// dropped the bit and presented a partial RRset as complete.
+func TestServeExpiredWithRefresh_FastRefreshPropagatesTC(t *testing.T) {
+	qctx := serveExpiredFast(t, &resolver.QueryResult{
+		Answer:    []dns.RR{testARecord("192.0.2.1")}, // partial RRset
+		Rcode:     dns.RcodeSuccess,
+		Cacheable: true,
+		Truncated: true,
+	}, nil)
+
+	if qctx.Res == nil || !qctx.Res.Truncated {
+		t.Fatalf("fast-refreshed response must carry TC, got %+v", qctx.Res)
+	}
+	if qctx.Result != "miss" {
+		t.Fatalf("fast-refresh classification = %q, want miss", qctx.Result)
+	}
+	if qctx.EDE != nil {
+		t.Fatalf("fresh answer must clear the stale-answer EDE, got %+v", qctx.EDE)
+	}
+}
+
+// TestServeExpiredWithRefresh_FastRefreshVerifiesECS locks the RFC 7871
+// §7.2.1 anti-spoof gate on the fast-refresh path: a fresh result whose ECS
+// echo does not match the clamped outbound option must SERVFAIL — the
+// pre-shared-pipeline rebuild served it unchecked.
+func TestServeExpiredWithRefresh_FastRefreshVerifiesECS(t *testing.T) {
+	qctx := serveExpiredFast(t, &resolver.QueryResult{
+		Answer:    []dns.RR{testARecord("192.0.2.1")},
+		Rcode:     dns.RcodeSuccess,
+		Cacheable: true,
+		// Echo names a different address than the outbound option — a
+		// misrouted or spoofed response by §7.2.1.
+		ECS: &edns.ECSOption{Family: 1, SourcePrefix: 24, Address: []byte{203, 0, 113, 99}},
+	}, &edns.ECSOption{Family: 1, SourcePrefix: 24, Address: []byte{192, 0, 2, 1}})
+
+	if qctx.Res == nil || qctx.Res.Rcode != dns.RcodeServerFailure {
+		t.Fatalf("ECS echo mismatch must SERVFAIL on the stale-refresh path, got %+v", qctx.Res)
+	}
+	if qctx.Result != "error" {
+		t.Fatalf("ECS-mismatch classification = %q, want error", qctx.Result)
+	}
 }

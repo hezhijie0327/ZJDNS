@@ -14,7 +14,6 @@ import (
 	"zjdns/server/handler"
 	"zjdns/server/resolver"
 
-	"codeberg.org/miekg/dns"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -30,6 +29,7 @@ import (
 type refreshCoordinator struct {
 	store    cache.Store
 	resolver handler.Resolver
+	prober   handler.LatencyProber
 	inFlight *pending.Group[handler.PendingKey]
 	group    *errgroup.Group
 	ctx      context.Context
@@ -184,7 +184,11 @@ func (c *refreshCoordinator) serveExpiredWithRefresh(qctx *handler.QueryContext,
 	select {
 	case <-done:
 		if qr != nil && qr.Err == nil {
-			// Refresh completed — rebuild response with fresh data.
+			// Refresh completed — rebuild the response through the shared
+			// fresh-response pipeline (one implementation with the miss
+			// path): rcode/TC propagation, DNSSEC EDE, the RFC 6840 §5.8 AD
+			// gate, RFC 7871 §7.2.1 ECS echo verification + §7.3.2 scope
+			// echo, cache heal + latency probe.
 			// qctx.Res already has the stale pooled response; return it to
 			// the pool before replacing it, and clear the stale-answer EDE
 			// (RFC 8914 code 3, Stale Answer) — the served response is fresh
@@ -193,40 +197,12 @@ func (c *refreshCoordinator) serveExpiredWithRefresh(qctx *handler.QueryContext,
 				pool.DefaultMessage.Put(stale)
 			}
 			qctx.EDE = nil
-			msg := handler.BuildResponseMsg(qctx.Req)
-			// Align with the miss path: propagate the resolution rcode
-			// (NXDOMAIN from the authoritative server was served as
-			// NOERROR/NODATA) and the DNSSEC validation EDE.
-			if qr.Rcode != dns.RcodeSuccess {
-				msg.Rcode = qr.Rcode
-			}
-			if qr.DNSSECEDE != 0 {
-				qctx.EDE = &dns.EDE{InfoCode: qr.DNSSECEDE, ExtraText: ""}
-			}
-			dnssecOK := handler.DNSSECIncluded(qctx)
-			msg.Answer = zdnsutil.ProcessRecords(qr.Answer, 0, false, dnssecOK)
-			msg.Ns = zdnsutil.ProcessRecords(qr.Authority, 0, false, dnssecOK)
-			msg.Extra = zdnsutil.ProcessRecords(qr.Additional, 0, false, dnssecOK)
-			if qr.Validated && handler.ClientUnderstandsAD(qctx.Req) {
-				// RFC 6840 §5.8: AD only for requesters that set DO or AD.
-				msg.AuthenticatedData = true
-			}
-			// RFC 7871 §7.3.2: the fresh answer replaces the stale one —
-			// re-derive the echo scope from the fresh result
-			// (buildCacheResponse cloned the stale entry's scope into
-			// qctx.ECSOpt for the stale response that stood here).
-			freshScope := uint8(0)
-			if qr.ECS != nil {
-				freshScope = qr.ECS.ScopePrefix
-			}
-			applyEchoScope(qctx, freshScope)
-			qctx.Res = msg
-			// Heal the cache: resolver.Query never writes entries, and the
-			// timer-path goroutine below only runs when the refresh outlasts
-			// the serve-expired window — a fast refresh would otherwise
-			// leave the entry permanently stale.
-			handler.StoreIfCacheable(c.store, qname, qtype, qclass, ecsOpt, qr)
-			qctx.Result = "miss" // journal rcode: msg.Rcode was aligned to qr.Rcode above
+			// The heal inside buildFreshResponse covers the case the timer
+			// path never sees: resolver.Query never writes entries, and its
+			// background goroutine only runs when the refresh outlasts the
+			// serve-expired window — a fast refresh would otherwise leave
+			// the entry permanently stale.
+			qctx.Res = buildFreshResponse(qctx, qr, c.store, c.prober)
 		} else {
 			// Refresh failed — serve stale response.
 			qctx.Result = "stale"
@@ -269,6 +245,7 @@ func newRefreshCoordinator(deps *Dependencies) *refreshCoordinator {
 	return &refreshCoordinator{
 		store:    deps.Cache,
 		resolver: deps.Resolver,
+		prober:   deps.Prober,
 		inFlight: deps.PendingRefrs,
 		group:    deps.RefreshGroup,
 		ctx:      deps.RefreshCtx,

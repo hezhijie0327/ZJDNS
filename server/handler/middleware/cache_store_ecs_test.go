@@ -1,5 +1,5 @@
 // RFC 7871 §7.3.2 miss-path echo + §7.3.1 cache-time scope recording
-// through CacheStore.buildSuccess and the metaStore SetWithMeta funnel.
+// through buildFreshResponse and the metaStore SetWithMeta funnel.
 package middleware
 
 import (
@@ -52,8 +52,7 @@ func TestCacheStore_MissEchoAuthoritativeScope(t *testing.T) {
 		},
 	}).InitQuestion()
 
-	m := &CacheStore{store: store}
-	m.buildSuccess(qctx)
+	buildFreshResponse(qctx, qctx.ResolutionResult, store, nil)
 
 	if qctx.ECSOpt == nil || qctx.ECSOpt.ScopePrefix != 24 {
 		t.Fatalf("miss-path echo scope = %v, want the authoritative's 24", qctx.ECSOpt)
@@ -92,8 +91,7 @@ func TestCacheStore_MissEchoSilentScope0(t *testing.T) {
 		},
 	}).InitQuestion()
 
-	m := &CacheStore{store: store}
-	m.buildSuccess(qctx)
+	buildFreshResponse(qctx, qctx.ResolutionResult, store, nil)
 
 	if qctx.ECSOpt == nil || qctx.ECSOpt.ScopePrefix != 0 {
 		t.Fatalf("silent-authoritative echo scope = %v, want 0", qctx.ECSOpt)
@@ -133,8 +131,7 @@ func TestCacheStore_MissEchoNoClientECS(t *testing.T) {
 		},
 	}).InitQuestion()
 
-	m := &CacheStore{store: store}
-	m.buildSuccess(qctx)
+	buildFreshResponse(qctx, qctx.ResolutionResult, store, nil)
 
 	if qctx.ECSOpt != defaultECS {
 		t.Fatal("ECS-less query must keep the injected option untouched (no echo clone)")

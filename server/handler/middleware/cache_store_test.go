@@ -85,10 +85,10 @@ func TestCacheStore_BogusEDENotCached(t *testing.T) {
 			DNSSECEDE: dns.ExtendedErrorDNSBogus, // EDE 6 — bogus
 		},
 	}).InitQuestion()
-	// Stats is the single journal recording site — drive buildSuccess
+	// Stats is the single journal recording site — drive buildFreshResponse
 	// through it, as the chain would.
 	chain := (&Stats{store: store}).Wrap(handler.QueryHandlerFunc(func(_ context.Context, qc *handler.QueryContext) error {
-		qc.Res = (&CacheStore{store: store}).buildSuccess(qc)
+		qc.Res = buildFreshResponse(qc, qc.ResolutionResult, store, nil)
 		return nil
 	}))
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
@@ -122,8 +122,7 @@ func TestCacheStore_RRSIGsMissingNotCached(t *testing.T) {
 			DNSSECEDE: dns.ExtendedErrorRRSIGsMissing, // EDE 10 — fail-closed class
 		},
 	}).InitQuestion()
-	m := &CacheStore{store: store}
-	m.buildSuccess(qctx)
+	buildFreshResponse(qctx, qctx.ResolutionResult, store, nil)
 
 	if _, found, _ := store.Get("example.com.", dns.TypeA, dns.ClassINET, nil); found {
 		t.Fatal("RRSIGs-missing result must not be cached (signed-zone fail-closed)")
@@ -149,8 +148,7 @@ func TestCacheStore_NoEDECached(t *testing.T) {
 			Validated: true,
 		},
 	}).InitQuestion()
-	m := &CacheStore{store: store}
-	m.buildSuccess(qctx)
+	buildFreshResponse(qctx, qctx.ResolutionResult, store, nil)
 
 	if _, found, _ := store.Get("example.com.", dns.TypeA, dns.ClassINET, nil); !found {
 		t.Fatal("clean result must be cached")
@@ -184,8 +182,7 @@ func TestCacheStore_ValidatedStickyBogusEDE(t *testing.T) {
 			DNSSECEDE: dns.ExtendedErrorDNSBogus, // EDE 6 — stale from intermediate level
 		},
 	}).InitQuestion()
-	m := &CacheStore{store: store}
-	m.buildSuccess(qctx)
+	buildFreshResponse(qctx, qctx.ResolutionResult, store, nil)
 
 	if _, found, _ := store.Get("example.com.", dns.TypeA, dns.ClassINET, nil); !found {
 		t.Fatal("validated response must be cached even with stale EDE")
@@ -213,8 +210,7 @@ func TestCacheStore_UnvalidatedNoEDECached(t *testing.T) {
 			DNSSECEDE: 0,
 		},
 	}).InitQuestion()
-	m := &CacheStore{store: store}
-	m.buildSuccess(qctx)
+	buildFreshResponse(qctx, qctx.ResolutionResult, store, nil)
 
 	if _, found, _ := store.Get("example.com.", dns.TypeA, dns.ClassINET, nil); !found {
 		t.Fatal("unvalidated response without EDE must be cached (insecure/unsigned)")
@@ -254,8 +250,7 @@ func TestCacheStore_UnvalidatedBogusEDENotCached(t *testing.T) {
 					DNSSECEDE: c.code,
 				},
 			}).InitQuestion()
-			m := &CacheStore{store: store}
-			m.buildSuccess(qctx)
+			buildFreshResponse(qctx, qctx.ResolutionResult, store, nil)
 
 			if _, found, _ := store.Get("example.com.", dns.TypeA, dns.ClassINET, nil); found {
 				t.Fatalf("unvalidated %s must NOT be cached", c.name)
@@ -285,8 +280,7 @@ func TestCacheStore_TruncatedPassthroughNotCached(t *testing.T) {
 			Truncated: true,
 		},
 	}).InitQuestion()
-	m := &CacheStore{store: store}
-	res := m.buildSuccess(qctx)
+	res := buildFreshResponse(qctx, qctx.ResolutionResult, store, nil)
 
 	if !res.Truncated {
 		t.Fatal("truncated resolution must be served with the TC bit set")
@@ -325,7 +319,7 @@ func TestCacheStore_ECSVerifiedAgainstOutboundPrefix(t *testing.T) {
 				ECS: &config.ECSOption{Family: 1, SourcePrefix: 24, Address: net.ParseIP("192.0.2.0").To4()},
 			},
 		}).InitQuestion()
-		res := (&CacheStore{store: store}).buildSuccess(qctx)
+		res := buildFreshResponse(qctx, qctx.ResolutionResult, store, nil)
 
 		if res.Rcode == dns.RcodeServerFailure {
 			t.Fatal("a §7.3-compliant clamped /24 echo must not be dropped as a mismatch")
@@ -358,7 +352,7 @@ func TestCacheStore_ECSVerifiedAgainstOutboundPrefix(t *testing.T) {
 				ECS: &config.ECSOption{Family: 2, SourcePrefix: 56, Address: net.ParseIP("2001:db8::").To16()},
 			},
 		}).InitQuestion()
-		res := (&CacheStore{store: store}).buildSuccess(qctx)
+		res := buildFreshResponse(qctx, qctx.ResolutionResult, store, nil)
 
 		if res.Rcode != dns.RcodeServerFailure {
 			t.Fatalf("rcode = %s, want SERVFAIL for an ECS family mismatch", dns.RcodeToString[res.Rcode])
@@ -388,10 +382,10 @@ func TestCacheStore_MissRecordsRealRcode(t *testing.T) {
 			Cacheable: true,
 		},
 	}).InitQuestion()
-	// Stats is the single journal recording site — drive buildSuccess
+	// Stats is the single journal recording site — drive buildFreshResponse
 	// through it, as the chain would.
 	chain := (&Stats{store: store}).Wrap(handler.QueryHandlerFunc(func(_ context.Context, qc *handler.QueryContext) error {
-		qc.Res = (&CacheStore{store: store}).buildSuccess(qc)
+		qc.Res = buildFreshResponse(qc, qc.ResolutionResult, store, nil)
 		return nil
 	}))
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
