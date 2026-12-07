@@ -37,7 +37,7 @@
 graph LR
     C[Clients] --> L
     subgraph ZJDNS
-        L[Listeners<br/>UDP · TCP · DoT · DoH · DoH3<br/>DoQ · DTLS · TLCP · DTLCP<br/>DNSCrypt] --> MW[Middleware Chain<br/>Stats · Response · EDNS · MQTYPE<br/>CacheStore · Validation · Zone · Any<br/>CacheLookup · DNS64 · Resolution]
+        L[Listeners<br/>UDP · TCP · DoT · DoH · DoH3<br/>DoQ · DTLS · TLCP · DTLCP<br/>DNSCrypt] --> MW[Middleware Chain<br/>Stats · Response · EDNS · MQTYPE<br/>CacheStore · Validation · ACL · Zone<br/>Special · Any · CacheLookup · DNS64 · Resolution]
         MW --> RES[Resolver<br/>Forwarding · Recursive<br/>QNAME Minimisation · DNSSEC<br/>Delegation Cache]
         RES --> UP[Upstream Pool<br/>TCP Pipeline · QUIC Pool<br/>SOCKS5 Proxy]
     end
@@ -122,20 +122,26 @@ graph LR
     CS --> V[Validation<br/>Domain · Label · Type<br/>Opcode · QCLASS · NXNAME/XFR]
     V --> AC[ACL<br/>IP deny/allow<br/>REFUSED + EDE 18 · not mounted when unconfigured]
     AC --> Z[Zone<br/>Rules · Wildcard<br/>Bypass · Loopback Gate]
-    Z --> A[Any<br/>RFC 8482 HINFO]
+    Z --> SP[Special<br/>RFC 6761/6303/7686/8375<br/>always mounted · last-label index]
+    SP --> A[Any<br/>RFC 8482 HINFO]
     A --> CL[CacheLookup<br/>Fresh → Serve<br/>Stale → Refresh]
     CL --> D64[DNS64<br/>AAAA Synthesis]
     D64 --> RE[Resolution<br/>Upstream · Recursive<br/>Singleflight]
     classDef mw fill:#fef3c7,stroke:#f59e0b,color:#78350f
     class Q mw
-    class ST,R,E,MQ,CS,V,AC,Z,A,CL,D64,RE mw
+    class ST,R,E,MQ,CS,V,AC,Z,SP,A,CL,D64,RE mw
 ```
 
 > Execution order (outermost → innermost): `Stats → Response → EDNS → MQTYPE → CacheStore → Validation →
-> ACL → Zone → Any → CacheLookup → DNS64 → Resolution` (`middleware/chain.go`). `ACL` is mounted only when server.acl is configured,
-> `Zone` only when zone rules are configured, `DNS64` only when DNS64 is configured. `MQTYPE` sits outside CacheStore (its post phase
+> ACL → Zone → Special → Any → CacheLookup → DNS64 → Resolution` (`middleware/chain.go`). `ACL` is mounted only when server.acl is configured,
+> `Zone` only when zone rules are configured, `DNS64` only when DNS64 is configured. `Special` is always mounted (RFC-mandated
+> registry handling, not operator configuration): it sits inside Zone (an operator rule for a registry name outranks the registry default,
+> §6.1.4/§6.2.4) and outside Any. `AssembleChain` builds an ordered `[]handler.Wrapper` and wraps tail-first — the slice is the chain definition;
+> conditional features extend it. `MQTYPE` sits outside CacheStore (its post phase
 > merges after CacheStore builds the primary response) and inside EDNS (its pre phase sees the already-parsed Pseudo options). Each layer
 > classifies the outcome by setting `qctx.Result`; the outermost `Stats` records the request journal uniformly (`internal/stats.Journal`).
+> The miss path and the stale-refresh fast path share one fresh-response builder (`buildFreshResponse`: rcode/TC propagation, DNSSEC EDE,
+> RFC 6840 §5.8 AD gate, RFC 7871 §7.2.1 ECS echo verification + §7.3.2 scope echo, cache population, latency probe).
 
 ### MQTYPE (RFC 10029)
 
@@ -1084,11 +1090,12 @@ graph TD
 ```mermaid
 graph TD
     START[Server Start] --> GEN[Generate Initial Cert Pair<br/>Classical + PQ<br/>Ed25519 Signing Key]
-    GEN --> TICKET["Derive Ticket Key<br/>SHA-256(DNSCrypt-PQ-ticket-key-v1 + signing key)<br/>never rotated"]
+    GEN --> TICKET["Derive Ticket Key<br/>random per run (memory-only)<br/>ring: current + previous<br/>ticket-key-id = SHA-256(TK)[0:4]"]
     TICKET --> SERVE[Begin Serving]
     SERVE --> RENEW{8h Ticker}
     RENEW -->|fire| UPDATE[updateKeys<br/>mint new cert pair<br/>prepend newest first]
-    UPDATE --> PURGE[Purge Expired Keys<br/>30s ticker<br/>NotAfter only<br/>no overlap grace]
+    UPDATE --> ROTTK[rotateTicketKey<br/>fresh ticket key per renewal tick<br/>superseded generation dropped]
+    ROTTK --> PURGE[Purge Expired Keys<br/>30s ticker<br/>NotAfter only<br/>no overlap grace]
     PURGE --> RESETCACHE[Reset Shared Key Cache<br/>old X25519 keys invalidated]
     RESETCACHE --> SERVE
     SERVE --> PERSIST[State persistence<br/>dnscryptstate · re-mint after restart<br/>config key change → discard state]
