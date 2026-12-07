@@ -8,13 +8,13 @@ func banner(version string) string {
 ╚══███╔╝     ██║██╔══██╗████╗  ██║██╔════╝
   ███╔╝      ██║██║  ██║██╔██╗ ██║███████╗
  ███╔╝  ██   ██║██║  ██║██║╚██╗██║╚════██║
-███████╗╚█████╔╝██████╔╝██║ ╚████║███████║
-╚══════╝ ╚════╝ ╚═════╝ ╚═╝  ╚═══╝╚══════╝
+███████╗╚█████╔╝██████╔╝██║ ╚████║███████║██╗
+╚══════╝ ╚════╝ ╚═════╝ ╚═╝  ╚═══╝╚══════╝╚═╝
   {version}
 
-  High performance recursive DNS server
+  High-performance recursive DNS server
   https://github.com/hezhijie0327/ZJDNS
-__________________________________\o/_______
+___________________________________\o/_______
 `
 
 	// Plain substitution, NOT fmt.Sprintf: the artwork is inert text and any
