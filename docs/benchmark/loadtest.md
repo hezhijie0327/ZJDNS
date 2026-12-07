@@ -242,9 +242,11 @@ cat > /tmp/zjdns-bench/server-relay.json << 'EOF'
       "https": { "port": "11446", "endpoint": "/dns-query" },
       "http_tlcp": { "port": "11446", "endpoint": "/dns-query" },
       "odoh":      { "port": "11446", "mode": "relay",
-                     "relay_allow_private": true, "relay_skip_tls_verify": true },
+                     "relay_allow_private": true, "relay_skip_tls_verify": true,
+                     "relay_allow_ports": [11443] },
       "odoh_tlcp": { "port": "11446", "mode": "relay",
-                     "relay_allow_private": true, "relay_skip_tls_verify": true }
+                     "relay_allow_private": true, "relay_skip_tls_verify": true,
+                     "relay_allow_ports": [11443] }
     },
     "certificate": {
       "domain": "zjdns-relay.local",
