@@ -42,26 +42,39 @@ var icmpBufPool = sync.Pool{
 }
 
 // measureIPLatency probes a single IP using the configured steps and returns
-// the total elapsed time for the first successful probe. The ctx is the
-// caller-supplied context checked during long-running operations.
+// the estimated service latency: the successful step's own duration plus a
+// bounded penalty per failed step. The ctx is the caller-supplied context
+// checked during long-running operations.
 func measureIPLatency(ctx context.Context, ip net.IP, steps []config.LatencyProbeStep, httpPool *httpClientPool) time.Duration {
 	if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
 		return time.Duration(math.MaxInt64)
 	}
 
-	start := time.Now()
+	return measureSteps(steps, func(step config.LatencyProbeStep, stepTimeout time.Duration) error {
+		stepCtx, cancel := context.WithTimeout(ctx, stepTimeout)
+		err := probeAddress(stepCtx, ip, step, httpPool)
+		cancel()
+		return err
+	})
+}
+
+// measureSteps walks the probe-step ladder and returns the latency estimate
+// for the first successful step: that step's own duration plus
+// DefaultLatencyProbeFailedStepPenalty per failed step before it.  All steps
+// failing returns MaxInt64 (unprobed).
+func measureSteps(steps []config.LatencyProbeStep, probe func(config.LatencyProbeStep, time.Duration) error) time.Duration {
+	penalty := time.Duration(0)
 	for _, step := range steps {
 		stepTimeout := time.Duration(step.Timeout) * time.Millisecond
 		if stepTimeout <= 0 {
 			stepTimeout = config.DefaultLatencyProbeTimeout
 		}
 
-		stepCtx, cancel := context.WithTimeout(ctx, stepTimeout)
-		err := probeAddress(stepCtx, ip, step, httpPool)
-		cancel()
-		if err == nil {
-			return time.Since(start)
+		start := time.Now()
+		if probe(step, stepTimeout) == nil {
+			return penalty + time.Since(start)
 		}
+		penalty += config.DefaultLatencyProbeFailedStepPenalty
 	}
 
 	return time.Duration(math.MaxInt64)

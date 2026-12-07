@@ -401,7 +401,16 @@ const (
 	DefaultLatencyProbeMaxRounds    = 2
 	DefaultLatencyProbeSmoothFactor = 2    // EWMA smoothing factor: srtt = ((N-1)·srtt + rtt) / N (N=2 → α=1/2)
 	DefaultRootCacheTTL             = 3600 // root server cache entry TTL (seconds)
-	DefaultDelegationLookupZones    = 16   // max ancestor zones per delegation lookup
+
+	// DefaultLatencyProbeFailedStepPenalty is the bounded rank penalty for
+	// each failed probe step in the ladder.  A failed step means "this probe
+	// type is filtered on the path" (ICMP deprecation is ubiquitous), not
+	// "the server is slow" — charging the full step timeout into the measured
+	// latency ranked ICMP-blocked-but-fast servers below ICMP-lucky-but-slow
+	// ones.  50ms keeps the ordering signal without letting one step timeout
+	// swamp real RTT differences.
+	DefaultLatencyProbeFailedStepPenalty = 50 * time.Millisecond
+	DefaultDelegationLookupZones         = 16 // max ancestor zones per delegation lookup
 
 	DefaultProbePortDNS   = 53
 	DefaultProbePortHTTP  = 80
