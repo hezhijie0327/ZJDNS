@@ -45,7 +45,7 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		qctx.ECSFromClient = qctx.ECSOpt != nil
 		if qctx.ECSOpt != nil {
 			if log.IsDebug() {
-				log.Debugf("EDNS: client ECS parsed: family=%d addr=%s/%d scope=%d",
+				log.Debugf("EDNS: client ECS parsed: family=%d addr=%s/%d/%d",
 					qctx.ECSOpt.Family, qctx.ECSOpt.Address, qctx.ECSOpt.SourcePrefix, qctx.ECSOpt.ScopePrefix)
 			}
 		} else if log.IsDebug() {
@@ -179,13 +179,16 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		// server-cookie HMAC per response.
 		qctx.CookieStr = m.cookieResponseStr(cookieOpt, qctx.ClientIP, cookieStatus)
 
-		// Apply default ECS if no ECS was sent.
+		// Apply default ECS if no ECS was sent: RFC 7871 §7.1.1 — FAMILY
+		// follows the client address (public clients derive the option,
+		// /24 //56); private or absent clients take the egress subnet of
+		// the same family.
 		if qctx.ECSOpt == nil {
-			qctx.ECSOpt = m.edns.ECSForQType(qctx.Qtype)
+			qctx.ECSOpt = m.edns.ECSForClient(qctx.ClientIP)
 			if qctx.ECSOpt != nil {
 				if log.IsDebug() {
-					log.Debugf("EDNS: using default ECS: family=%d addr=%s/%d",
-						qctx.ECSOpt.Family, qctx.ECSOpt.Address, qctx.ECSOpt.SourcePrefix)
+					log.Debugf("EDNS: using default ECS: family=%d addr=%s/%d/%d",
+						qctx.ECSOpt.Family, qctx.ECSOpt.Address, qctx.ECSOpt.SourcePrefix, qctx.ECSOpt.ScopePrefix)
 				}
 			}
 		}

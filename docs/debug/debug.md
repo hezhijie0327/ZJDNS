@@ -1461,12 +1461,6 @@ For interactive debugging, create `config.debug.json` (not committed):
 
 Port 15353 (non-privileged), pure recursive, cache enabled with latency probing. Start: `./zjdns -config config.debug.json`.
 
-### Other Config Keys Quick Reference (examples in config.example.json, no dedicated doc)
-
-| Key                                        | Location               | Description                          |
-| ------------------------------------------ | ---------------------- | ------------------------------------ |
-| `features.dns64.prefer_ipv4` (default true) | `config/ecs.go:95,136` | ECS queries prefer IPv4 (defaults to true when absent) |
-
 ### Test Domains
 
 Verify hijack detection: `grep -E "poison detected|poisonguard triggered TCP fallback|tcp=true" /tmp/zjdns.log`.

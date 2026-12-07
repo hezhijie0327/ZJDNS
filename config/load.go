@@ -71,7 +71,7 @@ func NewDefaultServerConfig() *ServerConfig {
 	cfg.Server.Protocol.UDP = DefaultUDPPort
 	cfg.Server.Protocol.TCP = DefaultTCPPort
 
-	cfg.Server.Features.ECS = ECSConfig{IPv4: "auto", IPv6: "auto", PreferIPv4: true}
+	cfg.Server.Features.ECS = ECSConfig{IPv4: "auto", IPv6: "auto"}
 	cfg.Server.Features.DNSSECEnforce = true
 
 	cfg.Upstream = []UpstreamServer{{Protocol: ProtoRecursive}}

@@ -161,7 +161,7 @@ func (m *Response) finalizeResponse(qctx *handler.QueryContext, st ednsState) {
 
 	if st.ecsOpt != nil {
 		if log.IsDebug() {
-			log.Debugf("EDNS: response ECS: family=%d addr=%s/%d scope=%d from_client=%t",
+			log.Debugf("EDNS: response ECS: family=%d addr=%s/%d/%d from_client=%t",
 				st.ecsOpt.Family, st.ecsOpt.Address, st.ecsOpt.SourcePrefix, st.ecsOpt.ScopePrefix, qctx.ECSOpt != nil)
 		}
 	}

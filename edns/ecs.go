@@ -44,34 +44,57 @@ func (h *Handler) ParseFromDNS(msg *dns.Msg) *ECSOption {
 	return nil
 }
 
-// ECSForQType returns the default ECS option appropriate for the given
-// query type.
-func (h *Handler) ECSForQType(qtype uint16) *ECSOption {
+// ECSForClient returns the default ECS option for a client that did not
+// supply one, per RFC 7871 §7.1.1: FAMILY always follows the client
+// address, never the query type. A public client IP derives the ADDRESS
+// directly (truncated to the cacheable /24 v4 //56 v6); a private,
+// loopback or link-local client keeps its address family but takes the
+// ADDRESS from the configured egress subnet of that family; a nil client
+// IP (unix-domain / internal callers — address acquisition failed) falls
+// back to the same egress pick, IPv4 slot first. An empty config means
+// ECS fully off.
+func (h *Handler) ECSForClient(clientIP net.IP) *ECSOption {
 	if h == nil || h.defaultECSConfig.IsEmpty() {
 		return nil
 	}
-	if qtype == dns.TypeA {
-		if ecs := h.defaultECSIPv4.Load(); ecs != nil {
-			return ecs
+	if isPublicClientIP(clientIP) {
+		family := uint16(dnsutil.IPv4Family)
+		prefix := uint8(DefaultECSv4Len)
+		if clientIP.To4() == nil {
+			family = uint16(dnsutil.IPv6Family)
+			prefix = DefaultECSv6Len
 		}
-		return h.defaultECSIPv6.Load()
-	}
-	if qtype == dns.TypeAAAA {
-		if ecs := h.defaultECSIPv6.Load(); ecs != nil {
-			return ecs
-		}
-		return h.defaultECSIPv4.Load()
-	}
-	if h.defaultECSConfig.PreferIPv4 {
-		if ecs := h.defaultECSIPv4.Load(); ecs != nil {
-			return ecs
-		}
-		return h.defaultECSIPv6.Load()
-	}
-	if ecs := h.defaultECSIPv6.Load(); ecs != nil {
+		ecs := &ECSOption{Family: family, SourcePrefix: prefix, ScopePrefix: DefaultECSScope, Address: clientIP}
+		ecs.Normalize()
 		return ecs
 	}
-	return h.defaultECSIPv4.Load()
+	return h.egressECS(clientIP)
+}
+
+// egressECS picks the configured egress option for the client's address
+// family — falling back to the other family's slot when the preferred one
+// is unset (v6 clients served by the IPv4 egress and vice versa). The
+// family comes from the client IP; a nil IP (no family information) falls
+// back to the IPv4 slot first.
+func (h *Handler) egressECS(clientIP net.IP) *ECSOption {
+	v4, v6 := h.defaultECSIPv4.Load(), h.defaultECSIPv6.Load()
+	if clientIP == nil || clientIP.To4() != nil {
+		if v4 != nil {
+			return v4
+		}
+		return v6
+	}
+	if v6 != nil {
+		return v6
+	}
+	return v4
+}
+
+// isPublicClientIP reports whether the address names a client network an
+// authoritative server can tailor against — loopback, RFC 1918 / ULA and
+// link-local sources have no authoritative-side mapping.
+func isPublicClientIP(ip net.IP) bool {
+	return ip != nil && !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast()
 }
 
 // ShouldRefreshDefaultECS reports whether any ECS value uses auto-detection

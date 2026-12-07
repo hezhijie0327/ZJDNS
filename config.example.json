@@ -65,8 +65,7 @@
       },
       "ecs_subnet": {
         "ipv4": "auto",
-        "ipv6": "auto",
-        "prefer_ipv4": true
+        "ipv6": "auto"
       },
       "cache": {
         "entries": {

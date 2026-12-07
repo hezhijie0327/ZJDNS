@@ -22,7 +22,6 @@ type ECSOption struct {
 type ECSConfig struct {
 	IPv4          string
 	IPv6          string
-	PreferIPv4    bool
 	AutoDetectURL string `json:"auto_detect_url,omitzero"` // optional custom URL for auto-detection
 }
 
@@ -104,7 +103,6 @@ func (c *ECSConfig) UnmarshalJSON(data []byte) error {
 	var aux struct {
 		IPv4          string `json:"ipv4"`
 		IPv6          string `json:"ipv6"`
-		PreferIPv4    *bool  `json:"prefer_ipv4"`
 		AutoDetectURL string `json:"auto_detect_url"`
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
@@ -113,12 +111,6 @@ func (c *ECSConfig) UnmarshalJSON(data []byte) error {
 	c.IPv4 = strings.TrimSpace(aux.IPv4)
 	c.IPv6 = strings.TrimSpace(aux.IPv6)
 	c.AutoDetectURL = strings.TrimSpace(aux.AutoDetectURL)
-	// Default PreferIPv4 to true when absent from JSON.
-	if aux.PreferIPv4 == nil {
-		c.PreferIPv4 = true
-	} else {
-		c.PreferIPv4 = *aux.PreferIPv4
-	}
 	return nil
 }
 
@@ -127,12 +119,10 @@ func (c ECSConfig) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		IPv4          string `json:"ipv4,omitzero"`
 		IPv6          string `json:"ipv6,omitzero"`
-		PreferIPv4    bool   `json:"prefer_ipv4"`
 		AutoDetectURL string `json:"auto_detect_url,omitzero"`
 	}{
 		IPv4:          c.IPv4,
 		IPv6:          c.IPv6,
-		PreferIPv4:    c.PreferIPv4,
 		AutoDetectURL: c.AutoDetectURL,
 	})
 }

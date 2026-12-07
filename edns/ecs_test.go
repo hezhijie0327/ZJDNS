@@ -11,42 +11,62 @@ import (
 	"codeberg.org/miekg/dns/dnsutil"
 )
 
-func TestECSForQType(t *testing.T) {
-	newH := func(t *testing.T, preferV4 bool) *Handler {
+func TestECSForClient(t *testing.T) {
+	newH := func(t *testing.T, ipv4, ipv6 string) *Handler {
 		t.Helper()
-		cfg := config.ECSConfig{
-			IPv4:       "1.2.3.0/24",
-			IPv6:       "2001:db8::/32",
-			PreferIPv4: preferV4,
-		}
-		h, err := NewHandler(cfg)
+		h, err := NewHandler(config.ECSConfig{IPv4: ipv4, IPv6: ipv6})
 		if err != nil {
 			t.Fatalf("NewHandler: %v", err)
 		}
 		return h
 	}
-	check := func(t *testing.T, h *Handler, qtype uint16, wantAddr string, wantPrefixInt int) {
+	// RFC 7871 §7.1.1: FAMILY follows the client address, never the query
+	// type — the qtype parameter is gone, so every case below is
+	// qtype-independent by construction.
+	check := func(t *testing.T, h *Handler, ip, wantAddr string, wantFamily uint16, wantPrefixInt int) {
 		t.Helper()
-		ecs := h.ECSForQType(qtype)
+		ecs := h.ECSForClient(net.ParseIP(ip))
 		if ecs == nil {
-			t.Fatalf("ECSForQType(%d) = nil, want %s/%d", qtype, wantAddr, wantPrefixInt)
+			t.Fatalf("ECSForClient(%s) = nil, want %s/%d", ip, wantAddr, wantPrefixInt)
 		}
 		if got := ecs.Address.String(); got != wantAddr {
-			t.Errorf("ECSForQType(%d) address = %s, want %s", qtype, got, wantAddr)
+			t.Errorf("ECSForClient(%s) address = %s, want %s", ip, got, wantAddr)
+		}
+		if ecs.Family != wantFamily {
+			t.Errorf("ECSForClient(%s) family = %d, want %d", ip, ecs.Family, wantFamily)
 		}
 		if got := int(ecs.SourcePrefix); got != wantPrefixInt {
-			t.Errorf("ECSForQType(%d) prefix = %d, want %d", qtype, got, wantPrefixInt)
+			t.Errorf("ECSForClient(%s) prefix = %d, want %d", ip, got, wantPrefixInt)
 		}
 	}
 
-	h := newH(t, true)
-	// A prefers IPv4; AAAA prefers IPv6; other types follow PreferIPv4.
-	check(t, h, dns.TypeA, "1.2.3.0", 24)
-	check(t, h, dns.TypeAAAA, "2001:db8::", 32)
-	check(t, h, dns.TypeTXT, "1.2.3.0", 24)
-
-	// PreferIPv4=false: other types pick IPv6.
-	check(t, newH(t, false), dns.TypeTXT, "2001:db8::", 32)
+	t.Run("public clients derive their own subnet", func(t *testing.T) {
+		// The configured egress 1.2.3.0/24 must NOT leak in.
+		h := newH(t, "1.2.3.0/24", "2001:db8::/32")
+		check(t, h, "93.184.216.34", "93.184.216.0", dnsutil.IPv4Family, 24)
+		check(t, h, "2606:4700:4700::1111", "2606:4700:4700::", dnsutil.IPv6Family, 56)
+	})
+	t.Run("private clients keep their family, egress address", func(t *testing.T) {
+		h := newH(t, "1.2.3.0/24", "2001:db8::/32")
+		check(t, h, "192.168.1.5", "1.2.3.0", dnsutil.IPv4Family, 24)
+		check(t, h, "169.254.1.1", "1.2.3.0", dnsutil.IPv4Family, 24)
+		// ::1 and ULA are IPv6 — the IPv6 egress, not the v4 one.
+		check(t, h, "::1", "2001:db8::", dnsutil.IPv6Family, 32)
+		check(t, h, "fd00::5", "2001:db8::", dnsutil.IPv6Family, 32)
+	})
+	t.Run("nil client falls back to the IPv4 slot", func(t *testing.T) {
+		check(t, newH(t, "1.2.3.0/24", "2001:db8::/32"), "", "1.2.3.0", dnsutil.IPv4Family, 24)
+	})
+	t.Run("unset family slot falls back to the other", func(t *testing.T) {
+		// v6 client served by the IPv4 egress, and the reverse.
+		check(t, newH(t, "1.2.3.0/24", ""), "::1", "1.2.3.0", dnsutil.IPv4Family, 24)
+		check(t, newH(t, "", "2001:db8::/32"), "192.168.1.5", "2001:db8::", dnsutil.IPv6Family, 32)
+	})
+	t.Run("empty config stays off even for public clients", func(t *testing.T) {
+		if ecs := newH(t, "", "").ECSForClient(net.ParseIP("93.184.216.34")); ecs != nil {
+			t.Fatalf("ECSForClient with empty config = %+v, want nil", ecs)
+		}
+	})
 }
 
 func TestECSConfig_Validate(t *testing.T) {
