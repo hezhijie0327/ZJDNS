@@ -291,11 +291,12 @@ func TestODoHEndpointVerificationNames(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			ep, err := c.odohEndpointFor(&config.UpstreamServer{
+			srv := &config.UpstreamServer{
 				Address:    "https://target.test/dns-query",
 				ServerName: tc.serverName,
 				Relay:      tc.relay,
-			})
+			}
+			ep, err := c.odohEndpointFor(srv, c.odohTransportFor(srv))
 			if err != nil {
 				t.Fatalf("odohEndpointFor: %v", err)
 			}
@@ -542,12 +543,15 @@ func TestExecuteODoHHTTP3RoundTrip(t *testing.T) {
 
 	c := newODoHTestClient(t)
 	msg := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
-	out, err := c.ExecuteODoHHTTP3(context.Background(), msg, &config.UpstreamServer{
+	// ExecuteODoH dispatches the hop transport by the upstream's protocol —
+	// ProtoODOH3 rides HTTP/3.
+	out, err := c.ExecuteODoH(context.Background(), msg, &config.UpstreamServer{
 		Address:       "https://" + addr + "/dns-query",
+		Protocol:      config.ProtoODOH3,
 		SkipTLSVerify: true,
 	})
 	if err != nil {
-		t.Fatalf("ExecuteODoHHTTP3: %v", err)
+		t.Fatalf("ExecuteODoH (odoh3): %v", err)
 	}
 	if !out.Response || len(out.Question) != 1 || out.Question[0].Header().Name != "example.com." {
 		t.Fatalf("unexpected response: response=%v question=%+v", out.Response, out.Question)

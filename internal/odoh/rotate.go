@@ -7,6 +7,7 @@ package odoh
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -18,26 +19,33 @@ type RetiredKey struct {
 
 // Rotator holds the current target keypair plus the retired keys that are
 // still decryptable.  The zero value is not usable; use NewRotator.
+//
+// The hot-path reads (the decrypt ring for every target query, the configs
+// blob for key discovery) are atomic pointer loads — rotation writes run
+// every period from a single background tick and publish through the same
+// pointers, so readers never take a lock.
 type Rotator struct {
+	current atomic.Pointer[KeyPair]
+	ring    atomic.Pointer[KeyRing]
+	// configs is the ObliviousDoHConfigs wire blob of the current keypair,
+	// rebuilt on every rotation.
+	configs atomic.Pointer[[]byte]
+
+	// mu serializes Rotate: the retired-slice compaction and publication
+	// sequence.  Readers never acquire it.
 	mu      sync.Mutex
-	current *KeyPair
 	retired []RetiredKey
 	overlap time.Duration
-
-	// configs is the ObliviousDoHConfigs blob of the current keypair,
-	// rebuilt on every rotation.
-	configs []byte
-	// ring is the decryptable key ring (current + live retired), rebuilt
-	// on every rotation.
-	ring *KeyRing
 }
 
 // NewRotator starts a rotator from an initial keypair (seed-derived or
 // random, per the server's key_seed setting).  overlap is how long a
 // rotated-out key stays decryptable.
 func NewRotator(current *KeyPair, overlap time.Duration) *Rotator {
-	r := &Rotator{current: current, overlap: overlap}
-	r.rebuild()
+	r := &Rotator{retired: []RetiredKey{}, overlap: overlap}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.publish(current)
 	return r
 }
 
@@ -53,7 +61,7 @@ func (r *Rotator) Rotate(now time.Time) *KeyPair {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.retired = append(r.retired, RetiredKey{Pair: r.current, RetiredAt: now})
+	r.retired = append(r.retired, RetiredKey{Pair: r.current.Load(), RetiredAt: now})
 	live := r.retired[:0]
 	for _, rk := range r.retired {
 		if now.Sub(rk.RetiredAt) < r.overlap {
@@ -61,31 +69,42 @@ func (r *Rotator) Rotate(now time.Time) *KeyPair {
 		}
 	}
 	r.retired = live
-	r.current = fresh
-	r.rebuild()
+	r.publish(fresh)
 	return fresh
+}
+
+// publish re-derives the cached configs blob and ring and makes the keypair
+// visible to readers.  Callers hold mu.
+func (r *Rotator) publish(current *KeyPair) {
+	pairs := make([]*KeyPair, 0, len(r.retired)+1)
+	pairs = append(pairs, current)
+	for _, rk := range r.retired {
+		pairs = append(pairs, rk.Pair)
+	}
+	ring := NewKeyRing(pairs...)
+	blob := current.Configs()
+	r.current.Store(current)
+	r.ring.Store(ring)
+	r.configs.Store(&blob)
 }
 
 // Current returns the published keypair.
 func (r *Rotator) Current() *KeyPair {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.current
+	return r.current.Load()
 }
 
 // Configs is the ObliviousDoHConfigs wire blob of the current keypair.
 func (r *Rotator) Configs() []byte {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.configs
+	if blob := r.configs.Load(); blob != nil {
+		return *blob
+	}
+	return nil
 }
 
 // Ring returns the decryptable key ring: the current keypair plus every
 // retired one inside the overlap window.
 func (r *Rotator) Ring() *KeyRing {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.ring
+	return r.ring.Load()
 }
 
 // RetiredCount is how many rotated-out keys are still decryptable.
@@ -93,15 +112,4 @@ func (r *Rotator) RetiredCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.retired)
-}
-
-// rebuild re-derives the cached configs blob and ring.  Callers hold mu.
-func (r *Rotator) rebuild() {
-	pairs := make([]*KeyPair, 0, len(r.retired)+1)
-	pairs = append(pairs, r.current)
-	for _, rk := range r.retired {
-		pairs = append(pairs, rk.Pair)
-	}
-	r.ring = NewKeyRing(pairs...)
-	r.configs = r.current.Configs()
 }

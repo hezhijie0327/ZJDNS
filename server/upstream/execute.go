@@ -189,11 +189,10 @@ func (c *Client) executeSecureQuery(ctx context.Context, msg *dns.Msg, server *c
 		return c.tlsClient.ExecuteHTTPS(ctx, msg, server)
 	case config.ProtoHTTP3:
 		return c.tlsClient.ExecuteHTTP3(ctx, msg, server)
-	case config.ProtoODOH:
+	case config.ProtoODOH, config.ProtoODOH3:
+		// Same seal/open and discovery logic; the client hops ride eTLS or
+		// HTTP/3 per the upstream's protocol (ExecuteODoH dispatches).
 		return c.tlsClient.ExecuteODoH(ctx, msg, server)
-	case config.ProtoODOH3:
-		// Same seal/open and discovery logic; every client hop rides QUIC.
-		return c.tlsClient.ExecuteODoHHTTP3(ctx, msg, server)
 	case config.ProtoODOHTLCP:
 		// Same seal/open and discovery logic; every client hop rides TLCP.
 		return c.tlsClient.ExecuteODoHWith(ctx, msg, server, c.tlcpClient.ODoHClientFor(server))
