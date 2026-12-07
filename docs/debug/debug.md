@@ -757,34 +757,38 @@ implements all three roles:
 
 | Role | Endpoint | Config |
 |------|----------|--------|
-| Target | `POST {protocol.odoh.endpoint}` (default `/dns-query`) | `protocol.odoh.{port,endpoint,key_seed}` |
-| Relay | `POST /proxy?targethost=&targetpath=` | `protocol.odoh.mode: relay` (or `dual`), `relay_allow_private`, `relay_skip_tls_verify` |
+| Target | `POST {family target_path}` (default `/dns-query`) | `protocol.{odoh,odoh3,odoh_tlcp}.{port,target_path}` |
+| Relay | `POST /proxy?targethost=&targetpath=` | `protocol.{odoh,odoh3,odoh_tlcp}.mode: relay` (or `dual`), `relay_allow_private`, `relay_skip_tls_verify` |
 | Key config | `GET /.well-known/odohconfigs` | served in `target`/`dual` mode |
 
-All three roles ride every transport below: a client picks the record layer
-with its upstream `protocol`, and the same target key and relay policy apply.
+oDoH is configured as **three independent per-transport-family blocks**
+(`protocol.odoh` / `odoh3` / `odoh_tlcp`) — each names a port, a mode, and
+its endpoint paths, and can be enabled or tuned alone.  All three families
+share one HPKE identity (`certificate.odoh.key_seed`): a client picks the
+record layer with its upstream `protocol` and sees the same target key
+everywhere; relay policy is per family.
 
-`mode` selects the role: `target` (default), `relay`, `dual`.  `key_seed`
-(hex, ≥16 bytes) pins the HPKE key across restarts — identical seeds also
-derive identical keys in routedns (`key-seed`), so the same hex works on
-both servers.  Without it a fresh key is generated per boot (clients
-refetch configs automatically; a 401 from a rotated target triggers a
-refetch-and-retry on the client side).
+`mode` selects the role per family: `target` (default), `relay`, `dual`.
+`certificate.odoh.key_seed` (hex, ≥16 bytes) pins the HPKE key across
+restarts — identical seeds also derive identical keys in routedns
+(`key-seed`), so the same hex works on both servers.  Without it a fresh
+key is generated per boot (clients refetch configs automatically; a 401
+from a rotated target triggers a refetch-and-retry on the client side).
 
 ### Transports and port sharing
 
-`protocol.odoh.port` names the port oDoH is served on.  oDoH rides every DoH
-listener configured on that port; unless the DoH or DoH-TLCP listener owns the
-port, a dedicated TLS listener binds as well — so one port can serve the TLS,
-TLCP (GB/T 38636), and QUIC record layers at once, the way DoH itself shares
-443:
+Each family rides its transport's DoH listener:
 
-| Listener on the same port | oDoH served over | Routed by |
-|--------------------------|------------------|-----------|
-| `protocol.https` | TLS (HTTP/2) | the DoH handler (`tls.Server.ServeHTTP`) |
-| `protocol.http_tlcp` | TLCP (HTTP/1.1) | the DoH-TLCP handler (`servertlcp.Server.UseDOH`) |
-| `protocol.http3` | QUIC (HTTP/3) | the DoH3 handler (same `ServeHTTP`) |
-| neither `protocol.https` nor `protocol.http_tlcp` | TLS on a dedicated listener | `startODoHServer` |
+| Family block | oDoH served over | Rides / binds |
+|---------------------|------------------|---------------|
+| `protocol.odoh` | TLS (HTTP/2) | the DoH handler (`tls.Server.ServeHTTP`) when its port equals `protocol.https.port`; otherwise a dedicated standalone TLS listener (`startODoHServer`) |
+| `protocol.odoh3` | QUIC (HTTP/3) | the DoH3 handler (same `ServeHTTP`); its port is validated to equal `protocol.http3.port` |
+| `protocol.odoh_tlcp` | TLCP (HTTP/1.1) | the DoH-TLCP handler (`servertlcp.Server.UseDOH(s.tls.ODoHTLCPRouter)`); its port is validated to equal `protocol.http_tlcp.port` |
+
+`odoh3` and `odoh_tlcp` own no socket of their own — there is no standalone
+QUIC or TLCP oDoH.  One port can still serve the TLS, TLCP (GB/T 38636),
+and QUIC record layers at once, the way DoH itself shares 443: configure
+all three blocks on it.
 
 Requests are told apart inside the DoH handlers by path (the key-config and
 relay endpoints) and, on a shared query path, by media type
@@ -792,19 +796,23 @@ relay endpoints) and, on a shared query path, by media type
 
 | Upstream `protocol` | Client hops | Requirement on target and relay |
 |---------------------|-------------|---------------------------------|
-| `odoh` | TLS | served over TLS |
-| `odoh-tlcp` | TLCP | served over TLCP (`http_tlcp.port` = `odoh.port`) |
-| `odoh3` | QUIC | served over HTTP/3 (`http3.port` = `odoh.port`) |
+| `odoh` | TLS | served over TLS (`protocol.odoh`) |
+| `odoh-tlcp` | TLCP | served over TLCP (`protocol.odoh_tlcp.port` = `http_tlcp.port`) |
+| `odoh3` | QUIC | served over HTTP/3 (`protocol.odoh3.port` = `http3.port`) |
 
 The client hops are the key-config fetch from the target and the POST to the
 relay (or target); a ZJDNS relay's own hop to the target is always TLS.  The
 target is verified as `server_name` (else its URL hostname), a relay as its
 own hostname.
 
-Validation rules (`config/validate.go`): oDoH may share its port with HTTPS,
-with HTTP-over-TLCP, or with both, in any subset that also includes DNSCrypt.
-DNSCrypt without HTTPS cannot share (`port conflict`), and neither can DoT,
-plain TCP, or pprof.
+Validation rules (`config/validate.go`): the odoh (TLS) family may share its
+port with HTTPS, with HTTP-over-TLCP, or with both, in any subset that also
+includes DNSCrypt.  Without HTTPS on the port, any two TCP-side listeners
+conflict (`port conflict`) — in particular `http_tlcp` + `odoh` without
+`https`: oDoH over TLCP is the `odoh_tlcp` family's job, which rides the
+DoH-TLCP listener (pinned to `http_tlcp.port`, requires `http_tlcp` to be
+configured; `odoh3` likewise requires `http3`).  DoT, plain TCP, and pprof
+ports cannot host oDoH either.
 
 `docs/debug/port-share-matrix.sh` starts every subset of
 HTTPS / HTTPoverTLCP / DNSCrypt / oDoH — each with and without DoH3 — on one
@@ -1000,12 +1008,12 @@ plain UDP listener is the routedns target's backend):
     "log_level": "warn",
     "protocol": {
       "udp": "10533",
-      "odoh": { "port": "10445", "target_path": "/dns-query", "relay_path": "/proxy", "mode": "dual",
-                "key_seed": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7" }
+      "odoh": { "port": "10445", "target_path": "/dns-query", "relay_path": "/proxy", "mode": "dual" }
     },
     "certificate": {
       "domain": "zjdns-test.local",
-      "tls": { "cert_file": "/tmp/zjdns.crt", "key_file": "/tmp/zjdns.crt.key" }
+      "tls": { "cert_file": "/tmp/zjdns.crt", "key_file": "/tmp/zjdns.crt.key" },
+      "odoh": { "key_seed": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7" }
     }
   },
   "upstream": [{ "address": "223.5.5.5:53", "protocol": "udp" }]

@@ -81,10 +81,10 @@ func odohTargetPortNum(host string) int {
 	return config.DefaultODoHRelayAllowPorts[0]
 }
 
-// odohRelayPortAllowed reports whether port is on the relay's target-port
+// odohRelayPortAllowed reports whether port is on family f's target-port
 // allowlist.
-func (s *Server) odohRelayPortAllowed(port int) bool {
-	_, ok := s.odohRelayPorts[port]
+func (s *Server) odohRelayPortAllowed(f *odohFamily, port int) bool {
+	_, ok := f.relayPorts[port]
 	return ok
 }
 
@@ -103,7 +103,7 @@ func odohTargetContext(ctx context.Context, host string) context.Context {
 
 // serveODoHRelay forwards a sealed query to the target without ever seeing
 
-func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request) {
+func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request, f *odohFamily) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		s.rejectODoHRelay(w, http.StatusMethodNotAllowed, odohProxyStatusRequestError, "only POST is allowed")
@@ -129,7 +129,7 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request) {
 	// prober — the same gap the DNSCrypt anonymized relay closes with
 	// allowed_ports.  Fail-closed: DefaultODoHRelayAllowPorts (443) unless
 	// the operator configures relay_allow_ports.
-	if !s.odohRelayPortAllowed(odohTargetPortNum(target.host)) {
+	if !s.odohRelayPortAllowed(f, odohTargetPortNum(target.host)) {
 		s.rejectODoHRelay(w, http.StatusForbidden, odohProxyStatusRequestDenied, "target port denied by relay policy")
 		return
 	}
@@ -149,7 +149,7 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request) {
 	// as the TLS ServerName (certificate verification and SNI stay bound to
 	// the name the client chose while the connection itself can only reach
 	// the address the destination policy approved).
-	dialIP, err := s.odohResolveTarget(r.Context(), target.host, s.odohRelayAllowPrivate)
+	dialIP, err := s.odohResolveTarget(r.Context(), target.host, f.relayAllowPrivate)
 	if err != nil {
 		if log.IsDebug() {
 			log.Debugf("TLS: oDoH relay target %s denied: %v", target.host, err)
@@ -180,7 +180,7 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request) {
 	req.Header.Set("User-Agent", config.DefaultProjectName+"/"+config.DefaultVersion)
 
 	//nolint:gosec // G704: see the request-construction note above.
-	resp, err := s.odohRelayClient.Do(req)
+	resp, err := f.relayClient.Do(req)
 	if err != nil {
 		if log.IsDebug() {
 			log.Debugf("TLS: oDoH relay forward to %s failed: %v", next.Host, err)
@@ -224,27 +224,29 @@ func (s *Server) rejectODoHRelay(w http.ResponseWriter, status int, proxyStatus,
 	http.Error(w, msg, status)
 }
 
-// newODoHRelayClient builds the relay's forwarding client.  Target
+// newODoHRelayClient builds family f's relay forwarding client.  Target
 // certificates are verified against system roots unless the operator opted
 // out for private or self-signed targets; the URL host is the
 // relay-validated address (odohResolveTarget), and DialTLSContext restores
 // the client-named hostname as the TLS ServerName so verification and SNI
 // stay bound to that name.  Redirects are never followed — a relay that
 // followed one would re-send the query to a host the client never named.
-func (s *Server) newODoHRelayClient() *http.Client {
+func (s *Server) newODoHRelayClient(f *odohFamily) *http.Client {
 	tlsConfig := &stdtls.Config{}
-	if s.cfg.ODoHRelaySkipTLSVerify {
+	if f.relaySkipTLSVerify {
 		//nolint:gosec // G402: explicit operator opt-in for targets serving private or self-signed certificates; client privacy does not depend on this hop (HPKE ciphertext only)
 		tlsConfig.InsecureSkipVerify = true
 	}
 	tr := &http.Transport{
-		ForceAttemptHTTP2:      true,
-		DisableCompression:     true,
-		MaxIdleConns:           config.DefaultMaxIdleConns,
-		MaxIdleConnsPerHost:    config.DefaultMaxIdleConnsPerHost,
-		IdleConnTimeout:        config.DefaultHTTPIdleConnTimeout,
-		TLSClientConfig:        tlsConfig,
-		DialContext:            s.dialODoHRelay,
+		ForceAttemptHTTP2:   true,
+		DisableCompression:  true,
+		MaxIdleConns:        config.DefaultMaxIdleConns,
+		MaxIdleConnsPerHost: config.DefaultMaxIdleConnsPerHost,
+		IdleConnTimeout:     config.DefaultHTTPIdleConnTimeout,
+		TLSClientConfig:     tlsConfig,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return s.dialODoHRelay(f, ctx, network, addr)
+		},
 		ReadBufferSize:         32 << 10,
 		MaxResponseHeaderBytes: 1 << 16,
 	}
@@ -258,7 +260,7 @@ func (s *Server) newODoHRelayClient() *http.Client {
 		if name != "" {
 			cfg.ServerName = name
 		}
-		conn, err := s.dialODoHRelay(ctx, network, addr)
+		conn, err := s.dialODoHRelay(f, ctx, network, addr)
 		if err != nil {
 			return nil, err
 		}
@@ -280,12 +282,13 @@ func (s *Server) newODoHRelayClient() *http.Client {
 	}
 }
 
-// dialODoHRelay is the relay transport's dialer.  Unless private targets are
-// allowed, it enforces the destination policy after name resolution — a
-// public hostname resolving to a private address must not reach internal
-// services (the DNSCrypt anonymized-relay gate, applied at dial time).
-func (s *Server) dialODoHRelay(ctx context.Context, network, addr string) (net.Conn, error) {
-	if !s.odohRelayAllowPrivate {
+// dialODoHRelay is family f's relay transport dialer.  Unless private
+// targets are allowed, it enforces the destination policy after name
+// resolution — a public hostname resolving to a private address must not
+// reach internal services (the DNSCrypt anonymized-relay gate, applied at
+// dial time).
+func (s *Server) dialODoHRelay(f *odohFamily, ctx context.Context, network, addr string) (net.Conn, error) {
+	if !f.relayAllowPrivate {
 		if err := odohDenyNonPublic(ctx, addr); err != nil {
 			return nil, err
 		}

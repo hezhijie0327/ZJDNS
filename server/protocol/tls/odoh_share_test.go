@@ -27,16 +27,16 @@ func dohWire(t *testing.T) (post []byte, get string) {
 	return post, base64.RawURLEncoding.EncodeToString(post)
 }
 
-// TestServeDOHRoutesODOH pins oDoH riding the DoH listeners: when
-// protocol.odoh.port equals a DoH port, the DoH handler serves the oDoH
-// endpoints — key config and relay by path, sealed POSTs on the shared query
-// path by media type — and leaves every DoH request alone.  HTTP/3 requests
-// ride only when the DoH3 port matches.
+// TestServeDOHRoutesODOH pins the oDoH families riding the DoH listeners:
+// when the odoh (TLS) family's port equals the DoH port, the DoH handler
+// serves its oDoH endpoints — key config and relay by path, sealed POSTs on
+// the shared query path by media type — and leaves every DoH request alone.
+// The odoh3 family serves HTTP/3 requests on the DoH3 listener.
 func TestServeDOHRoutesODOH(t *testing.T) {
 	dohPOST, dohGET := dohWire(t)
 	s, kp := newODoHTestServer(t)
-	s.odohOnDOH = true
-	s.odohRelayClient = s.newODoHRelayClient()
+	s.odohTLS.onDOH = true
+	s.odohTLS.relayClient = s.newODoHRelayClient(s.odohTLS)
 
 	serve := func(r *http.Request) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
@@ -88,20 +88,20 @@ func TestServeDOHRoutesODOH(t *testing.T) {
 		t.Fatalf("relay endpoint on the DoH listener: status %d, want 508", w.Code)
 	}
 
-	// HTTP/3 rides only when the DoH3 port matches.
+	// HTTP/3 rides only when the odoh3 family is configured.
 	r, _ = odohPOST(config.DefaultODoHTargetPath, true)
 	if w = serve(r); w.Code != http.StatusUnsupportedMediaType {
-		t.Fatalf("oDoH over HTTP/3 with another DoH3 port: status %d, want 415 from DoH", w.Code)
+		t.Fatalf("oDoH over HTTP/3 without the odoh3 family: status %d, want 415 from DoH", w.Code)
 	}
-	s.odohOnDOH3 = true
+	s.odohQUIC = &odohFamily{name: "odoh3", proto: config.ProtoODOH3, port: s.cfg.HTTP3Port, onDOH: true, mode: config.ODoHModeTarget, targetPath: config.DefaultODoHTargetPath, relayPath: config.DefaultODoHRelayPath, configsPath: config.DefaultODoHConfigsPath}
 	r, qctx = odohPOST(config.DefaultODoHTargetPath, true)
 	if w = serve(r); w.Code != http.StatusOK {
-		t.Fatalf("oDoH over HTTP/3 on the shared DoH3 port: status %d", w.Code)
+		t.Fatalf("oDoH over HTTP/3 on the DoH3 listener: status %d", w.Code)
 	}
 	odohOpenRecorded(t, w, qctx)
 
 	// A distinct oDoH endpoint is oDoH's alone.
-	s.odohTargetPath = "/odoh"
+	s.odohTLS.targetPath = "/odoh"
 	r, qctx = odohPOST("/odoh", false)
 	if w = serve(r); w.Code != http.StatusOK {
 		t.Fatalf("oDoH on its own endpoint: status %d", w.Code)
@@ -112,8 +112,8 @@ func TestServeDOHRoutesODOH(t *testing.T) {
 		t.Fatalf("oDoH media type on the DoH endpoint: status %d, want 415 from DoH", w.Code)
 	}
 
-	// Without a shared port nothing is routed: oDoH's paths belong to DoH.
-	s.odohOnDOH, s.odohOnDOH3 = false, false
+	// Without the ride nothing is routed: oDoH's paths belong to DoH.
+	s.odohTLS.onDOH = false
 	r, _ = odohPOST("/odoh", false)
 	if w = serve(r); w.Code != http.StatusNotFound {
 		t.Fatalf("oDoH endpoint on a plain DoH listener: status %d, want 404", w.Code)

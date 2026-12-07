@@ -52,7 +52,16 @@ type ProtocolSettings struct {
 	DTLS     string        `json:"dtls,omitzero"`
 	DTLCP    string        `json:"dtlcp,omitzero"`
 	DNSCrypt string        `json:"dnscrypt,omitzero"`
-	ODOH     ODoHSettings  `json:"odoh,omitzero"`
+	// ODoH serves Oblivious DoH (RFC 9230) over TLS: it rides the DoH
+	// listener when port equals protocol.https.port, otherwise binds a
+	// dedicated standalone TLS listener.
+	ODOH ODoHSettings `json:"odoh,omitzero"`
+	// ODOH3 serves oDoH over QUIC: it rides the DoH3 listener, so port must
+	// equal protocol.http3.port (validated).
+	ODOH3 ODoHSettings `json:"odoh3,omitzero"`
+	// ODOHTLCP serves oDoH over HTTP-over-TLCP: it rides the DoH-TLCP
+	// listener, so port must equal protocol.http_tlcp.port (validated).
+	ODOHTLCP ODoHSettings `json:"odoh_tlcp,omitzero"`
 }
 
 // HTTPSEndpoint holds the port and HTTP endpoint path for HTTP-based DNS
@@ -62,10 +71,16 @@ type HTTPSEndpoint struct {
 	Endpoint string `json:"endpoint,omitzero"`
 }
 
-// ODoHSettings holds the listener settings for Oblivious DoH (RFC 9230):
-// port, the target/relay/configs paths, serving mode, the optional HPKE key
-// seed, and the relay forwarding policy.
+// ODoHSettings holds one oDoH transport family's listener settings: port,
+// the target/relay/configs paths, serving mode, and the relay forwarding
+// policy.  The port is the enable switch (non-empty = family served); the
+// HPKE key identity is shared by all three families and lives in
+// certificate.odoh.
 type ODoHSettings struct {
+	// Port is the family's enable switch.  odoh: rides the DoH listener
+	// when it equals protocol.https.port, otherwise binds a standalone
+	// TLS listener.  odoh3 / odoh_tlcp carry no listener of their own —
+	// the port must equal protocol.http3.port / protocol.http_tlcp.port.
 	Port string `json:"port,omitzero"`
 	// TargetPath is the oDoH target query path (default /dns-query) — the
 	// "targetpath" the relay template carries (RFC 9230 §4.1).
@@ -73,35 +88,20 @@ type ODoHSettings struct {
 	// RelayPath is the relay endpoint path (default /proxy, matching the
 	// folbricht/routedns reference).  Relay stamps advertise the path
 	// their operator chose, so override it to match whichever stamp you
-	// publish.  It must not shadow the target, configs, or shared-port DoH
-	// paths — the relay is matched by path before the media-type dispatch.
+	// publish.  It must not shadow the target, configs, or the family's
+	// shared-port DoH path — the relay is matched by path before the
+	// media-type dispatch.
 	RelayPath string `json:"relay_path,omitzero"`
 	// ConfigsPath is the key-config discovery path (default
 	// /.well-known/odohconfigs): RFC 9230 §5 leaves discovery out of
 	// scope, the default is the de-facto odoh-go/routedns convention —
 	// override only when your clients fetch elsewhere.  Like relay_path,
-	// it must not shadow a shared-port DoH path.
+	// it must not shadow the family's shared-port DoH path.
 	ConfigsPath string `json:"configs_path,omitzero"`
 	// Mode is one of "target" (default), "relay", or "dual".  A relay
 	// forwards oblivious queries to targethost/targetpath without reading
 	// them; dual serves both roles plus the key-config endpoint.
 	Mode string `json:"mode,omitzero"`
-	// KeySeed is the optional hex HPKE key seed.  Fixed seed = stable
-	// ObliviousDoHConfigs across restarts; empty generates a fresh key at
-	// boot (clients re-fetch configs automatically).
-	KeySeed string `json:"key_seed,omitzero"`
-	// KeyRotationPeriod rotates the target key: a fresh random keypair
-	// every period, published immediately at /.well-known/odohconfigs
-	// (clients adopt it on their next fetch).  Default 24h — RFC 9230 §5
-	// RECOMMENDS rotating keys every day; the explicit "off" (or "0")
-	// sentinel keeps one key per process.  Go duration string, minimum 1m.
-	KeyRotationPeriod string `json:"key_rotation_period,omitzero"`
-	// KeyRotationOverlap keeps each retired key DECRYPTABLE for this long
-	// after rotation: clients may cache configs for up to the configs
-	// Cache-Control lifetime and still seal queries to the old key, which
-	// then answers 401 and refetches.  Default 24h when rotation is on;
-	// Go duration string, minimum 1m.
-	KeyRotationOverlap string `json:"key_rotation_overlap,omitzero"`
 	// RelayAllowPrivate lets the relay (relay/dual modes) forward to
 	// private, loopback, link-local, and shared-address targets.  Off by
 	// default: a relay is reachable by any client, and forwarding to
@@ -129,6 +129,33 @@ type CertificateSettings struct {
 	TLS      TLSCertificate      `json:"tls,omitzero"`
 	TLCP     TLCPCertificate     `json:"tlcp,omitzero"`
 	DNSCrypt DNSCryptCertificate `json:"dnscrypt,omitzero"`
+	// ODoH holds the oDoH (RFC 9230) HPKE key identity.  All three oDoH
+	// transport families (protocol.odoh / odoh3 / odoh_tlcp) publish and
+	// decrypt with this one key — one logical target, one
+	// ObliviousDoHConfigs blob on every transport.
+	ODOH ODoHIdentity `json:"odoh,omitzero"`
+}
+
+// ODoHIdentity holds the HPKE key material shared by every oDoH transport
+// family (the same pattern as certificate.dnscrypt holding the DNSCrypt
+// identity keys).
+type ODoHIdentity struct {
+	// KeySeed is the optional hex HPKE key seed.  Fixed seed = stable
+	// ObliviousDoHConfigs across restarts; empty generates a fresh key at
+	// boot (clients re-fetch configs automatically).
+	KeySeed string `json:"key_seed,omitzero"`
+	// KeyRotationPeriod rotates the target key: a fresh random keypair
+	// every period, published immediately at /.well-known/odohconfigs
+	// (clients adopt it on their next fetch).  Default 24h — RFC 9230 §5
+	// RECOMMENDS rotating keys every day; the explicit "off" (or "0")
+	// sentinel keeps one key per process.  Go duration string, minimum 1m.
+	KeyRotationPeriod string `json:"key_rotation_period,omitzero"`
+	// KeyRotationOverlap keeps each retired key DECRYPTABLE for this long
+	// after rotation: clients may cache configs for up to the configs
+	// Cache-Control lifetime and still seal queries to the old key, which
+	// then answers 401 and refetches.  Default 24h when rotation is on;
+	// Go duration string, minimum 1m.
+	KeyRotationOverlap string `json:"key_rotation_overlap,omitzero"`
 }
 
 // TLSCertificate holds the X.509 certificate configuration for TLS-based listeners
@@ -370,6 +397,14 @@ type LatencyProbeStep struct {
 
 // DNSCryptV2Prefix is the provider name prefix for DNSCrypt v2 certificates.
 const DNSCryptV2Prefix = "2.dnscrypt-cert."
+
+// Empty reports whether the family block is absent (all fields zero): with
+// omitzero such a block is indistinguishable from an omitted one, and the
+// port is the enable switch anyway.
+func (s *ODoHSettings) Empty() bool {
+	return s.Port == "" && s.Mode == "" && s.TargetPath == "" && s.RelayPath == "" && s.ConfigsPath == "" &&
+		!s.RelayAllowPrivate && !s.RelaySkipTLSVerify && len(s.RelayAllowPorts) == 0
+}
 
 // AggressiveNSECEnabled resolves the RFC 8198 toggle (default true).
 func (c *CacheSettings) AggressiveNSECEnabled() bool {

@@ -46,6 +46,10 @@
         "public_key": "1A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074"
       },
       "domain": "dns.example.com",
+      "odoh": {
+        "key_rotation_overlap": "24h",
+        "key_rotation_period": "168h"
+      },
       "tls": {
         "self_signed": true
       }
@@ -148,12 +152,18 @@
       },
       "odoh": {
         "configs_path": "/.well-known/odohconfigs",
-        "key_rotation_overlap": "24h",
-        "key_rotation_period": "168h",
         "mode": "dual",
         "port": "443",
         "relay_path": "/proxy",
         "target_path": "/dns-query"
+      },
+      "odoh3": {
+        "mode": "dual",
+        "port": "443"
+      },
+      "odoh_tlcp": {
+        "mode": "dual",
+        "port": "443"
       },
       "quic": "853",
       "tcp": "53",

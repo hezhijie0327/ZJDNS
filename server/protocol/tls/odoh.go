@@ -23,12 +23,12 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
-// startODoHServer starts the dedicated-port oDoH server.  It shares the DoH
-// listener stack (eTLS + ktls + net/http h2) and its lifecycle bookkeeping:
-// listeners and http.Servers append to the same slices, so Shutdown and
-// closeListeners cover oDoH without extra wiring.
-func (s *Server) startODoHServer(port string) error {
-	addrs, err := zdnsutil.ResolveBindAddrs("tcp", port)
+// startODoHServer starts the dedicated-port oDoH server for the TLS family.
+// It shares the DoH listener stack (eTLS + ktls + net/http h2) and its
+// lifecycle bookkeeping: listeners and http.Servers append to the same
+// slices, so Shutdown and closeListeners cover oDoH without extra wiring.
+func (s *Server) startODoHServer(f *odohFamily) error {
+	addrs, err := zdnsutil.ResolveBindAddrs("tcp", f.port)
 	if err != nil {
 		return fmt.Errorf("oDoH address resolution: %w", err)
 	}
@@ -53,7 +53,7 @@ func (s *Server) startODoHServer(port string) error {
 		s.listenerMu.Unlock()
 
 		odohSrv := &http.Server{
-			Handler:           http.HandlerFunc(s.serveODoH),
+			Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.serveODoH(w, r, f) }),
 			ReadHeaderTimeout: config.DefaultHTTPReadHeaderTimeout,
 			WriteTimeout:      config.DefaultHTTPServerWriteTimeout,
 			IdleTimeout:       config.DefaultHTTPServerIdleTimeout,
@@ -75,27 +75,28 @@ func (s *Server) startODoHServer(port string) error {
 			return nil
 		})
 	}
-	log.Infof("TLS: oDoH server started on %v (mode %s, target %s)", addrs, s.odohMode, s.odohTargetPath)
+	log.Infof("TLS: oDoH server started on %v (mode %s, target %s)", addrs, f.mode, f.targetPath)
 	return nil
 }
 
 // serveODoH routes oDoH HTTP requests by path: the target query endpoint,
-// the relay endpoint, and the key-config discovery endpoint.
-func (s *Server) serveODoH(w http.ResponseWriter, r *http.Request) {
+// the relay forwarding endpoint, and the well-known key config endpoint —
+// all within family f's path space.
+func (s *Server) serveODoH(w http.ResponseWriter, r *http.Request, f *odohFamily) {
 	switch r.URL.Path {
-	case s.odohTargetPath:
+	case f.targetPath:
 		if s.odohTargetRing() == nil {
 			http.NotFound(w, r)
 			return
 		}
-		s.serveODoHQuery(w, r)
-	case s.odohRelayPath:
-		if s.odohRelayClient == nil {
+		s.serveODoHQuery(w, r, f)
+	case f.relayPath:
+		if f.relayClient == nil {
 			http.NotFound(w, r)
 			return
 		}
-		s.serveODoHRelay(w, r)
-	case s.odohConfigsPath:
+		s.serveODoHRelay(w, r, f)
+	case f.configsPath:
 		if s.odohConfigs == nil {
 			http.NotFound(w, r)
 			return
@@ -106,31 +107,32 @@ func (s *Server) serveODoH(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// routeODOH serves r with the oDoH handlers when it is an oDoH request and
-// reports whether it did: the key-config and relay endpoints by path, the
-// target endpoint by media type — that path may be the DoH endpoint too, and
-// RFC 9230 §4.1 names the media type where the path cannot tell them apart.
-func (s *Server) routeODOH(w http.ResponseWriter, r *http.Request) bool {
+// routeODOH serves r with family f's oDoH handlers when it is an oDoH
+// request and reports whether it did: the key-config and relay endpoints by
+// path, the target endpoint by media type — that path may be the DoH
+// endpoint too, and RFC 9230 §4.1 names the media type where the path
+// cannot tell them apart.
+func (s *Server) routeODOH(w http.ResponseWriter, r *http.Request, f *odohFamily) bool {
 	switch r.URL.Path {
-	case s.odohConfigsPath, s.odohRelayPath:
-		s.serveODoH(w, r)
+	case f.configsPath, f.relayPath:
+		s.serveODoH(w, r, f)
 		return true
-	case s.odohTargetPath:
+	case f.targetPath:
 		if odoh.IsMediaType(r.Header.Get("Content-Type"), config.MimeTypeODOH) {
-			s.serveODoH(w, r)
+			s.serveODoH(w, r, f)
 			return true
 		}
 	}
 	return false
 }
 
-// ODoHRouter wraps next — a DoH handler — so that oDoH requests are served
-// by the oDoH handlers instead.  The server wiring applies it to the
-// HTTP-over-TLCP DoH handler when oDoH shares that port; the TLS side routes
+// ODoHTLCPRouter wraps next — the DoH-TLCP handler — so that oDoH requests
+// are served by the odoh_tlcp family's handlers instead.  The server wiring
+// applies it to the HTTP-over-TLCP DoH handler; the TLS/QUIC families route
 // inside ServeHTTP.
-func (s *Server) ODoHRouter(next http.Handler) http.Handler {
+func (s *Server) ODoHTLCPRouter(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.routeODOH(w, r) {
+		if s.odohTLCP == nil || !s.routeODOH(w, r, s.odohTLCP) {
 			next.ServeHTTP(w, r)
 		}
 	})
@@ -169,7 +171,7 @@ func (s *Server) odohTargetRing() *odoh.KeyRing {
 // (RFC 9230 §4.1), decrypt the query, resolve it through the middleware
 // chain, and encrypt the answer under the query's HPKE context (§8).  DNS
 // failures (SERVFAIL etc.) stay inside the encrypted 2xx body, mirroring DoH.
-func (s *Server) serveODoHQuery(w http.ResponseWriter, r *http.Request) {
+func (s *Server) serveODoHQuery(w http.ResponseWriter, r *http.Request, f *odohFamily) {
 	if s == nil || s.handler == nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -224,7 +226,7 @@ func (s *Server) serveODoHQuery(w http.ResponseWriter, r *http.Request) {
 	}
 
 	clientIP := zdnsutil.ClientIPFromRequest(r.RemoteAddr, s.trustedProxies, r.Header)
-	response := s.handler.ServeDNS(req, &edns.RequestMeta{ClientIP: clientIP, IsSecure: true, Protocol: config.ProtoODOH})
+	response := s.handler.ServeDNS(req, &edns.RequestMeta{ClientIP: clientIP, IsSecure: true, Protocol: f.proto})
 	if response == req { //nolint:revive // identity guard: ServeDNS must never return the request
 		response = nil
 	}

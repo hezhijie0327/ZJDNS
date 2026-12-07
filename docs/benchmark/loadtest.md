@@ -198,10 +198,11 @@ done
 ### oDoH over TLCP / HTTP/3 and the shared web port
 
 `odoh-tlcp` and `odoh3` carry every client hop over TLCP (HTTP/1.1) and
-QUIC respectively, so the target must be reachable on those record layers —
-`http_tlcp.port` and `http3.port` equal to `odoh.port`.  That is the shared
-web-port shape: one port with HTTPS + HTTPoverTLCP on TCP, HTTP3 on UDP, and
-oDoH riding all three.  The relay rows need a relay instance, because a
+QUIC respectively, so the target must serve the `odoh_tlcp` and `odoh3`
+families on those record layers — their ports are pinned to
+`http_tlcp.port` and `http3.port`.  That is the shared web-port shape: one
+port with HTTPS + HTTPoverTLCP on TCP, HTTP3 on UDP, and all three oDoH
+family blocks on it (each independently disable-able).  The relay rows need a relay instance, because a
 dual-mode target answers `508` to a relay request naming itself.
 
 ```bash
@@ -216,7 +217,9 @@ cat > /tmp/zjdns-bench/server-odoh.json << 'EOF'
       "https": { "port": "11443", "endpoint": "/dns-query" },
       "http_tlcp": { "port": "11443", "endpoint": "/dns-query" },
       "http3": { "port": "11443", "endpoint": "/dns-query" },
-      "odoh": { "port": "11443", "target_path": "/dns-query", "relay_path": "/proxy", "mode": "dual" }
+      "odoh":      { "port": "11443", "target_path": "/dns-query", "relay_path": "/proxy", "mode": "dual" },
+      "odoh3":     { "port": "11443", "mode": "dual" },
+      "odoh_tlcp": { "port": "11443", "mode": "dual" }
     },
     "certificate": {
       "domain": "zjdns-test.local",
@@ -238,8 +241,10 @@ cat > /tmp/zjdns-bench/server-relay.json << 'EOF'
     "protocol": {
       "https": { "port": "11446", "endpoint": "/dns-query" },
       "http_tlcp": { "port": "11446", "endpoint": "/dns-query" },
-      "odoh": { "port": "11446", "mode": "relay",
-                "relay_allow_private": true, "relay_skip_tls_verify": true }
+      "odoh":      { "port": "11446", "mode": "relay",
+                     "relay_allow_private": true, "relay_skip_tls_verify": true },
+      "odoh_tlcp": { "port": "11446", "mode": "relay",
+                     "relay_allow_private": true, "relay_skip_tls_verify": true }
     },
     "certificate": {
       "domain": "zjdns-relay.local",

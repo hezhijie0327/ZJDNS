@@ -32,18 +32,17 @@ func generateExampleConfig() (string, error) {
 	cfg.Server.Protocol.TLCP = config.DefaultTLCPPort
 	cfg.Server.Protocol.HTTPTLCP = config.HTTPSEndpoint{Port: config.DefaultHTTPTLCPPort, Endpoint: config.DefaultQueryPath}
 	cfg.Server.Protocol.DTLCP = config.DefaultDTLCPPort
-	// oDoH rides the DoH listeners configured on its port (443 here: HTTPS
-	// on TCP, HTTP-over-TLCP on TCP, HTTP3 on UDP); mode is "target"
-	// (default), "relay", or "dual".  KeySeed stays empty: a fresh key per
-	// boot, clients re-fetch configs automatically.
+	// The three oDoH transport families are configured independently:
+	// odoh rides the DoH listener on its port (443 here), odoh3 rides the
+	// DoH3 listener (port must equal protocol.http3.port), odoh_tlcp rides
+	// the HTTP-over-TLCP listener (port must equal protocol.http_tlcp.port).
+	// Mode is "target" (default), "relay", or "dual" per family.  The HPKE
+	// key identity below (certificate.odoh) is shared by all three.
 	cfg.Server.Protocol.ODOH = config.ODoHSettings{
 		Port: config.DefaultHTTPSPort, TargetPath: config.DefaultQueryPath, RelayPath: config.DefaultODoHRelayPath, ConfigsPath: config.DefaultODoHConfigsPath, Mode: config.ODoHModeDual,
-		// Rotate the target key weekly; a rotated-out key stays
-		// decryptable for a configs-cache lifetime (24h), so clients
-		// holding the old blob get answers instead of a 401 refetch.
-		KeyRotationPeriod:  "168h",
-		KeyRotationOverlap: "24h",
 	}
+	cfg.Server.Protocol.ODOH3 = config.ODoHSettings{Port: config.DefaultHTTP3Port, Mode: config.ODoHModeDual}
+	cfg.Server.Protocol.ODOHTLCP = config.ODoHSettings{Port: config.DefaultHTTPTLCPPort, Mode: config.ODoHModeDual}
 
 	cfg.Server.Certificate.Domain = "dns.example.com"
 	cfg.Server.Certificate.TLS = config.TLSCertificate{
@@ -70,6 +69,15 @@ func generateExampleConfig() (string, error) {
 		// reference interval); old windows stay decryptable until their
 		// certificates expire.
 		KeyRotationPeriod: "8h",
+	}
+	// The shared oDoH HPKE identity for all three transport families.
+	// KeySeed stays empty: a fresh key per boot, clients re-fetch configs
+	// automatically.  Rotate the target key weekly; a rotated-out key
+	// stays decryptable for a configs-cache lifetime (24h), so clients
+	// holding the old blob get answers instead of a 401 refetch.
+	cfg.Server.Certificate.ODOH = config.ODoHIdentity{
+		KeyRotationPeriod:  "168h",
+		KeyRotationOverlap: "24h",
 	}
 
 	// KernelRX stays off: NIC driver support is rare (see the startup warning

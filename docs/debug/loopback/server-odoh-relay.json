@@ -16,7 +16,18 @@
         "relay_allow_private": true,
         "relay_skip_tls_verify": true,
         "relay_allow_ports": [
-          10445
+          10445,
+          20443
+        ]
+      },
+      "odoh_tlcp": {
+        "port": "10446",
+        "mode": "relay",
+        "relay_allow_private": true,
+        "relay_skip_tls_verify": true,
+        "relay_allow_ports": [
+          10445,
+          20443
         ]
       }
     },

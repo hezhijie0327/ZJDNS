@@ -35,16 +35,21 @@ func newODoHTestServer(t *testing.T) (*Server, *odoh.KeyPair) {
 	if err != nil {
 		t.Fatalf("NewKeyPair: %v", err)
 	}
-	return &Server{
-		cfg:             &Config{},
-		handler:         &odohEchoHandler{},
-		odohMode:        config.ODoHModeDual,
-		odohTargetPath:  config.DefaultODoHTargetPath,
-		odohRelayPath:   config.DefaultODoHRelayPath,
-		odohConfigsPath: config.DefaultODoHConfigsPath,
-		odohKeys:        odoh.NewKeyRing(kp),
-		odohConfigs:     kp.Configs(),
-	}, kp
+	s := &Server{
+		cfg:         &Config{},
+		handler:     &odohEchoHandler{},
+		odohKeys:    odoh.NewKeyRing(kp),
+		odohConfigs: kp.Configs(),
+	}
+	s.odohTLS = &odohFamily{
+		name:        "odoh",
+		proto:       config.ProtoODOH,
+		mode:        config.ODoHModeDual,
+		targetPath:  config.DefaultODoHTargetPath,
+		relayPath:   config.DefaultODoHRelayPath,
+		configsPath: config.DefaultODoHConfigsPath,
+	}
+	return s, kp
 }
 
 // odohSealedRequest builds a POST request carrying an oDoH-sealed query.
@@ -70,7 +75,7 @@ func TestServeODoHQueryRoundTrip(t *testing.T) {
 	s, kp := newODoHTestServer(t)
 	r, qctx := odohSealedRequest(t, s, kp, config.DefaultODoHTargetPath)
 	w := httptest.NewRecorder()
-	s.serveODoH(w, r)
+	s.serveODoH(w, r, s.odohTLS)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
@@ -118,7 +123,7 @@ func TestServeODoHQueryRejects(t *testing.T) {
 	w := httptest.NewRecorder()
 	unsealed := httptest.NewRequest(http.MethodPost, config.DefaultODoHTargetPath, bytes.NewReader(qmsg.Marshal()))
 	unsealed.Header.Set("Content-Type", config.MimeTypeODOH)
-	s.serveODoH(w, unsealed)
+	s.serveODoH(w, unsealed, s.odohTLS)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("unknown key status = %d, want 401", w.Code)
 	}
@@ -127,14 +132,14 @@ func TestServeODoHQueryRejects(t *testing.T) {
 	w = httptest.NewRecorder()
 	badCT := httptest.NewRequest(http.MethodPost, config.DefaultODoHTargetPath, strings.NewReader("x"))
 	badCT.Header.Set("Content-Type", dnshttp.MimeType)
-	s.serveODoH(w, badCT)
+	s.serveODoH(w, badCT, s.odohTLS)
 	if w.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("wrong content type status = %d, want 415", w.Code)
 	}
 
 	// GET → 405.
 	w = httptest.NewRecorder()
-	s.serveODoH(w, httptest.NewRequest(http.MethodGet, config.DefaultODoHTargetPath, http.NoBody))
+	s.serveODoH(w, httptest.NewRequest(http.MethodGet, config.DefaultODoHTargetPath, http.NoBody), s.odohTLS)
 	if w.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET status = %d, want 405", w.Code)
 	}
@@ -143,7 +148,7 @@ func TestServeODoHQueryRejects(t *testing.T) {
 	w = httptest.NewRecorder()
 	badBody := httptest.NewRequest(http.MethodPost, config.DefaultODoHTargetPath, strings.NewReader("not-an-odoh-message"))
 	badBody.Header.Set("Content-Type", config.MimeTypeODOH)
-	s.serveODoH(w, badBody)
+	s.serveODoH(w, badBody, s.odohTLS)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("garbage body status = %d, want 400", w.Code)
 	}
@@ -170,7 +175,7 @@ func TestServeODoHQueryContentType(t *testing.T) {
 			r, _ := odohSealedRequest(t, s, kp, config.DefaultODoHTargetPath)
 			r.Header.Set("Content-Type", tc.contentType)
 			w := httptest.NewRecorder()
-			s.serveODoH(w, r)
+			s.serveODoH(w, r, s.odohTLS)
 			if w.Code != tc.wantCode {
 				t.Fatalf("content type %q: status = %d, want %d", tc.contentType, w.Code, tc.wantCode)
 			}
@@ -182,7 +187,7 @@ func TestServeODoHQueryContentType(t *testing.T) {
 // wiring resolves key_rotation_period: a non-zero period (the new 24h
 // default included) starts a rotator, rotation-off keeps the static key ring.
 func TestInitODoHKeyRotation(t *testing.T) {
-	on := &Server{cfg: &Config{ODoHPort: "443", ODoHMode: config.ODoHModeTarget, ODoHRotatePeriod: config.DefaultODoHKeyRotation}}
+	on := &Server{cfg: &Config{ODOH: ODOHFamily{Port: "443", Mode: config.ODoHModeTarget}, ODoHRotatePeriod: config.DefaultODoHKeyRotation}}
 	if err := on.initODoH(); err != nil {
 		t.Fatalf("initODoH(default period): %v", err)
 	}
@@ -190,7 +195,7 @@ func TestInitODoHKeyRotation(t *testing.T) {
 		t.Fatal("the default 24h period must start a key rotator")
 	}
 
-	off := &Server{cfg: &Config{ODoHPort: "443", ODoHMode: config.ODoHModeTarget}}
+	off := &Server{cfg: &Config{ODOH: ODOHFamily{Port: "443", Mode: config.ODoHModeTarget}}}
 	if err := off.initODoH(); err != nil {
 		t.Fatalf("initODoH(off): %v", err)
 	}
@@ -204,7 +209,7 @@ func TestInitODoHKeyRotation(t *testing.T) {
 func TestServeODoHConfigs(t *testing.T) {
 	s, kp := newODoHTestServer(t)
 	w := httptest.NewRecorder()
-	s.serveODoH(w, httptest.NewRequest(http.MethodGet, config.DefaultODoHConfigsPath, http.NoBody))
+	s.serveODoH(w, httptest.NewRequest(http.MethodGet, config.DefaultODoHConfigsPath, http.NoBody), s.odohTLS)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}

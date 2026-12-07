@@ -129,49 +129,80 @@ func validateDNSCryptRotation(cfg *ServerConfig) error {
 	return nil
 }
 
-// validateODoHSettings checks the Oblivious DoH listener settings: serving
-// mode, and the optional hex key seed (stable HPKE key across restarts).
+// validateODoHSettings checks the Oblivious DoH listener settings per
+// transport family (odoh / odoh3 / odoh_tlcp) and the shared HPKE identity
+// (certificate.odoh).  A family is enabled when its port is non-empty; the
+// rider families must point at their DoH listener's port.
 func validateODoHSettings(cfg *ServerConfig) error {
-	odoh := &cfg.Server.Protocol.ODOH
-	switch odoh.Mode {
-	case "", ODoHModeTarget, ODoHModeRelay, ODoHModeDual:
-	default:
-		return fmt.Errorf("server.protocol.odoh.mode must be one of \"target\", \"relay\", \"dual\", got %q", odoh.Mode)
+	proto := &cfg.Server.Protocol
+	for _, fam := range []struct {
+		field     string
+		block     *ODoHSettings
+		ridePort  string // port of the DoH listener this family rides ("" = standalone-capable TLS family)
+		rideField string // config field of that listener, for error messages
+	}{
+		{field: "server.protocol.odoh", block: &proto.ODOH},
+		{field: "server.protocol.odoh3", block: &proto.ODOH3, ridePort: proto.HTTP3.Port, rideField: "server.protocol.http3.port"},
+		{field: "server.protocol.odoh_tlcp", block: &proto.ODOHTLCP, ridePort: proto.HTTPTLCP.Port, rideField: "server.protocol.http_tlcp.port"},
+	} {
+		if fam.block.Empty() || fam.block.Port == "" {
+			continue // family off
+		}
+		switch fam.block.Mode {
+		case "", ODoHModeTarget, ODoHModeRelay, ODoHModeDual:
+		default:
+			return fmt.Errorf("%s.mode must be one of \"target\", \"relay\", \"dual\", got %q", fam.field, fam.block.Mode)
+		}
+		if fam.rideField != "" && fam.block.Port != fam.ridePort {
+			return fmt.Errorf("%s.port must equal %s (%s): the family rides that listener, it owns no socket of its own", fam.field, fam.rideField, fam.ridePort)
+		}
+		if err := validateODoHPaths(proto, fam.field, fam.block); err != nil {
+			return err
+		}
 	}
-	if odoh.KeySeed != "" {
-		seed, err := hex.DecodeString(odoh.KeySeed)
+	return validateODoHIdentity(&cfg.Server.Certificate.ODOH)
+}
+
+// validateODoHIdentity checks the shared oDoH HPKE identity: the optional
+// hex key seed (stable key across restarts) and the rotation windows.
+func validateODoHIdentity(id *ODoHIdentity) error {
+	if id.KeySeed != "" {
+		seed, err := hex.DecodeString(id.KeySeed)
 		if err != nil {
-			return fmt.Errorf("server.protocol.odoh.key_seed must be hex: %w", err)
+			return fmt.Errorf("server.certificate.odoh.key_seed must be hex: %w", err)
 		}
 		if len(seed) < 16 {
-			return fmt.Errorf("server.protocol.odoh.key_seed must be at least 16 bytes of hex, got %d", len(seed))
+			return fmt.Errorf("server.certificate.odoh.key_seed must be at least 16 bytes of hex, got %d", len(seed))
 		}
 	}
 	// "off" explicitly disables the default daily rotation (RFC 9230 §5);
 	// a zero duration ("0") means the same, any other value is a duration
 	// above the floor.
-	if odoh.KeyRotationPeriod != "" && odoh.KeyRotationPeriod != ODoHRotationOff {
-		d, err := time.ParseDuration(odoh.KeyRotationPeriod)
+	if id.KeyRotationPeriod != "" && id.KeyRotationPeriod != ODoHRotationOff {
+		d, err := time.ParseDuration(id.KeyRotationPeriod)
 		if err != nil || (d > 0 && d < DefaultODoHKeyRotationMin) {
-			return fmt.Errorf("server.protocol.odoh.key_rotation_period must be a duration of at least %s, got %q", DefaultODoHKeyRotationMin, odoh.KeyRotationPeriod)
+			return fmt.Errorf("server.certificate.odoh.key_rotation_period must be a duration of at least %s, got %q", DefaultODoHKeyRotationMin, id.KeyRotationPeriod)
 		}
 	}
-	if odoh.KeyRotationOverlap != "" {
-		d, err := time.ParseDuration(odoh.KeyRotationOverlap)
+	if id.KeyRotationOverlap != "" {
+		d, err := time.ParseDuration(id.KeyRotationOverlap)
 		if err != nil || d < DefaultODoHKeyRotationMin {
-			return fmt.Errorf("server.protocol.odoh.key_rotation_overlap must be a duration of at least %s, got %q", DefaultODoHKeyRotationMin, odoh.KeyRotationOverlap)
+			return fmt.Errorf("server.certificate.odoh.key_rotation_overlap must be a duration of at least %s, got %q", DefaultODoHKeyRotationMin, id.KeyRotationOverlap)
 		}
 	}
-	return validateODoHPaths(cfg, odoh)
+	return nil
 }
 
 // validateODoHPaths rejects path collisions that would shadow an endpoint:
 // routeODOH matches the relay and key-config endpoints by path before the
 // media-type dispatch, so a collision makes the shadowed endpoint
-// unreachable.  The three oDoH paths always share one listener (the target
-// path is the sole media-type-dispatched exception and may equal a DoH
-// path); DoH endpoints collide only when the ports coincide.
-func validateODoHPaths(cfg *ServerConfig, odoh *ODoHSettings) error {
+// unreachable.  The family's three oDoH paths always share one listener
+// (the target path is the sole media-type-dispatched exception and may
+// equal a DoH path); the DoH endpoint collides only when the family rides
+// its listener (identical port).  Families live on separate HTTP stacks —
+// TLS, QUIC, and TLCP record layers never share a path space — so there
+// are no cross-family path rules.
+func validateODoHPaths(proto *ProtocolSettings, field string, odoh *ODoHSettings) error {
 	normalize := func(p, def string) string {
 		if p == "" {
 			p = def
@@ -185,9 +216,9 @@ func validateODoHPaths(cfg *ServerConfig, odoh *ODoHSettings) error {
 	relay := normalize(odoh.RelayPath, DefaultODoHRelayPath)
 	configs := normalize(odoh.ConfigsPath, DefaultODoHConfigsPath)
 	paths := []struct{ path, field string }{
-		{target, "server.protocol.odoh.target_path"},
-		{relay, "server.protocol.odoh.relay_path"},
-		{configs, "server.protocol.odoh.configs_path"},
+		{target, field + ".target_path"},
+		{relay, field + ".relay_path"},
+		{configs, field + ".configs_path"},
 	}
 	for i := range paths {
 		for j := i + 1; j < len(paths); j++ {
@@ -196,22 +227,26 @@ func validateODoHPaths(cfg *ServerConfig, odoh *ODoHSettings) error {
 			}
 		}
 	}
-	proto := &cfg.Server.Protocol
-	for _, r := range []struct {
-		port, endpoint, field string
-	}{
-		{proto.HTTPS.Port, proto.HTTPS.Endpoint, "server.protocol.https.endpoint"},
-		{proto.HTTP3.Port, proto.HTTP3.Endpoint, "server.protocol.http3.endpoint"},
-		{proto.HTTPTLCP.Port, proto.HTTPTLCP.Endpoint, "server.protocol.http_tlcp.endpoint"},
-	} {
-		if odoh.Port != r.port {
-			continue
-		}
-		doh := normalize(r.endpoint, DefaultQueryPath)
-		for _, p := range paths[1:] { // target is media-type dispatched, it may share a DoH path
-			if p.path == doh {
-				return fmt.Errorf("%s %q must differ from %s %q on the shared port", p.field, p.path, r.field, doh)
-			}
+	// The family's DoH endpoint matters only when the family rides that
+	// listener: odoh rides https when the ports coincide (else it binds a
+	// standalone listener with its own path space); odoh3/odoh_tlcp always
+	// ride (their port is pinned to the ridden listener's).
+	var dohPort, dohEndpoint, dohField string
+	switch field {
+	case "server.protocol.odoh":
+		dohPort, dohEndpoint, dohField = proto.HTTPS.Port, proto.HTTPS.Endpoint, "server.protocol.https.endpoint"
+	case "server.protocol.odoh3":
+		dohPort, dohEndpoint, dohField = proto.HTTP3.Port, proto.HTTP3.Endpoint, "server.protocol.http3.endpoint"
+	case "server.protocol.odoh_tlcp":
+		dohPort, dohEndpoint, dohField = proto.HTTPTLCP.Port, proto.HTTPTLCP.Endpoint, "server.protocol.http_tlcp.endpoint"
+	}
+	if odoh.Port != dohPort || dohField == "" {
+		return nil
+	}
+	doh := normalize(dohEndpoint, DefaultQueryPath)
+	for _, p := range paths[1:] { // target is media-type dispatched, it may share a DoH path
+		if p.path == doh {
+			return fmt.Errorf("%s %q must differ from %s %q on the shared port", p.field, p.path, dohField, doh)
 		}
 	}
 	return nil
@@ -324,6 +359,8 @@ func validatePorts(cfg *ServerConfig) error {
 		{"server.protocol.dtlcp", proto.DTLCP},
 		{"server.protocol.dnscrypt", proto.DNSCrypt},
 		{"server.protocol.odoh.port", proto.ODOH.Port},
+		{"server.protocol.odoh3.port", proto.ODOH3.Port},
+		{"server.protocol.odoh_tlcp.port", proto.ODOHTLCP.Port},
 	} {
 		if p.value != "" {
 			if err := validatePort(p.field, p.value); err != nil {
@@ -402,15 +439,6 @@ func validatePorts(cfg *ServerConfig) error {
 		sharedGroups = append(sharedGroups, sharedGroup{
 			port:      proto.HTTPS.Port,
 			fields:    tcp443Fields,
-			transport: "tcp",
-		})
-	}
-	// HTTPoverTLCP + oDoH without HTTPS on that port: the standalone DoH-TLCP
-	// listener serves both over the TLCP record layer.
-	if proto.HTTPTLCP.Port != "" && proto.ODOH.Port == proto.HTTPTLCP.Port && proto.ODOH.Port != proto.HTTPS.Port {
-		sharedGroups = append(sharedGroups, sharedGroup{
-			port:      proto.HTTPTLCP.Port,
-			fields:    []string{"server.protocol.http_tlcp.port", "server.protocol.odoh.port"},
 			transport: "tcp",
 		})
 	}

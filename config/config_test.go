@@ -778,10 +778,20 @@ func TestValidateConfig_Port443Matrix(t *testing.T) {
 		_, err = LoadConfig(path)
 		label := strings.Join(enabled, "+")
 		t.Logf("%-18s err=%v", label, err)
+		// Without HTTPS anchoring the shared group, any two TCP-side
+		// listeners on 443 conflict — including the odoh standalone
+		// listener beside http_tlcp (the odoh_tlcp family is the way to
+		// serve oDoH over TLCP).
+		tcpPeers := 0
+		for _, bit := range []int{httpTLCP, dnscrypt, odoh} {
+			if mask&bit != 0 {
+				tcpPeers++
+			}
+		}
 		switch {
-		case mask&dnscrypt != 0 && mask&(httpTLCP|odoh) != 0 && mask&https == 0:
+		case mask&https == 0 && tcpPeers >= 2:
 			if err == nil || !strings.Contains(err.Error(), "port conflict") {
-				t.Errorf("%s: err = %v, want a port conflict (DNSCrypt TCP needs HTTPS to anchor the demux)", label, err)
+				t.Errorf("%s: err = %v, want a port conflict (no HTTPS to anchor the shared group)", label, err)
 			}
 		case err != nil:
 			t.Errorf("%s: unexpected error: %v", label, err)
@@ -813,6 +823,16 @@ func TestValidateConfig_ODoHPortConflicts(t *testing.T) {
 		{"DoT on a shared group port", "", `"tls":"443","https":{"port":"443"},"http_tlcp":{"port":"443"}`, "port conflict"},
 		{"oDoH beside DoQ", "", `"quic":"443","odoh":{"port":"443"}`, ""},
 		{"oDoH beside DoH3", "", `"http3":{"port":"443"},"odoh":{"port":"443"}`, ""},
+		// The clean split: the odoh (TLS) family no longer rides the
+		// DoH-TLCP listener — same TCP port without HTTPS is a plain
+		// conflict; oDoH over TLCP is the odoh_tlcp family's job.
+		{"oDoH on the DoH-TLCP port without HTTPS", "", `"http_tlcp":{"port":"443"},"odoh":{"port":"443"}`, "port conflict"},
+		{"odoh_tlcp on the DoH-TLCP port", "", `"http_tlcp":{"port":"443"},"odoh_tlcp":{"port":"443"}`, ""},
+		{"odoh_tlcp without http_tlcp", "", `"odoh_tlcp":{"port":"443"}`, "must equal"},
+		{"odoh_tlcp pinned to http_tlcp", "", `"http_tlcp":{"port":"10443"},"odoh_tlcp":{"port":"443"}`, "must equal"},
+		{"odoh3 on the DoH3 port", "", `"http3":{"port":"443"},"odoh3":{"port":"443"}`, ""},
+		{"odoh3 without http3", "", `"odoh3":{"port":"443"}`, "must equal"},
+		{"odoh3 pinned to http3", "", `"http3":{"port":"10443"},"odoh3":{"port":"443"}`, "must equal"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1040,7 +1060,7 @@ func TestResolveStamp_DNSCryptRelayTarget(t *testing.T) {
 // The key rotation knobs accept Go durations above the floor and reject
 // anything a ticker cannot honor.
 func TestValidateConfig_ODOHKeyRotation(t *testing.T) {
-	const body = `{"server":{"protocol":{"udp":"53535","odoh":{"port":"8443","mode":"target","key_rotation_%s":"%s"}},"certificate":{"domain":"test.example.com","tls":{"self_signed":true}}},"upstream":[{"address":"8.8.8.8:53"}]}`
+	const body = `{"server":{"protocol":{"udp":"53535","odoh":{"port":"8443","mode":"target"}},"certificate":{"domain":"test.example.com","tls":{"self_signed":true},"odoh":{"key_rotation_%s":"%s"}}},"upstream":[{"address":"8.8.8.8:53"}]}`
 	tests := []struct {
 		name, field, value, wantErr string
 	}{

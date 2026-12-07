@@ -9,14 +9,17 @@
 #   - 服务端日志不得出现 ERROR / PANIC
 #   - 服务端必须在 SIGTERM 后 KILL_AFTER 秒内退出（超时则 SIGKILL 并记为失败）
 #
-# 预期规则：
+# 预期规则（oDoH 三家族按块独立启用：O=1 时 odoh 块总是写入，odoh3 / odoh_tlcp
+# 块只在各自的 DoH 监听（h3 / T）存在时写入 —— 它们必须骑在对应监听的端口上）：
 #   DoH/TLS    通 ⇔ H        DoH/TLCP   通 ⇔ T        DoH3      通 ⇔ h3
 #   oDoH/TLS   通 ⇔ O ∧ (H ∨ ¬T)        oDoH/TLCP  通 ⇔ T ∧ O
 #   oDoH/HTTP3 通 ⇔ h3 ∧ O
-#     （无 DoH 监听可搭时 oDoH 绑独立 TLS 监听，所以只有「仅搭 DoH-TLCP」时没有 TLS oDoH）
+#     （无 DoH 监听可搭时 odoh 绑独立 TLS 监听；odoh 不再自动搭 DoH-TLCP，
+#      oDoH-over-TLCP 由 odoh_tlcp 块单独控制）
 #   DNSCrypt   通 ⇔ D
-#   校验拒绝 ⇔ D ∧ (T ∨ O) ∧ ¬H
-#     （DNSCrypt 的 TCP 侧只能借 HTTPS 锚定的共享 demux；oDoH 则可搭任意 DoH 监听）
+#   校验拒绝 ⇔ ¬H ∧ (T + D + O ≥ 2)
+#     （无 HTTPS 锚定共享组时，443 TCP 侧任意两个监听者冲突：
+#      D+T / D+O / T+O —— 最后一种是三家族拆分后的新冲突）
 #
 # 用法: bash docs/debug/port-share-matrix.sh
 #   PORT=11443            被测端口（默认 11443；443 需要 root，逻辑与端口号无关）
@@ -79,10 +82,15 @@ write_server() { # <H> <T> <D> <O> <h3>
   [ "$H" = 1 ]  && proto="$proto\"https\":{\"port\":\"$PORT\",\"endpoint\":\"/dns-query\"},"
   [ "$T" = 1 ]  && proto="$proto\"http_tlcp\":{\"port\":\"$PORT\",\"endpoint\":\"/dns-query\"},"
   [ "$H3" = 1 ] && proto="$proto\"http3\":{\"port\":\"$PORT\",\"endpoint\":\"/dns-query\"},"
-  [ "$O" = 1 ]  && proto="$proto\"odoh\":{\"port\":\"$PORT\",\"mode\":\"dual\",\"key_seed\":\"$SEED\"},"
+  # odoh 块总是随 O 写入（H=0 时绑独立 TLS 监听）；odoh3 / odoh_tlcp 没有自己的
+  # socket，端口必须等于所骑监听 —— 只在对应监听存在时写入。
+  [ "$O" = 1 ] && proto="$proto\"odoh\":{\"port\":\"$PORT\",\"mode\":\"dual\"},"
+  [ "$O" = 1 ] && [ "$H3" = 1 ] && proto="$proto\"odoh3\":{\"port\":\"$PORT\",\"mode\":\"dual\"},"
+  [ "$O" = 1 ] && [ "$T" = 1 ] && proto="$proto\"odoh_tlcp\":{\"port\":\"$PORT\",\"mode\":\"dual\"},"
   [ "$D" = 1 ]  && proto="$proto\"dnscrypt\":\"$PORT\","
   cert="\"tls\":{\"self_signed\":true}"
   [ "$T" = 1 ]  && cert="$cert,\"tlcp\":{\"self_signed\":true}"
+  [ "$O" = 1 ]  && cert="$cert,\"odoh\":{\"key_seed\":\"$SEED\"}"
   [ "$D" = 1 ]  && cert="$cert,\"dnscrypt\":{\"private_key\":\"$DNSCRYPT_PRIVATE\",\"public_key\":\"$DNSCRYPT_PUBLIC\"}"
   printf '{"server":{"log_level":"info","protocol":{%s},"certificate":{"domain":"%s",%s}},"upstream":[{"address":"%s","protocol":"udp"}]}\n' \
     "${proto%,}" "$DOMAIN" "$cert" "$UPSTREAM" > "$WORK/server.json"
@@ -99,7 +107,7 @@ start_server() {
   disown "$SERVER_PID" 2>/dev/null
   local i
   for i in $(seq 1 60); do
-    if grep -q 'Starting DNS server' "$WORK/server.log" 2>/dev/null; then sleep 1; return 0; fi
+    if grep -qi 'starting DNS server' "$WORK/server.log" 2>/dev/null; then sleep 1; return 0; fi
     if grep -qE 'Config load failed|startup failed|Server creation failed' "$WORK/server.log" 2>/dev/null; then return 1; fi
     if ! kill -0 "$SERVER_PID" 2>/dev/null; then return 1; fi
     sleep 0.25
@@ -148,7 +156,7 @@ for mask in $(seq 1 15); do
   for H3 in 0 1; do
     TOTAL=$((TOTAL+1)); ROW_MISMATCH=0
     CONFLICT=0
-    [ "$D" = 1 ] && [ $((T|O)) = 1 ] && [ "$H" = 0 ] && CONFLICT=1
+    [ "$H" = 0 ] && [ $((T+D+O)) -ge 2 ] && CONFLICT=1
     write_server "$H" "$T" "$D" "$O" "$H3"
     start_server; START=$?
     printf ' %s %s %s %s %s  |' "$H" "$T" "$D" "$O" "$H3"

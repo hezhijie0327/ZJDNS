@@ -6,8 +6,8 @@ import (
 	"zjdns/config"
 )
 
-// TestODoHRotationPeriodWiring pins the protocol.odoh.key_rotation_period →
-// tls.Config.ODoHRotatePeriod resolution: empty is the RFC 9230 §5
+// TestODoHRotationPeriodWiring pins the certificate.odoh.key_rotation_period
+// → tls.Config.ODoHRotatePeriod resolution: empty is the RFC 9230 §5
 // RECOMMENDED daily default, the "off"/"0" sentinels disable, and validated
 // durations pass through.
 func TestODoHRotationPeriodWiring(t *testing.T) {

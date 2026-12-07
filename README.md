@@ -1,6 +1,6 @@
 # ZJDNS
 
-[![Version](https://img.shields.io/badge/Version-5.4.5-informational)](https://github.com/hezhijie0327/ZJDNS/releases)
+[![Version](https://img.shields.io/badge/Version-5.5.0-informational)](https://github.com/hezhijie0327/ZJDNS/releases)
 [![License](https://img.shields.io/badge/License-Apache%202.0--Commons%20Clause-blue)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go)](https://go.dev/)
 
@@ -33,12 +33,12 @@
 | DTLS | 853 | UDP + DTLS 1.2+ | [RFC 8094](docs/rfc/rfc8094.txt) |
 | DTLCP | 853 | UDP + SM2/SM3/SM4 | GM/T 0128-2023 |
 
-端口全部可配；同一端口多协议共享（TCP 443 = DoH + DoH-TLCP + DNSCrypt，UDP 443 = DoH3，TCP 853 = DoT + TLCP DoT，UDP 853 = DoQ + DTLS + DTLCP），校验器静态拒绝非法组合。oDoH 搭同端口的 DoH 族监听（`protocol.odoh.port` 等于 `https`/`http3`/`http_tlcp` 端口即得对应承载），无 DoH 监听时绑独立 TLS。
+端口全部可配；同一端口多协议共享（TCP 443 = DoH + DoH-TLCP + DNSCrypt，UDP 443 = DoH3，TCP 853 = DoT + TLCP DoT，UDP 853 = DoQ + DTLS + DTLCP），校验器静态拒绝非法组合。oDoH 服务端按传输家族拆成三个独立块（`protocol.odoh` / `odoh3` / `odoh_tlcp`），各自控制启停与 mode/路径/relay 策略：`odoh` 端口等于 `https` 端口时搭 DoH 监听，否则绑独立 TLS；`odoh3` / `odoh_tlcp` 无自己的 socket，端口必须等于 `http3` / `http_tlcp` 端口（骑对应监听）。三家族共享一份 HPKE 身份（`certificate.odoh`）。
 
 ### 隐私与匿名
 
 - **oDoH（RFC 9230）**：target / relay 双角色 + 上游客户端（`protocol` = `odoh` / `odoh3` / `odoh-tlcp`，客户跳分别走 TLS / QUIC / TLCP）。查询对 relay 与 target 均加密——target 只见 relay，relay 只见密文。relay 兼容 `?targethost,targetpath` 模板，`relay_allow_private` / `relay_skip_tls_verify` 控制目的地与证书策略。三个监听路径可配置：`target_path`（默认 `/dns-query`）、`relay_path`（默认 `/proxy`，与 routedns 参考一致；relay stamp 各家广告自己的路径，按需覆盖）、`configs_path`（默认 `/.well-known/odohconfigs`）——校验器拒绝互相遮蔽的路径组合（relay/configs 与 target、彼此、以及共享端口上的 DoH 端点）。上游对 `/.well-known/odohconfigs` 自动发现（`application/octet-stream`，兼容 odoh-go 的 0xff06 版本字节），401 触发重取并重封一次
-- **oDoH 密钥轮换**（可选）：`key_rotation_period` 周期换发目标密钥，`key_rotation_overlap`（默认 24h = 一个 configs 缓存生存期）让退役密钥继续可解密——持旧配置的客户端拿到应答而非 401
+- **oDoH 密钥轮换**（可选）：`certificate.odoh.key_rotation_period` 周期换发目标密钥（三家族共享同一身份），`key_rotation_overlap`（默认 24h = 一个 configs 缓存生存期）让退役密钥继续可解密——持旧配置的客户端拿到应答而非 401
 - **匿名 DNSCrypt**（[draft §10](docs/rfc/draft-denis-dprive-dnscrypt.txt)）：服务端 relay 角色（`certificate.dnscrypt.anonymized`：目标端口白名单、黑名单、`allow_private_targets` 实验开关，防放大校验，中继证书缓存）；客户端上游 `anonymized_relay` 或两段式 stamp `sdns://<relay>/<server>`——resolver 只见 relay，relay 无法解密
 - **DNSCrypt 密钥轮换**：`certificate.dnscrypt.key_rotation_period` 配置短期密钥窗口换发周期（默认 8h，与参考实现同值）；旧窗口在证书有效期内继续可解密
 - **SOCKS5 代理**：每上游可选（TCP CONNECT + UDP ASSOCIATE，[RFC 1928](docs/rfc/rfc1928.txt)）
@@ -120,13 +120,15 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT         # DNSCrypt 证书
       "http3":     { "port": "443", "endpoint": "/dns-query" },
       "http_tlcp": { "port": "443", "endpoint": "/dns-query" },
       "dtls": "853", "tlcp": "853", "dtlcp": "853", "dnscrypt": "443",
-      "odoh": { "port": "443", "target_path": "/dns-query", "relay_path": "/proxy", "configs_path": "/.well-known/odohconfigs", "mode": "dual",
-                "key_rotation_period": "168h", "key_rotation_overlap": "24h" }
+      "odoh":      { "port": "443", "target_path": "/dns-query", "relay_path": "/proxy", "configs_path": "/.well-known/odohconfigs", "mode": "dual" },
+      "odoh3":     { "port": "443", "mode": "dual" },
+      "odoh_tlcp": { "port": "443", "mode": "dual" }
     },
     "certificate": {
       "domain": "dns.example.com",
       "tls":   { "self_signed": true },
       "tlcp":  { "self_signed": true },
+      "odoh":  { "key_rotation_period": "168h", "key_rotation_overlap": "24h" },
       "dnscrypt": {
         "public_key": "…", "private_key": "…",
         "key_rotation_period": "8h",

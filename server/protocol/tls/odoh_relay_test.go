@@ -38,17 +38,22 @@ func odohTestRoots(servers ...*httptest.Server) *x509.CertPool {
 // keeps the system trust store, so self-signed targets fail verification.
 func newODoHRelayTestServer(roots *x509.CertPool, allowPrivate, skipVerify bool) *Server {
 	s := &Server{
-		cfg:                   &Config{ODoHRelaySkipTLSVerify: skipVerify},
-		handler:               &odohEchoHandler{},
-		odohMode:              config.ODoHModeRelay,
-		odohTargetPath:        config.DefaultODoHTargetPath,
-		odohRelayPath:         config.DefaultODoHRelayPath,
-		odohConfigsPath:       config.DefaultODoHConfigsPath,
-		odohRelayAllowPrivate: allowPrivate,
-		odohRelayPorts:        map[int]struct{}{config.DefaultODoHRelayAllowPorts[0]: {}},
+		cfg:     &Config{},
+		handler: &odohEchoHandler{},
 	}
-	s.odohRelayClient = s.newODoHRelayClient()
-	odohTestTrust(s.odohRelayClient, roots)
+	s.odohTLS = &odohFamily{
+		name:               "odoh",
+		proto:              config.ProtoODOH,
+		mode:               config.ODoHModeRelay,
+		targetPath:         config.DefaultODoHTargetPath,
+		relayPath:          config.DefaultODoHRelayPath,
+		configsPath:        config.DefaultODoHConfigsPath,
+		relayAllowPrivate:  allowPrivate,
+		relaySkipTLSVerify: skipVerify,
+		relayPorts:         map[int]struct{}{config.DefaultODoHRelayAllowPorts[0]: {}},
+	}
+	s.odohTLS.relayClient = s.newODoHRelayClient(s.odohTLS)
+	odohTestTrust(s.odohTLS.relayClient, roots)
 	return s
 }
 
@@ -57,10 +62,10 @@ func newODoHRelayTestServer(roots *x509.CertPool, allowPrivate, skipVerify bool)
 // construct Server fields directly).
 func odohTestAllowTargetPort(t *testing.T, s *Server, hopHost string) {
 	t.Helper()
-	if s.odohRelayPorts == nil {
-		s.odohRelayPorts = map[int]struct{}{}
+	if s.odohTLS.relayPorts == nil {
+		s.odohTLS.relayPorts = map[int]struct{}{}
 	}
-	s.odohRelayPorts[odohTargetPortNum(hopHost)] = struct{}{}
+	s.odohTLS.relayPorts[odohTargetPortNum(hopHost)] = struct{}{}
 }
 
 // odohTestTrust makes the forwarding client trust the given roots.  The
@@ -250,7 +255,7 @@ func TestDialODoHRelayPolicy(t *testing.T) {
 	}()
 
 	strict := newODoHRelayTestServer(nil, false, false)
-	if _, err := strict.dialODoHRelay(t.Context(), "tcp", ln.Addr().String()); !errors.Is(err, errODoHTargetDenied) {
+	if _, err := strict.dialODoHRelay(strict.odohTLS, t.Context(), "tcp", ln.Addr().String()); !errors.Is(err, errODoHTargetDenied) {
 		t.Fatalf("dial = %v, want denied", err)
 	}
 	if conns.Load() != 0 {
@@ -258,7 +263,7 @@ func TestDialODoHRelayPolicy(t *testing.T) {
 	}
 
 	open := newODoHRelayTestServer(nil, true, false)
-	conn, err := open.dialODoHRelay(t.Context(), "tcp", ln.Addr().String())
+	conn, err := open.dialODoHRelay(open.odohTLS, t.Context(), "tcp", ln.Addr().String())
 	if err != nil {
 		t.Fatalf("dial = %v", err)
 	}
@@ -306,7 +311,7 @@ func TestServeODoHRelayForward(t *testing.T) {
 		case seen <- r:
 		default:
 		}
-		targetCore.serveODoH(w, r)
+		targetCore.serveODoH(w, r, targetCore.odohTLS)
 	}))
 	t.Cleanup(target.Close)
 	targetHost := odohHopHost(target)
@@ -321,7 +326,7 @@ func TestServeODoHRelayForward(t *testing.T) {
 	r.Header.Set("Forwarded", "for=203.0.113.7")
 	r.Header.Set("User-Agent", "client-agent/1.0")
 	w := httptest.NewRecorder()
-	relay.serveODoH(w, r)
+	relay.serveODoH(w, r, relay.odohTLS)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("relay status = %d body=%s", w.Code, w.Body.String())
@@ -385,7 +390,7 @@ func TestServeODoHRelayResponseGate(t *testing.T) {
 			odohTestAllowTargetPort(t, relay, odohHopHost(stub))
 			r, _ := odohSealedRequest(t, nil, kp, odohRelayPath(odohHopHost(stub)))
 			w := httptest.NewRecorder()
-			relay.serveODoHRelay(w, r)
+			relay.serveODoHRelay(w, r, relay.odohTLS)
 
 			if w.Code != tc.want {
 				t.Fatalf("status = %d, want %d (body %q)", w.Code, tc.want, w.Body.String())
@@ -412,7 +417,7 @@ func TestServeODoHRelayDestinationPolicy(t *testing.T) {
 	strict := newODoHRelayTestServer(roots, false, false)
 	r, _ := odohSealedRequest(t, nil, kp, odohRelayPath(odohHopHost(stub)))
 	w := httptest.NewRecorder()
-	strict.serveODoHRelay(w, r)
+	strict.serveODoHRelay(w, r, strict.odohTLS)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403 (body %q)", w.Code, w.Body.String())
 	}
@@ -427,7 +432,7 @@ func TestServeODoHRelayDestinationPolicy(t *testing.T) {
 	odohTestAllowTargetPort(t, open, odohHopHost(stub))
 	r, _ = odohSealedRequest(t, nil, kp, odohRelayPath(odohHopHost(stub)))
 	w = httptest.NewRecorder()
-	open.serveODoHRelay(w, r)
+	open.serveODoHRelay(w, r, open.odohTLS)
 	if w.Code != http.StatusOK || hits.Load() != 1 {
 		t.Fatalf("allow-private: status = %d, target reached %d times; want 200 once", w.Code, hits.Load())
 	}
@@ -445,7 +450,7 @@ func TestServeODoHRelayVerifiesTargetTLS(t *testing.T) {
 	odohTestAllowTargetPort(t, verifying, odohHopHost(stub))
 	r, _ := odohSealedRequest(t, nil, kp, path)
 	w := httptest.NewRecorder()
-	verifying.serveODoHRelay(w, r)
+	verifying.serveODoHRelay(w, r, verifying.odohTLS)
 	if w.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502 for an untrusted target certificate (body %q)", w.Code, w.Body.String())
 	}
@@ -457,7 +462,7 @@ func TestServeODoHRelayVerifiesTargetTLS(t *testing.T) {
 	odohTestAllowTargetPort(t, skipping, odohHopHost(stub))
 	r, _ = odohSealedRequest(t, nil, kp, path)
 	w = httptest.NewRecorder()
-	skipping.serveODoHRelay(w, r)
+	skipping.serveODoHRelay(w, r, skipping.odohTLS)
 	if w.Code != http.StatusOK || w.Body.String() != "ciphertext" {
 		t.Fatalf("skip-verify: status = %d body %q, want 200 ciphertext", w.Code, w.Body.String())
 	}
@@ -492,7 +497,7 @@ func TestServeODoHRelayRejects(t *testing.T) {
 				tc.mutate(r)
 			}
 			w := httptest.NewRecorder()
-			relay.serveODoHRelay(w, r)
+			relay.serveODoHRelay(w, r, relay.odohTLS)
 			if w.Code != tc.want {
 				t.Fatalf("status = %d, want %d (body %q)", w.Code, tc.want, w.Body.String())
 			}
@@ -518,7 +523,7 @@ func TestServeODoHRelayPortPolicy(t *testing.T) {
 	denied := newODoHRelayTestServer(nil, true, false)
 	r, _ := odohSealedRequest(t, nil, kp, path)
 	w := httptest.NewRecorder()
-	denied.serveODoHRelay(w, r)
+	denied.serveODoHRelay(w, r, denied.odohTLS)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("default policy: status = %d, want 403 for a non-443 target port", w.Code)
 	}
@@ -528,7 +533,7 @@ func TestServeODoHRelayPortPolicy(t *testing.T) {
 	odohTestAllowTargetPort(t, allowed, odohHopHost(stub))
 	r, _ = odohSealedRequest(t, nil, kp, path)
 	w = httptest.NewRecorder()
-	allowed.serveODoHRelay(w, r)
+	allowed.serveODoHRelay(w, r, allowed.odohTLS)
 	if w.Code != http.StatusOK {
 		t.Fatalf("explicit allowlist: status = %d, want 200 once the stub port is admitted", w.Code)
 	}
@@ -540,13 +545,13 @@ func TestServeODoHRelayPortPolicy(t *testing.T) {
 // proves the request reached the relay handler without touching the network.
 func TestRouteODOHCustomRelayPath(t *testing.T) {
 	s := newODoHRelayTestServer(nil, false, false)
-	s.odohRelayPath = "/relay"
+	s.odohTLS.relayPath = "/relay"
 	post := func(path, host string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, path+"?targethost="+host+"&targetpath=/", bytes.NewReader([]byte("x")))
 		r.Header.Set("Content-Type", config.MimeTypeODOH)
 		r.Host = host
 		w := httptest.NewRecorder()
-		s.routeODOH(w, r)
+		s.routeODOH(w, r, s.odohTLS)
 		return w
 	}
 	if w := post("/relay", "relay.local"); w.Code != http.StatusLoopDetected {

@@ -88,14 +88,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	// oDoH rides the DoH listeners when it shares their port — the DoH3
-	// listener for HTTP/3 requests, the DoH listener for the rest.  Route
-	// its endpoints before DoH parsing.
-	odohRides := s.odohOnDOH
+	// The oDoH families ride the DoH listeners: the odoh3 (QUIC) family on
+	// the DoH3 listener for HTTP/3 requests, the odoh (TLS) family on the
+	// DoH listener for the rest.  Route their endpoints before DoH parsing.
+	odohFam := s.odohTLS
 	if strings.HasPrefix(r.Proto, "HTTP/3") {
-		odohRides = s.odohOnDOH3
+		odohFam = s.odohQUIC
 	}
-	if odohRides && s.routeODOH(w, r) {
+	if odohFam != nil && odohFam.onDOH && s.routeODOH(w, r, odohFam) {
 		return
 	}
 
