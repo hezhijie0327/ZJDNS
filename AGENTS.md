@@ -189,6 +189,8 @@ go test -bench=. -short -benchmem -benchtime=500ms ./... \
 ### CLI Tools
 
 ```bash
+# Startup banner (cmd/zjdns/banner.go): FIGlet ASCII art, font "ANSI Shadow"
+
 # DNS Stamp
 ./zjdns --dnsstamp --decode "sdns://..."       # decode to upstream JSON
 ./zjdns --dnsstamp --encode --proto doh \      # encode to sdns:// stamp
