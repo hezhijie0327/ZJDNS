@@ -179,11 +179,14 @@ func (s *Server) rotateTicketKey() {
 		log.Warnf("DNSCRYPT: ticket key rotation failed (keeping current): %v", err)
 		return
 	}
+	// prevSince is THIS rotation's time — prev is the generation retiring
+	// here, never the previous rotation's (carrying that forward would let
+	// the purge sweep erase the fresh prev while its last-600s tickets are
+	// still live).
 	next := &ticketKeyRing{cur: g, prevSince: dnscryptcrypto.NowUnix32()}
 	if old := s.ticketKeys.Load(); old != nil {
 		p := old.cur // value copy — the old ring is dropped whole
 		next.prev = &p
-		next.prevSince = old.prevSince
 	}
 	s.ticketKeys.Store(next)
 	if log.IsDebug() {
@@ -219,6 +222,7 @@ func (s *Server) purgeExpiredKeys() {
 	// issuance, which precedes the retirement).  The skew covers clock
 	// reading jitter between sealer and purger.
 	if ring := s.ticketKeys.Load(); ring != nil && ring.prev != nil &&
+		now >= ring.prevSince && // a wall-clock step-back must not underflow into an instant erase
 		now-ring.prevSince > uint32(config.DefaultDNSCryptPQTicketLifetime/time.Second)+ticketOverlapSkew {
 		s.ticketKeys.Store(&ticketKeyRing{cur: ring.cur})
 		log.Debugf("DNSCRYPT: superseded ticket key erased past its overlap (§11.7)")
