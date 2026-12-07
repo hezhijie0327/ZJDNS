@@ -84,7 +84,7 @@ func (s *Server) handleHandshake(b []byte, isUDP bool) (res []byte, err error) {
 	ttl := uint32(s.renewal / time.Second) //nolint:gosec // G115: validated ≥ 1m, far below uint32 seconds
 
 	// The PQ cert (~1.3 KB) is included over UDP only when the response fits
-	// within the client query size (§10.3 anti-amplification); over TCP it is
+	// within the client query size (§11.3 anti-amplification); over TCP it is
 	// always included.  When omitted, set TC so the PQ-capable client retries
 	// over TCP.  The classical cert is always included.
 	classicalTXT := newest.classicalTXT

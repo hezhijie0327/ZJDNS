@@ -591,16 +591,21 @@ func TestNewRelayConfig(t *testing.T) {
 // unroutable special-use, not merely private).
 func TestRelaySpecialUseTargets(t *testing.T) {
 	for _, a := range []string{
-		"192.0.2.1",       // documentation (RFC 5737 §2)
-		"198.51.100.7",    // documentation (RFC 5737 §3)
-		"203.0.113.9",     // documentation (RFC 5737 §4)
+		"192.0.2.1",       // documentation TEST-NET-1 (RFC 5737 §3.1)
+		"198.51.100.7",    // documentation TEST-NET-2 (RFC 5737 §3.2)
+		"203.0.113.9",     // documentation TEST-NET-3 (RFC 5737 §3.3)
 		"2001:db8::1",     // documentation (RFC 3849 §2)
-		"198.18.0.1",      // benchmarking (RFC 2544 §11)
-		"198.19.255.254",  // benchmarking (RFC 2544 §11)
-		"2001:2::42",      // benchmarking (RFC 5180 §2.1)
-		"100.64.1.1",      // shared address space / CGN (RFC 6598 §2.1)
+		"198.18.0.1",      // benchmarking (RFC 2544 Appendix C.2.2)
+		"198.19.255.254",  // benchmarking (RFC 2544 Appendix C.2.2)
+		"2001:2::42",      // benchmarking (RFC 5180 §8)
+		"100.64.1.1",      // shared address space / CGN (RFC 6598 §7)
 		"240.0.0.1",       // reserved (RFC 1112 §4)
 		"255.255.255.254", // reserved, top edge
+		"0.1.2.3",         // this network, non-zero first address (0.0.0.0 is IsUnspecified)
+		"192.0.0.5",       // IETF protocol assignments (RFC 6890 registry)
+		"192.88.99.1",     // deprecated 6to4 relay anycast (RFC 7526)
+		"192.175.48.1",    // AS112 anycast service (RFC 7534)
+		"2002::1",         // 6to4, deprecated (RFC 7526)
 	} {
 		ip := netip.MustParseAddr(a)
 		if isGlobalTarget(ip) {

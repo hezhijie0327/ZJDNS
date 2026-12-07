@@ -62,7 +62,7 @@ type EncryptedQuery struct {
 	MinQueryLen int
 
 	// ClientQueryLen is the wire size of the client query.  Over UDP the
-	// encrypted response must not be larger than this value (§10.3).  Set
+	// encrypted response must not be larger than this value (§5.4.6).  Set
 	// by the server during decryption.  Zero means unlimited (TCP).
 	ClientQueryLen int
 
@@ -100,7 +100,7 @@ type EncryptedResponse struct {
 // Encrypt encrypts the DNS response packet and returns the wire-format
 // response.  r.ESVersion and r.Nonce must be set beforehand.
 //
-// maxWireLen is the UDP anti-amplification budget (§10.3): the wire response
+// maxWireLen is the UDP anti-amplification budget (§5.4.6): the wire response
 // (ResolverMagic + Nonce + encrypted) must not exceed this value.  Zero means
 // unlimited (TCP).
 func (r *EncryptedResponse) Encrypt(

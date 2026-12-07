@@ -68,8 +68,10 @@ func (s *Server) encrypt(m *dns.Msg, q *dnscryptcrypto.EncryptedQuery, isUDP boo
 	// signal to retry (§5.4.6: "A resolver MUST NOT stay silent instead").
 	budget := maxWireLen
 	if !isUDP && budget == 0 {
-		// §5.4.7: TCP encrypted responses MUST be < 4096 bytes.
-		budget = dnscryptcrypto.MaxDNSUDPPacketSize
+		// §5.4.7: TCP encrypted responses MUST be SMALLER than 4096 bytes —
+		// an exactly-4096-byte response violates the letter, so the budget
+		// is the cap minus one.
+		budget = dnscryptcrypto.MaxDNSUDPPacketSize - 1
 	}
 	if budget > 0 {
 		// TCP responses use PadResponse (up to 256 bytes + 64-byte alignment) —

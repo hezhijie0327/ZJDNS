@@ -46,17 +46,23 @@ type ticketKeyGen struct {
 // ticketKeyRing is the immutable ticket-key view published atomically (same
 // snapshot discipline as keySnapshot): cur seals new tickets, prev (nil
 // before the first rotation) still opens tickets presented after a rotation.
-// The ring never holds more than current + previous — tickets live
-// DefaultDNSCryptPQTicketLifetime (600s) ≪ one renewal interval (8h), so the
-// superseded generation is erased at the next rotation (§11.7: "ticket keys
-// MUST be erased promptly at rotation").
+// The ring never holds more than current + previous, and prev is erased by
+// the 30s purge sweep once the advertised ticket lifetime has passed since
+// its retirement — §11.7 caps the overlap at that lifetime ("MUST NOT
+// exceed the advertised ticket lifetime"), far below one renewal interval.
 type ticketKeyRing struct {
 	cur  ticketKeyGen
 	prev *ticketKeyGen
+	// prevSince is prev's retirement time (unix seconds, NowUnix32 clock).
+	prevSince uint32
 }
 
 // newKeyEntry precomputes the pair's TXT chunks (classical and PQ) and the
 // PQ wire size — they are served on every certificate fetch.
+// ticketOverlapSkew is the grace added when pruning the superseded ticket
+// key past its §11.7 lifetime cap.
+const ticketOverlapSkew = 60
+
 func newKeyEntry(pair *dnscryptcrypto.CertPair) keyEntry {
 	return keyEntry{
 		pair:         pair,
@@ -173,10 +179,11 @@ func (s *Server) rotateTicketKey() {
 		log.Warnf("DNSCRYPT: ticket key rotation failed (keeping current): %v", err)
 		return
 	}
-	next := &ticketKeyRing{cur: g}
+	next := &ticketKeyRing{cur: g, prevSince: dnscryptcrypto.NowUnix32()}
 	if old := s.ticketKeys.Load(); old != nil {
 		p := old.cur // value copy — the old ring is dropped whole
 		next.prev = &p
+		next.prevSince = old.prevSince
 	}
 	s.ticketKeys.Store(next)
 	if log.IsDebug() {
@@ -205,6 +212,16 @@ func (s *Server) purgeExpiredKeys() {
 		s.keys = s.keys[:n]
 		s.publishKeys()
 		log.Debugf("DNSCRYPT: purged %d expired key window(s), active=%d", removed, n)
+	}
+	// §11.7: the ticket-key overlap MUST NOT exceed the advertised ticket
+	// lifetime — drop the previous generation once no live ticket can name
+	// it (every ticket it sealed expires within the lifetime of its
+	// issuance, which precedes the retirement).  The skew covers clock
+	// reading jitter between sealer and purger.
+	if ring := s.ticketKeys.Load(); ring != nil && ring.prev != nil &&
+		now-ring.prevSince > uint32(config.DefaultDNSCryptPQTicketLifetime/time.Second)+ticketOverlapSkew {
+		s.ticketKeys.Store(&ticketKeyRing{cur: ring.cur})
+		log.Debugf("DNSCRYPT: superseded ticket key erased past its overlap (§11.7)")
 	}
 }
 

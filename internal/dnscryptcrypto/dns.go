@@ -18,12 +18,12 @@ import (
 // retry over TCP.
 //
 // maxWireLen is the UDP anti-amplification budget — the encrypted response on the
-// wire MUST NOT exceed this value (§10.3).  Zero means unlimited (TCP).
+// wire MUST NOT exceed this value (§5.4.6).  Zero means unlimited (TCP).
 func Normalize(proto string, req, res *dns.Msg, maxWireLen int) {
 	var size int
 	if maxWireLen > 0 {
 		// UDP DNSCrypt: the wire budget is the binding constraint — the
-		// encrypted response MUST NOT exceed the query size (§10.3).  EDNS
+		// encrypted response MUST NOT exceed the query size (§5.4.6).  EDNS
 		// buffer is irrelevant because the DNS payload is encrypted.
 		// Use PQ overhead (51 bytes) as the safe upper bound; classical
 		// encrypt() will handle the precise 48-byte check internally.

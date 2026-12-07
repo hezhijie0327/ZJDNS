@@ -244,7 +244,7 @@ func (s *Server) processUDPPacket(ctx context.Context, b []byte, src net.Addr, p
 			}
 			return
 		}
-		// §10.3 anti-amplification: over UDP, a certificate response MUST NOT
+		// §11.3: over UDP, a certificate response MUST NOT
 		// be larger than the request — oversized replies are truncated with
 		// TC (the client retries over TCP), never sent oversized.
 		reply = fitCertReplyToQuery(reply, len(b))
@@ -298,7 +298,7 @@ func (s *Server) handleUDPPacket(ctx context.Context, b []byte, addr *net.UDPAdd
 }
 
 // fitCertReplyToQuery caps a UDP certificate response at the request size
-// (§10.3 anti-amplification): when the marshalled reply exceeds the request
+// (§11.3): when the marshalled reply exceeds the request
 // it is truncated with TC so the client retries over TCP (§11.3 — a
 // resolver SHOULD respond classical-with-TC rather than stay silent); nil is
 // returned only when the reply cannot be parsed or truncation cannot shrink
@@ -320,7 +320,7 @@ func fitCertReplyToQuery(reply []byte, reqLen int) []byte {
 	dnsutil.Truncate(truncated)
 	if packErr := truncated.Pack(); packErr != nil || len(truncated.Data)-dns.MsgPrefixSize > reqLen {
 		// Truncation cannot shrink the response to fit the request — send
-		// nothing rather than violate the §10.3 anti-amplification guarantee.
+		// nothing rather than violate the §11.3 anti-amplification guarantee.
 		if log.IsDebug() {
 			log.Debugf("DNSCRYPT: dropping UDP cert response (%d bytes) for %d-byte request", origLen, reqLen)
 		}
