@@ -380,6 +380,12 @@ func (s *Server) displayExtras() {
 			}
 			if _, err := os.Stat("/sys/module/tls"); err == nil {
 				log.Infof("TLS: kTLS available, TX=%t RX=%t", ktlsTX, ktlsRX)
+				// RX offload depends on NIC driver support (ethtool kernel-tls-rx
+				// offload) — far rarer than TX; most NICs fall back to kernel
+				// crypto, losing the offload benefit while keeping the config.
+				if ktlsRX {
+					log.Warnf("TLS: kTLS RX offload enabled — most NICs lack kernel-tls-rx support, keep it off unless ethtool -k confirms the NIC does")
+				}
 			} else {
 				log.Infof("TLS: kTLS unavailable (load with: modprobe tls)")
 			}

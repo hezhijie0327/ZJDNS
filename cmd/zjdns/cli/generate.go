@@ -72,7 +72,9 @@ func generateExampleConfig() (string, error) {
 		KeyRotationPeriod: "8h",
 	}
 
-	cfg.Server.Features.KTLS = &config.KTLSSettings{KernelTX: true, KernelRX: true}
+	// KernelRX stays off: NIC driver support is rare (see the startup warning
+	// in server.displayExtras); enable only after `ethtool -k` confirms it.
+	cfg.Server.Features.KTLS = &config.KTLSSettings{KernelTX: true}
 	// One unified state file persists cache entries, latency samples,
 	// delegation snapshots and the DNSCrypt identity ("" = memory-only).
 	cfg.Server.Features.StateFile = "./zjdns.state"
