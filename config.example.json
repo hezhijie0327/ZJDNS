@@ -1,47 +1,32 @@
 {
-  "server": {
-    "pprof": "6060",
-    "log_level": "info",
-    "protocol": {
-      "udp": "53",
-      "tcp": "53",
-      "tls": "853",
-      "quic": "853",
-      "https": {
-        "port": "443",
-        "endpoint": "/dns-query"
-      },
-      "http3": {
-        "port": "443",
-        "endpoint": "/dns-query"
-      },
-      "tlcp": "853",
-      "http_tlcp": {
-        "port": "443",
-        "endpoint": "/dns-query"
-      },
-      "dtls": "853",
-      "dtlcp": "853",
-      "dnscrypt": "443",
-      "odoh": {
-        "port": "443",
-        "target_path": "/dns-query",
-        "relay_path": "/proxy",
-        "configs_path": "/.well-known/odohconfigs",
-        "mode": "dual",
-        "key_rotation_period": "168h",
-        "key_rotation_overlap": "24h"
-      }
+  "ruleset": [
+    {
+      "rule": [
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16"
+      ],
+      "tag": "corp-net",
+      "type": "ip"
     },
+    {
+      "rule": [
+        "0.0.0.0/0"
+      ],
+      "tag": "guest",
+      "type": "ip"
+    },
+    {
+      "rule": [
+        "10.0.0.1/32"
+      ],
+      "tag": "gateway",
+      "type": "ip"
+    }
+  ],
+  "server": {
     "certificate": {
-      "domain": "dns.example.com",
-      "tls": {
-        "self_signed": true
-      },
       "dnscrypt": {
-        "private_key": "34E2546B6F4C1FCE695E0C62DD3D74D39CEA52C70A283E7615EF4B67F82178D51A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074",
-        "public_key": "1A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074",
-        "key_rotation_period": "8h",
         "anonymized": {
           "allowed_ports": [
             443,
@@ -50,81 +35,121 @@
           "blacklisted_ips": [
             "100.64.0.0/10"
           ]
-        }
+        },
+        "key_rotation_period": "8h",
+        "private_key": "34E2546B6F4C1FCE695E0C62DD3D74D39CEA52C70A283E7615EF4B67F82178D51A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074",
+        "public_key": "1A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074"
+      },
+      "domain": "dns.example.com",
+      "tls": {
+        "self_signed": true
       }
     },
     "features": {
-      "ktls": {
-        "kernel_tx": true
-      },
-      "dnssec_enforce": true,
       "address_family": "dual",
-      "ddr": {
-        "ipv4": "127.0.0.1",
-        "ipv6": "::1"
-      },
-      "ecs_subnet": {
-        "ipv4": "auto",
-        "ipv6": "auto"
-      },
       "cache": {
+        "delegation": {
+          "limit": {
+            "disk": 20000,
+            "mem": 2000
+          }
+        },
         "entries": {
           "limit": {
-            "mem": 2000,
-            "disk": 20000
+            "disk": 20000,
+            "mem": 2000
           },
           "prefer_stale": true
         },
         "latency": {
           "limit": {
-            "mem": 1000,
-            "disk": 5000
-          }
-        },
-        "delegation": {
-          "limit": {
-            "mem": 2000,
-            "disk": 20000
+            "disk": 5000,
+            "mem": 1000
           }
         }
       },
-      "state_file": "./zjdns.state",
+      "ddr": {
+        "ipv4": "127.0.0.1",
+        "ipv6": "::1"
+      },
+      "dnssec_enforce": true,
+      "ecs_subnet": {
+        "ipv4": "auto",
+        "ipv6": "auto"
+      },
+      "ktls": {
+        "kernel_tx": true
+      },
       "latency_probe": [
         {
           "protocol": "ping",
           "timeout": 100
         },
         {
-          "protocol": "tcp",
           "port": 443,
-          "timeout": 100
-        },
-        {
           "protocol": "tcp",
-          "port": 80,
           "timeout": 100
         },
         {
-          "protocol": "udp",
+          "port": 80,
+          "protocol": "tcp",
+          "timeout": 100
+        },
+        {
           "port": 53,
+          "protocol": "udp",
           "timeout": 100
         },
         {
-          "protocol": "http",
           "port": 80,
+          "protocol": "http",
           "timeout": 100
         },
         {
+          "port": 443,
           "protocol": "https",
-          "port": 443,
           "timeout": 100
         },
         {
-          "protocol": "http3",
           "port": 443,
+          "protocol": "http3",
           "timeout": 100
         }
-      ]
+      ],
+      "state_file": "./zjdns.state"
+    },
+    "log_level": "info",
+    "pprof": "6060",
+    "protocol": {
+      "dnscrypt": "443",
+      "dtlcp": "853",
+      "dtls": "853",
+      "http3": {
+        "endpoint": "/dns-query",
+        "port": "443"
+      },
+      "http_tlcp": {
+        "endpoint": "/dns-query",
+        "port": "443"
+      },
+      "https": {
+        "endpoint": "/dns-query",
+        "port": "443"
+      },
+      "odoh": {
+        "configs_path": "/.well-known/odohconfigs",
+        "key_rotation_overlap": "24h",
+        "key_rotation_period": "168h",
+        "mode": "dual",
+        "port": "443",
+        "relay_path": "/proxy",
+        "target_path": "/dns-query"
+      },
+      "quic": "853",
+      "tcp": "53",
+      "tlcp": "853",
+      "tls": "853",
+      "udp": "53"
     }
   },
   "upstream": [
@@ -150,19 +175,19 @@
     },
     {
       "address": "https://223.5.5.5:443/dns-query",
-      "protocol": "https",
-      "server_name": "dns.alidns.com",
       "match": [
         "corp-net"
-      ]
+      ],
+      "protocol": "https",
+      "server_name": "dns.alidns.com"
     },
     {
       "address": "https://223.6.6.6:443/dns-query",
-      "protocol": "http3",
-      "server_name": "dns.alidns.com",
       "match": [
         "!corp-net"
-      ]
+      ],
+      "protocol": "http3",
+      "server_name": "dns.alidns.com"
     },
     {
       "address": "sdns://AQMAAAAAAAAADDkuOS45Ljk6ODQ0MyBnyEe4yHWM0SAkVUO-dWdG3zTfHYTAC4xHA2jfgh2GPhkyLmRuc2NyeXB0LWNlcnQucXVhZDkubmV0"
@@ -203,40 +228,40 @@
     {
       "address": "https://odoh.example.com/dns-query",
       "protocol": "odoh3",
-      "server_name": "odoh.example.com",
-      "relay": "https://odoh-proxy.example.com/proxy{?targethost,targetpath}"
+      "relay": "https://odoh-proxy.example.com/proxy{?targethost,targetpath}",
+      "server_name": "odoh.example.com"
     },
     {
       "address": "203.0.113.10:8443",
-      "protocol": "dnscrypt",
-      "server_name": "2.dnscrypt-cert.example.com",
-      "public_key": "1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53",
-      "pqdnscrypt": true,
+      "anonymized_relay": "203.0.113.7:443",
       "ephemeral_keys": true,
-      "anonymized_relay": "203.0.113.7:443"
+      "pqdnscrypt": true,
+      "protocol": "dnscrypt",
+      "public_key": "1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53",
+      "server_name": "2.dnscrypt-cert.example.com"
     },
     {
       "address": "203.0.113.10:8443",
       "protocol": "dnscrypt-tcp",
-      "server_name": "2.dnscrypt-cert.example.com",
-      "public_key": "1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53"
+      "public_key": "1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53",
+      "server_name": "2.dnscrypt-cert.example.com"
     },
     {
       "address": "sdns://gQ8yMDMuMC4xMTMuNzo0NDM/AQMAAAAAAAAADDkuOS45Ljk6ODQ0MyBnyEe4yHWM0SAkVUO-dWdG3zTfHYTAC4xHA2jfgh2GPhkyLmRuc2NyeXB0LWNlcnQucXVhZDkubmV0"
     },
     {
       "address": "9.9.9.9:53",
-      "protocol": "udp",
-      "privacy_profile": "strict",
-      "skip_cache": true,
-      "poisonguard": true,
-      "spoofguard": true,
-      "hopguard": true,
       "capsguard": true,
+      "hopguard": true,
       "mqtype": [
         1,
         28
-      ]
+      ],
+      "poisonguard": true,
+      "privacy_profile": "strict",
+      "protocol": "udp",
+      "skip_cache": true,
+      "spoofguard": true
     },
     {
       "address": "9.9.9.9:53",
@@ -248,9 +273,9 @@
     },
     {
       "address": "https://1.1.1.1/dns-query",
+      "fallback": true,
       "protocol": "https",
-      "server_name": "one.one.one.one",
-      "fallback": true
+      "server_name": "one.one.one.one"
     }
   ],
   "zone": [
@@ -264,83 +289,58 @@
       "rcode": 3
     },
     {
-      "name": "static.example.com",
       "answer": [
         {
-          "type": 1,
+          "content": "10.0.0.1",
           "ttl": 300,
-          "content": "10.0.0.1"
+          "type": 1
         },
         {
-          "type": 28,
+          "content": "::1",
           "ttl": 3600,
-          "content": "::1"
+          "type": 28
         }
-      ]
+      ],
+      "name": "static.example.com"
     },
     {
-      "name": "*.cdn.example.com",
+      "answer": [
+        {
+          "content": "10.0.0.1",
+          "ttl": 300,
+          "type": 1
+        }
+      ],
       "match": [
         "corp-net",
         "!guest"
       ],
-      "answer": [
-        {
-          "type": 1,
-          "ttl": 300,
-          "content": "10.0.0.1"
-        }
-      ]
+      "name": "*.cdn.example.com"
     },
     {
-      "name": "example.com",
+      "additional": [
+        {
+          "content": "10.0.0.2",
+          "name": "ns1.example.com",
+          "ttl": 3600,
+          "type": 1
+        }
+      ],
       "answer": [
         {
-          "type": 1,
+          "content": "10.0.0.1",
           "ttl": 300,
-          "content": "10.0.0.1"
+          "type": 1
         }
       ],
       "authority": [
         {
-          "type": 6,
+          "content": "ns1.example.com. admin.example.com. 1 3600 900 86400 3600",
           "ttl": 3600,
-          "content": "ns1.example.com. admin.example.com. 1 3600 900 86400 3600"
+          "type": 6
         }
       ],
-      "additional": [
-        {
-          "name": "ns1.example.com",
-          "type": 1,
-          "ttl": 3600,
-          "content": "10.0.0.2"
-        }
-      ]
-    }
-  ],
-  "ruleset": [
-    {
-      "tag": "corp-net",
-      "type": "ip",
-      "rule": [
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16"
-      ]
-    },
-    {
-      "tag": "guest",
-      "type": "ip",
-      "rule": [
-        "0.0.0.0/0"
-      ]
-    },
-    {
-      "tag": "gateway",
-      "type": "ip",
-      "rule": [
-        "10.0.0.1/32"
-      ]
+      "name": "example.com"
     }
   ]
 }

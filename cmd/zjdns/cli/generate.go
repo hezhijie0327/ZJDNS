@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"zjdns/config"
@@ -200,7 +201,21 @@ func generateExampleConfig() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("marshal example config: %w", err)
 	}
-	return string(data), nil
+	// Re-emit through a decoded tree: encoding/json writes map keys sorted
+	// at every object level, so the example stays diff-stable regardless of
+	// struct field order.  UseNumber keeps numeric literals byte-identical
+	// across the round trip.
+	var tree any
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&tree); err != nil {
+		return "", fmt.Errorf("sort example config: %w", err)
+	}
+	sorted, err := json.MarshalIndent(tree, "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("sort example config: %w", err)
+	}
+	return string(sorted), nil
 }
 
 // generateDNSCryptConfig wraps the server/dnscrypt config generator for CLI use.
