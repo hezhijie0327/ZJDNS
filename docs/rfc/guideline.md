@@ -671,6 +671,18 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ---
 
+## RFC 6303 — Locally Served DNS Zones  `[RFC 6303: Best Current Practice]`  ✅
+
+**特殊用途地址空间的反向映射区域应本地空应答（NXDOMAIN），避免向上游转发永不存在的名字。**
+
+### 我们的实现
+
+- §4 区域清单并入 special.go 的负应答表（与 RFC 6761 registry 同一路径）：`0.in-addr.arpa.`（0/8）、`127.in-addr.arpa.`（loopback）、`254.169.in-addr.arpa.`（link local）、`2.0.192.in-addr.arpa.` / `100.51.198.in-addr.arpa.` / `113.0.203.in-addr.arpa.`（TEST-NET-1/2/3）、`255.255.255.255.in-addr.arpa.`（broadcast）、:: 与 ::1 的完整 ip6.arpa 反向、`d.f.ip6.arpa.`（ULA fc00::/7）、`8.e.f.` / `9.e.f.` / `a.e.f.` / `b.e.f.ip6.arpa.`（fe80::/10）、`8.b.d.0.1.0.0.2.ip6.arpa.`（2001:db8::/32）
+- 这些名字在公共递归上同样 NXDOMAIN——本地拒绝是零行为回归的纯快路径；§4.2 明确的 loopback PTR 例外（`1.0.0.127.in-addr.arpa. → localhost`）不内置，operator 经 zone 规则配置（规则优先于 registry 默认）
+- 回归 `server/handler/middleware/special_test.go`（TestSpecialDomain_RFC6303Zones）
+
+---
+
 ## RFC 6604/6840/7344 — DNSSEC 补充  `[RFC 6604: Proposed Standard | RFC 6840: Proposed Standard | RFC 7344: Informational]`  ✅ ✅ ✅
 
 **对 DNSSEC 的澄清和自动化更新。**
@@ -750,7 +762,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 - `localhost.` / `*.localhost.`（§6.3.4）：A → 127.0.0.1、AAAA → ::1（AA=1，TTL `DefaultSpecialDomainTTL` 86400——协议定义数据不变），其余类型本地 NXDOMAIN
 - `test.` / `invalid.`（§6.2.4/§6.4.4）与私有地址反向区域 `10.in-addr.arpa.`、`16–31.172.in-addr.arpa.`、`168.192.in-addr.arpa.`（§6.1.4）：全部类型本地 NXDOMAIN（不设 AA——缓存拒绝而非权威语义），不转发上游
 - §6.5 example 域名刻意不做——RFC 明确缓存服务器 SHOULD NOT 特判，正常解析
-- 标签边界匹配（`contest.` 不误判 `test.`）；`.local`/`.onion` 不在本 RFC registry（RFC 6762/7686 领域），未含
+- 标签边界匹配（`contest.` 不误判 `test.`）；`.onion` 由 RFC 7686 条目单独实现（见该条目）；`.local` 属 RFC 6762（mDNS 单链路语义），本地应答不适用，未含
 - 回归 `server/handler/middleware/special_test.go`
 
 ---
@@ -898,6 +910,17 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 ### 我们的实现
 
 - miekg/dns 类型支持 ✓
+
+---
+
+## RFC 7686 — The ".onion" Special-Use Domain Name  `[RFC 7686: Proposed Standard]`  ✅
+
+**Tor 隐藏服务域名：非 Tor 适配的缓存服务器对 `.onion.` 查询 MUST 生成 NXDOMAIN。**
+
+### 我们的实现
+
+- §2.4：`onion.` / `*.onion.` 并入 special.go 负应答表（MUST NXDOMAIN，不转发上游——Tor 名字只在 Tor 网络内可解析）
+- 回归 `server/handler/middleware/special_test.go`（TestSpecialDomain_OnionAndHomeArpa）
 
 ---
 
@@ -1173,6 +1196,19 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 - ✓ 默认为 Strict Privacy（RFC 8310 §6）：TLS + PKIX 证书验证
 - TLS 1.3 服务端 / TLS 1.2+ 客户端 ✓
 - 会话缓存已实现 ✓
+
+---
+
+## RFC 8375 — Special-Use Domain 'home.arpa.'  `[RFC 8375: Proposed Standard]`  ✅
+
+**家庭网络管理域：`home.arpa.` 及其子域 MUST NOT 被递归解析器转发。**
+
+### 我们的实现
+
+- §4.4-B：`home.arpa.` / `*.home.arpa.` 并入 special.go 负应答表（本地 NXDOMAIN，按 RFC 6303 方式）
+- §4.4-B 唯一例外已实现：**DS 查询且 DO=1 时放行转发**——DS 不存在的权威证明无法本地合成；无 DO 的 DS 查询无证明要求，照常本地拒绝
+- 运营者经 zone 规则为家庭网络提供 `home.arpa.` 本地数据（规则优先于 registry 默认）
+- 回归 `server/handler/middleware/special_test.go`（TestSpecialDomain_OnionAndHomeArpa）
 
 ---
 

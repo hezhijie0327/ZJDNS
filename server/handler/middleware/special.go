@@ -20,6 +20,23 @@ import (
 // "configuration option to enable upstream resolution" (§6.1.4/§6.2.4).
 // The §6.5 example domains are deliberately absent — the RFC tells caching
 // servers NOT to treat them as special.
+//
+// RFC 6303 extends the same treatment to the rest of the locally served
+// zones (:: and ::1 reverse, ULA and link-local IPv6 reverse, 2001:db8
+// reverse, 0/8, 127/8, 169.254/16 and TEST-NET IPv4 reverse, broadcast) —
+// every one of them answers NXDOMAIN from public resolvers too, so the
+// local denial replaces an upstream round trip with a faster identical
+// answer.  RFC 7686 §2.4 (.onion — MUST NXDOMAIN) and RFC 8375 §4.4-B
+// (home.arpa. — MUST NOT forward) complete the family.
+
+// specialDenial is one locally-served denial zone.
+type specialDenial struct {
+	suffix string
+	// dsWithDOForwards keeps a DS query with the DO bit flowing upstream:
+	// its authoritative proof of nonexistence cannot be synthesized
+	// locally (RFC 8375 §4.4-B for home.arpa.).
+	dsWithDOForwards bool
+}
 
 // specialLoopback4 / specialLoopback6 are the §6.3 localhost answers.
 var (
@@ -27,30 +44,53 @@ var (
 	specialLoopback6 = netip.MustParseAddr("::1")
 )
 
-// negativeSuffixes are the RFC 6761 suffixes answered with a local NXDOMAIN:
-// the test and invalid registries (§6.2/§6.4) plus the private-address
-// reverse-mapping zones (§6.1).
-var negativeSuffixes = [...]string{
-	"test.",
-	"invalid.",
-	"10.in-addr.arpa.",
-	"16.172.in-addr.arpa.",
-	"17.172.in-addr.arpa.",
-	"18.172.in-addr.arpa.",
-	"19.172.in-addr.arpa.",
-	"20.172.in-addr.arpa.",
-	"21.172.in-addr.arpa.",
-	"22.172.in-addr.arpa.",
-	"23.172.in-addr.arpa.",
-	"24.172.in-addr.arpa.",
-	"25.172.in-addr.arpa.",
-	"26.172.in-addr.arpa.",
-	"27.172.in-addr.arpa.",
-	"28.172.in-addr.arpa.",
-	"29.172.in-addr.arpa.",
-	"30.172.in-addr.arpa.",
-	"31.172.in-addr.arpa.",
-	"168.192.in-addr.arpa.",
+// negativeSuffixes are the locally-served denial zones (RFC 6761 §6,
+// RFC 6303 §4, RFC 7686 §2.4, RFC 8375): suffixes answered with a local
+// NXDOMAIN.
+var negativeSuffixes = [...]specialDenial{
+	// RFC 6761: test (§6.2), invalid (§6.4), private-address reverse (§6.1).
+	{"test.", false},
+	{"invalid.", false},
+	{"10.in-addr.arpa.", false},
+	{"16.172.in-addr.arpa.", false},
+	{"17.172.in-addr.arpa.", false},
+	{"18.172.in-addr.arpa.", false},
+	{"19.172.in-addr.arpa.", false},
+	{"20.172.in-addr.arpa.", false},
+	{"21.172.in-addr.arpa.", false},
+	{"22.172.in-addr.arpa.", false},
+	{"23.172.in-addr.arpa.", false},
+	{"24.172.in-addr.arpa.", false},
+	{"25.172.in-addr.arpa.", false},
+	{"26.172.in-addr.arpa.", false},
+	{"27.172.in-addr.arpa.", false},
+	{"28.172.in-addr.arpa.", false},
+	{"29.172.in-addr.arpa.", false},
+	{"30.172.in-addr.arpa.", false},
+	{"31.172.in-addr.arpa.", false},
+	{"168.192.in-addr.arpa.", false},
+	// RFC 6303 §4.2: 0/8, loopback, link-local, TEST-NETs, broadcast.
+	{"0.in-addr.arpa.", false},
+	{"127.in-addr.arpa.", false},
+	{"254.169.in-addr.arpa.", false},
+	{"2.0.192.in-addr.arpa.", false},
+	{"100.51.198.in-addr.arpa.", false},
+	{"113.0.203.in-addr.arpa.", false},
+	{"255.255.255.255.in-addr.arpa.", false},
+	// RFC 6303 §4.3-4.6: :: and ::1 reverse, ULA, link-local, documentation.
+	{"0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.", false},
+	{"1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.", false},
+	{"d.f.ip6.arpa.", false},
+	{"8.e.f.ip6.arpa.", false},
+	{"9.e.f.ip6.arpa.", false},
+	{"a.e.f.ip6.arpa.", false},
+	{"b.e.f.ip6.arpa.", false},
+	{"8.b.d.0.1.0.0.2.ip6.arpa.", false},
+	// RFC 7686 §2.4: onion — caching servers MUST generate NXDOMAIN.
+	{"onion.", false},
+	// RFC 8375 §4.4-B: home.arpa. MUST NOT be forwarded; the DS+DO query
+	// still travels for the authoritative denial proof.
+	{"home.arpa.", true},
 }
 
 // answerSpecialDomain serves the RFC 6761 local answer for a special-use
@@ -65,11 +105,15 @@ func answerSpecialDomain(qctx *handler.QueryContext) bool {
 	for i := range negativeSuffixes {
 		// Label boundary: "contest." must not match the "test." registry —
 		// the suffix has to be the whole name or start at a label dot.
-		suffix := negativeSuffixes[i]
-		if qname == suffix || strings.HasSuffix(qname, "."+suffix) {
-			serveSpecialNegative(qctx)
-			return true
+		d := negativeSuffixes[i]
+		if qname != d.suffix && !strings.HasSuffix(qname, "."+d.suffix) {
+			continue
 		}
+		if d.dsWithDOForwards && qctx.Qtype == dns.TypeDS && qctx.ClientRequestedDNSSEC {
+			continue // RFC 8375 §4.4-B: the proof must come from the parent
+		}
+		serveSpecialNegative(qctx)
+		return true
 	}
 	return false
 }

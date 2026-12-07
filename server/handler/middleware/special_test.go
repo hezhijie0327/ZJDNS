@@ -107,6 +107,116 @@ func TestSpecialDomain_Negative(t *testing.T) {
 	}
 }
 
+// TestSpecialDomain_RFC6303Zones verifies the locally served zones of
+// RFC 6303 §4 get a local NXDOMAIN — every one of them answers NXDOMAIN
+// from public resolvers too, so the local denial is a pure fast-path.
+func TestSpecialDomain_RFC6303Zones(t *testing.T) {
+	names := []string{
+		"0.in-addr.arpa.",               // 0/8
+		"2.0.0.127.in-addr.arpa.",       // 127/8 loopback
+		"127.in-addr.arpa.",             // zone apex
+		"5.4.254.169.in-addr.arpa.",     // 169.254/16 link local
+		"7.6.2.0.192.in-addr.arpa.",     // TEST-NET-1
+		"9.8.100.51.198.in-addr.arpa.",  // TEST-NET-2
+		"1.2.113.0.203.in-addr.arpa.",   // TEST-NET-3
+		"255.255.255.255.in-addr.arpa.", // broadcast
+		"0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.", // ::
+		"1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa.", // ::1
+		"x.y.d.f.ip6.arpa.",             // ULA fc00::/7
+		"a.9.8.e.f.ip6.arpa.",           // fe80::/10 link local
+		"db8.8.b.d.0.1.0.0.2.ip6.arpa.", // 2001:db8::/32
+	}
+	for _, name := range names {
+		z := specialZones()
+		h := z.Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
+			t.Errorf("%s: reached the next handler — RFC 6303 zone must be denied locally", name)
+			return nil
+		}))
+		qctx := specialQctx(t, name, &dns.PTR{})
+		if err := h.ServeDNS(context.Background(), qctx); err != nil {
+			t.Fatalf("%s: ServeDNS: %v", name, err)
+		}
+		if qctx.Res == nil || qctx.Res.Rcode != dns.RcodeNameError {
+			t.Errorf("%s: rcode = %v, want NXDOMAIN (RFC 6303)", name, qctx.Res)
+		}
+	}
+}
+
+// TestSpecialDomain_OnionAndHomeArpa verifies RFC 7686 (.onion — MUST
+// NXDOMAIN) and RFC 8375 (home.arpa. — MUST NOT forward, except the DS
+// query with DO set whose denial proof must come from the parent).
+func TestSpecialDomain_OnionAndHomeArpa(t *testing.T) {
+	z := specialZones()
+	nextCalled := false
+	h := z.Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
+		nextCalled = true
+		return nil
+	}))
+
+	for _, name := range []string{"onion.", "secret.onion.", "box.home.arpa.", "home.arpa."} {
+		nextCalled = false
+		qctx := specialQctx(t, name, &dns.A{})
+		if err := h.ServeDNS(context.Background(), qctx); err != nil {
+			t.Fatalf("%s: ServeDNS: %v", name, err)
+		}
+		if nextCalled {
+			t.Errorf("%s: reached the next handler — must be denied locally", name)
+		}
+		if qctx.Res == nil || qctx.Res.Rcode != dns.RcodeNameError {
+			t.Errorf("%s: rcode = %v, want NXDOMAIN", name, qctx.Res)
+		}
+	}
+
+	// RFC 8375 §4.4-B exception: DS + DO flows upstream for the proof.
+	nextCalled = false
+	qctx := specialQctx(t, "box.home.arpa.", &dns.DS{})
+	qctx.ClientRequestedDNSSEC = true
+	if err := h.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatalf("DS+DO ServeDNS: %v", err)
+	}
+	if !nextCalled {
+		t.Error("DS query with DO on home.arpa. must flow upstream (RFC 8375 §4.4-B)")
+	}
+	if qctx.Res != nil {
+		t.Errorf("upstream-flowed DS query must not produce a local answer, got %+v", qctx.Res)
+	}
+
+	// DS without DO has no proof requirement — still denied locally.
+	nextCalled = false
+	qctx = specialQctx(t, "box.home.arpa.", &dns.DS{})
+	if err := h.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatalf("DS-only ServeDNS: %v", err)
+	}
+	if nextCalled || qctx.Res == nil || qctx.Res.Rcode != dns.RcodeNameError {
+		t.Errorf("DS without DO: next=%t res=%v, want local NXDOMAIN", nextCalled, qctx.Res)
+	}
+}
+
+// TestSpecialDomain_PublicReverseNotDenied verifies public reverse-mapping
+// names are untouched by the 6303 additions: label boundaries must not
+// swallow neighbouring zones (20.in-addr.arpa. is not 0.in-addr.arpa.).
+func TestSpecialDomain_PublicReverseNotDenied(t *testing.T) {
+	for _, name := range []string{
+		"4.3.2.1.in-addr.arpa.",       // 1.2.3.4 — public
+		"20.in-addr.arpa.",            // 20/8 — not 0/8 (boundary)
+		"9.e.f.ip6.arpa.etc.example.", // suffix must be a suffix
+	} {
+		z := specialZones()
+		nextCalled := false
+		h := z.Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
+			nextCalled = true
+			return nil
+		}))
+		qctx := specialQctx(t, name, &dns.PTR{})
+		if err := h.ServeDNS(context.Background(), qctx); err != nil {
+			t.Fatalf("%s: ServeDNS: %v", name, err)
+		}
+		if !nextCalled {
+			t.Errorf("%s: falsely treated as a locally served zone", name)
+		}
+	}
+}
+
 // TestSpecialDomain_ZoneRuleWins verifies the operator's zone rule takes
 // precedence over the registry default — the RFC's "configuration option to
 // enable upstream resolution" is the zone rule (§6.1.4/§6.2.4).
