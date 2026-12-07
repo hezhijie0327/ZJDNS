@@ -169,8 +169,8 @@ func OpenQuery(m *Message, ring *KeyRing) (*Plaintext, *ResponseContext, error) 
 // (RFC 9230 §6.2 derive_secrets + encrypt_response_body, §8 steps 6-9).  A
 // fresh random nonce (max(Nn, Nk) bytes) is carried in the response KeyID.
 // The message-level padding is empty: response padding is applied one layer
-// down as EDNS(0) PAD (RFC 7830 block sizes per RFC 8467), the same choice
-// the reference targets make.
+// down as EDNS(0) PAD (RFC 7830 option, RFC 8467 §4.1 block sizes), the
+// same choice the reference targets make.
 func (rc *ResponseContext) SealResponse(dnsMessage []byte) (*Message, error) {
 	nonce := make([]byte, rc.nonceLen)
 	if _, err := rand.Read(nonce); err != nil {

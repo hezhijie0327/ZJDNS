@@ -194,8 +194,9 @@ const (
 	DefaultODoHConfigsPath = "/.well-known/odohconfigs"
 	// MimeTypeODOH is the RFC 9230 §12.1 media type.
 	MimeTypeODOH = "application/oblivious-dns-message"
-	// MimeTypeODOHConfigs is the RFC 9230 §5 media type of the
-	// ObliviousDoHConfigs blob served at the configs path.
+	// MimeTypeODOHConfigs is the de-facto odoh-go/routedns media type of the
+	// ObliviousDoHConfigs blob served at the configs path — RFC 9230 §5
+	// puts discovery out of scope and registers no media type for it.
 	MimeTypeODOHConfigs = "application/octet-stream"
 	// ODoHConfigsCacheControl tells clients how long they may cache the
 	// key-config blob (RFC 9230 §5: the format carries no TTL, so the

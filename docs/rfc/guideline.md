@@ -1593,7 +1593,7 @@ Target --OpenQuery→ServeDNS→SealResponse(aad=0x02||len||resp_nonce)--> Relay
 
 - 明文结构: `query/response tag(1B) || key_id/resp_nonce(2B len + bytes) || dns_message(2B len + bytes) || padding(2B len + 全零)`（§6.1；padding 非全零即拒）
 - 密钥派生: `secret = context.Export("odoh response", Nk)`；`derive_secrets` salt=`Q_plain||len||nonce`（§6.2）
-- HTTP 失败语义: DNS 失败（SERVFAIL/NXDOMAIN）留在加密 2xx 内；未知 key_id → 401；解密/解析失败 → 400；媒体类型错误 → 415；非 POST → 405（§4.3）
+- HTTP 失败语义: DNS 失败（SERVFAIL/NXDOMAIN）留在加密 2xx 内；未知 key_id → 401；解密/解析失败 → 400（§4.3）；媒体类型错误 → 415；非 POST → 405（§4.1 允许 4xx）
 - 发现机制（`/.well-known/odohconfigs`）**out of scope**（§3/§5）
 
 ### 我们的实现
