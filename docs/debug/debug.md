@@ -132,10 +132,16 @@ Gates (2026-12-06, dnscrypt-proxy 2.1.21):
 
 Notes:
 
-- The relay target must be a **globally routable** address (the `is_global`
-  gate rejects loopback/private targets), so single-host ZJDNS-vs-ZJDNS relay
-  tests are impossible — unit tests bypass the gate via an injected
-  `isGlobal`, live E2E uses a public dnscrypt resolver.
+- The default relay gate requires a **globally routable** target (§10.3);
+  `allow_private_targets` opts in to loopback and RFC 1918/ULA lab nets
+  (loopback parity with the oDoH relay's `relay_allow_private`), which is
+  what makes the single-host closed loop possible: dnscrypt-proxy →
+  ZJDNS relay (22444) → local ZJDNS DNSCrypt target (12443).  A public-
+  target variant (dnscrypt-proxy → relay → Quad9) also passes when the
+  network reaches Quad9 stably; from networks where it does not, the local
+  loop exercises the identical relay path (`allow_private_targets: true` +
+  a target stamp for `127.0.0.1:12443`).  Unit tests bypass the gate via
+  an injected `isGlobal`.
 - dnscrypt-proxy fetches certs through the relay padded to ~3172B; smaller
   unpadded probes are correctly dropped by the anti-amplification bound
   (response must not exceed the encapsulated query).

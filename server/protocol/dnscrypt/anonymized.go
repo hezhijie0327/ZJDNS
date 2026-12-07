@@ -588,14 +588,19 @@ func relayAddrFromBytes(b []byte) netip.Addr {
 // Rust registry-based check — see the HANDOVER relay design; this gate is
 // now aligned with §10.3.)
 func isGlobalTarget(ip netip.Addr) bool {
-	return isRelayableTarget(ip) && !ip.IsPrivate()
+	// IsLoopback is explicit: netip's IsPrivate covers RFC 1918/ULA only,
+	// so without this check the default gate would admit loopback.
+	return !ip.IsLoopback() && isRelayableTarget(ip) && !ip.IsPrivate()
 }
 
-// isRelayableTarget is the allow_private_targets gate: plain routability —
-// RFC 1918 / ULA lab nets are re-admitted, but the §10.3 special-use table
-// still applies (unroutable by definition, not merely unlisted).
+// isRelayableTarget is the allow_private_targets gate: the explicit opt-in
+// admits loopback and RFC 1918 / ULA lab nets alike (mirroring the oDoH
+// relay's relay_allow_private — loopback included), which is what makes
+// single-box interop (dnscrypt-proxy → relay → local target) testable;
+// but link-local, unspecified, multicast and the §10.3 special-use table
+// stay rejected — unroutable by definition, not merely private.
 func isRelayableTarget(ip netip.Addr) bool {
-	return ip.IsValid() && ip.IsGlobalUnicast() && !ip.IsLinkLocalUnicast() && !isSpecialUseTarget(ip)
+	return ip.IsValid() && (ip.IsLoopback() || ip.IsGlobalUnicast()) && !ip.IsLinkLocalUnicast() && !isSpecialUseTarget(ip)
 }
 
 // isSpecialUseTarget reports whether ip falls inside one of the §10.3

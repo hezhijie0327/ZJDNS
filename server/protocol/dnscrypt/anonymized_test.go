@@ -616,13 +616,21 @@ func TestRelaySpecialUseTargets(t *testing.T) {
 		}
 	}
 
-	// The opt-in still admits what it exists for — RFC 1918 lab nets —
-	// while the default gate keeps refusing them.
+	// The opt-in admits what it exists for — RFC 1918 lab nets AND loopback
+	// (the oDoH relay_allow_private precedent; loopback is what makes
+	// single-box interop testable) — while the default gate keeps refusing
+	// both.
 	if !isRelayableTarget(netip.MustParseAddr("10.0.0.1")) {
 		t.Error("allow_private_targets gate must admit RFC 1918 addresses")
 	}
+	if !isRelayableTarget(netip.MustParseAddr("127.0.0.1")) {
+		t.Error("allow_private_targets gate must admit loopback (oDoH relay_allow_private parity)")
+	}
 	if isGlobalTarget(netip.MustParseAddr("10.0.0.1")) {
 		t.Error("default gate must reject RFC 1918 addresses")
+	}
+	if isGlobalTarget(netip.MustParseAddr("127.0.0.1")) {
+		t.Error("default gate must reject loopback addresses")
 	}
 
 	// End to end: even with private targets allowed, a documentation-range
