@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/dnshttp"
 	"codeberg.org/miekg/dns/dnsutil"
 	eTLS "gitlab.com/go-extension/tls"
 )
@@ -174,8 +175,8 @@ func runDoH(addr, serverName, path, name, qtype string) error {
 	if h, _, splitErr := net.SplitHostPort(addr); splitErr == nil {
 		host = h
 	}
-	req := fmt.Sprintf("GET %s?dns=%s HTTP/1.1\r\nHost: %s\r\nAccept: application/dns-message\r\nConnection: close\r\n\r\n",
-		path, dnsParam, host)
+	req := fmt.Sprintf("GET %s?dns=%s HTTP/1.1\r\nHost: %s\r\nAccept: %s\r\nConnection: close\r\n\r\n",
+		path, dnsParam, host, dnshttp.MimeType)
 	if _, err := conn.Write([]byte(req)); err != nil {
 		return fmt.Errorf("write http request: %w", err)
 	}

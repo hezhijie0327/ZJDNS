@@ -322,7 +322,7 @@ func (c *Client) odohConfigFor(ctx context.Context, ep *odohEndpoint, server *co
 // prepared config.  Runs inside odohConfigFor's singleflight.
 func (c *Client) fetchODoHConfig(ctx context.Context, ep *odohEndpoint, server *config.UpstreamServer, transport odohTransport) (*odohConfigEntry, error) {
 	cfgURL := *ep.url
-	cfgURL.Path = config.DefaultODoHConfigPath
+	cfgURL.Path = config.DefaultODoHConfigsPath
 	cfgURL.RawQuery = ""
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfgURL.String(), http.NoBody)
 	if err != nil {
@@ -420,7 +420,7 @@ func expandODoHRelay(tmpl string, targetURL *url.URL) (*url.URL, error) {
 	}
 	targetPath := targetURL.Path
 	if targetPath == "" {
-		targetPath = config.DefaultODoHQueryPath
+		targetPath = config.DefaultODoHTargetPath
 	}
 
 	var b strings.Builder

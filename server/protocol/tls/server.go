@@ -36,15 +36,20 @@ type KTLSSettings struct {
 // Config holds the configuration for the TLS server including ports,
 // certificate paths, and endpoint settings.
 type Config struct {
-	TLSPort       string // DoT
-	QUICPort      string // DoQ
-	DTLSPort      string // DTLS (RFC 8094)
-	HTTPSPort     string // DoH
-	HTTP3Port     string // DoH3
-	ODoHPort      string // oDoH (RFC 9230)
-	HTTPSEndpoint string
-	HTTP3Endpoint string
-	ODoHEndpoint  string
+	TLSPort        string // DoT
+	QUICPort       string // DoQ
+	DTLSPort       string // DTLS (RFC 8094)
+	HTTPSPort      string // DoH
+	HTTP3Port      string // DoH3
+	ODoHPort       string // oDoH (RFC 9230)
+	HTTPSEndpoint  string
+	HTTP3Endpoint  string
+	ODoHTargetPath string
+	// ODoHRelayPath is the relay endpoint path (default /proxy).
+	ODoHRelayPath string
+	// ODoHConfigsPath is the key-config discovery path (default
+	// /.well-known/odohconfigs).
+	ODoHConfigsPath string
 	// ODoHMode is one of "target" (default), "relay", or "dual".
 	ODoHMode string
 	// ODoHRotatePeriod rotates the target key every period (0 = off);
@@ -129,12 +134,14 @@ type Server struct {
 	stdCert        stdtls.Certificate // for DTLS server
 	dtlsListeners  []net.Listener
 
-	// oDoH (RFC 9230) state: serving mode, normalized query endpoint, the
-	// target key ring + published configs (target/dual), and the relay
-	// forwarding client (relay/dual).
-	odohMode      string
-	odohQueryPath string
-	odohKeys      *odoh.KeyRing
+	// oDoH (RFC 9230) state: serving mode, normalized target and relay
+	// paths, the target key ring + published configs (target/dual), and
+	// the relay forwarding client (relay/dual).
+	odohMode        string
+	odohTargetPath  string
+	odohRelayPath   string
+	odohConfigsPath string
+	odohKeys        *odoh.KeyRing
 	// Target-key rotation state: odohCurrent is the published keypair
 	// (odohConfigs its blob), odohRetired are rotated-out keys still
 	// decryptable within the overlap window.  odohMu guards all three —
@@ -327,12 +334,26 @@ func (s *Server) initODoH() error {
 	if s.odohMode == "" {
 		s.odohMode = config.ODoHModeTarget
 	}
-	s.odohQueryPath = s.cfg.ODoHEndpoint
-	if s.odohQueryPath == "" {
-		s.odohQueryPath = config.DefaultODoHQueryPath
+	s.odohTargetPath = s.cfg.ODoHTargetPath
+	if s.odohTargetPath == "" {
+		s.odohTargetPath = config.DefaultODoHTargetPath
 	}
-	if !strings.HasPrefix(s.odohQueryPath, "/") {
-		s.odohQueryPath = "/" + s.odohQueryPath
+	if !strings.HasPrefix(s.odohTargetPath, "/") {
+		s.odohTargetPath = "/" + s.odohTargetPath
+	}
+	s.odohRelayPath = s.cfg.ODoHRelayPath
+	if s.odohRelayPath == "" {
+		s.odohRelayPath = config.DefaultODoHRelayPath
+	}
+	if !strings.HasPrefix(s.odohRelayPath, "/") {
+		s.odohRelayPath = "/" + s.odohRelayPath
+	}
+	s.odohConfigsPath = s.cfg.ODoHConfigsPath
+	if s.odohConfigsPath == "" {
+		s.odohConfigsPath = config.DefaultODoHConfigsPath
+	}
+	if !strings.HasPrefix(s.odohConfigsPath, "/") {
+		s.odohConfigsPath = "/" + s.odohConfigsPath
 	}
 	// oDoH rides the DoH listeners when it shares their port: TLS and,
 	// through the shared-port demux, TLCP record layers on the DoH port;
@@ -467,9 +488,9 @@ func (s *Server) Start() error {
 		}
 		switch {
 		case len(riders) == 2:
-			log.Infof("TLS: oDoH served on the DoH and DoH3 listeners (port %s, mode %s, target %s)", s.cfg.ODoHPort, s.odohMode, s.odohQueryPath)
+			log.Infof("TLS: oDoH served on the DoH and DoH3 listeners (port %s, mode %s, target %s)", s.cfg.ODoHPort, s.odohMode, s.odohTargetPath)
 		case len(riders) == 1:
-			log.Infof("TLS: oDoH served on the %s listener (port %s, mode %s, target %s)", riders[0], s.cfg.ODoHPort, s.odohMode, s.odohQueryPath)
+			log.Infof("TLS: oDoH served on the %s listener (port %s, mode %s, target %s)", riders[0], s.cfg.ODoHPort, s.odohMode, s.odohTargetPath)
 		case s.cfg.SkipODOH:
 			// The HTTP-over-TLCP listener owns the port; the server wiring
 			// logs it.

@@ -75,7 +75,7 @@ func (s *Server) startODoHServer(port string) error {
 			return nil
 		})
 	}
-	log.Infof("TLS: oDoH server started on %v (mode %s, target %s)", addrs, s.odohMode, s.odohQueryPath)
+	log.Infof("TLS: oDoH server started on %v (mode %s, target %s)", addrs, s.odohMode, s.odohTargetPath)
 	return nil
 }
 
@@ -83,19 +83,19 @@ func (s *Server) startODoHServer(port string) error {
 // the relay endpoint, and the key-config discovery endpoint.
 func (s *Server) serveODoH(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
-	case s.odohQueryPath:
+	case s.odohTargetPath:
 		if s.odohTargetRing() == nil {
 			http.NotFound(w, r)
 			return
 		}
 		s.serveODoHQuery(w, r)
-	case config.DefaultODoHRelayPath:
+	case s.odohRelayPath:
 		if s.odohRelayClient == nil {
 			http.NotFound(w, r)
 			return
 		}
 		s.serveODoHRelay(w, r)
-	case config.DefaultODoHConfigPath:
+	case s.odohConfigsPath:
 		if s.odohConfigs == nil {
 			http.NotFound(w, r)
 			return
@@ -112,10 +112,10 @@ func (s *Server) serveODoH(w http.ResponseWriter, r *http.Request) {
 // RFC 9230 §4.1 names the media type where the path cannot tell them apart.
 func (s *Server) routeODOH(w http.ResponseWriter, r *http.Request) bool {
 	switch r.URL.Path {
-	case config.DefaultODoHConfigPath, config.DefaultODoHRelayPath:
+	case s.odohConfigsPath, s.odohRelayPath:
 		s.serveODoH(w, r)
 		return true
-	case s.odohQueryPath:
+	case s.odohTargetPath:
 		if odoh.IsMediaType(r.Header.Get("Content-Type"), config.MimeTypeODOH) {
 			s.serveODoH(w, r)
 			return true

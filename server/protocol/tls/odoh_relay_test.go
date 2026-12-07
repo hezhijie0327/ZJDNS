@@ -1,6 +1,7 @@
 package tls
 
 import (
+	"bytes"
 	stdtls "crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
@@ -18,6 +19,7 @@ import (
 	"zjdns/internal/odoh"
 
 	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/dnshttp"
 )
 
 // odohTestRoots collects the certificates of httptest TLS servers into one
@@ -39,7 +41,9 @@ func newODoHRelayTestServer(roots *x509.CertPool, allowPrivate, skipVerify bool)
 		cfg:                   &Config{ODoHRelaySkipTLSVerify: skipVerify},
 		handler:               &odohEchoHandler{},
 		odohMode:              config.ODoHModeRelay,
-		odohQueryPath:         config.DefaultODoHQueryPath,
+		odohTargetPath:        config.DefaultODoHTargetPath,
+		odohRelayPath:         config.DefaultODoHRelayPath,
+		odohConfigsPath:       config.DefaultODoHConfigsPath,
 		odohRelayAllowPrivate: allowPrivate,
 		odohRelayPorts:        map[int]struct{}{config.DefaultODoHRelayAllowPorts[0]: {}},
 	}
@@ -94,7 +98,7 @@ func odohHopHost(srv *httptest.Server) string {
 func odohRelayPath(targetHost string) string {
 	q := url.Values{}
 	q.Set("targethost", targetHost)
-	q.Set("targetpath", config.DefaultODoHQueryPath)
+	q.Set("targetpath", config.DefaultODoHTargetPath)
 	return config.DefaultODoHRelayPath + "?" + q.Encode()
 }
 
@@ -280,7 +284,7 @@ func TestOdohIsMediaType(t *testing.T) {
 		{"Application/Oblivious-Dns-Message", true},
 		{config.MimeTypeODOH + "; charset=binary", true},
 		{" " + config.MimeTypeODOH, true},
-		{"application/dns-message", false},
+		{dnshttp.MimeType, false},
 		{"application/oblivious-dns-message-extra", false},
 		{"", false},
 	}
@@ -334,7 +338,7 @@ func TestServeODoHRelayForward(t *testing.T) {
 	odohOpenRecorded(t, w, qctx)
 
 	got := <-seen
-	if got.Method != http.MethodPost || got.URL.Path != config.DefaultODoHQueryPath || got.URL.RawQuery != "" {
+	if got.Method != http.MethodPost || got.URL.Path != config.DefaultODoHTargetPath || got.URL.RawQuery != "" {
 		t.Fatalf("target saw %s %s?%s, want POST to the bare query path", got.Method, got.URL.Path, got.URL.RawQuery)
 	}
 	for header, want := range map[string]string{
@@ -476,7 +480,7 @@ func TestServeODoHRelayRejects(t *testing.T) {
 		wantStatus string
 	}{
 		{"GET", odohRelayPath("a.com"), func(r *http.Request) { r.Method = http.MethodGet }, http.StatusMethodNotAllowed, odohProxyStatusRequestError},
-		{"wrong content type", odohRelayPath("a.com"), func(r *http.Request) { r.Header.Set("Content-Type", "application/dns-message") }, http.StatusUnsupportedMediaType, odohProxyStatusRequestError},
+		{"wrong content type", odohRelayPath("a.com"), func(r *http.Request) { r.Header.Set("Content-Type", dnshttp.MimeType) }, http.StatusUnsupportedMediaType, odohProxyStatusRequestError},
 		{"missing targetpath", config.DefaultODoHRelayPath + "?targethost=a.com", nil, http.StatusBadRequest, odohProxyStatusRequestError},
 		{"empty body", odohRelayPath("a.com"), func(r *http.Request) { r.Body = http.NoBody }, http.StatusBadRequest, odohProxyStatusRequestError},
 		{"loop: target is this relay", odohRelayPath(self), func(r *http.Request) { r.Host = self }, http.StatusLoopDetected, odohProxyStatusRequestError},
@@ -527,5 +531,28 @@ func TestServeODoHRelayPortPolicy(t *testing.T) {
 	allowed.serveODoHRelay(w, r)
 	if w.Code != http.StatusOK {
 		t.Fatalf("explicit allowlist: status = %d, want 200 once the stub port is admitted", w.Code)
+	}
+}
+
+// TestRouteODOHCustomRelayPath pins relay_path configurability: the relay is
+// matched at the configured path while the default root path stops routing.
+// The loop check (targethost naming the relay itself, 508 before any dial)
+// proves the request reached the relay handler without touching the network.
+func TestRouteODOHCustomRelayPath(t *testing.T) {
+	s := newODoHRelayTestServer(nil, false, false)
+	s.odohRelayPath = "/relay"
+	post := func(path, host string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, path+"?targethost="+host+"&targetpath=/", bytes.NewReader([]byte("x")))
+		r.Header.Set("Content-Type", config.MimeTypeODOH)
+		r.Host = host
+		w := httptest.NewRecorder()
+		s.routeODOH(w, r)
+		return w
+	}
+	if w := post("/relay", "relay.local"); w.Code != http.StatusLoopDetected {
+		t.Fatalf("relay request at /relay: status %d, want 508 from the loop check", w.Code)
+	}
+	if w := post("/", "relay.local"); w.Code == http.StatusLoopDetected {
+		t.Fatal("the default root path must not route when relay_path is /relay")
 	}
 }

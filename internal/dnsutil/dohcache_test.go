@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/dnshttp"
 	"codeberg.org/miekg/dns/dnsutil"
 )
 
@@ -73,7 +74,7 @@ func TestExecuteDoHRequestAgeTTL(t *testing.T) {
 	wire := append([]byte(nil), resp.Data...)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/dns-message")
+		w.Header().Set("Content-Type", dnshttp.MimeType)
 		w.Header().Set("Age", "60")
 		// RFC 8484 body = bare DNS message — strip Msg.Data's length prefix.
 		_, _ = w.Write(wire[dns.MsgPrefixSize:])

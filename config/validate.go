@@ -97,7 +97,7 @@ func validateConfig(cfg *ServerConfig) error {
 		return err
 	}
 
-	if err := validateODoHEndpoint(cfg); err != nil {
+	if err := validateODoHSettings(cfg); err != nil {
 		return err
 	}
 
@@ -129,9 +129,9 @@ func validateDNSCryptRotation(cfg *ServerConfig) error {
 	return nil
 }
 
-// validateODoHEndpoint checks the Oblivious DoH listener settings: serving
+// validateODoHSettings checks the Oblivious DoH listener settings: serving
 // mode, and the optional hex key seed (stable HPKE key across restarts).
-func validateODoHEndpoint(cfg *ServerConfig) error {
+func validateODoHSettings(cfg *ServerConfig) error {
 	odoh := &cfg.Server.Protocol.ODOH
 	switch odoh.Mode {
 	case "", ODoHModeTarget, ODoHModeRelay, ODoHModeDual:
@@ -160,6 +160,58 @@ func validateODoHEndpoint(cfg *ServerConfig) error {
 		d, err := time.ParseDuration(odoh.KeyRotationOverlap)
 		if err != nil || d < DefaultODoHKeyRotationMin {
 			return fmt.Errorf("server.protocol.odoh.key_rotation_overlap must be a duration of at least %s, got %q", DefaultODoHKeyRotationMin, odoh.KeyRotationOverlap)
+		}
+	}
+	return validateODoHPaths(cfg, odoh)
+}
+
+// validateODoHPaths rejects path collisions that would shadow an endpoint:
+// routeODOH matches the relay and key-config endpoints by path before the
+// media-type dispatch, so a collision makes the shadowed endpoint
+// unreachable.  The three oDoH paths always share one listener (the target
+// path is the sole media-type-dispatched exception and may equal a DoH
+// path); DoH endpoints collide only when the ports coincide.
+func validateODoHPaths(cfg *ServerConfig, odoh *ODoHSettings) error {
+	normalize := func(p, def string) string {
+		if p == "" {
+			p = def
+		}
+		if !strings.HasPrefix(p, "/") {
+			p = "/" + p
+		}
+		return p
+	}
+	target := normalize(odoh.TargetPath, DefaultODoHTargetPath)
+	relay := normalize(odoh.RelayPath, DefaultODoHRelayPath)
+	configs := normalize(odoh.ConfigsPath, DefaultODoHConfigsPath)
+	paths := []struct{ path, field string }{
+		{target, "server.protocol.odoh.target_path"},
+		{relay, "server.protocol.odoh.relay_path"},
+		{configs, "server.protocol.odoh.configs_path"},
+	}
+	for i := range paths {
+		for j := i + 1; j < len(paths); j++ {
+			if paths[i].path == paths[j].path {
+				return fmt.Errorf("%s and %s must differ, both are %q", paths[i].field, paths[j].field, paths[i].path)
+			}
+		}
+	}
+	proto := &cfg.Server.Protocol
+	for _, r := range []struct {
+		port, endpoint, field string
+	}{
+		{proto.HTTPS.Port, proto.HTTPS.Endpoint, "server.protocol.https.endpoint"},
+		{proto.HTTP3.Port, proto.HTTP3.Endpoint, "server.protocol.http3.endpoint"},
+		{proto.HTTPTLCP.Port, proto.HTTPTLCP.Endpoint, "server.protocol.http_tlcp.endpoint"},
+	} {
+		if odoh.Port != r.port {
+			continue
+		}
+		doh := normalize(r.endpoint, DefaultQueryPath)
+		for _, p := range paths[1:] { // target is media-type dispatched, it may share a DoH path
+			if p.path == doh {
+				return fmt.Errorf("%s %q must differ from %s %q on the shared port", p.field, p.path, r.field, doh)
+			}
 		}
 	}
 	return nil

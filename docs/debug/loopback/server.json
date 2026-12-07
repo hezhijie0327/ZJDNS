@@ -16,7 +16,7 @@
       },
       "odoh": {
         "port": "10445",
-        "endpoint": "/dns-query",
+        "target_path": "/dns-query",
         "mode": "dual"
       },
       "dtls": "10434",

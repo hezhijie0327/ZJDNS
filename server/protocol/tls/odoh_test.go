@@ -12,6 +12,7 @@ import (
 	"zjdns/internal/odoh"
 
 	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/dnshttp"
 	"codeberg.org/miekg/dns/dnsutil"
 	zdnsutil "zjdns/internal/dnsutil"
 )
@@ -35,12 +36,14 @@ func newODoHTestServer(t *testing.T) (*Server, *odoh.KeyPair) {
 		t.Fatalf("NewKeyPair: %v", err)
 	}
 	return &Server{
-		cfg:           &Config{},
-		handler:       &odohEchoHandler{},
-		odohMode:      config.ODoHModeDual,
-		odohQueryPath: config.DefaultODoHQueryPath,
-		odohKeys:      odoh.NewKeyRing(kp),
-		odohConfigs:   kp.Configs(),
+		cfg:             &Config{},
+		handler:         &odohEchoHandler{},
+		odohMode:        config.ODoHModeDual,
+		odohTargetPath:  config.DefaultODoHTargetPath,
+		odohRelayPath:   config.DefaultODoHRelayPath,
+		odohConfigsPath: config.DefaultODoHConfigsPath,
+		odohKeys:        odoh.NewKeyRing(kp),
+		odohConfigs:     kp.Configs(),
 	}, kp
 }
 
@@ -65,7 +68,7 @@ func odohSealedRequest(t *testing.T, s *Server, kp *odoh.KeyPair, path string) (
 // opens to a reply echoing the question.
 func TestServeODoHQueryRoundTrip(t *testing.T) {
 	s, kp := newODoHTestServer(t)
-	r, qctx := odohSealedRequest(t, s, kp, config.DefaultODoHQueryPath)
+	r, qctx := odohSealedRequest(t, s, kp, config.DefaultODoHTargetPath)
 	w := httptest.NewRecorder()
 	s.serveODoH(w, r)
 
@@ -113,7 +116,7 @@ func TestServeODoHQueryRejects(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
-	unsealed := httptest.NewRequest(http.MethodPost, config.DefaultODoHQueryPath, bytes.NewReader(qmsg.Marshal()))
+	unsealed := httptest.NewRequest(http.MethodPost, config.DefaultODoHTargetPath, bytes.NewReader(qmsg.Marshal()))
 	unsealed.Header.Set("Content-Type", config.MimeTypeODOH)
 	s.serveODoH(w, unsealed)
 	if w.Code != http.StatusUnauthorized {
@@ -122,8 +125,8 @@ func TestServeODoHQueryRejects(t *testing.T) {
 
 	// Wrong content type → 415.
 	w = httptest.NewRecorder()
-	badCT := httptest.NewRequest(http.MethodPost, config.DefaultODoHQueryPath, strings.NewReader("x"))
-	badCT.Header.Set("Content-Type", "application/dns-message")
+	badCT := httptest.NewRequest(http.MethodPost, config.DefaultODoHTargetPath, strings.NewReader("x"))
+	badCT.Header.Set("Content-Type", dnshttp.MimeType)
 	s.serveODoH(w, badCT)
 	if w.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("wrong content type status = %d, want 415", w.Code)
@@ -131,14 +134,14 @@ func TestServeODoHQueryRejects(t *testing.T) {
 
 	// GET → 405.
 	w = httptest.NewRecorder()
-	s.serveODoH(w, httptest.NewRequest(http.MethodGet, config.DefaultODoHQueryPath, http.NoBody))
+	s.serveODoH(w, httptest.NewRequest(http.MethodGet, config.DefaultODoHTargetPath, http.NoBody))
 	if w.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET status = %d, want 405", w.Code)
 	}
 
 	// Unparseable envelope → 400.
 	w = httptest.NewRecorder()
-	badBody := httptest.NewRequest(http.MethodPost, config.DefaultODoHQueryPath, strings.NewReader("not-an-odoh-message"))
+	badBody := httptest.NewRequest(http.MethodPost, config.DefaultODoHTargetPath, strings.NewReader("not-an-odoh-message"))
 	badBody.Header.Set("Content-Type", config.MimeTypeODOH)
 	s.serveODoH(w, badBody)
 	if w.Code != http.StatusBadRequest {
@@ -158,13 +161,13 @@ func TestServeODoHQueryContentType(t *testing.T) {
 		{"APPLICATION/OBLIVIOUS-DNS-MESSAGE", http.StatusOK},
 		{config.MimeTypeODOH + "; charset=x", http.StatusOK},
 		{config.MimeTypeODOH + "X", http.StatusUnsupportedMediaType},
-		{"application/dns-message", http.StatusUnsupportedMediaType},
+		{dnshttp.MimeType, http.StatusUnsupportedMediaType},
 		{"", http.StatusUnsupportedMediaType},
 	}
 	for _, tc := range tests {
 		t.Run(tc.contentType, func(t *testing.T) {
 			s, kp := newODoHTestServer(t)
-			r, _ := odohSealedRequest(t, s, kp, config.DefaultODoHQueryPath)
+			r, _ := odohSealedRequest(t, s, kp, config.DefaultODoHTargetPath)
 			r.Header.Set("Content-Type", tc.contentType)
 			w := httptest.NewRecorder()
 			s.serveODoH(w, r)
@@ -201,7 +204,7 @@ func TestInitODoHKeyRotation(t *testing.T) {
 func TestServeODoHConfigs(t *testing.T) {
 	s, kp := newODoHTestServer(t)
 	w := httptest.NewRecorder()
-	s.serveODoH(w, httptest.NewRequest(http.MethodGet, config.DefaultODoHConfigPath, http.NoBody))
+	s.serveODoH(w, httptest.NewRequest(http.MethodGet, config.DefaultODoHConfigsPath, http.NoBody))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}

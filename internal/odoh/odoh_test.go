@@ -13,6 +13,7 @@ import (
 	"io"
 	"testing"
 
+	"codeberg.org/miekg/dns/dnshttp"
 	"golang.org/x/crypto/hkdf"
 )
 
@@ -556,7 +557,7 @@ func TestIsMediaType(t *testing.T) {
 		{"application/oblivious-dns-message; charset=x", true},
 		{" application/oblivious-dns-message ", true},
 		{"application/oblivious-dns-messageX", false},
-		{"application/dns-message", false},
+		{dnshttp.MimeType, false},
 		{"", false},
 	}
 	for _, tc := range tests {

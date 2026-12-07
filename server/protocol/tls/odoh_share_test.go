@@ -53,26 +53,26 @@ func TestServeDOHRoutesODOH(t *testing.T) {
 	}
 
 	// The shared query path: the media type tells oDoH from DoH.
-	r, qctx := odohPOST(config.DefaultODoHQueryPath, false)
+	r, qctx := odohPOST(config.DefaultODoHTargetPath, false)
 	w := serve(r)
 	if w.Code != http.StatusOK || !odoh.IsMediaType(w.Header().Get("Content-Type"), config.MimeTypeODOH) {
 		t.Fatalf("oDoH on the shared path: status %d content-type %q", w.Code, w.Header().Get("Content-Type"))
 	}
 	odohOpenRecorded(t, w, qctx)
 
-	doHPOST := httptest.NewRequest(http.MethodPost, config.DefaultODoHQueryPath, bytes.NewReader(dohPOST))
+	doHPOST := httptest.NewRequest(http.MethodPost, config.DefaultODoHTargetPath, bytes.NewReader(dohPOST))
 	doHPOST.Header.Set("Content-Type", dnshttp.MimeType)
 	w = serve(doHPOST)
 	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != dnshttp.MimeType {
 		t.Fatalf("DoH POST on the shared path: status %d content-type %q", w.Code, w.Header().Get("Content-Type"))
 	}
-	w = serve(httptest.NewRequest(http.MethodGet, config.DefaultODoHQueryPath+"?dns="+dohGET, http.NoBody))
+	w = serve(httptest.NewRequest(http.MethodGet, config.DefaultODoHTargetPath+"?dns="+dohGET, http.NoBody))
 	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != dnshttp.MimeType {
 		t.Fatalf("DoH GET on the shared path: status %d content-type %q", w.Code, w.Header().Get("Content-Type"))
 	}
 
 	// The oDoH-only endpoints ride by path.
-	w = serve(httptest.NewRequest(http.MethodGet, config.DefaultODoHConfigPath, http.NoBody))
+	w = serve(httptest.NewRequest(http.MethodGet, config.DefaultODoHConfigsPath, http.NoBody))
 	if w.Code != http.StatusOK {
 		t.Fatalf("key config on the DoH listener: status %d", w.Code)
 	}
@@ -89,25 +89,25 @@ func TestServeDOHRoutesODOH(t *testing.T) {
 	}
 
 	// HTTP/3 rides only when the DoH3 port matches.
-	r, _ = odohPOST(config.DefaultODoHQueryPath, true)
+	r, _ = odohPOST(config.DefaultODoHTargetPath, true)
 	if w = serve(r); w.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("oDoH over HTTP/3 with another DoH3 port: status %d, want 415 from DoH", w.Code)
 	}
 	s.odohOnDOH3 = true
-	r, qctx = odohPOST(config.DefaultODoHQueryPath, true)
+	r, qctx = odohPOST(config.DefaultODoHTargetPath, true)
 	if w = serve(r); w.Code != http.StatusOK {
 		t.Fatalf("oDoH over HTTP/3 on the shared DoH3 port: status %d", w.Code)
 	}
 	odohOpenRecorded(t, w, qctx)
 
 	// A distinct oDoH endpoint is oDoH's alone.
-	s.odohQueryPath = "/odoh"
+	s.odohTargetPath = "/odoh"
 	r, qctx = odohPOST("/odoh", false)
 	if w = serve(r); w.Code != http.StatusOK {
 		t.Fatalf("oDoH on its own endpoint: status %d", w.Code)
 	}
 	odohOpenRecorded(t, w, qctx)
-	r, _ = odohPOST(config.DefaultODoHQueryPath, false)
+	r, _ = odohPOST(config.DefaultODoHTargetPath, false)
 	if w = serve(r); w.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("oDoH media type on the DoH endpoint: status %d, want 415 from DoH", w.Code)
 	}

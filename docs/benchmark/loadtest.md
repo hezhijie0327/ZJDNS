@@ -49,7 +49,7 @@ mkdir -p /tmp/zjdns-bench && cat > /tmp/zjdns-bench/server.json << 'EOF'
       "udp": "10533", "tcp": "10533", "tls": "10853", "quic": "10784",
       "https": { "port": "10443", "endpoint": "/dns-query" },
       "http3": { "port": "10444", "endpoint": "/dns-query" },
-      "odoh": { "port": "10445", "endpoint": "/dns-query", "mode": "dual" },
+      "odoh": { "port": "10445", "target_path": "/dns-query", "relay_path": "/proxy", "mode": "dual" },
       "dtls": "10434", "dnscrypt": "12443", "tlcp": "10850",
       "http_tlcp": { "port": "10440", "endpoint": "/dns-query" },
       "dtlcp": "8542"
@@ -216,7 +216,7 @@ cat > /tmp/zjdns-bench/server-odoh.json << 'EOF'
       "https": { "port": "11443", "endpoint": "/dns-query" },
       "http_tlcp": { "port": "11443", "endpoint": "/dns-query" },
       "http3": { "port": "11443", "endpoint": "/dns-query" },
-      "odoh": { "port": "11443", "endpoint": "/dns-query", "mode": "dual" }
+      "odoh": { "port": "11443", "target_path": "/dns-query", "relay_path": "/proxy", "mode": "dual" }
     },
     "certificate": {
       "domain": "zjdns-test.local",

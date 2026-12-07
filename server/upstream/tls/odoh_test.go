@@ -18,6 +18,7 @@ import (
 	"zjdns/internal/odoh"
 
 	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/dnshttp"
 	"codeberg.org/miekg/dns/dnsutil"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -48,10 +49,10 @@ func newODoHTargetStub(t *testing.T) *odohTargetStub {
 
 func (s *odohTargetStub) mux() *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc(config.DefaultODoHConfigPath, func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc(config.DefaultODoHConfigsPath, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(s.kp.Configs())
 	})
-	mux.HandleFunc(config.DefaultODoHQueryPath, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(config.DefaultODoHTargetPath, func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
@@ -248,10 +249,10 @@ func TestExecuteODoHRejectsRedirect(t *testing.T) {
 
 	stub := newODoHTargetStub(t)
 	mux := http.NewServeMux()
-	mux.HandleFunc(config.DefaultODoHConfigPath, func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc(config.DefaultODoHConfigsPath, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(stub.kp.Configs())
 	})
-	mux.HandleFunc(config.DefaultODoHQueryPath, func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc(config.DefaultODoHTargetPath, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Location", landing.URL+"/dns-query")
 		w.WriteHeader(http.StatusFound)
 	})
@@ -481,7 +482,7 @@ func TestDecodeODoHResponseContentType(t *testing.T) {
 			t.Errorf("decodeODoHResponse(%q) = %v, want success", ct, err)
 		}
 	}
-	for _, ct := range []string{config.MimeTypeODOH + "X", "application/dns-message", ""} {
+	for _, ct := range []string{config.MimeTypeODOH + "X", dnshttp.MimeType, ""} {
 		if _, err := c.decodeODoHResponse(qctx, build(ct)); err == nil || !strings.Contains(err.Error(), "content-type") {
 			t.Errorf("decodeODoHResponse(%q) = %v, want content-type error", ct, err)
 		}

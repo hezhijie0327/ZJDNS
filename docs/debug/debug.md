@@ -1000,7 +1000,7 @@ plain UDP listener is the routedns target's backend):
     "log_level": "warn",
     "protocol": {
       "udp": "10533",
-      "odoh": { "port": "10445", "endpoint": "/dns-query", "mode": "dual",
+      "odoh": { "port": "10445", "target_path": "/dns-query", "relay_path": "/proxy", "mode": "dual",
                 "key_seed": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7" }
     },
     "certificate": {

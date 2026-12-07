@@ -52,7 +52,7 @@ type ProtocolSettings struct {
 	DTLS     string        `json:"dtls,omitzero"`
 	DTLCP    string        `json:"dtlcp,omitzero"`
 	DNSCrypt string        `json:"dnscrypt,omitzero"`
-	ODOH     ODoHEndpoint  `json:"odoh,omitzero"`
+	ODOH     ODoHSettings  `json:"odoh,omitzero"`
 }
 
 // HTTPSEndpoint holds the port and HTTP endpoint path for HTTP-based DNS
@@ -62,13 +62,26 @@ type HTTPSEndpoint struct {
 	Endpoint string `json:"endpoint,omitzero"`
 }
 
-// ODoHEndpoint holds the listener settings for Oblivious DoH (RFC 9230):
-// port, target endpoint path, serving mode, the optional HPKE key seed, and
-// the relay forwarding policy.
-type ODoHEndpoint struct {
+// ODoHSettings holds the listener settings for Oblivious DoH (RFC 9230):
+// port, the target/relay/configs paths, serving mode, the optional HPKE key
+// seed, and the relay forwarding policy.
+type ODoHSettings struct {
 	Port string `json:"port,omitzero"`
-	// Endpoint is the oDoH target query path (default /dns-query).
-	Endpoint string `json:"endpoint,omitzero"`
+	// TargetPath is the oDoH target query path (default /dns-query) — the
+	// "targetpath" the relay template carries (RFC 9230 §4.1).
+	TargetPath string `json:"target_path,omitzero"`
+	// RelayPath is the relay endpoint path (default /proxy, matching the
+	// folbricht/routedns reference).  Relay stamps advertise the path
+	// their operator chose, so override it to match whichever stamp you
+	// publish.  It must not shadow the target, configs, or shared-port DoH
+	// paths — the relay is matched by path before the media-type dispatch.
+	RelayPath string `json:"relay_path,omitzero"`
+	// ConfigsPath is the key-config discovery path (default
+	// /.well-known/odohconfigs): RFC 9230 §5 leaves discovery out of
+	// scope, the default is the de-facto odoh-go/routedns convention —
+	// override only when your clients fetch elsewhere.  Like relay_path,
+	// it must not shadow a shared-port DoH path.
+	ConfigsPath string `json:"configs_path,omitzero"`
 	// Mode is one of "target" (default), "relay", or "dual".  A relay
 	// forwards oblivious queries to targethost/targetpath without reading
 	// them; dual serves both roles plus the key-config endpoint.

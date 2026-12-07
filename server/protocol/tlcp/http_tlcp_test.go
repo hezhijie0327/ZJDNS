@@ -139,7 +139,7 @@ func TestUseDOHRoutesODOH(t *testing.T) {
 	s := &Server{handler: &ipCaptureHandler{}}
 	s.UseDOH(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/proxy" {
+			if r.URL.Path == config.DefaultODoHRelayPath {
 				w.WriteHeader(http.StatusLoopDetected)
 				return
 			}
@@ -149,7 +149,7 @@ func TestUseDOHRoutesODOH(t *testing.T) {
 
 	proxy := func(h http.Handler) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/proxy?targethost=a.example&targetpath=/", http.NoBody))
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, config.DefaultODoHRelayPath+"?targethost=a.example&targetpath=/", http.NoBody))
 		return w
 	}
 	if w := proxy(http.HandlerFunc(s.ServeDOH)); w.Code != http.StatusLoopDetected {

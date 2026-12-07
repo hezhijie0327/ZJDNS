@@ -25,7 +25,9 @@
       "dnscrypt": "443",
       "odoh": {
         "port": "443",
-        "endpoint": "/dns-query",
+        "target_path": "/dns-query",
+        "relay_path": "/proxy",
+        "configs_path": "/.well-known/odohconfigs",
         "mode": "dual",
         "key_rotation_period": "168h",
         "key_rotation_overlap": "24h"

@@ -24,9 +24,9 @@ func TestValidateODoHKeyRotation(t *testing.T) {
 		cfg := NewDefaultServerConfig()
 		cfg.Server.Protocol.ODOH.Port = "443"
 		cfg.Server.Protocol.ODOH.KeyRotationPeriod = tc.period
-		err := validateODoHEndpoint(cfg)
+		err := validateODoHSettings(cfg)
 		if tc.wantOK != (err == nil) {
-			t.Errorf("key_rotation_period %q: validateODoHEndpoint = %v, want valid=%t", tc.period, err, tc.wantOK)
+			t.Errorf("key_rotation_period %q: validateODoHSettings = %v, want valid=%t", tc.period, err, tc.wantOK)
 		}
 	}
 
@@ -34,7 +34,7 @@ func TestValidateODoHKeyRotation(t *testing.T) {
 	cfg := NewDefaultServerConfig()
 	cfg.Server.Protocol.ODOH.Port = "443"
 	cfg.Server.Protocol.ODOH.KeyRotationOverlap = "30s"
-	if err := validateODoHEndpoint(cfg); err == nil {
+	if err := validateODoHSettings(cfg); err == nil {
 		t.Error("key_rotation_overlap 30s must stay below the 1m floor rejection")
 	}
 }

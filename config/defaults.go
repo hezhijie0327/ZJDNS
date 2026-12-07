@@ -180,16 +180,22 @@ const (
 // =============================================================================
 
 const (
-	// DefaultODoHQueryPath is the oDoH target endpoint (RFC 9230 §4.2).
-	DefaultODoHQueryPath = "/dns-query"
-	// DefaultODoHRelayPath is the oDoH relay endpoint (matches routedns).
+	// DefaultODoHTargetPath is the oDoH target query path (RFC 9230 §4.2).
+	DefaultODoHTargetPath = "/dns-query"
+	// DefaultODoHRelayPath is the oDoH relay endpoint, matching the
+	// folbricht/routedns reference (ODOH_PROXY_PATH) that most self-hosted
+	// relays follow.  Relay stamps advertise the path their operator chose
+	// (the public odohrelay-crypto-sx serves "/", odohrelay-numa
+	// "/relay") — set relay_path to match whichever stamp you publish.
 	DefaultODoHRelayPath = "/proxy"
-	// DefaultODoHConfigPath is the well-known key-config discovery path.
-	DefaultODoHConfigPath = "/.well-known/odohconfigs"
+	// DefaultODoHConfigsPath is the key-config discovery path: RFC 9230 §5
+	// leaves discovery out of scope, this is the de-facto odoh-go/routedns
+	// convention.
+	DefaultODoHConfigsPath = "/.well-known/odohconfigs"
 	// MimeTypeODOH is the RFC 9230 §12.1 media type.
 	MimeTypeODOH = "application/oblivious-dns-message"
 	// MimeTypeODOHConfigs is the RFC 9230 §5 media type of the
-	// ObliviousDoHConfigs blob served at /.well-known/odohconfigs.
+	// ObliviousDoHConfigs blob served at the configs path.
 	MimeTypeODOHConfigs = "application/octet-stream"
 	// ODoHConfigsCacheControl tells clients how long they may cache the
 	// key-config blob (RFC 9230 §5: the format carries no TTL, so the
