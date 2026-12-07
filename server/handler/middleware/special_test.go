@@ -10,10 +10,9 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
-// specialZones builds a Zone middleware with no rules — every query falls
-// through the evaluator to the RFC 6761 check.
-func specialZones() *Zone {
-	return &Zone{evaluator: zone.New()}
+// specialMW builds the standalone Special middleware.
+func specialMW() *Special {
+	return &Special{}
 }
 
 // specialQctx builds the query context for a canonical qname queried by the
@@ -27,11 +26,33 @@ func specialQctx(t *testing.T, qname string, rr dns.RR) *handler.QueryContext {
 	return (&handler.QueryContext{Req: req}).InitQuestion()
 }
 
+// TestSpecialDomain_Standalone verifies the registry handling works without
+// any zone middleware on the chain — RFC 6761 §6 is resolver behaviour, not
+// operator configuration.
+func TestSpecialDomain_Standalone(t *testing.T) {
+	nextCalled := false
+	h := specialMW().Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
+		nextCalled = true
+		return nil
+	}))
+
+	qctx := specialQctx(t, "some.test.", &dns.A{})
+	if err := h.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+	if nextCalled {
+		t.Fatal("test. subname must be answered locally without a zone middleware")
+	}
+	if qctx.Res == nil || qctx.Res.Rcode != dns.RcodeNameError {
+		t.Fatalf("test. subname rcode = %v, want NXDOMAIN", qctx.Res)
+	}
+}
+
 // TestSpecialDomain_Localhost verifies the §6.3 behaviour: address queries
 // get the protocol-defined loopback answers (AA set), everything else an
 // immediate NXDOMAIN — all without consulting the next handler.
 func TestSpecialDomain_Localhost(t *testing.T) {
-	z := specialZones()
+	z := specialMW()
 	nextCalled := false
 	h := z.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
 		nextCalled = true
@@ -89,7 +110,7 @@ func TestSpecialDomain_Negative(t *testing.T) {
 		"9.8.7.6.168.192.in-addr.arpa.", // §6.1: 192.168/16
 	}
 	for _, name := range names {
-		z := specialZones()
+		z := specialMW()
 		h := z.Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
 			t.Errorf("%s: reached the next handler — must be denied locally", name)
 			return nil
@@ -127,7 +148,7 @@ func TestSpecialDomain_RFC6303Zones(t *testing.T) {
 		"db8.8.b.d.0.1.0.0.2.ip6.arpa.", // 2001:db8::/32
 	}
 	for _, name := range names {
-		z := specialZones()
+		z := specialMW()
 		h := z.Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
 			t.Errorf("%s: reached the next handler — RFC 6303 zone must be denied locally", name)
 			return nil
@@ -146,7 +167,7 @@ func TestSpecialDomain_RFC6303Zones(t *testing.T) {
 // NXDOMAIN) and RFC 8375 (home.arpa. — MUST NOT forward, except the DS
 // query with DO set whose denial proof must come from the parent).
 func TestSpecialDomain_OnionAndHomeArpa(t *testing.T) {
-	z := specialZones()
+	z := specialMW()
 	nextCalled := false
 	h := z.Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
 		nextCalled = true
@@ -201,7 +222,7 @@ func TestSpecialDomain_PublicReverseNotDenied(t *testing.T) {
 		"20.in-addr.arpa.",            // 20/8 — not 0/8 (boundary)
 		"9.e.f.ip6.arpa.etc.example.", // suffix must be a suffix
 	} {
-		z := specialZones()
+		z := specialMW()
 		nextCalled := false
 		h := z.Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
 			nextCalled = true
@@ -219,7 +240,8 @@ func TestSpecialDomain_PublicReverseNotDenied(t *testing.T) {
 
 // TestSpecialDomain_ZoneRuleWins verifies the operator's zone rule takes
 // precedence over the registry default — the RFC's "configuration option to
-// enable upstream resolution" is the zone rule (§6.1.4/§6.2.4).
+// enable upstream resolution" is the zone rule (§6.1.4/§6.2.4).  The
+// precedence is expressed by the chain order: Zone wraps Special.
 func TestSpecialDomain_ZoneRuleWins(t *testing.T) {
 	evaluator := zone.New()
 	if err := evaluator.LoadRules([]config.ZoneRule{
@@ -229,15 +251,19 @@ func TestSpecialDomain_ZoneRuleWins(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("LoadRules: %v", err)
 	}
-	z := &Zone{evaluator: evaluator}
-	h := z.Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
-		t.Error("next handler reached — the zone rule must win over the registry default")
-		return nil
-	}))
+	nextCalled := false
+	h := (&Zone{evaluator: evaluator}).Wrap(
+		specialMW().Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
+			nextCalled = true
+			return nil
+		})))
 
 	qctx := specialQctx(t, "box.test.", &dns.A{})
 	if err := h.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatalf("ServeDNS: %v", err)
+	}
+	if nextCalled {
+		t.Error("next handler reached — the zone rule must win over the registry default")
 	}
 	if qctx.Res == nil || qctx.Res.Rcode != dns.RcodeSuccess || len(qctx.Res.Answer) != 1 {
 		t.Fatalf("zone-ruled test name answered %+v, want the rule's A record", qctx.Res)
@@ -249,7 +275,7 @@ func TestSpecialDomain_ZoneRuleWins(t *testing.T) {
 // special.
 func TestSpecialDomain_ExampleNotSpecial(t *testing.T) {
 	for _, name := range []string{"example.com.", "www.example.org.", "a.example.net.", "deep.sub.example."} {
-		z := specialZones()
+		z := specialMW()
 		nextCalled := false
 		h := z.Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
 			nextCalled = true
@@ -268,7 +294,7 @@ func TestSpecialDomain_ExampleNotSpecial(t *testing.T) {
 // TestSpecialDomain_NonSpecialPasses verifies regular names are untouched.
 func TestSpecialDomain_NonSpecialPasses(t *testing.T) {
 	for _, name := range []string{"localhost.example.com.", "contest.", "invalid.example.", "arpa.test.example.com."} {
-		z := specialZones()
+		z := specialMW()
 		nextCalled := false
 		h := z.Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
 			nextCalled = true

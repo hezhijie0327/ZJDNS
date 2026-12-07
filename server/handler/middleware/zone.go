@@ -84,14 +84,11 @@ func (m *Zone) Wrap(next handler.QueryHandler) handler.QueryHandler {
 
 		zoneResult := m.evaluator.Evaluate(qname, qtype, qclass, matchedTags, qctx.ClientIP)
 		if !zoneResult.Matched {
-			// RFC 6761 §6: local answers for the special-use registry names —
-			// only when no zone rule claimed the name.  The rule is the RFC's
+			// Special-use registry handling lives in the dedicated Special
+			// middleware (mounted inside Zone): an operator zone rule for a
+			// registry name outranks the registry default — the RFC's
 			// "configuration option to enable upstream resolution"
-			// (§6.1.4/§6.2.4), so it must take precedence over the registry
-			// default.
-			if answerSpecialDomain(qctx) {
-				return nil
-			}
+			// (RFC 6761 §6.1.4/§6.2.4).
 			return next.ServeDNS(ctx, qctx)
 		}
 

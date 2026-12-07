@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"net/netip"
 	"strings"
 	"zjdns/config"
@@ -28,6 +29,15 @@ import (
 // local denial replaces an upstream round trip with a faster identical
 // answer.  RFC 7686 §2.4 (.onion — MUST NXDOMAIN) and RFC 8375 §4.4-B
 // (home.arpa. — MUST NOT forward) complete the family.
+
+// Special is the standalone special-use middleware: it serves the RFC 6761
+// §6 registry answers locally and delegates everything else.  It sits
+// outside Any (a special name never reaches the ANY short-circuit) and
+// inside Zone (an operator zone rule for a registry name outranks the
+// registry default — the RFC's "configuration option to enable upstream
+// resolution", §6.1.4/§6.2.4).  Always wired: the registry handling is
+// RFC-mandated resolver behaviour, not operator configuration.
+type Special struct{}
 
 // specialDenial is one locally-served denial zone.
 type specialDenial struct {
@@ -93,6 +103,31 @@ var negativeSuffixes = [...]specialDenial{
 	{"home.arpa.", true},
 }
 
+// specialByLastLabel indexes the denial zones by the final label of their
+// suffix — "a.test." ends in "test" while "contest." ends in "contest", so
+// the label decides which of the ~40 suffix scans can match at all.  A
+// non-special name (the overwhelming majority) pays one map lookup instead
+// of the full scan on the always-on hot path.
+var specialByLastLabel = func() map[string][]int {
+	index := make(map[string][]int, len(negativeSuffixes))
+	for i, d := range negativeSuffixes {
+		name := d.suffix[:len(d.suffix)-1] // strip the trailing root dot
+		label := name[strings.LastIndexByte(name, '.')+1:]
+		index[label] = append(index[label], i)
+	}
+	return index
+}()
+
+// Wrap implements Wrapper.
+func (m *Special) Wrap(next handler.QueryHandler) handler.QueryHandler {
+	return handler.QueryHandlerFunc(func(ctx context.Context, qctx *handler.QueryContext) error {
+		if answerSpecialDomain(qctx) {
+			return nil
+		}
+		return next.ServeDNS(ctx, qctx)
+	})
+}
+
 // answerSpecialDomain serves the RFC 6761 local answer for a special-use
 // name and reports whether it did — the caller short-circuits on true.
 // qname is canonical lowercase per the pipeline contract.
@@ -102,10 +137,13 @@ func answerSpecialDomain(qctx *handler.QueryContext) bool {
 		serveLoopback(qctx)
 		return true
 	}
-	for i := range negativeSuffixes {
+	// Strip the trailing root dot and take the last label — the denial-zone
+	// candidates whose suffix can possibly match.
+	base := qname[:len(qname)-1]
+	for _, i := range specialByLastLabel[base[strings.LastIndexByte(base, '.')+1:]] {
+		d := negativeSuffixes[i]
 		// Label boundary: "contest." must not match the "test." registry —
 		// the suffix has to be the whole name or start at a label dot.
-		d := negativeSuffixes[i]
 		if qname != d.suffix && !strings.HasSuffix(qname, "."+d.suffix) {
 			continue
 		}
