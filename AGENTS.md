@@ -317,8 +317,8 @@ All layers share a mutable `QueryContext`. Any layer may short-circuit by settin
 - Compaction keep callbacks must keep-all every namespace they don't rewrite — a dropped dnscrypt identity re-mints on restart and breaks certificate stability
 
 ### Query Routing (`server/resolver`)
-- Upstream servers raced via `errgroup` with first NOERROR wins — fallback upstreams' results are gated behind `DefaultFallbackTimeout` (500ms, or immediately when every primary has exited without a result); the recursive walk races the latency-ranked first 6 authorities and widens to all after 75ms without a winner
-- NXDOMAIN stored as secondary fallback within each query group
+- Upstream servers raced via `errgroup` with first NOERROR wins — hedged launch: primaries beyond `DefaultUpstreamHedgeFirstWave` (2), latency-ranked via the per-IP probe cache (IP-literal addresses only; rotation is the tie-break), hold `DefaultUpstreamHedgeDelay` (50ms) and fire early when the first wave fully exits; fallback upstreams' results are gated behind `DefaultFallbackTimeout` (500ms, or immediately when every primary has exited without a result); the recursive walk races the latency-ranked first 6 authorities and widens to all after 75ms without a winner
+- NXDOMAIN stored as secondary fallback within each query group — the first primary vote arms the `DefaultNXDOMAINDeferralWindow` (150ms) NOERROR race; a corroborating vote (`DefaultNXDOMAINCorroborationVotes` = 2, including one upstream's optionless-retry repeat) serves immediately without burning the rest of the window
 - Recursion is explicit-only: `protocol: "recursive"` in upstream — an empty
   upstream list resolves to SERVFAIL ("no upstream servers"), never implicit
   recursion

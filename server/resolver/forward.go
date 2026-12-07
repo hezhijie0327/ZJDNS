@@ -129,6 +129,28 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 		}
 	}
 
+	// Hedged launch: primaries beyond the first wave hold the hedge delay.
+	// firstWaveDone fires when every first-wave (unhedged) primary has
+	// exited — a dead first wave starts the held wave immediately instead of
+	// at the full delay.  nil without hedging: no worker selects it and the
+	// close path never runs.
+	//nolint:gosec // non-crypto random for server load balancing
+	startIdx := rand.IntN(len(servers))
+	hedgeDelays := r.planHedge(servers, startIdx)
+	var firstWaveDone chan struct{}
+	var nFirstWave atomic.Int32
+	for _, d := range hedgeDelays {
+		if d > 0 {
+			firstWaveDone = make(chan struct{})
+			break
+		}
+	}
+	finishFirstWave := func() {
+		if nFirstWave.Add(-1) == 0 {
+			close(firstWaveDone)
+		}
+	}
+
 	// One base query per connection class (plain vs secure), built once
 	// before the fan-out: the EDNS options (ECS, padding) are identical for
 	// every upstream of a class — per-server variation is only the RFC 10029
@@ -154,19 +176,39 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 		baseSecure = r.buildMsg(question, ecs, true, true)
 	}
 
-	//nolint:gosec // non-crypto random for server load balancing
-	startIdx := rand.IntN(len(servers))
 	for i := range servers {
 		srv := servers[(startIdx+i)%len(servers)]
 		server := srv
+		hedgeDelay := hedgeDelays[i]
+		firstWave := firstWaveDone != nil && !server.Fallback && hedgeDelay == 0
 		if !server.Fallback {
 			nPrimaries.Add(1)
+			if firstWave {
+				nFirstWave.Add(1)
+			}
 		}
 
 		g.Go(func() error {
 			defer zdnsutil.HandlePanic("UPSTREAM query")
 			if !server.Fallback {
 				defer finishPrimary()
+				if firstWave {
+					defer finishFirstWave()
+				}
+			}
+			// Hedged launch: hold primaries beyond the first wave until the
+			// delay elapses, the first wave fully exits (dead wave — fire
+			// early), or the query completes.
+			if hedgeDelay > 0 {
+				timer := time.NewTimer(hedgeDelay)
+				select {
+				case <-timer.C:
+				case <-firstWaveDone:
+					timer.Stop()
+				case <-groupCtx.Done():
+					timer.Stop()
+					return nil
+				}
 			}
 			select {
 			case <-groupCtx.Done():

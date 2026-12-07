@@ -193,6 +193,21 @@ const (
 	// blocked primaries hand over to the fallback promptly.
 	DefaultFallbackTimeout = 500 * time.Millisecond
 
+	// DefaultUpstreamHedgeFirstWave is how many latency-ranked primaries
+	// query immediately in the forwarding fan-out; further primaries are
+	// held for DefaultUpstreamHedgeDelay (hedged launch).  2 keeps the
+	// typical 2-upstream configuration at today's fire-everything behavior
+	// while 3+ upstream fleets stop paying N× outbound queries per miss.
+	DefaultUpstreamHedgeFirstWave = 2
+
+	// DefaultUpstreamHedgeDelay is the hold before a hedged primary queries.
+	// Short enough to bound the tail when the first wave is slow, long
+	// enough that a healthy first wave answers inside it and the held
+	// outbound queries are saved outright; a fully exited first wave (dead
+	// wave) fires the held wave early.  Mirrors the recursive walk's widen
+	// cadence order of magnitude (75ms).
+	DefaultUpstreamHedgeDelay = 50 * time.Millisecond
+
 	DefaultRecursiveResolveTimeout = 30 * time.Second // full recursive resolution
 
 	// DefaultUDPRetransmitInterval is the silence window before a pooled UDP
