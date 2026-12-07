@@ -1598,7 +1598,7 @@ Target --OpenQuery→ServeDNS→SealResponse(aad=0x02||len||resp_nonce)--> Relay
 
 ### 我们的实现
 
-- `internal/odoh/`（wire + HPKE）、`server/protocol/tls/odoh.go`（target+relay）、`server/upstream/tls/odoh.go`（客户端，协议名 `odoh`/`odoh-tlcp`/`odoh3`）
+- `internal/odoh/`（wire + HPKE）、`server/protocol/odoh/`（服务端 Service：三家族 + target/relay，注入 TLS 与 HTTP-over-TLCP 两个传输）、`server/upstream/tls/odoh.go`（客户端，协议名 `odoh`/`odoh-tlcp`/`odoh3`）
 - 全部 MUST 合规（2026-12 首轮逐条审计）: 套件钉死 §9、key_id/AAD/nonce 派生逐字节对齐 odoh-go/odoh-rs、§4.1 relay 无客户端头转发、§4.3 状态码路径、§6.1 padding 全零校验 ✓
 - `TestODOHGoInterop` + `TestCrossImplementationVectors`（odoh-go 与 odoh-rs 字节级相同向量）钉死全链路；`TestRefSealsQueryZJDNSOpens` 用 stdlib 独立重写 RFC 9180 双向钉住 ✓
 - **查询填充**（§11 SHOULD→RFC 8467）: 客户端将查询明文 pad 至 128B 倍数（padding 字段全零）；响应不做明文层填充（EDNS 层 128/468 块负责）✓

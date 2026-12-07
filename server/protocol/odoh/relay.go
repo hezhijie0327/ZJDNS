@@ -2,7 +2,7 @@
 // target without ever seeing the plaintext.  Routing arrives entirely in the
 // URL query: targethost / targetpath name the target this relay forwards to.
 
-package tls
+package odoh
 
 import (
 	"bytes"
@@ -83,34 +83,25 @@ func odohTargetPortNum(host string) int {
 
 // odohRelayPortAllowed reports whether port is on family f's target-port
 // allowlist.
-func (s *Server) odohRelayPortAllowed(f *odohFamily, port int) bool {
+func (s *Service) odohRelayPortAllowed(f *family, port int) bool {
 	_, ok := f.relayPorts[port]
 	return ok
 }
 
-// portString returns the host's port, defaulting to 443 — the relay always
-// forwards over TLS (RFC 9230 §4.1).
-func (t odohTarget) portString() string {
-	if _, port, err := net.SplitHostPort(t.host); err == nil {
-		return port
-	}
-	return config.DefaultHTTPSPort
-}
-
+// odohTargetContext pins the target hostname into ctx.
 func odohTargetContext(ctx context.Context, host string) context.Context {
 	return context.WithValue(ctx, odohTargetKey{}, host)
 }
 
-// serveODoHRelay forwards a sealed query to the target without ever seeing
-
-func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request, f *odohFamily) {
+// serveRelay forwards a sealed query to the target without ever seeing
+func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *family) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		s.rejectODoHRelay(w, http.StatusMethodNotAllowed, odohProxyStatusRequestError, "only POST is allowed")
+		s.rejectRelay(w, http.StatusMethodNotAllowed, odohProxyStatusRequestError, "only POST is allowed")
 		return
 	}
 	if !odoh.IsMediaType(r.Header.Get("Content-Type"), config.MimeTypeODOH) {
-		s.rejectODoHRelay(w, http.StatusUnsupportedMediaType, odohProxyStatusRequestError, "only contentType oblivious-dns-message allowed")
+		s.rejectRelay(w, http.StatusUnsupportedMediaType, odohProxyStatusRequestError, "only contentType oblivious-dns-message allowed")
 		return
 	}
 	target, err := parseODoHTarget(r.URL.Query(), r.Host)
@@ -121,7 +112,7 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request, f *odohF
 			// target, which an oDoH chain must never do.
 			status, msg = http.StatusLoopDetected, "routing loop detected"
 		}
-		s.rejectODoHRelay(w, status, odohProxyStatusRequestError, msg)
+		s.rejectRelay(w, status, odohProxyStatusRequestError, msg)
 		return
 	}
 	// Target-port policy: the relay dials TLS to whatever port the client
@@ -130,16 +121,16 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request, f *odohF
 	// allowed_ports.  Fail-closed: DefaultODoHRelayAllowPorts (443) unless
 	// the operator configures relay_allow_ports.
 	if !s.odohRelayPortAllowed(f, odohTargetPortNum(target.host)) {
-		s.rejectODoHRelay(w, http.StatusForbidden, odohProxyStatusRequestDenied, "target port denied by relay policy")
+		s.rejectRelay(w, http.StatusForbidden, odohProxyStatusRequestDenied, "target port denied by relay policy")
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, config.DefaultDOHMaxRequestSize))
 	if err != nil {
-		s.rejectODoHRelay(w, http.StatusRequestEntityTooLarge, odohProxyStatusRequestError, "query body too large")
+		s.rejectRelay(w, http.StatusRequestEntityTooLarge, odohProxyStatusRequestError, "query body too large")
 		return
 	}
 	if len(body) == 0 {
-		s.rejectODoHRelay(w, http.StatusBadRequest, odohProxyStatusRequestError, "empty request body")
+		s.rejectRelay(w, http.StatusBadRequest, odohProxyStatusRequestError, "empty request body")
 		return
 	}
 
@@ -155,9 +146,9 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request, f *odohF
 			log.Debugf("TLS: oDoH relay target %s denied: %v", target.host, err)
 		}
 		if errors.Is(err, errODoHTargetDenied) {
-			s.rejectODoHRelay(w, http.StatusForbidden, odohProxyStatusRequestDenied, "target denied by relay policy")
+			s.rejectRelay(w, http.StatusForbidden, odohProxyStatusRequestDenied, "target denied by relay policy")
 		} else {
-			s.rejectODoHRelay(w, http.StatusBadGateway, odohProxyStatusConnFailed, "failed to resolve target")
+			s.rejectRelay(w, http.StatusBadGateway, odohProxyStatusConnFailed, "failed to resolve target")
 		}
 		return
 	}
@@ -171,7 +162,7 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request, f *odohF
 	}
 	req, err := http.NewRequestWithContext(odohTargetContext(r.Context(), targetName), http.MethodPost, next.String(), bytes.NewReader(body))
 	if err != nil {
-		s.rejectODoHRelay(w, http.StatusBadRequest, odohProxyStatusRequestError, "invalid targethost or targetpath")
+		s.rejectRelay(w, http.StatusBadRequest, odohProxyStatusRequestError, "invalid targethost or targetpath")
 		return
 	}
 	req.Header.Set("Content-Type", config.MimeTypeODOH)
@@ -186,10 +177,10 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request, f *odohF
 			log.Debugf("TLS: oDoH relay forward to %s failed: %v", next.Host, err)
 		}
 		if errors.Is(err, errODoHTargetDenied) {
-			s.rejectODoHRelay(w, http.StatusForbidden, odohProxyStatusRequestDenied, "target denied by relay policy")
+			s.rejectRelay(w, http.StatusForbidden, odohProxyStatusRequestDenied, "target denied by relay policy")
 			return
 		}
-		s.rejectODoHRelay(w, http.StatusBadGateway, odohProxyStatusConnFailed, "failed to reach target")
+		s.rejectRelay(w, http.StatusBadGateway, odohProxyStatusConnFailed, "failed to reach target")
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -200,7 +191,7 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request, f *odohF
 	proxyStatus := "received-status=" + strconv.Itoa(resp.StatusCode)
 	if !odoh.IsMediaType(resp.Header.Get("Content-Type"), config.MimeTypeODOH) {
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			s.rejectODoHRelay(w, http.StatusBadGateway, odohProxyStatusResponseError, "target response missing oblivious content type")
+			s.rejectRelay(w, http.StatusBadGateway, odohProxyStatusResponseError, "target response missing oblivious content type")
 			return
 		}
 		// An error body is the target's own error page, not relay payload:
@@ -217,21 +208,21 @@ func (s *Server) serveODoHRelay(w http.ResponseWriter, r *http.Request, f *odohF
 	_, _ = io.Copy(w, io.LimitReader(resp.Body, config.DefaultDOHMaxRequestSize+512))
 }
 
-// rejectODoHRelay answers a relay rejection with its Proxy-Status error
+// rejectRelay answers a relay rejection with its Proxy-Status error
 // parameter (RFC 9230 §4.1 requires one on every 4xx).
-func (s *Server) rejectODoHRelay(w http.ResponseWriter, status int, proxyStatus, msg string) {
+func (s *Service) rejectRelay(w http.ResponseWriter, status int, proxyStatus, msg string) {
 	w.Header().Set("Proxy-Status", proxyStatus)
 	http.Error(w, msg, status)
 }
 
-// newODoHRelayClient builds family f's relay forwarding client.  Target
+// newRelayClient builds family f's relay forwarding client.  Target
 // certificates are verified against system roots unless the operator opted
 // out for private or self-signed targets; the URL host is the
 // relay-validated address (odohResolveTarget), and DialTLSContext restores
 // the client-named hostname as the TLS ServerName so verification and SNI
 // stay bound to that name.  Redirects are never followed — a relay that
 // followed one would re-send the query to a host the client never named.
-func (s *Server) newODoHRelayClient(f *odohFamily) *http.Client {
+func (s *Service) newRelayClient(f *family) *http.Client {
 	tlsConfig := &stdtls.Config{}
 	if f.relaySkipTLSVerify {
 		//nolint:gosec // G402: explicit operator opt-in for targets serving private or self-signed certificates; client privacy does not depend on this hop (HPKE ciphertext only)
@@ -245,7 +236,7 @@ func (s *Server) newODoHRelayClient(f *odohFamily) *http.Client {
 		IdleConnTimeout:     config.DefaultHTTPIdleConnTimeout,
 		TLSClientConfig:     tlsConfig,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return s.dialODoHRelay(f, ctx, network, addr)
+			return s.dialRelay(f, ctx, network, addr)
 		},
 		ReadBufferSize:         32 << 10,
 		MaxResponseHeaderBytes: 1 << 16,
@@ -260,7 +251,7 @@ func (s *Server) newODoHRelayClient(f *odohFamily) *http.Client {
 		if name != "" {
 			cfg.ServerName = name
 		}
-		conn, err := s.dialODoHRelay(f, ctx, network, addr)
+		conn, err := s.dialRelay(f, ctx, network, addr)
 		if err != nil {
 			return nil, err
 		}
@@ -282,12 +273,11 @@ func (s *Server) newODoHRelayClient(f *odohFamily) *http.Client {
 	}
 }
 
-// dialODoHRelay is family f's relay transport dialer.  Unless private
-// targets are allowed, it enforces the destination policy after name
-// resolution — a public hostname resolving to a private address must not
-// reach internal services (the DNSCrypt anonymized-relay gate, applied at
-// dial time).
-func (s *Server) dialODoHRelay(f *odohFamily, ctx context.Context, network, addr string) (net.Conn, error) {
+// dialRelay is family f's relay transport dialer.  Unless private targets
+// are allowed, it enforces the destination policy after name resolution — a
+// public hostname resolving to a private address must not reach internal
+// services (the DNSCrypt anonymized-relay gate, applied at dial time).
+func (s *Service) dialRelay(f *family, ctx context.Context, network, addr string) (net.Conn, error) {
 	if !f.relayAllowPrivate {
 		if err := odohDenyNonPublic(ctx, addr); err != nil {
 			return nil, err
@@ -336,7 +326,7 @@ func odohCheckHopAddr(ip netip.Addr) error {
 // odohResolveTarget resolves the target host and applies the destination
 // policy to every resolved address (public unicast only, unless the relay
 // opted in to private targets).  Returns the address the forward may dial.
-func (s *Server) odohResolveTarget(ctx context.Context, host string, allowPrivate bool) (netip.Addr, error) {
+func (s *Service) odohResolveTarget(ctx context.Context, host string, allowPrivate bool) (netip.Addr, error) {
 	name, _, err := net.SplitHostPort(host)
 	if err != nil {
 		name = host
@@ -456,4 +446,13 @@ func odohValidTargetPath(path string) bool {
 		return false
 	}
 	return !slices.Contains(strings.Split(path, "/"), "..")
+}
+
+// odohTarget portString returns the host's port, defaulting to 443 — the
+// relay always forwards over TLS (RFC 9230 §4.1).
+func (t odohTarget) portString() string {
+	if _, port, err := net.SplitHostPort(t.host); err == nil {
+		return port
+	}
+	return config.DefaultHTTPSPort
 }

@@ -1,4 +1,4 @@
-package tls
+package odoh
 
 import (
 	"bytes"
@@ -9,7 +9,7 @@ import (
 	"testing"
 	"zjdns/config"
 	"zjdns/edns"
-	"zjdns/internal/odoh"
+	odohcrypto "zjdns/internal/odoh"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnshttp"
@@ -27,39 +27,37 @@ func (h *odohEchoHandler) ServeDNS(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
 	return resp
 }
 
-// newODoHTestServer builds a listener Server with a target key ring and the
-// published configs.
-func newODoHTestServer(t *testing.T) (*Server, *odoh.KeyPair) {
+// newODoHTestServer builds a Service with a target key ring, the published
+// configs, and a dual-mode TLS family.
+func newODoHTestServer(t *testing.T) (*Service, *odohcrypto.KeyPair) {
 	t.Helper()
-	kp, err := odoh.NewKeyPair()
+	kp, err := odohcrypto.NewKeyPair()
 	if err != nil {
 		t.Fatalf("NewKeyPair: %v", err)
 	}
-	s := &Server{
-		cfg:         &Config{},
-		handler:     &odohEchoHandler{},
-		odohKeys:    odoh.NewKeyRing(kp),
-		odohConfigs: kp.Configs(),
-	}
-	s.odohTLS = &odohFamily{
-		name:        "odoh",
-		proto:       config.ProtoODOH,
-		mode:        config.ODoHModeDual,
-		targetPath:  config.DefaultODoHTargetPath,
-		relayPath:   config.DefaultODoHRelayPath,
-		configsPath: config.DefaultODoHConfigsPath,
-	}
-	return s, kp
+	return &Service{
+		handler: &odohEchoHandler{},
+		keys:    odohcrypto.NewKeyRing(kp),
+		configs: kp.Configs(),
+		tlsFamily: &family{
+			proto:       config.ProtoODOH,
+			name:        "odoh",
+			mode:        config.ODoHModeDual,
+			targetPath:  config.DefaultODoHTargetPath,
+			relayPath:   config.DefaultODoHRelayPath,
+			configsPath: config.DefaultODoHConfigsPath,
+		},
+	}, kp
 }
 
 // odohSealedRequest builds a POST request carrying an oDoH-sealed query.
-func odohSealedRequest(t *testing.T, s *Server, kp *odoh.KeyPair, path string) (*http.Request, *odoh.QueryContext) {
+func odohSealedRequest(t *testing.T, s *Service, kp *odohcrypto.KeyPair, path string) (*http.Request, *odohcrypto.QueryContext) {
 	t.Helper()
 	q := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
 	if err := q.Pack(); err != nil {
 		t.Fatal(err)
 	}
-	qmsg, qctx, err := odoh.SealQuery(q.Data[dns.MsgPrefixSize:], kp.Config())
+	qmsg, qctx, err := odohcrypto.SealQuery(q.Data[dns.MsgPrefixSize:], kp.Config())
 	if err != nil {
 		t.Fatalf("SealQuery: %v", err)
 	}
@@ -75,7 +73,7 @@ func TestServeODoHQueryRoundTrip(t *testing.T) {
 	s, kp := newODoHTestServer(t)
 	r, qctx := odohSealedRequest(t, s, kp, config.DefaultODoHTargetPath)
 	w := httptest.NewRecorder()
-	s.serveODoH(w, r, s.odohTLS)
+	s.serve(w, r, s.tlsFamily)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
@@ -83,7 +81,7 @@ func TestServeODoHQueryRoundTrip(t *testing.T) {
 	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, config.MimeTypeODOH) {
 		t.Fatalf("content type = %q", ct)
 	}
-	rmsg, err := odoh.ParseMessage(w.Body.Bytes())
+	rmsg, err := odohcrypto.ParseMessage(w.Body.Bytes())
 	if err != nil {
 		t.Fatalf("parse response: %v", err)
 	}
@@ -108,7 +106,7 @@ func TestServeODoHQueryRejects(t *testing.T) {
 	s, _ := newODoHTestServer(t)
 
 	// Sealed under a DIFFERENT key: unknown key_id → 401.
-	other, err := odoh.NewKeyPair()
+	other, err := odohcrypto.NewKeyPair()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,14 +114,14 @@ func TestServeODoHQueryRejects(t *testing.T) {
 	if err := q.Pack(); err != nil {
 		t.Fatal(err)
 	}
-	qmsg, _, err := odoh.SealQuery(q.Data[dns.MsgPrefixSize:], other.Config())
+	qmsg, _, err := odohcrypto.SealQuery(q.Data[dns.MsgPrefixSize:], other.Config())
 	if err != nil {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
 	unsealed := httptest.NewRequest(http.MethodPost, config.DefaultODoHTargetPath, bytes.NewReader(qmsg.Marshal()))
 	unsealed.Header.Set("Content-Type", config.MimeTypeODOH)
-	s.serveODoH(w, unsealed, s.odohTLS)
+	s.serve(w, unsealed, s.tlsFamily)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("unknown key status = %d, want 401", w.Code)
 	}
@@ -132,14 +130,14 @@ func TestServeODoHQueryRejects(t *testing.T) {
 	w = httptest.NewRecorder()
 	badCT := httptest.NewRequest(http.MethodPost, config.DefaultODoHTargetPath, strings.NewReader("x"))
 	badCT.Header.Set("Content-Type", dnshttp.MimeType)
-	s.serveODoH(w, badCT, s.odohTLS)
+	s.serve(w, badCT, s.tlsFamily)
 	if w.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("wrong content type status = %d, want 415", w.Code)
 	}
 
 	// GET → 405.
 	w = httptest.NewRecorder()
-	s.serveODoH(w, httptest.NewRequest(http.MethodGet, config.DefaultODoHTargetPath, http.NoBody), s.odohTLS)
+	s.serve(w, httptest.NewRequest(http.MethodGet, config.DefaultODoHTargetPath, http.NoBody), s.tlsFamily)
 	if w.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET status = %d, want 405", w.Code)
 	}
@@ -148,7 +146,7 @@ func TestServeODoHQueryRejects(t *testing.T) {
 	w = httptest.NewRecorder()
 	badBody := httptest.NewRequest(http.MethodPost, config.DefaultODoHTargetPath, strings.NewReader("not-an-odoh-message"))
 	badBody.Header.Set("Content-Type", config.MimeTypeODOH)
-	s.serveODoH(w, badBody, s.odohTLS)
+	s.serve(w, badBody, s.tlsFamily)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("garbage body status = %d, want 400", w.Code)
 	}
@@ -175,7 +173,7 @@ func TestServeODoHQueryContentType(t *testing.T) {
 			r, _ := odohSealedRequest(t, s, kp, config.DefaultODoHTargetPath)
 			r.Header.Set("Content-Type", tc.contentType)
 			w := httptest.NewRecorder()
-			s.serveODoH(w, r, s.odohTLS)
+			s.serve(w, r, s.tlsFamily)
 			if w.Code != tc.wantCode {
 				t.Fatalf("content type %q: status = %d, want %d", tc.contentType, w.Code, tc.wantCode)
 			}
@@ -187,19 +185,19 @@ func TestServeODoHQueryContentType(t *testing.T) {
 // wiring resolves key_rotation_period: a non-zero period (the new 24h
 // default included) starts a rotator, rotation-off keeps the static key ring.
 func TestInitODoHKeyRotation(t *testing.T) {
-	on := &Server{cfg: &Config{ODOH: ODOHFamily{Port: "443", Mode: config.ODoHModeTarget}, ODoHRotatePeriod: config.DefaultODoHKeyRotation}}
-	if err := on.initODoH(); err != nil {
-		t.Fatalf("initODoH(default period): %v", err)
+	on, err := New(nil, nil, &Config{TLS: Family{Port: "443", Mode: config.ODoHModeTarget}, RotatePeriod: config.DefaultODoHKeyRotation})
+	if err != nil {
+		t.Fatalf("New(default period): %v", err)
 	}
-	if on.odohRotator == nil {
+	if on.rotator == nil {
 		t.Fatal("the default 24h period must start a key rotator")
 	}
 
-	off := &Server{cfg: &Config{ODOH: ODOHFamily{Port: "443", Mode: config.ODoHModeTarget}}}
-	if err := off.initODoH(); err != nil {
-		t.Fatalf("initODoH(off): %v", err)
+	off, err := New(nil, nil, &Config{TLS: Family{Port: "443", Mode: config.ODoHModeTarget}})
+	if err != nil {
+		t.Fatalf("New(off): %v", err)
 	}
-	if off.odohRotator != nil || off.odohKeys == nil {
+	if off.rotator != nil || off.keys == nil {
 		t.Fatal("rotation off must keep the static key ring without a rotator")
 	}
 }
@@ -209,11 +207,11 @@ func TestInitODoHKeyRotation(t *testing.T) {
 func TestServeODoHConfigs(t *testing.T) {
 	s, kp := newODoHTestServer(t)
 	w := httptest.NewRecorder()
-	s.serveODoH(w, httptest.NewRequest(http.MethodGet, config.DefaultODoHConfigsPath, http.NoBody), s.odohTLS)
+	s.serve(w, httptest.NewRequest(http.MethodGet, config.DefaultODoHConfigsPath, http.NoBody), s.tlsFamily)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}
-	parsed, err := odoh.ParseConfigs(w.Body.Bytes())
+	parsed, err := odohcrypto.ParseConfigs(w.Body.Bytes())
 	if err != nil {
 		t.Fatalf("parse served configs: %v", err)
 	}

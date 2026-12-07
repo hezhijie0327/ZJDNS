@@ -14,6 +14,7 @@ import (
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
+	odohsvc "zjdns/server/protocol/odoh"
 
 	"gitee.com/Trisia/gotlcp/dtlcp"
 	"gitee.com/Trisia/gotlcp/tlcp"
@@ -76,6 +77,10 @@ type Options struct {
 	DOHPort     string
 	DOHEndpoint string
 	DTLCPPort   string
+	// ODOH is the shared oDoH (RFC 9230) service; when set (and a DoH port
+	// is configured) the odoh_tlcp family rides this listener's DoH
+	// handler — see odoh.go.
+	ODOH *odohsvc.Service
 }
 
 func New(opts *Options) (*Server, error) {
@@ -172,7 +177,7 @@ func New(opts *Options) (*Server, error) {
 		serverCtx:   serverCtx,
 		dotConns:    make(map[net.Conn]struct{}),
 	}
-	s.dohHTTP = http.HandlerFunc(s.serveDOH)
+	s.dohHTTP = wrapODOH(opts.ODOH, http.HandlerFunc(s.serveDOH))
 
 	displayCertificateInfo(&signCert)
 
@@ -230,17 +235,9 @@ func (s *Server) SetDomain(domain string) {
 	s.domain = domain
 }
 
-// UseDOH wraps the HTTP-over-TLCP DoH handler with middleware — applied to
-// the standalone listener and the shared-port handler alike.  The server
-// wiring uses it to let oDoH share the DoH-TLCP port.  Must be called before
-// Start.
-func (s *Server) UseDOH(middleware func(http.Handler) http.Handler) {
-	s.dohHTTP = middleware(http.HandlerFunc(s.serveDOH))
-}
-
-// dohHandler returns the HTTP-over-TLCP DoH handler.  New and UseDOH keep
-// dohHTTP set; a Server built without them (handler-level tests) gets the
-// unwrapped handler.
+// dohHandler returns the HTTP-over-TLCP DoH handler.  New keeps dohHTTP
+// set; a Server built without it (handler-level tests) gets the unwrapped
+// handler.
 func (s *Server) dohHandler() http.Handler {
 	if s.dohHTTP != nil {
 		return s.dohHTTP

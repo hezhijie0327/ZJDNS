@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	_ "expvar" // /debug/vars: runtime MemStats for RSS diagnosis (served only when pprof is enabled)
 	"fmt"
 	"net"
@@ -11,6 +10,7 @@ import (
 	"zjdns/config"
 	"zjdns/internal/log"
 	"zjdns/server/handler"
+	"zjdns/server/protocol/odoh"
 	"zjdns/server/protocol/shared"
 	"zjdns/server/protocol/tls"
 
@@ -92,6 +92,25 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 		log.Infof("CONFIG: trusted proxies enabled for HTTP listeners (DoH/DoH3/HTTPTLCP): %d network(s)", len(trustedProxies))
 	}
 
+	// The oDoH service is built once and injected into every transport
+	// that routes one of its families: the TLS server (TLS + QUIC families
+	// and the standalone listener) and the HTTP-over-TLCP server (TLCP
+	// family, through UseDOH).
+	if cfg.Server.Protocol.ODOH.Port != "" || cfg.Server.Protocol.ODOH3.Port != "" || cfg.Server.Protocol.ODOHTLCP.Port != "" {
+		p := &cfg.Server.Protocol
+		s.odoh, err = odoh.New(h, trustedProxies, &odoh.Config{
+			TLS:           odohFamilyConfig(&p.ODOH, p.ODOH.Port == p.HTTPS.Port),
+			QUIC:          odohFamilyConfig(&p.ODOH3, true),
+			TLCP:          odohFamilyConfig(&p.ODOHTLCP, true),
+			KeySeed:       cfg.Server.Certificate.ODOH.KeySeed,
+			RotatePeriod:  odohRotationPeriod(cfg.Server.Certificate.ODOH.KeyRotationPeriod),
+			RotateOverlap: parseODoHDuration(cfg.Server.Certificate.ODOH.KeyRotationOverlap),
+		})
+		if err != nil {
+			return fmt.Errorf("oDoH service init: %w", err)
+		}
+	}
+
 	if cfg.Server.Certificate.TLS.IsEnabled() {
 		tlsCfg := tls.Config{
 			TLSPort:       cfg.Server.Protocol.TLS,
@@ -102,14 +121,7 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 			HTTPSEndpoint: cfg.Server.Protocol.HTTPS.Endpoint,
 			HTTP3Endpoint: cfg.Server.Protocol.HTTP3.Endpoint,
 
-			// The three oDoH transport families with one shared HPKE
-			// identity (certificate.odoh).
-			ODOH:              odohFamilyConfig(&cfg.Server.Protocol.ODOH),
-			ODOH3:             odohFamilyConfig(&cfg.Server.Protocol.ODOH3),
-			ODOHTLCP:          odohFamilyConfig(&cfg.Server.Protocol.ODOHTLCP),
-			ODoHKeySeed:       cfg.Server.Certificate.ODOH.KeySeed,
-			ODoHRotatePeriod:  odohRotationPeriod(cfg.Server.Certificate.ODOH.KeyRotationPeriod),
-			ODoHRotateOverlap: parseODoHDuration(cfg.Server.Certificate.ODOH.KeyRotationOverlap),
+			ODOH: s.odoh,
 
 			SelfSigned: cfg.Server.Certificate.TLS.SelfSigned,
 			CertFile:   cfg.Server.Certificate.TLS.CertFile,
@@ -146,6 +158,9 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 	// Create the TLCP server before the shared Manager so that TLCP-side
 	// handlers can be wired into the shared config.
 	if cfg.Server.Certificate.TLCP.IsEnabled() && (cfg.Server.Protocol.TLCP != "" || cfg.Server.Protocol.HTTPTLCP.Port != "" || cfg.Server.Protocol.DTLCP != "") {
+		if st := s.odoh.TLCP(); st.Enabled {
+			log.Infof("TLCP: oDoH served on the DoH-TLCP listener (port %s, mode %s, target %s)", st.Port, st.Mode, st.TargetPath)
+		}
 		tlcpSrv, err := servertlcp.New(&servertlcp.Options{
 			Certificate: &cfg.Server.Certificate.TLCP,
 			Domain:      cfg.Server.Certificate.Domain,
@@ -153,21 +168,16 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 			DOHPort:     cfg.Server.Protocol.HTTPTLCP.Port,
 			DOHEndpoint: cfg.Server.Protocol.HTTPTLCP.Endpoint,
 			DTLCPPort:   cfg.Server.Protocol.DTLCP,
+			// The odoh_tlcp family rides the DoH-TLCP listener: the TLCP
+			// server wraps its DoH handler with the service's middleware
+			// (validation pins odoh_tlcp.port to http_tlcp.port).
+			ODOH: s.odoh,
 		})
 		if err != nil {
 			return fmt.Errorf("TLCP server init: %w", err)
 		}
 		tlcpSrv.SetTrustedProxies(trustedProxies)
 		tlcpSrv.SetDomain(cfg.Server.Certificate.Domain)
-		if cfg.Server.Protocol.ODOHTLCP.Port != "" {
-			// The odoh_tlcp family rides the DoH-TLCP listener: its
-			// endpoints are routed on the HTTP-over-TLCP handler, as the
-			// TLS/QUIC families route them inside tls.Server.ServeHTTP.
-			// (Validation pins odoh_tlcp.port to http_tlcp.port.)
-			tlcpSrv.UseDOH(s.tls.ODoHTLCPRouter)
-			f := cfg.Server.Protocol.ODOHTLCP
-			log.Infof("TLCP: oDoH served on the DoH-TLCP listener (port %s, mode %s, target %s)", f.Port, cmp.Or(f.Mode, config.ODoHModeTarget), cmp.Or(f.TargetPath, config.DefaultODoHTargetPath))
-		}
 		s.tlcpServer = tlcpSrv
 	}
 
@@ -355,8 +365,8 @@ func odohRotationPeriod(v string) time.Duration {
 
 // odohFamilyConfig converts one oDoH transport family's listener block to
 // the tls server's endpoint config.
-func odohFamilyConfig(f *config.ODoHSettings) tls.ODOHFamily {
-	return tls.ODOHFamily{
+func odohFamilyConfig(f *config.ODoHSettings, rides bool) odoh.Family {
+	return odoh.Family{
 		Port:               f.Port,
 		Mode:               f.Mode,
 		TargetPath:         f.TargetPath,
@@ -365,5 +375,6 @@ func odohFamilyConfig(f *config.ODoHSettings) tls.ODOHFamily {
 		RelayAllowPrivate:  f.RelayAllowPrivate,
 		RelaySkipTLSVerify: f.RelaySkipTLSVerify,
 		RelayAllowPorts:    f.RelayAllowPorts,
+		Rides:              rides,
 	}
 }

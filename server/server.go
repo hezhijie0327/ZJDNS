@@ -19,6 +19,7 @@ import (
 	"zjdns/internal/log"
 	"zjdns/internal/statestore"
 	"zjdns/server/handler"
+	odohsvc "zjdns/server/protocol/odoh"
 	"zjdns/server/protocol/shared"
 	"zjdns/server/protocol/tls"
 	"zjdns/server/resolver"
@@ -59,8 +60,13 @@ type Server struct {
 	stateStore *statestore.Store
 	stateNS    unifiedNS
 
-	tls             *tls.Server
-	tlcpServer      *servertlcp.Server
+	tls        *tls.Server
+	tlcpServer *servertlcp.Server
+	// odoh is the shared oDoH (RFC 9230) service — built once when any
+	// family is configured, injected into the TLS server (TLS + QUIC
+	// families and the standalone listener) and the HTTP-over-TLCP server
+	// (TLCP family middleware).
+	odoh            *odohsvc.Service
 	dnscryptServer  *serverdnscrypt.Server
 	plain           *serverplain.Server
 	sharedManager   *shared.Mux

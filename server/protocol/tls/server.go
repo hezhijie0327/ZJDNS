@@ -3,17 +3,12 @@
 package tls
 
 import (
-	"cmp"
 	"context"
-	"crypto/rand"
 	stdtls "crypto/tls"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 	"zjdns/config"
@@ -21,7 +16,7 @@ import (
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/ktls"
 	"zjdns/internal/log"
-	"zjdns/internal/odoh"
+	"zjdns/server/protocol/odoh"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -35,35 +30,6 @@ type KTLSSettings struct {
 	KernelRX bool // kernel TLS RX offload (default false)
 }
 
-// ODOHFamily holds one oDoH transport family's endpoint config: serving
-// mode, the three endpoint paths, and the relay forwarding policy.  The
-// HPKE key identity is shared by all families (ODOHKeySeed / rotation
-// fields on Config).
-type ODOHFamily struct {
-	// Port is the family's enable switch.  Only the TLS family (ODOH) may
-	// own a listener: it rides the DoH listener when the port equals
-	// HTTPSPort, otherwise a standalone oDoH listener binds it.  The QUIC
-	// and TLCP families ride DoH3 / DoH-TLCP (their port equals the
-	// ridden listener's, enforced by config validation).
-	Port       string
-	Mode       string // "target" (default), "relay", or "dual"
-	TargetPath string
-	// RelayPath is the relay endpoint path (default /proxy).
-	RelayPath string
-	// ConfigsPath is the key-config discovery path (default
-	// /.well-known/odohconfigs).
-	ConfigsPath string
-	// RelayAllowPrivate lets the relay forward to private, loopback,
-	// link-local, and shared-address targets (relay/dual modes).
-	RelayAllowPrivate bool
-	// RelaySkipTLSVerify disables target certificate verification on
-	// the relay-to-target hop (relay/dual modes).
-	RelaySkipTLSVerify bool
-	// RelayAllowPorts is the target-port allowlist of the relay
-	// (relay/dual modes); empty means DefaultODoHRelayAllowPorts.
-	RelayAllowPorts []int
-}
-
 // Config holds the configuration for the TLS server including ports,
 // certificate paths, and endpoint settings.
 type Config struct {
@@ -74,26 +40,18 @@ type Config struct {
 	HTTP3Port     string // DoH3
 	HTTPSEndpoint string
 	HTTP3Endpoint string
-	// ODoH / ODOH3 / ODOHTLCP are the three oDoH transport families (RFC
-	// 9230): over TLS (rides DoH or a standalone listener), over QUIC
-	// (rides DoH3), and over TLCP (rides the HTTP-over-TLCP listener,
-	// wired through the server wiring's UseDOH).
-	ODOH     ODOHFamily
-	ODOH3    ODOHFamily
-	ODOHTLCP ODOHFamily
-	// ODoHRotatePeriod rotates the shared target key every period
-	// (0 = off); ODoHRotateOverlap keeps each retired key decryptable
-	// that long.
-	ODoHRotatePeriod  time.Duration
-	ODoHRotateOverlap time.Duration
-	// ODoHKeySeed is the optional hex HPKE key seed; empty generates a
-	// random key per boot.
-	ODoHKeySeed string
-	SelfSigned  bool
-	CertFile    string
-	KeyFile     string
-	Domain      string
-	KTLS        *KTLSSettings
+	// ODOH is the oDoH (RFC 9230) service: the three transport families
+	// (TLS / QUIC / TLCP) with their shared HPKE identity.  The tls server
+	// routes the TLS and QUIC families inside its DoH handlers and binds
+	// the standalone TLS listener; the wiring hands the TLCP middleware to
+	// the HTTP-over-TLCP server.  nil = oDoH off.
+	ODOH *odoh.Service
+
+	SelfSigned bool
+	CertFile   string
+	KeyFile    string
+	Domain     string
+	KTLS       *KTLSSettings
 	// TrustedProxies gates proxy-header client-IP extraction on the HTTP
 	// listeners (DoH, DoH3): CF-Connecting-IP / X-Forwarded-For are honoured
 	// only when the socket peer falls inside one of these networks.  Nil
@@ -151,45 +109,6 @@ type Server struct {
 	h3Listeners    []*quic.EarlyListener
 	stdCert        stdtls.Certificate // for DTLS server
 	dtlsListeners  []net.Listener
-
-	// oDoH (RFC 9230) state: one resolved family per configured transport
-	// block (odoh over TLS, odoh3 over QUIC, odoh_tlcp over TLCP), plus
-	// the HPKE identity shared by all of them — the target key ring, the
-	// published configs blob, and the rotator when rotation is on.
-	// Paths, mode, and relay policy are strictly per family; keys are
-	// strictly shared (one logical target, one ObliviousDoHConfigs).
-	odohTLS  *odohFamily // protocol.odoh — rides DoH or binds standalone
-	odohQUIC *odohFamily // protocol.odoh3 — rides DoH3
-	odohTLCP *odohFamily // protocol.odoh_tlcp — rides DoH-TLCP via ODoHTLCPRouter
-	odohKeys *odoh.KeyRing
-	// odohRotator owns the published keypair (odohConfigs), the retired
-	// keys within their overlap, and the decryptable ring — swapped
-	// atomically per rotation.  nil when rotation is off.
-	odohRotator *odoh.Rotator
-	odohConfigs []byte
-}
-
-// odohFamily is one oDoH transport family's resolved endpoint: serving
-// mode, normalized paths, and the relay forwarding policy.  Read-only
-// after initODoH.
-type odohFamily struct {
-	proto       string // config.ProtoODOH / ProtoODOH3 / ProtoODOHTLCP — RequestMeta tag
-	name        string // "odoh" / "odoh3" / "odoh_tlcp" — log identity
-	port        string // enable switch; also the standalone-bind port for the TLS family
-	onDOH       bool   // served through ServeHTTP routing on the DoH/DoH3 listeners (TLS family: rides HTTPS; QUIC family: always)
-	mode        string
-	targetPath  string
-	relayPath   string
-	configsPath string
-	// relayAllowPrivate records the relay destination policy: false =
-	// only public targets (the dial-time gate in dialODoHRelay).
-	relayAllowPrivate bool
-	// relaySkipTLSVerify disables target certificate verification on the
-	// relay-to-target hop (baked into relayClient's transport at init).
-	relaySkipTLSVerify bool
-	// relayPorts is the resolved target-port allowlist (fail-closed).
-	relayPorts  map[int]struct{}
-	relayClient *http.Client
 }
 
 // debugListener wraps a net.Listener to log every raw TCP connection before
@@ -199,11 +118,6 @@ type debugListener struct {
 	net.Listener
 	name string
 }
-
-const (
-	// odohKeySeedSize is the minimum oDoH HPKE seed length (X25519 scalar).
-	odohKeySeedSize = 32
-)
 
 func (d *debugListener) Accept() (net.Conn, error) {
 	conn, err := d.Listener.Accept()
@@ -335,165 +249,9 @@ func New(dnsHandler edns.DNSHandler, cfg *Config) (*Server, error) {
 	// demux and passes this handler to the TLS side).
 	s.dohHandler = http.HandlerFunc(s.ServeHTTP)
 
-	if err := s.initODoH(); err != nil {
-		return nil, err
-	}
-
 	s.displayCertificateInfo(&eCert)
 
 	return s, nil
-}
-
-// initODoH prepares the oDoH (RFC 9230) state: one resolved family per
-// configured transport block (odoh / odoh3 / odoh_tlcp), and the HPKE key
-// identity shared by every family (target/dual) plus per-family relay
-// forwarding clients (relay/dual).  Failures (bad hex seed) abort startup —
-// the config validator catches most of them earlier.
-func (s *Server) initODoH() error {
-	for _, fam := range []struct {
-		dst   **odohFamily
-		cfgc  *ODOHFamily
-		proto string
-		name  string
-		onDOH bool
-	}{
-		{dst: &s.odohTLS, cfgc: &s.cfg.ODOH, proto: config.ProtoODOH, name: "odoh"},
-		{dst: &s.odohQUIC, cfgc: &s.cfg.ODOH3, proto: config.ProtoODOH3, name: "odoh3", onDOH: true},
-		{dst: &s.odohTLCP, cfgc: &s.cfg.ODOHTLCP, proto: config.ProtoODOHTLCP, name: "odoh_tlcp"},
-	} {
-		if fam.cfgc.Port == "" {
-			continue // family off
-		}
-		f, err := newODoHFamily(fam.proto, fam.name, fam.cfgc)
-		if err != nil {
-			return err
-		}
-		// The TLS family rides the DoH listener when it shares its port;
-		// otherwise its standalone listener owns the port.  The QUIC
-		// family always rides DoH3; the TLCP family is routed through
-		// ODoHTLCPRouter by the server wiring.
-		f.onDOH = fam.onDOH || fam.cfgc.Port == s.cfg.HTTPSPort
-		*fam.dst = f
-	}
-	if s.odohTLS == nil && s.odohQUIC == nil && s.odohTLCP == nil {
-		return nil
-	}
-	// One HPKE identity for every family: any target/dual family derives
-	// the shared key pair once (a fixed seed reproduces the same keys —
-	// restarts and families all converge on one logical target).
-	for _, f := range []*odohFamily{s.odohTLS, s.odohQUIC, s.odohTLCP} {
-		if f == nil || (f.mode != config.ODoHModeTarget && f.mode != config.ODoHModeDual) {
-			continue
-		}
-		seed, err := odohSeed(s.cfg.ODoHKeySeed)
-		if err != nil {
-			return err
-		}
-		kp, err := odoh.NewKeyPairFromSeed(odoh.DefaultKEMID, odoh.DefaultKDFID, odoh.DefaultAEADID, seed)
-		if err != nil {
-			return fmt.Errorf("generate oDoH key pair: %w", err)
-		}
-		s.odohKeys = odoh.NewKeyRing(kp)
-		s.odohConfigs = kp.Configs()
-		if s.cfg.ODoHRotatePeriod > 0 {
-			overlap := s.cfg.ODoHRotateOverlap
-			if overlap == 0 {
-				overlap = config.DefaultODoHKeyRotationOverlap
-			}
-			s.odohRotator = odoh.NewRotator(kp, overlap)
-			log.Infof("TLS: oDoH key rotation every %s (overlap %s)", s.cfg.ODoHRotatePeriod, overlap)
-		}
-		log.Infof("TLS: oDoH target key ready (key_id %x)", kp.KeyID())
-		break // the identity is shared — build it once
-	}
-	// Per-family relay policy: a relay is reachable by any client, so the
-	// destination policy is strict by default (public targets only,
-	// private ones by explicit opt-in — otherwise a door into the
-	// operator's own network).
-	for _, f := range []*odohFamily{s.odohTLS, s.odohQUIC, s.odohTLCP} {
-		if f == nil || (f.mode != config.ODoHModeRelay && f.mode != config.ODoHModeDual) {
-			continue
-		}
-		ports := f.relayPortList()
-		log.Infof("TLS: oDoH (%s) relay target ports: %v", f.name, ports)
-		f.relayClient = s.newODoHRelayClient(f)
-		if f.relayAllowPrivate {
-			log.Warnf("TLS: oDoH (%s) relay allows private targets (relay_allow_private) — reachable by any client", f.name)
-		}
-		if f.relaySkipTLSVerify {
-			log.Warnf("TLS: oDoH (%s) relay skips target certificate verification (relay_skip_tls_verify)", f.name)
-		}
-	}
-	return nil
-}
-
-// newODoHFamily resolves one transport family's block: serving mode and
-// normalized endpoint paths.
-func newODoHFamily(proto, name string, c *ODOHFamily) (*odohFamily, error) {
-	switch c.Mode {
-	case "", config.ODoHModeTarget, config.ODoHModeRelay, config.ODoHModeDual:
-	default:
-		return nil, fmt.Errorf("invalid %s mode %q", name, c.Mode)
-	}
-	normalize := func(p, def string) string {
-		if p == "" {
-			p = def
-		}
-		if !strings.HasPrefix(p, "/") {
-			p = "/" + p
-		}
-		return p
-	}
-	ports := c.RelayAllowPorts
-	if len(ports) == 0 {
-		ports = config.DefaultODoHRelayAllowPorts
-	}
-	relayPorts := make(map[int]struct{}, len(ports))
-	for _, p := range ports {
-		relayPorts[p] = struct{}{}
-	}
-	return &odohFamily{
-		proto:              proto,
-		name:               name,
-		port:               c.Port,
-		mode:               cmp.Or(c.Mode, config.ODoHModeTarget),
-		targetPath:         normalize(c.TargetPath, config.DefaultODoHTargetPath),
-		relayPath:          normalize(c.RelayPath, config.DefaultODoHRelayPath),
-		configsPath:        normalize(c.ConfigsPath, config.DefaultODoHConfigsPath),
-		relayAllowPrivate:  c.RelayAllowPrivate,
-		relaySkipTLSVerify: c.RelaySkipTLSVerify,
-		relayPorts:         relayPorts,
-	}, nil
-}
-
-// relayPortList returns the family's target-port allowlist sorted for
-// stable logs.
-func (f *odohFamily) relayPortList() []int {
-	out := make([]int, 0, len(f.relayPorts))
-	for p := range f.relayPorts {
-		out = append(out, p)
-	}
-	slices.Sort(out)
-	return out
-}
-
-// odohSeed decodes the configured hex key seed, or generates a random one.
-func odohSeed(hexSeed string) ([]byte, error) {
-	if hexSeed == "" {
-		seed := make([]byte, odohKeySeedSize)
-		if _, err := rand.Read(seed); err != nil {
-			return nil, fmt.Errorf("generate oDoH seed: %w", err)
-		}
-		return seed, nil
-	}
-	seed, err := hex.DecodeString(hexSeed)
-	if err != nil {
-		return nil, fmt.Errorf("decode odoh key_seed: %w", err)
-	}
-	if len(seed) < odohKeySeedSize {
-		return nil, fmt.Errorf("odoh key_seed too short: %d bytes, want at least %d", len(seed), odohKeySeedSize)
-	}
-	return seed, nil
 }
 
 // Start launches all secure DNS protocol listeners (DoT, DoQ, DoH, DoH3) and
@@ -515,8 +273,7 @@ func (s *Server) Start() error {
 		})
 	}
 
-	if s.odohRotator != nil {
-		period := s.cfg.ODoHRotatePeriod
+	if rotator, period := s.cfg.ODOH.Rotator(); rotator != nil {
 		g.Go(func() error {
 			defer zdnsutil.HandlePanic("oDoH key rotation")
 			ticker := time.NewTicker(period)
@@ -526,23 +283,24 @@ func (s *Server) Start() error {
 				case <-ctx.Done():
 					return nil
 				case now := <-ticker.C:
-					fresh := s.odohRotator.Rotate(now)
-					log.Infof("TLS: oDoH target key rotated (key_id %x, %d retired key(s) decryptable)", fresh.KeyID(), s.odohRotator.RetiredCount())
+					fresh := rotator.Rotate(now)
+					log.Infof("TLS: oDoH target key rotated (key_id %x, %d retired key(s) decryptable)", fresh.KeyID(), rotator.RetiredCount())
 				}
 			}
 		})
 	}
 
 	// oDoH TLS family: rides the DoH listener on its port, else binds the
-	// standalone oDoH listener.
-	if f := s.odohTLS; f != nil {
-		if f.onDOH {
-			log.Infof("TLS: oDoH served on the DoH listener (port %s, mode %s, target %s)", f.port, f.mode, f.targetPath)
+	// standalone oDoH listener.  The QUIC family always rides DoH3; the
+	// TLCP family is logged by the server wiring (protocols.go) next to
+	// its UseDOH call.
+	if st := s.cfg.ODOH.TLS(); st.Enabled {
+		if st.Rides {
+			log.Infof("TLS: oDoH served on the DoH listener (port %s, mode %s, target %s)", st.Port, st.Mode, st.TargetPath)
 		} else {
-			fam := f
 			g.Go(func() error {
 				defer zdnsutil.HandlePanic("oDoH server")
-				if err := s.startODoHServer(fam); err != nil {
+				if err := s.startODoHServer(st.Port); err != nil {
 					return fmt.Errorf("oDoH startup: %w", err)
 				}
 				<-ctx.Done()
@@ -550,10 +308,8 @@ func (s *Server) Start() error {
 			})
 		}
 	}
-	// oDoH QUIC family always rides DoH3; the TLCP family is logged by the
-	// server wiring (protocols.go) next to its UseDOH call.
-	if f := s.odohQUIC; f != nil {
-		log.Infof("TLS: oDoH3 served on the DoH3 listener (mode %s, target %s)", f.mode, f.targetPath)
+	if st := s.cfg.ODOH.QUIC(); st.Enabled {
+		log.Infof("TLS: oDoH3 served on the DoH3 listener (mode %s, target %s)", st.Mode, st.TargetPath)
 	}
 
 	if s.cfg.HTTP3Port != "" && !s.cfg.SkipHTTP3 {

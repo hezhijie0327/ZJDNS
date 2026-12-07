@@ -91,11 +91,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The oDoH families ride the DoH listeners: the odoh3 (QUIC) family on
 	// the DoH3 listener for HTTP/3 requests, the odoh (TLS) family on the
 	// DoH listener for the rest.  Route their endpoints before DoH parsing.
-	odohFam := s.odohTLS
-	if strings.HasPrefix(r.Proto, "HTTP/3") {
-		odohFam = s.odohQUIC
-	}
-	if odohFam != nil && odohFam.onDOH && s.routeODOH(w, r, odohFam) {
+	if s.cfg.ODOH.Route(w, r, strings.HasPrefix(r.Proto, "HTTP/3")) {
 		return
 	}
 
