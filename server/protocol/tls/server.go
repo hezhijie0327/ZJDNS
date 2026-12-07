@@ -16,7 +16,6 @@ import (
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/ktls"
 	"zjdns/internal/log"
-	"zjdns/server/protocol/odoh"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -40,12 +39,17 @@ type Config struct {
 	HTTP3Port     string // DoH3
 	HTTPSEndpoint string
 	HTTP3Endpoint string
-	// ODOH is the oDoH (RFC 9230) service: the three transport families
-	// (TLS / QUIC / TLCP) with their shared HPKE identity.  The tls server
-	// routes the TLS and QUIC families inside its DoH handlers and binds
-	// the standalone TLS listener; the wiring hands the TLCP middleware to
-	// the HTTP-over-TLCP server.  nil = oDoH off.
-	ODOH *odoh.Service
+	// The oDoH (RFC 9230) integration points, injected by the wiring as
+	// plain HTTP middlewares/handlers — the tls server knows nothing about
+	// the oDoH service behind them.  nil = that family is off.
+	// ODOHDOH routes the TLS family on the DoH handler; ODOHH3 routes the
+	// QUIC family on the DoH3 handler; ODOHStandalone serves the TLS
+	// family on a dedicated listener at ODOHStandalonePort (set only when
+	// no DoH listener shares its port).
+	ODOHDOH            func(http.Handler) http.Handler
+	ODOHH3             func(http.Handler) http.Handler
+	ODOHStandalonePort string
+	ODOHStandalone     http.Handler
 
 	SelfSigned bool
 	CertFile   string
@@ -83,6 +87,7 @@ type Server struct {
 	baseTLSConfig  *eTLS.Config   // base config for per-listener GetConfigForClient clones
 	quicTLSConfig  *stdtls.Config // QUIC-based protocols (DoQ, DoH3)
 	dohHandler     http.Handler   // shared-port DOH handler (plain net/http — consumed by the shared-port demux)
+	h3Handler      http.Handler   // DoH3 request handler: ServeHTTP wrapped with the injected oDoH QUIC-family middleware when configured
 	ctx            context.Context
 	cancel         context.CancelCauseFunc
 	// groups holds one errgroup per secure-protocol family — a single
@@ -246,8 +251,17 @@ func New(dnsHandler edns.DNSHandler, cfg *Config) (*Server, error) {
 
 	// Pre-build the DOH handler so the TLCP server can reuse it for
 	// shared-port HTTPS+HTTPoverTLCP demux (server.go constructs the
-	// demux and passes this handler to the TLS side).
+	// demux and passes this handler to the TLS side), wrapping the
+	// injected oDoH middlewares around each HTTP stack (DoH on TCP, DoH3
+	// on QUIC) — the transports only ever see a plain http.Handler.
 	s.dohHandler = http.HandlerFunc(s.ServeHTTP)
+	if cfg.ODOHDOH != nil {
+		s.dohHandler = cfg.ODOHDOH(s.dohHandler)
+	}
+	s.h3Handler = http.HandlerFunc(s.ServeHTTP)
+	if cfg.ODOHH3 != nil {
+		s.h3Handler = cfg.ODOHH3(s.h3Handler)
+	}
 
 	s.displayCertificateInfo(&eCert)
 
@@ -273,43 +287,19 @@ func (s *Server) Start() error {
 		})
 	}
 
-	if rotator, period := s.cfg.ODOH.Rotator(); rotator != nil {
+	// The oDoH family logs and the key-rotation tick live with the wiring
+	// (protocols.go / tasks.go) — this server only binds the standalone
+	// listener when the wiring tells it to (ODOHStandalonePort set, i.e.
+	// the TLS family is on and no DoH listener shares its port).
+	if s.cfg.ODOHStandalonePort != "" {
 		g.Go(func() error {
-			defer zdnsutil.HandlePanic("oDoH key rotation")
-			ticker := time.NewTicker(period)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return nil
-				case now := <-ticker.C:
-					fresh := rotator.Rotate(now)
-					log.Infof("TLS: oDoH target key rotated (key_id %x, %d retired key(s) decryptable)", fresh.KeyID(), rotator.RetiredCount())
-				}
+			defer zdnsutil.HandlePanic("oDoH server")
+			if err := s.startODoHServer(s.cfg.ODOHStandalonePort); err != nil {
+				return fmt.Errorf("oDoH startup: %w", err)
 			}
+			<-ctx.Done()
+			return nil
 		})
-	}
-
-	// oDoH TLS family: rides the DoH listener on its port, else binds the
-	// standalone oDoH listener.  The QUIC family always rides DoH3; the
-	// TLCP family is logged by the server wiring (protocols.go) next to
-	// its UseDOH call.
-	if st := s.cfg.ODOH.TLS(); st.Enabled {
-		if st.Rides {
-			log.Infof("TLS: oDoH served on the DoH listener (port %s, mode %s, target %s)", st.Port, st.Mode, st.TargetPath)
-		} else {
-			g.Go(func() error {
-				defer zdnsutil.HandlePanic("oDoH server")
-				if err := s.startODoHServer(st.Port); err != nil {
-					return fmt.Errorf("oDoH startup: %w", err)
-				}
-				<-ctx.Done()
-				return nil
-			})
-		}
-	}
-	if st := s.cfg.ODOH.QUIC(); st.Enabled {
-		log.Infof("TLS: oDoH3 served on the DoH3 listener (mode %s, target %s)", st.Mode, st.TargetPath)
 	}
 
 	if s.cfg.HTTP3Port != "" && !s.cfg.SkipHTTP3 {

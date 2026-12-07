@@ -43,7 +43,7 @@ func (s *Server) startDOH3Server(port string) error {
 	// the shared-port path may already have built it, and replacing it
 	// abandons the serving instance (Shutdown only stops the newest).
 	if s.h3Server == nil {
-		s.h3Server = &http3.Server{Handler: s, IdleTimeout: config.DefaultQUICServerIdleTimeout}
+		s.h3Server = &http3.Server{Handler: s.h3Handler, IdleTimeout: config.DefaultQUICServerIdleTimeout}
 	}
 	s.listenerMu.Unlock()
 

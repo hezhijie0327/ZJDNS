@@ -39,7 +39,7 @@ func newODoHTestServer(t *testing.T) (*Service, *odohcrypto.KeyPair) {
 		handler: &odohEchoHandler{},
 		keys:    odohcrypto.NewKeyRing(kp),
 		configs: kp.Configs(),
-		tlsFamily: &family{
+		dohFamily: &familyState{
 			proto:       config.ProtoODOH,
 			name:        "odoh",
 			mode:        config.ODoHModeDual,
@@ -73,7 +73,7 @@ func TestServeODoHQueryRoundTrip(t *testing.T) {
 	s, kp := newODoHTestServer(t)
 	r, qctx := odohSealedRequest(t, s, kp, config.DefaultODoHTargetPath)
 	w := httptest.NewRecorder()
-	s.serve(w, r, s.tlsFamily)
+	s.dispatch(w, r, s.dohFamily)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
@@ -121,7 +121,7 @@ func TestServeODoHQueryRejects(t *testing.T) {
 	w := httptest.NewRecorder()
 	unsealed := httptest.NewRequest(http.MethodPost, config.DefaultODoHTargetPath, bytes.NewReader(qmsg.Marshal()))
 	unsealed.Header.Set("Content-Type", config.MimeTypeODOH)
-	s.serve(w, unsealed, s.tlsFamily)
+	s.dispatch(w, unsealed, s.dohFamily)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("unknown key status = %d, want 401", w.Code)
 	}
@@ -130,14 +130,14 @@ func TestServeODoHQueryRejects(t *testing.T) {
 	w = httptest.NewRecorder()
 	badCT := httptest.NewRequest(http.MethodPost, config.DefaultODoHTargetPath, strings.NewReader("x"))
 	badCT.Header.Set("Content-Type", dnshttp.MimeType)
-	s.serve(w, badCT, s.tlsFamily)
+	s.dispatch(w, badCT, s.dohFamily)
 	if w.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("wrong content type status = %d, want 415", w.Code)
 	}
 
 	// GET → 405.
 	w = httptest.NewRecorder()
-	s.serve(w, httptest.NewRequest(http.MethodGet, config.DefaultODoHTargetPath, http.NoBody), s.tlsFamily)
+	s.dispatch(w, httptest.NewRequest(http.MethodGet, config.DefaultODoHTargetPath, http.NoBody), s.dohFamily)
 	if w.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET status = %d, want 405", w.Code)
 	}
@@ -146,7 +146,7 @@ func TestServeODoHQueryRejects(t *testing.T) {
 	w = httptest.NewRecorder()
 	badBody := httptest.NewRequest(http.MethodPost, config.DefaultODoHTargetPath, strings.NewReader("not-an-odoh-message"))
 	badBody.Header.Set("Content-Type", config.MimeTypeODOH)
-	s.serve(w, badBody, s.tlsFamily)
+	s.dispatch(w, badBody, s.dohFamily)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("garbage body status = %d, want 400", w.Code)
 	}
@@ -173,7 +173,7 @@ func TestServeODoHQueryContentType(t *testing.T) {
 			r, _ := odohSealedRequest(t, s, kp, config.DefaultODoHTargetPath)
 			r.Header.Set("Content-Type", tc.contentType)
 			w := httptest.NewRecorder()
-			s.serve(w, r, s.tlsFamily)
+			s.dispatch(w, r, s.dohFamily)
 			if w.Code != tc.wantCode {
 				t.Fatalf("content type %q: status = %d, want %d", tc.contentType, w.Code, tc.wantCode)
 			}
@@ -207,7 +207,7 @@ func TestInitODoHKeyRotation(t *testing.T) {
 func TestServeODoHConfigs(t *testing.T) {
 	s, kp := newODoHTestServer(t)
 	w := httptest.NewRecorder()
-	s.serve(w, httptest.NewRequest(http.MethodGet, config.DefaultODoHConfigsPath, http.NoBody), s.tlsFamily)
+	s.dispatch(w, httptest.NewRequest(http.MethodGet, config.DefaultODoHConfigsPath, http.NoBody), s.dohFamily)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}

@@ -1,7 +1,9 @@
-// Routing: ServeHTTP integration for the riding families (TLS via the DoH
-// handler, QUIC via the DoH3 handler), the middleware the wiring hands to
-// the HTTP-over-TLCP server, and the handler for the standalone TLS
-// listener.
+// The three per-transport HTTP middlewares and the standalone handler: the
+// only surfaces the transports and the wiring see.  Each middleware routes
+// its family's oDoH requests — the relay and key-config endpoints by path,
+// the target endpoint by media type (that path may be the DoH endpoint too;
+// RFC 9230 §4.1 names the media type where the path cannot tell them
+// apart) — and passes everything else through to the DoH handler.
 
 package odoh
 
@@ -11,16 +13,88 @@ import (
 	"zjdns/internal/odoh"
 )
 
-// serve routes r within family f's path space: the target query endpoint,
-// the relay forwarding endpoint, and the well-known key config endpoint.
-func (s *Service) serve(w http.ResponseWriter, r *http.Request, f *family) {
+// DOHMiddleware returns middleware that serves the TLS family on the DoH
+// handler.  nil when the family is off or not routed via DoH (the wiring
+// mounts StandaloneHandler instead).
+func (s *Service) DOHMiddleware() func(http.Handler) http.Handler {
+	if s == nil || s.dohFamily == nil || !s.dohFamily.viaDOH {
+		return nil
+	}
+	return s.middleware(s.dohFamily)
+}
+
+// H3Middleware returns middleware that serves the QUIC family on the DoH3
+// handler.  nil when the family is off.
+func (s *Service) H3Middleware() func(http.Handler) http.Handler {
+	if s == nil || s.h3Family == nil {
+		return nil
+	}
+	return s.middleware(s.h3Family)
+}
+
+// TLCPMiddleware returns middleware that serves the TLCP family on the
+// HTTP-over-TLCP handler.  nil when the family is off.
+func (s *Service) TLCPMiddleware() func(http.Handler) http.Handler {
+	if s == nil || s.tlcpFamily == nil {
+		return nil
+	}
+	return s.middleware(s.tlcpFamily)
+}
+
+// middleware builds one family's routing middleware.
+func (s *Service) middleware(f *familyState) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !s.routeFamily(w, r, f) {
+				next.ServeHTTP(w, r)
+			}
+		})
+	}
+}
+
+// StandaloneHandler returns the handler for the dedicated TLS listener that
+// serves the TLS family when no DoH listener shares its port.  nil when the
+// family is off or rides the DoH handler.
+func (s *Service) StandaloneHandler() http.Handler {
+	if s == nil || s.dohFamily == nil || s.dohFamily.viaDOH {
+		return nil
+	}
+	f := s.dohFamily
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.dispatch(w, r, f)
+	})
+}
+
+// routeFamily reports whether r was an oDoH request of family f and served
+// it.
+func (s *Service) routeFamily(w http.ResponseWriter, r *http.Request, f *familyState) bool {
+	if f == nil {
+		return false
+	}
+	switch r.URL.Path {
+	case f.configsPath, f.relayPath:
+		s.dispatch(w, r, f)
+		return true
+	case f.targetPath:
+		if odoh.IsMediaType(r.Header.Get("Content-Type"), config.MimeTypeODOH) {
+			s.dispatch(w, r, f)
+			return true
+		}
+	}
+	return false
+}
+
+// dispatch routes r within family f's path space: the target query
+// endpoint, the relay forwarding endpoint, and the well-known key config
+// endpoint.
+func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, f *familyState) {
 	switch r.URL.Path {
 	case f.targetPath:
 		if s.targetRing() == nil {
 			http.NotFound(w, r)
 			return
 		}
-		s.serveQuery(w, r, f)
+		s.serveTargetQuery(w, r, f)
 	case f.relayPath:
 		if f.relayClient == nil {
 			http.NotFound(w, r)
@@ -36,66 +110,6 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request, f *family) {
 	default:
 		http.NotFound(w, r)
 	}
-}
-
-// Route serves r with the TLS (quic=false) or QUIC (quic=true) family's
-// handlers when it is an oDoH request and reports whether it did.  Nil-safe:
-// a nil service (no family configured) never routes.
-func (s *Service) Route(w http.ResponseWriter, r *http.Request, quic bool) bool {
-	if s == nil {
-		return false
-	}
-	f := s.tlsFamily
-	if quic {
-		f = s.quicFamily
-	}
-	if f == nil || !f.rides {
-		return false
-	}
-	return s.routeFamily(w, r, f)
-}
-
-// TLCPMiddleware wraps next — the DoH-TLCP handler — so that oDoH requests
-// are served by the odoh_tlcp family's handlers instead.  The wiring hands
-// it to servertlcp.Server.UseDOH.  Nil-safe: a nil service passes
-// everything through.
-func (s *Service) TLCPMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s == nil || !s.routeFamily(w, r, s.tlcpFamily) {
-			next.ServeHTTP(w, r)
-		}
-	})
-}
-
-// routeFamily is the media-type-dispatching shared by every family: the
-// key-config and relay endpoints match by path, the target endpoint by
-// media type — that path may be the DoH endpoint too, and RFC 9230 §4.1
-// names the media type where the path cannot tell them apart.  The rides
-// gate stays with the callers (Route checks the riding families; the TLCP
-// middleware and the standalone handler dispatch unconditionally).
-func (s *Service) routeFamily(w http.ResponseWriter, r *http.Request, f *family) bool {
-	if f == nil {
-		return false
-	}
-	switch r.URL.Path {
-	case f.configsPath, f.relayPath:
-		s.serve(w, r, f)
-		return true
-	case f.targetPath:
-		if odoh.IsMediaType(r.Header.Get("Content-Type"), config.MimeTypeODOH) {
-			s.serve(w, r, f)
-			return true
-		}
-	}
-	return false
-}
-
-// StandaloneHandler returns the handler for the standalone TLS listener
-// (the TLS family without a DoH listener on its port).
-func (s *Service) StandaloneHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.serve(w, r, s.tlsFamily)
-	})
 }
 
 // serveConfigs publishes the ObliviousDoHConfigs blob clients fetch for

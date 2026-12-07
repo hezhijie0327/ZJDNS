@@ -9,7 +9,6 @@ import (
 	"zjdns/config"
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
-	odohsvc "zjdns/server/protocol/odoh"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnshttp"
@@ -133,27 +132,29 @@ func TestServeDOHGETSizeGate(t *testing.T) {
 }
 
 // TestODOHRoutesOnDOHTLCP pins the odoh_tlcp integration: New wraps the DoH
-// handler with the injected oDoH service's TLCP middleware — applied to the
-// shared-port entry (ServeDOH) and the standalone listener handler alike —
-// while DoH requests still reach the DoH handler.  The oDoH probe uses the
-// relay loop check (targethost naming the relay itself → 508) so no network
-// is touched.
+// handler with the injected oDoH middleware — applied to the shared-port
+// entry (ServeDOH) and the standalone listener handler alike — while DoH
+// requests still reach the DoH handler.  The middleware is a plain
+// func(http.Handler) http.Handler: this package knows nothing about the
+// oDoH service behind it.
 func TestODOHRoutesOnDOHTLCP(t *testing.T) {
-	svc, err := odohsvc.New(nil, nil, &odohsvc.Config{
-		TLCP: odohsvc.Family{Port: "443", Mode: config.ODoHModeRelay},
-	})
-	if err != nil {
-		t.Fatalf("odoh.New: %v", err)
+	// The middleware stands in for the real oDoH routing: the relay path is
+	// served (508 marker), everything else reaches the DoH handler.
+	oDoHMW := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == config.DefaultODoHRelayPath {
+				w.WriteHeader(http.StatusLoopDetected)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
 	}
 	s := &Server{handler: &ipCaptureHandler{}}
-	s.dohHTTP = wrapODOH(svc, http.HandlerFunc(s.serveDOH))
+	s.dohHTTP = applyODOH(oDoHMW, http.HandlerFunc(s.serveDOH))
 
 	proxy := func(h http.Handler) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodPost, config.DefaultODoHRelayPath+"?targethost=relay.local&targetpath=/", http.NoBody)
-		r.Header.Set("Content-Type", config.MimeTypeODOH)
-		r.Host = "relay.local" // names this relay: the loop check fires before any dial
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, config.DefaultODoHRelayPath+"?targethost=a.example&targetpath=/", http.NoBody))
 		return w
 	}
 	if w := proxy(http.HandlerFunc(s.ServeDOH)); w.Code != http.StatusLoopDetected {
@@ -163,6 +164,17 @@ func TestODOHRoutesOnDOHTLCP(t *testing.T) {
 		t.Errorf("standalone listener handler: status %d, want the oDoH middleware's 508", w.Code)
 	}
 
+	// Without the middleware the DoH handler stays unwrapped: the oDoH path
+	// is a plain 404 from DoH.
+	bare := &Server{handler: &ipCaptureHandler{}}
+	pr := httptest.NewRequest(http.MethodPost, config.DefaultODoHRelayPath+"?targethost=a.example&targetpath=/", http.NoBody)
+	w := httptest.NewRecorder()
+	bare.dohHandler().ServeHTTP(w, pr)
+	if w.Code != http.StatusNotFound {
+		t.Errorf("bare server: oDoH path status %d, want 404 from DoH", w.Code)
+	}
+
+	// DoH requests pass through the middleware untouched.
 	query := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
 	query.ID = 0 // dnshttp GET requires message ID 0 (fork rule)
 	if err := query.Pack(); err != nil {
@@ -177,16 +189,5 @@ func TestODOHRoutesOnDOHTLCP(t *testing.T) {
 		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != dnshttp.MimeType {
 			t.Errorf("%s: DoH GET status %d content-type %q, want 200 dns-message", name, w.Code, w.Header().Get("Content-Type"))
 		}
-	}
-
-	// Without the service the DoH handler stays unwrapped: the oDoH path is
-	// a plain 404 from DoH.
-	bare := &Server{handler: &ipCaptureHandler{}}
-	pr := httptest.NewRequest(http.MethodPost, config.DefaultODoHRelayPath+"?targethost=relay.local&targetpath=/", http.NoBody)
-	pr.Header.Set("Content-Type", config.MimeTypeODOH)
-	w := httptest.NewRecorder()
-	bare.dohHandler().ServeHTTP(w, pr)
-	if w.Code != http.StatusNotFound {
-		t.Errorf("bare server: oDoH path status %d, want 404 from DoH", w.Code)
 	}
 }

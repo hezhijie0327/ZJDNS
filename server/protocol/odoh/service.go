@@ -1,11 +1,6 @@
-// Package odoh provides the Oblivious DoH (RFC 9230) server service: the
-// three per-transport-family endpoints (TLS, QUIC, TLCP), the HPKE key
-// identity shared by all of them, and the target/relay/key-config HTTP
-// handlers.  It owns no socket: the tls server routes the TLS and QUIC
-// families inside its DoH handlers, the HTTP-over-TLCP server receives the
-// TLCP middleware through the wiring layer, and the standalone TLS listener
-// (TLS family without a DoH listener on its port) stays in the tls package,
-// which calls back into the Service.
+// The oDoH Service: the resolved per-family endpoints, the HPKE key
+// identity shared by every family, and its construction.
+
 package odoh
 
 import (
@@ -24,84 +19,32 @@ import (
 	odohcrypto "zjdns/internal/odoh"
 )
 
-// Family configures one oDoH transport family (protocol.odoh / odoh3 /
-// odoh_tlcp): serving mode, the three endpoint paths, and the relay
-// forwarding policy.
-type Family struct {
-	Port       string // the family's enable switch (non-empty = served)
-	Mode       string // "target" (default), "relay", or "dual"
-	TargetPath string // default /dns-query
-	// RelayPath is the relay endpoint path (default /proxy).
-	RelayPath string
-	// ConfigsPath is the key-config discovery path (default
-	// /.well-known/odohconfigs).
-	ConfigsPath string
-	// RelayAllowPrivate lets the relay forward to private, loopback,
-	// link-local, and shared-address targets (relay/dual modes).
-	RelayAllowPrivate bool
-	// RelaySkipTLSVerify disables target certificate verification on the
-	// relay-to-target hop (relay/dual modes).
-	RelaySkipTLSVerify bool
-	// RelayAllowPorts is the target-port allowlist of the relay
-	// (relay/dual modes); empty means DefaultODoHRelayAllowPorts.
-	RelayAllowPorts []int
-	// Rides tells the service that the DoH handlers route this family (the
-	// wiring sets it from port equality).  False on the TLS family means
-	// the tls server binds the standalone listener; the QUIC family always
-	// rides, the TLCP family is always routed through the TLCP middleware.
-	Rides bool
-}
-
-// FamilyStatus is the resolved listener-facing state of one family: what a
-// transport server needs to route, bind, and log it.
-type FamilyStatus struct {
-	Enabled    bool
-	Rides      bool
-	Port       string
-	Mode       string
-	TargetPath string
-}
-
-// Config is the service configuration: one Family per transport, plus the
-// HPKE key identity shared by all of them.
-type Config struct {
-	TLS  Family // rides the DoH listener or the standalone TLS listener
-	QUIC Family // rides the DoH3 listener
-	TLCP Family // rides the HTTP-over-TLCP listener
-	// KeySeed is the optional hex HPKE key seed; empty generates a random
-	// key per boot.
-	KeySeed string
-	// RotatePeriod rotates the shared target key every period (0 = off);
-	// RotateOverlap keeps each retired key decryptable that long.
-	RotatePeriod  time.Duration
-	RotateOverlap time.Duration
-}
-
 // Service holds the oDoH state: the resolved per-family endpoints and the
 // HPKE identity (key ring, published configs, rotator) shared by every
-// family.  Read-only after New except the rotator (mutex-protected).
+// family.  Read-only after New except the rotator (mutex-protected).  The
+// transports never see this type — the wiring hands them the middlewares
+// and the standalone handler.
 type Service struct {
 	handler        edns.DNSHandler
 	trustedProxies []*net.IPNet // proxy-header client-IP gate (nil = socket address only)
 
-	tlsFamily  *family
-	quicFamily *family
-	tlcpFamily *family
+	dohFamily  *familyState // protocol.odoh — rides DoH or the standalone listener
+	h3Family   *familyState // protocol.odoh3 — rides DoH3
+	tlcpFamily *familyState // protocol.odoh_tlcp — rides HTTP-over-TLCP
 
-	keys    *odohcrypto.KeyRing
-	rotator *odohcrypto.Rotator
-	// rotatePeriod is the rotator's tick period (0 = rotation off).
+	keys         *odohcrypto.KeyRing
+	rotator      *odohcrypto.Rotator
 	rotatePeriod time.Duration
 	configs      []byte
 }
 
-// family is one transport family's resolved endpoint: serving mode,
+// familyState is one transport family's resolved endpoint: serving mode,
 // normalized paths, and the relay forwarding policy.  Read-only after New.
-type family struct {
+type familyState struct {
 	proto       string // config.ProtoODOH / ProtoODOH3 / ProtoODOHTLCP — RequestMeta tag
 	name        string // "odoh" / "odoh3" / "odoh_tlcp" — log identity
 	port        string
-	rides       bool // routed by the DoH handlers (TLS: rides DoH; QUIC: always)
+	viaDOH      bool
 	mode        string
 	targetPath  string
 	relayPath   string
@@ -127,36 +70,36 @@ const keySeedSize = 32
 func New(handler edns.DNSHandler, trustedProxies []*net.IPNet, cfg *Config) (*Service, error) {
 	s := &Service{handler: handler, trustedProxies: trustedProxies}
 	for _, fam := range []struct {
-		dst   **family
+		dst   **familyState
 		cfgc  *Family
 		proto string
 		name  string
 	}{
-		{dst: &s.tlsFamily, cfgc: &cfg.TLS, proto: config.ProtoODOH, name: "odoh"},
-		{dst: &s.quicFamily, cfgc: &cfg.QUIC, proto: config.ProtoODOH3, name: "odoh3"},
+		{dst: &s.dohFamily, cfgc: &cfg.TLS, proto: config.ProtoODOH, name: "odoh"},
+		{dst: &s.h3Family, cfgc: &cfg.QUIC, proto: config.ProtoODOH3, name: "odoh3"},
 		{dst: &s.tlcpFamily, cfgc: &cfg.TLCP, proto: config.ProtoODOHTLCP, name: "odoh_tlcp"},
 	} {
 		if fam.cfgc.Port == "" {
 			continue // family off
 		}
-		f, err := newFamily(fam.proto, fam.name, fam.cfgc)
+		f, err := resolveFamily(fam.proto, fam.name, fam.cfgc)
 		if err != nil {
 			return nil, err
 		}
-		f.rides = fam.cfgc.Rides
+		f.viaDOH = fam.cfgc.ViaDOH
 		*fam.dst = f
 	}
-	if s.tlsFamily == nil && s.quicFamily == nil && s.tlcpFamily == nil {
+	if s.dohFamily == nil && s.h3Family == nil && s.tlcpFamily == nil {
 		return s, nil
 	}
 	// One HPKE identity for every family: any target/dual family derives
 	// the shared key pair once (a fixed seed reproduces the same keys —
 	// restarts and families all converge on one logical target).
-	for _, f := range []*family{s.tlsFamily, s.quicFamily, s.tlcpFamily} {
+	for _, f := range []*familyState{s.dohFamily, s.h3Family, s.tlcpFamily} {
 		if f == nil || (f.mode != config.ODoHModeTarget && f.mode != config.ODoHModeDual) {
 			continue
 		}
-		seed, err := seed(cfg.KeySeed)
+		seed, err := keySeed(cfg.KeySeed)
 		if err != nil {
 			return nil, err
 		}
@@ -182,11 +125,11 @@ func New(handler edns.DNSHandler, trustedProxies []*net.IPNet, cfg *Config) (*Se
 	// destination policy is strict by default (public targets only,
 	// private ones by explicit opt-in — otherwise a door into the
 	// operator's own network).
-	for _, f := range []*family{s.tlsFamily, s.quicFamily, s.tlcpFamily} {
+	for _, f := range []*familyState{s.dohFamily, s.h3Family, s.tlcpFamily} {
 		if f == nil || (f.mode != config.ODoHModeRelay && f.mode != config.ODoHModeDual) {
 			continue
 		}
-		log.Infof("TLS: oDoH (%s) relay target ports: %v", f.name, f.relayPortList())
+		log.Infof("TLS: oDoH (%s) relay target ports: %v", f.name, f.allowPortList())
 		f.relayClient = s.newRelayClient(f)
 		if f.relayAllowPrivate {
 			log.Warnf("TLS: oDoH (%s) relay allows private targets (relay_allow_private) — reachable by any client", f.name)
@@ -198,9 +141,9 @@ func New(handler edns.DNSHandler, trustedProxies []*net.IPNet, cfg *Config) (*Se
 	return s, nil
 }
 
-// newFamily resolves one transport family's block: serving mode and
+// resolveFamily resolves one transport family's block: serving mode and
 // normalized endpoint paths.
-func newFamily(proto, name string, c *Family) (*family, error) {
+func resolveFamily(proto, name string, c *Family) (*familyState, error) {
 	switch c.Mode {
 	case "", config.ODoHModeTarget, config.ODoHModeRelay, config.ODoHModeDual:
 	default:
@@ -223,11 +166,11 @@ func newFamily(proto, name string, c *Family) (*family, error) {
 	for _, p := range ports {
 		relayPorts[p] = struct{}{}
 	}
-	return &family{
+	return &familyState{
 		proto:              proto,
 		name:               name,
 		port:               c.Port,
-		rides:              c.Rides,
+		viaDOH:             c.ViaDOH,
 		mode:               cmp.Or(c.Mode, config.ODoHModeTarget),
 		targetPath:         normalize(c.TargetPath, config.DefaultODoHTargetPath),
 		relayPath:          normalize(c.RelayPath, config.DefaultODoHRelayPath),
@@ -238,9 +181,9 @@ func newFamily(proto, name string, c *Family) (*family, error) {
 	}, nil
 }
 
-// relayPortList returns the family's target-port allowlist sorted for
+// allowPortList returns the family's target-port allowlist sorted for
 // stable logs.
-func (f *family) relayPortList() []int {
+func (f *familyState) allowPortList() []int {
 	out := make([]int, 0, len(f.relayPorts))
 	for p := range f.relayPorts {
 		out = append(out, p)
@@ -249,45 +192,64 @@ func (f *family) relayPortList() []int {
 	return out
 }
 
-// seed decodes the configured hex HPKE key seed, or generates a random one.
-func seed(hexSeed string) ([]byte, error) {
+// keySeed decodes the configured hex HPKE key seed, or generates a random
+// one.
+func keySeed(hexSeed string) ([]byte, error) {
 	if hexSeed == "" {
-		s := make([]byte, keySeedSize)
-		if _, err := rand.Read(s); err != nil {
+		seed := make([]byte, keySeedSize)
+		if _, err := rand.Read(seed); err != nil {
 			return nil, fmt.Errorf("generate oDoH seed: %w", err)
 		}
-		return s, nil
+		return seed, nil
 	}
-	s, err := hex.DecodeString(hexSeed)
+	seed, err := hex.DecodeString(hexSeed)
 	if err != nil {
 		return nil, fmt.Errorf("decode odoh key_seed: %w", err)
 	}
-	if len(s) < keySeedSize {
-		return nil, fmt.Errorf("odoh key_seed too short: %d bytes, want at least %d", len(s), keySeedSize)
+	if len(seed) < keySeedSize {
+		return nil, fmt.Errorf("odoh key_seed too short: %d bytes, want at least %d", len(seed), keySeedSize)
 	}
-	return s, nil
+	return seed, nil
 }
 
-// TLS reports the resolved TLS-family state (zero value = family off).
-func (s *Service) TLS() FamilyStatus { return s.familyStatus(s.tlsFamily) }
-
-// QUIC reports the resolved QUIC-family state (zero value = family off).
-func (s *Service) QUIC() FamilyStatus { return s.familyStatus(s.quicFamily) }
-
-// TLCP reports the resolved TLCP-family state (zero value = family off).
-func (s *Service) TLCP() FamilyStatus { return s.familyStatus(s.tlcpFamily) }
-
-func (s *Service) familyStatus(f *family) FamilyStatus {
-	if s == nil || f == nil {
+// TLSStatus reports the resolved TLS-family state (zero value = family
+// off).  Nil-safe: a service the wiring never built reports off.
+func (s *Service) TLSStatus() FamilyStatus {
+	if s == nil {
 		return FamilyStatus{}
 	}
-	return FamilyStatus{Enabled: true, Rides: f.rides, Port: f.port, Mode: f.mode, TargetPath: f.targetPath}
+	return s.familyStatus(s.dohFamily)
 }
 
-// Rotator returns the shared key rotator and its tick period (nil, 0 when
-// rotation is off): the tls server ticks it from its startup errgroup so
+// QUICStatus reports the resolved QUIC-family state (zero value = family
+// off).  Nil-safe.
+func (s *Service) QUICStatus() FamilyStatus {
+	if s == nil {
+		return FamilyStatus{}
+	}
+	return s.familyStatus(s.h3Family)
+}
+
+// TLCPStatus reports the resolved TLCP-family state (zero value = family
+// off).  Nil-safe.
+func (s *Service) TLCPStatus() FamilyStatus {
+	if s == nil {
+		return FamilyStatus{}
+	}
+	return s.familyStatus(s.tlcpFamily)
+}
+
+func (s *Service) familyStatus(f *familyState) FamilyStatus {
+	if f == nil {
+		return FamilyStatus{}
+	}
+	return FamilyStatus{Enabled: true, ViaDOH: f.viaDOH, Port: f.port, Mode: f.mode, TargetPath: f.targetPath}
+}
+
+// KeyRotation returns the shared key rotator and its tick period (nil, 0
+// when rotation is off): the wiring ticks it from a background task so
 // every family's readers see the fresh ring.
-func (s *Service) Rotator() (*odohcrypto.Rotator, time.Duration) {
+func (s *Service) KeyRotation() (*odohcrypto.Rotator, time.Duration) {
 	if s == nil || s.rotator == nil {
 		return nil, 0
 	}

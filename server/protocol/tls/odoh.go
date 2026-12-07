@@ -46,7 +46,7 @@ func (s *Server) startODoHServer(port string) error {
 		s.listenerMu.Unlock()
 
 		odohSrv := &http.Server{
-			Handler:           s.cfg.ODOH.StandaloneHandler(),
+			Handler:           s.cfg.ODOHStandalone,
 			ReadHeaderTimeout: config.DefaultHTTPReadHeaderTimeout,
 			WriteTimeout:      config.DefaultHTTPServerWriteTimeout,
 			IdleTimeout:       config.DefaultHTTPServerIdleTimeout,
@@ -68,8 +68,6 @@ func (s *Server) startODoHServer(port string) error {
 			return nil
 		})
 	}
-	if st := s.cfg.ODOH.TLS(); st.Enabled {
-		log.Infof("TLS: oDoH server started on %v (mode %s, target %s)", addrs, st.Mode, st.TargetPath)
-	}
+	log.Infof("TLS: oDoH server started on %v", addrs)
 	return nil
 }

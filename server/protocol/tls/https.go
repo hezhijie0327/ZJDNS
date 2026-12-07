@@ -55,7 +55,7 @@ func (s *Server) startDOHServer(port string) error {
 		// wraps eTLS), which lets Serve() auto-configure HTTP/2; ALPN "h2"
 		// conns are then dispatched to the bundled h2 server.
 		dohSrv := &http.Server{
-			Handler:           http.HandlerFunc(s.ServeHTTP),
+			Handler:           s.dohHandler, // wrapped: carries the injected oDoH DoH-family middleware
 			ReadHeaderTimeout: config.DefaultHTTPReadHeaderTimeout,
 			WriteTimeout:      config.DefaultHTTPServerWriteTimeout,
 			IdleTimeout:       config.DefaultHTTPServerIdleTimeout,
@@ -88,13 +88,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	// The oDoH families ride the DoH listeners: the odoh3 (QUIC) family on
-	// the DoH3 listener for HTTP/3 requests, the odoh (TLS) family on the
-	// DoH listener for the rest.  Route their endpoints before DoH parsing.
-	if s.cfg.ODOH.Route(w, r, strings.HasPrefix(r.Proto, "HTTP/3")) {
-		return
-	}
-
 	expectedPath := s.cfg.HTTPSEndpoint
 	if expectedPath == "" {
 		expectedPath = config.DefaultQueryPath

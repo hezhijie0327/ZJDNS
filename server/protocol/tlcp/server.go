@@ -14,7 +14,6 @@ import (
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
-	odohsvc "zjdns/server/protocol/odoh"
 
 	"gitee.com/Trisia/gotlcp/dtlcp"
 	"gitee.com/Trisia/gotlcp/tlcp"
@@ -77,10 +76,10 @@ type Options struct {
 	DOHPort     string
 	DOHEndpoint string
 	DTLCPPort   string
-	// ODOH is the shared oDoH (RFC 9230) service; when set (and a DoH port
-	// is configured) the odoh_tlcp family rides this listener's DoH
-	// handler — see odoh.go.
-	ODOH *odohsvc.Service
+	// ODOHMiddleware is the oDoH routing middleware for the odoh_tlcp
+	// family, injected by the wiring (see odoh.go); nil = oDoH off on
+	// this listener.
+	ODOHMiddleware func(http.Handler) http.Handler
 }
 
 func New(opts *Options) (*Server, error) {
@@ -177,7 +176,7 @@ func New(opts *Options) (*Server, error) {
 		serverCtx:   serverCtx,
 		dotConns:    make(map[net.Conn]struct{}),
 	}
-	s.dohHTTP = wrapODOH(opts.ODOH, http.HandlerFunc(s.serveDOH))
+	s.dohHTTP = applyODOH(opts.ODOHMiddleware, http.HandlerFunc(s.serveDOH))
 
 	displayCertificateInfo(&signCert)
 

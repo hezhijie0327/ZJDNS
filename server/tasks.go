@@ -17,6 +17,7 @@ import (
 // startBackgroundTasks launches all background goroutines owned by the server.
 func (s *Server) startBackgroundTasks() {
 	s.startCookieRotation()
+	s.startODOHKeyRotation()
 	s.startECSRefresh()
 	s.startPrefetchCooldownCleanup()
 	s.startPoolReap()
@@ -65,6 +66,21 @@ func (s *Server) runBackgroundTicker(name string, interval time.Duration, fn fun
 				return nil
 			}
 		}
+	})
+}
+
+// startODOHKeyRotation ticks the shared oDoH target-key rotator (RFC 9230
+// §5 daily-rotation recommendation): a fresh keypair per period, retired
+// keys stay decryptable for the overlap.  No-op when the oDoH service is
+// absent or rotation is off.
+func (s *Server) startODOHKeyRotation() {
+	rotator, period := s.odoh.KeyRotation()
+	if rotator == nil {
+		return
+	}
+	s.runBackgroundTicker("oDoH key rotation", period, func() {
+		fresh := rotator.Rotate(time.Now())
+		log.Infof("TLS: oDoH target key rotated (key_id %x, %d retired key(s) decryptable)", fresh.KeyID(), rotator.RetiredCount())
 	})
 }
 

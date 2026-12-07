@@ -137,7 +137,7 @@ func (s *Server) HandleHTTP3FromPacketConn(pc net.PacketConn) error {
 		// Same stream bounds and HTTP-layer idle timeout as the standalone
 		// path — a shared-port client could otherwise open 64k streams per
 		// connection.
-		s.h3Server = &http3.Server{Handler: s, IdleTimeout: config.DefaultQUICServerIdleTimeout}
+		s.h3Server = &http3.Server{Handler: s.h3Handler, IdleTimeout: config.DefaultQUICServerIdleTimeout}
 	}
 	s.listenerMu.Unlock()
 

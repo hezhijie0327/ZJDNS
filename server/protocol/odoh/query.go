@@ -18,11 +18,12 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
-// serveQuery handles an oDoH target exchange: validate the HTTP envelope
-// (RFC 9230 §4.1), decrypt the query, resolve it through the middleware
-// chain, and encrypt the answer under the query's HPKE context (§8).  DNS
-// failures (SERVFAIL etc.) stay inside the encrypted 2xx body, mirroring DoH.
-func (s *Service) serveQuery(w http.ResponseWriter, r *http.Request, f *family) {
+// serveTargetQuery handles an oDoH target exchange: validate the HTTP
+// envelope (RFC 9230 §4.1), decrypt the query, resolve it through the
+// middleware chain, and encrypt the answer under the query's HPKE context
+// (§8).  DNS failures (SERVFAIL etc.) stay inside the encrypted 2xx body,
+// mirroring DoH.
+func (s *Service) serveTargetQuery(w http.ResponseWriter, r *http.Request, f *familyState) {
 	if s == nil || s.handler == nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
@@ -49,7 +50,7 @@ func (s *Service) serveQuery(w http.ResponseWriter, r *http.Request, f *family) 
 		http.Error(w, "error while parsing oblivious query", http.StatusBadRequest)
 		return
 	}
-	plain, rctx, err := odoh.OpenQuery(msg, s.targetRing())
+	plain, replyCtx, err := odoh.OpenQuery(msg, s.targetRing())
 	if errors.Is(err, odoh.ErrUnknownKeyID) {
 		// RFC 9230 §8 step 1: unknown key_id is an authorization failure.
 		http.Error(w, "unknown key id", http.StatusUnauthorized)
@@ -98,7 +99,7 @@ func (s *Service) serveQuery(w http.ResponseWriter, r *http.Request, f *family) 
 		}
 	}
 
-	rmsg, err := rctx.SealResponse(response.Data[dns.MsgPrefixSize:])
+	sealed, err := replyCtx.SealResponse(response.Data[dns.MsgPrefixSize:])
 	if err != nil {
 		if log.IsDebug() {
 			log.Debugf("TLS: oDoH seal response failed for %s: %v", r.URL.String(), err)
@@ -111,5 +112,5 @@ func (s *Service) serveQuery(w http.ResponseWriter, r *http.Request, f *family) 
 	// (RFC 9230 §4.1).
 	w.Header().Set("Cache-Control", "no-store")
 	//nolint:gosec // G705: oDoH wire format, not user-facing HTML
-	_, _ = w.Write(rmsg.Marshal())
+	_, _ = w.Write(sealed.Marshal())
 }

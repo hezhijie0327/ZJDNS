@@ -95,7 +95,7 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 	// The oDoH service is built once and injected into every transport
 	// that routes one of its families: the TLS server (TLS + QUIC families
 	// and the standalone listener) and the HTTP-over-TLCP server (TLCP
-	// family, through UseDOH).
+	// family), all as plain HTTP middlewares/handlers.
 	if cfg.Server.Protocol.ODOH.Port != "" || cfg.Server.Protocol.ODOH3.Port != "" || cfg.Server.Protocol.ODOHTLCP.Port != "" {
 		p := &cfg.Server.Protocol
 		s.odoh, err = odoh.New(h, trustedProxies, &odoh.Config{
@@ -121,7 +121,10 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 			HTTPSEndpoint: cfg.Server.Protocol.HTTPS.Endpoint,
 			HTTP3Endpoint: cfg.Server.Protocol.HTTP3.Endpoint,
 
-			ODOH: s.odoh,
+			// The oDoH middlewares are plain http middlewares — the tls
+			// server never sees the service behind them.
+			ODOHDOH: s.odoh.DOHMiddleware(),
+			ODOHH3:  s.odoh.H3Middleware(),
 
 			SelfSigned: cfg.Server.Certificate.TLS.SelfSigned,
 			CertFile:   cfg.Server.Certificate.TLS.CertFile,
@@ -148,6 +151,20 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 		if http3PortShared {
 			tlsCfg.SkipHTTP3 = true
 		}
+		// The oDoH family logs live with the wiring — the only place that
+		// sees all three transports at once.  The TLS family without a
+		// DoH listener to ride mounts the standalone listener instead.
+		if st := s.odoh.TLSStatus(); st.Enabled {
+			if st.ViaDOH {
+				log.Infof("TLS: oDoH served on the DoH listener (port %s, mode %s, target %s)", st.Port, st.Mode, st.TargetPath)
+			} else {
+				tlsCfg.ODOHStandalonePort = st.Port
+				tlsCfg.ODOHStandalone = s.odoh.StandaloneHandler()
+			}
+		}
+		if st := s.odoh.QUICStatus(); st.Enabled {
+			log.Infof("TLS: oDoH3 served on the DoH3 listener (mode %s, target %s)", st.Mode, st.TargetPath)
+		}
 		tlsSrv, err := tls.New(h, &tlsCfg)
 		if err != nil {
 			return fmt.Errorf("TLS server init: %w", err)
@@ -158,7 +175,7 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 	// Create the TLCP server before the shared Manager so that TLCP-side
 	// handlers can be wired into the shared config.
 	if cfg.Server.Certificate.TLCP.IsEnabled() && (cfg.Server.Protocol.TLCP != "" || cfg.Server.Protocol.HTTPTLCP.Port != "" || cfg.Server.Protocol.DTLCP != "") {
-		if st := s.odoh.TLCP(); st.Enabled {
+		if st := s.odoh.TLCPStatus(); st.Enabled {
 			log.Infof("TLCP: oDoH served on the DoH-TLCP listener (port %s, mode %s, target %s)", st.Port, st.Mode, st.TargetPath)
 		}
 		tlcpSrv, err := servertlcp.New(&servertlcp.Options{
@@ -171,7 +188,7 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 			// The odoh_tlcp family rides the DoH-TLCP listener: the TLCP
 			// server wraps its DoH handler with the service's middleware
 			// (validation pins odoh_tlcp.port to http_tlcp.port).
-			ODOH: s.odoh,
+			ODOHMiddleware: s.odoh.TLCPMiddleware(),
 		})
 		if err != nil {
 			return fmt.Errorf("TLCP server init: %w", err)
@@ -364,8 +381,9 @@ func odohRotationPeriod(v string) time.Duration {
 }
 
 // odohFamilyConfig converts one oDoH transport family's listener block to
-// the tls server's endpoint config.
-func odohFamilyConfig(f *config.ODoHSettings, rides bool) odoh.Family {
+// the odoh service's family config; viaDOH records whether the DoH handlers
+// route it (port equality for the TLS family, inherent for the riders).
+func odohFamilyConfig(f *config.ODoHSettings, viaDOH bool) odoh.Family {
 	return odoh.Family{
 		Port:               f.Port,
 		Mode:               f.Mode,
@@ -375,6 +393,6 @@ func odohFamilyConfig(f *config.ODoHSettings, rides bool) odoh.Family {
 		RelayAllowPrivate:  f.RelayAllowPrivate,
 		RelaySkipTLSVerify: f.RelaySkipTLSVerify,
 		RelayAllowPorts:    f.RelayAllowPorts,
-		Rides:              rides,
+		ViaDOH:             viaDOH,
 	}
 }
