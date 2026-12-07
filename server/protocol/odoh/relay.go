@@ -25,10 +25,14 @@ import (
 	"zjdns/internal/resolv"
 )
 
-// relayTarget is the validated routing of one relay request: a URL host
-// (host[:port]) and an absolute path.
+// relayTarget is the validated routing of one relay request, parsed once
+// from the query parameters: the canonical URL host (host[:port]), the bare
+// hostname, the effective TLS port (default 443 — the relay always
+// forwards over TLS, RFC 9230 §4.1), and the absolute path.
 type relayTarget struct {
 	host string
+	name string
+	port int
 	path string
 }
 
@@ -64,39 +68,10 @@ var (
 	// relayDialer is the relay transport's underlying dialer.
 	relayDialer = &net.Dialer{KeepAlive: config.DefaultTCPKeepAlivePeriod}
 
-	errHopEmpty     = errors.New("empty hop")
 	errHopInvalid   = errors.New("invalid routing parameter")
 	errHopLoop      = errors.New("routing loop")
 	errTargetDenied = errors.New("target denied by relay policy")
 )
-
-// relayTargetPort extracts the target port of a parsed routing host
-// (parseHopHost guarantees the shape): default 443 when the host carries
-// no port.
-func relayTargetPort(host string) int {
-	if _, p, err := net.SplitHostPort(host); err == nil {
-		if n, err := strconv.Atoi(p); err == nil {
-			return n
-		}
-	}
-	return config.DefaultODoHRelayAllowPorts[0]
-}
-
-// relayPortAllowed reports whether port is on family f's target-port
-// allowlist.
-func (s *Service) relayPortAllowed(f *familyState, port int) bool {
-	_, ok := f.relayPorts[port]
-	return ok
-}
-
-// (relayTarget) portString returns the host's port, defaulting to 443 —
-// the relay always forwards over TLS (RFC 9230 §4.1).
-func (t relayTarget) portString() string {
-	if _, port, err := net.SplitHostPort(t.host); err == nil {
-		return port
-	}
-	return config.DefaultHTTPSPort
-}
 
 // relayTargetContext pins the target hostname into ctx.
 func relayTargetContext(ctx context.Context, host string) context.Context {
@@ -117,7 +92,7 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 		s.rejectRelay(w, http.StatusUnsupportedMediaType, proxyStatusRequestError, "only contentType oblivious-dns-message allowed")
 		return
 	}
-	target, err := parseRelayTarget(r.URL.Query(), r.Host)
+	target, err := parseRelayTarget(r.URL.RawQuery, r.Host)
 	if err != nil {
 		status, msg := http.StatusBadRequest, "invalid targethost or targetpath"
 		if errors.Is(err, errHopLoop) {
@@ -133,7 +108,7 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 	// prober — the same gap the DNSCrypt anonymized relay closes with
 	// allowed_ports.  Fail-closed: DefaultODoHRelayAllowPorts (443) unless
 	// the operator configures relay_allow_ports.
-	if !s.relayPortAllowed(f, relayTargetPort(target.host)) {
+	if _, allowed := f.relayPorts[target.port]; !allowed {
 		s.rejectRelay(w, http.StatusForbidden, proxyStatusRequestDenied, "target port denied by relay policy")
 		return
 	}
@@ -153,7 +128,7 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 	// as the TLS ServerName (certificate verification and SNI stay bound to
 	// the name the client chose while the connection itself can only reach
 	// the address the destination policy approved).
-	dialIP, err := s.resolveTarget(r.Context(), target.host, f.relayAllowPrivate)
+	dialIP, err := s.resolveTarget(r.Context(), target.name, f.relayAllowPrivate)
 	if err != nil {
 		if log.IsDebug() {
 			log.Debugf("TLS: oDoH relay target %s denied: %v", target.host, err)
@@ -165,15 +140,11 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 		}
 		return
 	}
-	next := &url.URL{Scheme: "https", Host: net.JoinHostPort(dialIP.String(), target.portString()), Path: target.path}
+	next := &url.URL{Scheme: "https", Host: net.JoinHostPort(dialIP.String(), strconv.Itoa(target.port)), Path: target.path}
 	//nolint:gosec // G704: forwarding to the client-named target IS the oDoH relay contract (RFC 9230 §4.1); the URL host is the relay-validated address, the hostname rides the dial context for certificate verification, and the payload is HPKE ciphertext this relay cannot read.
-	// ServerName must be the bare hostname — a port-suffixed name breaks
-	// the handshake.
-	targetName, _, nameErr := net.SplitHostPort(target.host)
-	if nameErr != nil {
-		targetName = strings.Trim(target.host, "[]")
-	}
-	req, err := http.NewRequestWithContext(relayTargetContext(r.Context(), targetName), http.MethodPost, next.String(), bytes.NewReader(body))
+	// targetName is the bare hostname — a port-suffixed name breaks the
+	// handshake.
+	req, err := http.NewRequestWithContext(relayTargetContext(r.Context(), target.name), http.MethodPost, next.String(), bytes.NewReader(body))
 	if err != nil {
 		s.rejectRelay(w, http.StatusBadRequest, proxyStatusRequestError, "invalid targethost or targetpath")
 		return
@@ -339,11 +310,8 @@ func checkHopAddr(ip netip.Addr) error {
 // resolveTarget resolves the target host and applies the destination
 // policy to every resolved address (public unicast only, unless the relay
 // opted in to private targets).  Returns the address the forward may dial.
-func (s *Service) resolveTarget(ctx context.Context, host string, allowPrivate bool) (netip.Addr, error) {
-	name, _, err := net.SplitHostPort(host)
-	if err != nil {
-		name = host
-	}
+// name is the bare hostname — parseRelayTarget already stripped the port.
+func (s *Service) resolveTarget(ctx context.Context, name string, allowPrivate bool) (netip.Addr, error) {
 	if name == "" {
 		return netip.Addr{}, fmt.Errorf("%w: empty target host", errTargetDenied)
 	}
@@ -377,22 +345,41 @@ func (s *Service) resolveTarget(ctx context.Context, host string, allowPrivate b
 }
 
 // parseRelayTarget validates the routing query of a relay request: exactly
-// the targethost and targetpath parameters, nothing else.  self is the
+// the targethost and targetpath parameters, nothing else — repeated or
+// unknown parameters are a non-conforming client and rejected.  self is the
 // authority the client used to reach this relay — a request naming it again
-// is a loop.
-func parseRelayTarget(q url.Values, self string) (relayTarget, error) {
-	if len(q) != 2 {
+// is a loop.  The routing is parsed once into the relayTarget fields every
+// later stage reads (port policy, dial address, TLS ServerName).
+func parseRelayTarget(rawQuery, self string) (relayTarget, error) {
+	var hostParam, path string
+	params := 0
+	unescapeErr := error(nil)
+	for pair := range strings.SplitSeq(rawQuery, "&") {
+		key, value, _ := strings.Cut(pair, "=")
+		params++
+		switch key {
+		case "targethost":
+			hostParam, unescapeErr = url.QueryUnescape(value)
+		case "targetpath":
+			path, unescapeErr = url.QueryUnescape(value)
+		default:
+			return relayTarget{}, errHopInvalid
+		}
+		if unescapeErr != nil {
+			return relayTarget{}, errHopInvalid
+		}
+	}
+	if params != 2 {
 		return relayTarget{}, errHopInvalid
 	}
-	host, err := parseHopHost(q.Get("targethost"))
-	path := q.Get("targetpath")
+	host, name, port, err := parseHopHost(hostParam)
 	if err != nil || !validTargetPath(path) {
 		return relayTarget{}, errHopInvalid
 	}
 	if self != "" && hopAuthority(host) == hopAuthority(self) {
 		return relayTarget{}, errHopLoop
 	}
-	return relayTarget{host: host, path: path}, nil
+	return relayTarget{host: host, name: name, port: port, path: path}, nil
 }
 
 // hopAuthority normalizes a routing host to its URL authority: lower-cased
@@ -406,50 +393,51 @@ func hopAuthority(host string) string {
 }
 
 // parseHopHost validates a routing host — DNS name, IP literal, or either
-// with a port — and returns it in canonical URL form: IPv6 literals are
-// always bracketed, and an IPv6 literal without a port gains the default
-// one.  Only these shapes pass, so no userinfo or delimiter can smuggle a
-// different URL past the routing checks.  An empty host reports
-// errHopEmpty.
-func parseHopHost(host string) (string, error) {
-	if host == "" {
-		return "", errHopEmpty
+// with a port — and returns it in canonical URL form plus its bare hostname
+// and effective port (default 443, RFC 9230 §4.1).  Only these shapes pass,
+// so no userinfo or delimiter can smuggle a different URL past the routing
+// checks.  An empty host reports errHopInvalid.
+func parseHopHost(host string) (canonical, name string, port int, err error) {
+	if host == "" || len(host) > maxHopHostLen {
+		return "", "", 0, errHopInvalid
 	}
-	if len(host) > maxHopHostLen {
-		return "", errHopInvalid
-	}
-	name, port := host, ""
-	if h, p, err := net.SplitHostPort(host); err == nil {
-		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 || h == "" {
-			return "", errHopInvalid
+	name, portStr := host, ""
+	if h, p, splitErr := net.SplitHostPort(host); splitErr == nil {
+		n, atoiErr := strconv.Atoi(p)
+		if atoiErr != nil || n < 1 || n > 65535 || h == "" {
+			return "", "", 0, errHopInvalid
 		}
-		name, port = h, p
+		name, portStr = h, p
+		port = n
 	} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		name = host[1 : len(host)-1]
 	}
-	if ip, err := netip.ParseAddr(name); err == nil {
+	if ip, parseErr := netip.ParseAddr(name); parseErr == nil {
 		switch {
-		case port != "":
-			return net.JoinHostPort(name, port), nil
+		case portStr != "":
+			return net.JoinHostPort(name, portStr), name, port, nil
 		case ip.Is6():
-			return net.JoinHostPort(ip.String(), config.DefaultODoHPort), nil
+			return net.JoinHostPort(ip.String(), config.DefaultODoHPort), ip.String(), config.DefaultODoHRelayAllowPorts[0], nil
 		default:
-			return host, nil
+			return host, name, config.DefaultODoHRelayAllowPorts[0], nil
 		}
 	}
 	for label := range strings.SplitSeq(name, ".") {
 		if label == "" || len(label) > 63 {
-			return "", errHopInvalid
+			return "", "", 0, errHopInvalid
 		}
 		for _, c := range label {
 			switch {
 			case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '-':
 			default:
-				return "", errHopInvalid
+				return "", "", 0, errHopInvalid
 			}
 		}
 	}
-	return host, nil
+	if portStr == "" {
+		port = config.DefaultODoHRelayAllowPorts[0]
+	}
+	return host, name, port, nil
 }
 
 // validTargetPath validates a routing path parameter: rooted, bounded, and

@@ -19,15 +19,12 @@ import (
 )
 
 // serveTargetQuery handles an oDoH target exchange: validate the HTTP
-// envelope (RFC 9230 §4.1), decrypt the query, resolve it through the
-// middleware chain, and encrypt the answer under the query's HPKE context
-// (§8).  DNS failures (SERVFAIL etc.) stay inside the encrypted 2xx body,
-// mirroring DoH.
-func (s *Service) serveTargetQuery(w http.ResponseWriter, r *http.Request, f *familyState) {
-	if s == nil || s.handler == nil {
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
+// envelope (RFC 9230 §4.1), decrypt the query under the service's key ring,
+// resolve it through the middleware chain, and encrypt the answer under the
+// query's HPKE context (§8).  DNS failures (SERVFAIL etc.) stay inside the
+// encrypted 2xx body, mirroring DoH.  ring is the decryptable key ring the
+// dispatcher resolved once for this request.
+func (s *Service) serveTargetQuery(w http.ResponseWriter, r *http.Request, f *familyState, ring *odoh.KeyRing) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "only POST is allowed", http.StatusMethodNotAllowed)
@@ -50,7 +47,7 @@ func (s *Service) serveTargetQuery(w http.ResponseWriter, r *http.Request, f *fa
 		http.Error(w, "error while parsing oblivious query", http.StatusBadRequest)
 		return
 	}
-	plain, replyCtx, err := odoh.OpenQuery(msg, s.targetRing())
+	plain, replyCtx, err := odoh.OpenQuery(msg, ring)
 	if errors.Is(err, odoh.ErrUnknownKeyID) {
 		// RFC 9230 §8 step 1: unknown key_id is an authorization failure.
 		http.Error(w, "unknown key id", http.StatusUnauthorized)
@@ -67,7 +64,9 @@ func (s *Service) serveTargetQuery(w http.ResponseWriter, r *http.Request, f *fa
 	// around the bare oDoH plaintext before Unpack (same convention as the
 	// TCP frame path).
 	req := new(dns.Msg)
-	req.Data = append(binary.BigEndian.AppendUint16(nil, uint16(len(plain.DNSMessage))), plain.DNSMessage...) //nolint:gosec // G115: RFC 9230 plaintext length is uint16-bounded
+	req.Data = make([]byte, 0, dns.MsgPrefixSize+len(plain.DNSMessage))
+	req.Data = binary.BigEndian.AppendUint16(req.Data, uint16(len(plain.DNSMessage))) //nolint:gosec // G115: RFC 9230 plaintext length is uint16-bounded
+	req.Data = append(req.Data, plain.DNSMessage...)
 	if err := req.Unpack(); err != nil {
 		http.Error(w, "unpacking oblivious query failed", http.StatusBadRequest)
 		return

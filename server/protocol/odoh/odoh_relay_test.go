@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -62,7 +63,15 @@ func odohTestAllowTargetPort(t *testing.T, s *Service, hopHost string) {
 	if s.dohFamily.relayPorts == nil {
 		s.dohFamily.relayPorts = map[int]struct{}{}
 	}
-	s.dohFamily.relayPorts[relayTargetPort(hopHost)] = struct{}{}
+	_, port, err := net.SplitHostPort(hopHost)
+	if err != nil {
+		t.Fatalf("SplitHostPort(%q): %v", hopHost, err)
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatalf("port %q: %v", port, err)
+	}
+	s.dohFamily.relayPorts[n] = struct{}{}
 }
 
 // odohTestTrust makes the forwarding client trust the given roots.  The
@@ -155,11 +164,7 @@ func TestParseODoHTarget(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			q, err := url.ParseQuery(tc.rawQuery)
-			if err != nil {
-				t.Fatalf("parse query: %v", err)
-			}
-			target, err := parseRelayTarget(q, tc.self)
+			target, err := parseRelayTarget(tc.rawQuery, tc.self)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tc.wantErr)
 			}
@@ -188,7 +193,7 @@ func TestOdohParseHopHost(t *testing.T) {
 		{"[2001:db8::1]", "[2001:db8::1]:443", nil},
 		{"2001:db8::1", "[2001:db8::1]:443", nil},
 		{"::ffff:1.2.3.4", "[::ffff:1.2.3.4]:443", nil},
-		{"", "", errHopEmpty},
+		{"", "", errHopInvalid},
 		{"[::1]junk", "", errHopInvalid},
 		{"[::1]:8443]", "", errHopInvalid},
 		{"example.com:", "", errHopInvalid},
@@ -204,7 +209,7 @@ func TestOdohParseHopHost(t *testing.T) {
 		{strings.Repeat("a.", 127) + "com", "", errHopInvalid},
 	}
 	for _, tc := range tests {
-		got, err := parseHopHost(tc.in)
+		got, _, _, err := parseHopHost(tc.in)
 		if got != tc.want || !errors.Is(err, tc.wantErr) {
 			t.Errorf("parseHopHost(%q) = %q, %v; want %q, %v", tc.in, got, err, tc.want, tc.wantErr)
 		}
@@ -548,7 +553,7 @@ func TestRouteODOHCustomRelayPath(t *testing.T) {
 		r.Header.Set("Content-Type", config.MimeTypeODOH)
 		r.Host = host
 		w := httptest.NewRecorder()
-		s.routeFamily(w, r, s.dohFamily)
+		s.dispatch(w, r, s.dohFamily)
 		return w
 	}
 	if w := post("/relay", "relay.local"); w.Code != http.StatusLoopDetected {

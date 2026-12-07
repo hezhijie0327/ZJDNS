@@ -66,7 +66,10 @@ func (s *Service) StandaloneHandler() http.Handler {
 }
 
 // routeFamily reports whether r was an oDoH request of family f and served
-// it.
+// it.  The media-type gate on the target path is what lets the oDoH
+// endpoint and the DoH endpoint share one URL: a foreign-typed POST there
+// passes through to the DoH handler (RFC 9230 §4.1 names the media type
+// where the path cannot tell them apart).
 func (s *Service) routeFamily(w http.ResponseWriter, r *http.Request, f *familyState) bool {
 	if f == nil {
 		return false
@@ -86,15 +89,21 @@ func (s *Service) routeFamily(w http.ResponseWriter, r *http.Request, f *familyS
 
 // dispatch routes r within family f's path space: the target query
 // endpoint, the relay forwarding endpoint, and the well-known key config
-// endpoint.
+// endpoint.  Path-claimed — a request to the target path with a foreign
+// media type reaches serveTargetQuery's strict 415 (the standalone listener
+// has no DoH handler to pass through to).
 func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, f *familyState) {
 	switch r.URL.Path {
 	case f.targetPath:
-		if s.targetRing() == nil {
+		// One decryptable-ring resolution per request (RFC 9230 §8: the
+		// query opens under the current ring, retired keys inside the
+		// overlap window included).
+		ring := s.targetRing()
+		if ring == nil {
 			http.NotFound(w, r)
 			return
 		}
-		s.serveTargetQuery(w, r, f)
+		s.serveTargetQuery(w, r, f, ring)
 	case f.relayPath:
 		if f.relayClient == nil {
 			http.NotFound(w, r)
