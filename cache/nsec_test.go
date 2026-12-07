@@ -425,6 +425,11 @@ func TestSynthesizeNegative_DeepZonePick(t *testing.T) {
 // RFC 9824 §5.1 compact denial: an exact-match NSEC carrying the NXNAME bit
 // (e.g. cloudflare.com's compact NXDOMAIN form) proves the name itself does
 // not exist — synthesized as NXDOMAIN, not NODATA.
+// RFC 9824 §6: compact-denial (NXNAME) records are online-signed per query
+// and must NOT feed the aggressive interval index — their ranges prove
+// nothing beyond the queried name.  The plain cache serves the compact
+// denial for its own name (meta.CompactRestored); the aggressive index
+// declines so the fallback path stays in charge.
 func TestSynthesizeNegative_NSEC_CompactNXNAME(t *testing.T) {
 	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	soa := nsecTestSOA("example.com.", 3600, 900)
@@ -432,9 +437,13 @@ func TestSynthesizeNegative_NSEC_CompactNXNAME(t *testing.T) {
 	indexProof(t, s, "cat.example.com.", []dns.RR{compact},
 		[]dns.RR{soa, compact, nsecTestRRSIG(compact.Hdr.Name, dns.TypeNSEC, 0)})
 
-	rcode, _, ok := s.SynthesizeNegative("cat.example.com.", dns.TypeA, dns.ClassINET)
-	if !ok || rcode != dns.RcodeNameError {
-		t.Fatalf("compact NXNAME: ok=%v rcode=%d, want NXDOMAIN", ok, rcode)
+	if _, _, ok := s.SynthesizeNegative("cat.example.com.", dns.TypeA, dns.ClassINET); ok {
+		t.Fatal("synthesized from an indexed compact-denial (NXNAME) record — RFC 9824 §6 forbids reuse")
+	}
+	// A sibling name inside the compact record's degenerate range is likewise
+	// never answered from it.
+	if _, _, ok := s.SynthesizeNegative("dog.example.com.", dns.TypeA, dns.ClassINET); ok {
+		t.Fatal("synthesized from a compact record's fabricated interval")
 	}
 }
 
@@ -717,5 +726,209 @@ func TestSynthesizeWildcard_ExpiredCoveringNoSynthesis(t *testing.T) {
 	}
 	if _, _, ok := s.SynthesizeWildcard("dog.example.com.", dns.TypeA, dns.ClassINET); ok {
 		t.Fatal("SynthesizeWildcard synthesized from an expired covering interval")
+	}
+}
+
+// ── Synthesized proof-set completeness ───────────────────────────────────────
+// A downstream validator re-runs the same checks the synthesizer did, so the
+// response must carry every record the validator needs: RFC 4035 §5.4 for
+// NSEC (covering + wildcard denial), RFC 5155 §8.3-§8.4 for NSEC3 (CE match +
+// next-closer cover + wildcard cover).
+
+func TestSynthesizeNegative_NSEC_NXDOMAINProofSet(t *testing.T) {
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	soa := nsecTestSOA("example.com.", 3600, 900)
+	cover := nsecTestNSEC("albatross.example.com.", "elephant.example.com.", dns.TypeA, dns.TypeRRSIG)
+	wildProof := nsecTestNSEC("example.com.", "albatross.example.com.", dns.TypeSOA, dns.TypeNS, dns.TypeRRSIG)
+	indexProof(t, s, "cat.example.com.", []dns.RR{cover, wildProof},
+		[]dns.RR{soa, cover, wildProof})
+
+	rcode, auth, ok := s.SynthesizeNegative("dog.example.com.", dns.TypeA, dns.ClassINET)
+	if !ok || rcode != dns.RcodeNameError {
+		t.Fatalf("NXDOMAIN synthesis: ok=%v rcode=%d", ok, rcode)
+	}
+	if auth[0].Header().Name != "example.com." {
+		t.Fatalf("authority must lead with the zone SOA, got %s", auth[0].Header().Name)
+	}
+	// The §5.4 proof set: the covering NSEC AND the wildcard-covering NSEC
+	// (the wildcard at the covering interval's closest encloser), both with
+	// their RRSIGs.
+	owners := map[string]int{}
+	sigs := 0
+	for _, rr := range auth {
+		switch rr.(type) {
+		case *dns.NSEC:
+			owners[rr.Header().Name]++
+		case *dns.RRSIG:
+			sigs++
+		}
+	}
+	if owners["albatross.example.com."] != 1 || owners["example.com."] != 1 {
+		t.Fatalf("proof set incomplete, NSEC owners = %v", owners)
+	}
+	if sigs != 2 {
+		t.Fatalf("proof set must pair every NSEC with its RRSIGs, got %d", sigs)
+	}
+}
+
+func TestSynthesizeNegative_NSEC3_NXDOMAINProofSet(t *testing.T) {
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	soa := nsecTestSOA("example.com.", 3600, 900)
+	hApex := nsec3Hash(t, "example.com.")
+	hM := nsec3Hash(t, "m.example.com.")
+	hW := nsec3Hash(t, "*.example.com.")
+	loName, hiName := "", ""
+	for i := range 64 {
+		if loName == "" && nsec3Hash(t, "a"+string(rune('a'+i))+".example.com.") < hM {
+			loName = "a" + string(rune('a'+i)) + ".example.com."
+		}
+		if hiName == "" && nsec3Hash(t, "z"+string(rune('a'+i))+".example.com.") > hM {
+			hiName = "z" + string(rune('a'+i)) + ".example.com."
+		}
+		if loName != "" && hiName != "" {
+			break
+		}
+	}
+	hLo, hHi := nsec3Hash(t, loName), nsec3Hash(t, hiName)
+	apexRec := nsec3TestRecord(t, hApex, nsec3TestMaxHash, false, dns.TypeSOA, dns.TypeNS, dns.TypeRRSIG)
+	loRec := nsec3TestRecord(t, hLo, hHi, false, dns.TypeA, dns.TypeRRSIG)
+	hiRec := nsec3TestRecord(t, hHi, hApex, false, dns.TypeA, dns.TypeRRSIG)
+	wildRec := nsec3TestRecord(t, strings.Repeat("0", 32), bumpHash(hW), false, dns.TypeRRSIG)
+	indexProof(t, s, "m.example.com.", []dns.RR{apexRec, loRec, hiRec, wildRec},
+		[]dns.RR{soa, apexRec, loRec, hiRec, wildRec})
+
+	rcode, auth, ok := s.SynthesizeNegative("m.example.com.", dns.TypeA, dns.ClassINET)
+	if !ok || rcode != dns.RcodeNameError {
+		t.Fatalf("NSEC3 NXDOMAIN synthesis: ok=%v rcode=%d", ok, rcode)
+	}
+	// §8.3+§8.4: CE match (apex) + next-closer cover (lo) + wildcard cover.
+	owners := map[string]int{}
+	for _, rr := range auth {
+		if _, isSig := rr.(*dns.RRSIG); !isSig {
+			if _, isSOA := rr.(*dns.SOA); !isSOA {
+				owners[rr.Header().Name]++
+			}
+		}
+	}
+	if owners[hApex+".example.com."] != 1 || owners[hLo+".example.com."] != 1 || owners[strings.Repeat("0", 32)+".example.com."] != 1 {
+		t.Fatalf("§8.3/§8.4 proof set incomplete, NSEC3 owners = %v", owners)
+	}
+}
+
+func TestSynthesizeNegative_NSEC3_ExpiredWildcardCover(t *testing.T) {
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	soa := nsecTestSOA("example.com.", 3600, 900)
+	hApex := nsec3Hash(t, "example.com.")
+	hM := nsec3Hash(t, "m.example.com.")
+	hW := nsec3Hash(t, "*.example.com.")
+	loName, hiName := "", ""
+	for i := range 64 {
+		if loName == "" && nsec3Hash(t, "a"+string(rune('a'+i))+".example.com.") < hM {
+			loName = "a" + string(rune('a'+i)) + ".example.com."
+		}
+		if hiName == "" && nsec3Hash(t, "z"+string(rune('a'+i))+".example.com.") > hM {
+			hiName = "z" + string(rune('a'+i)) + ".example.com."
+		}
+		if loName != "" && hiName != "" {
+			break
+		}
+	}
+	hLo, hHi := nsec3Hash(t, loName), nsec3Hash(t, hiName)
+	apexRec := nsec3TestRecord(t, hApex, nsec3TestMaxHash, false, dns.TypeSOA, dns.TypeNS, dns.TypeRRSIG)
+	loRec := nsec3TestRecord(t, hLo, hHi, false, dns.TypeA, dns.TypeRRSIG)
+	hiRec := nsec3TestRecord(t, hHi, hApex, false, dns.TypeA, dns.TypeRRSIG)
+	wildRec := nsec3TestRecord(t, strings.Repeat("0", 32), bumpHash(hW), false, dns.TypeRRSIG)
+	indexProof(t, s, "m.example.com.", []dns.RR{apexRec, loRec, hiRec, wildRec},
+		[]dns.RR{soa, apexRec, loRec, hiRec, wildRec})
+
+	// Age ONLY the wildcard-cover interval: its evidence has expired, so the
+	// wildcard might have been created since — synthesis must fall back even
+	// though the next-closer cover is still live.
+	for _, zone := range s.nsecZones {
+		for _, r := range zone.ranges {
+			if r.owner == strings.Repeat("0", 32) {
+				r.ts -= int64(r.ttl) + 1
+			}
+		}
+	}
+	if _, _, ok := s.SynthesizeNegative("m.example.com.", dns.TypeA, dns.ClassINET); ok {
+		t.Fatal("NXDOMAIN synthesized from an expired wildcard-cover proof (RFC 8198 App. B: discard untrustworthy NSEC)")
+	}
+}
+
+func TestSynthesizeNegative_NSEC3_ExpiredClosestEncloser(t *testing.T) {
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	soa := nsecTestSOA("example.com.", 3600, 900)
+	hApex := nsec3Hash(t, "example.com.")
+	hM := nsec3Hash(t, "m.example.com.")
+	hW := nsec3Hash(t, "*.example.com.")
+	loName, hiName := "", ""
+	for i := range 64 {
+		if loName == "" && nsec3Hash(t, "a"+string(rune('a'+i))+".example.com.") < hM {
+			loName = "a" + string(rune('a'+i)) + ".example.com."
+		}
+		if hiName == "" && nsec3Hash(t, "z"+string(rune('a'+i))+".example.com.") > hM {
+			hiName = "z" + string(rune('a'+i)) + ".example.com."
+		}
+		if loName != "" && hiName != "" {
+			break
+		}
+	}
+	hLo, hHi := nsec3Hash(t, loName), nsec3Hash(t, hiName)
+	apexRec := nsec3TestRecord(t, hApex, nsec3TestMaxHash, false, dns.TypeSOA, dns.TypeNS, dns.TypeRRSIG)
+	loRec := nsec3TestRecord(t, hLo, hHi, false, dns.TypeA, dns.TypeRRSIG)
+	hiRec := nsec3TestRecord(t, hHi, hApex, false, dns.TypeA, dns.TypeRRSIG)
+	wildRec := nsec3TestRecord(t, strings.Repeat("0", 32), bumpHash(hW), false, dns.TypeRRSIG)
+	indexProof(t, s, "m.example.com.", []dns.RR{apexRec, loRec, hiRec, wildRec},
+		[]dns.RR{soa, apexRec, loRec, hiRec, wildRec})
+
+	// Age ONLY the CE's exact record: a stale CE match no longer proves the
+	// ancestor exists — the walk must not complete on it.
+	for _, zone := range s.nsecZones {
+		for _, r := range zone.ranges {
+			if r.owner == hApex {
+				r.ts -= int64(r.ttl) + 1
+			}
+		}
+	}
+	if _, _, ok := s.SynthesizeNegative("m.example.com.", dns.TypeA, dns.ClassINET); ok {
+		t.Fatal("NXDOMAIN synthesized from an expired closest-encloser record")
+	}
+}
+
+// NODATA for qtype ANY would assert the name carries no data of any type —
+// the exact-match bitmap proves the opposite whenever it lists a type.
+func TestSynthesizeNegative_NSEC_ExactNODATA_AnyType(t *testing.T) {
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	soa := nsecTestSOA("example.com.", 3600, 900)
+	rec := nsecTestNSEC("cat.example.com.", "dog.example.com.", dns.TypeA, dns.TypeRRSIG)
+	wildProof := nsecTestNSEC("example.com.", "cat.example.com.", dns.TypeSOA, dns.TypeNS, dns.TypeRRSIG)
+	indexProof(t, s, "cat.example.com.", []dns.RR{rec, wildProof}, []dns.RR{soa, rec, wildProof})
+
+	if _, _, ok := s.SynthesizeNegative("cat.example.com.", dns.TypeANY, dns.ClassINET); ok {
+		t.Fatal("synthesized ANY-NODATA despite the bitmap listing A")
+	}
+	// NXDOMAIN synthesis is type-independent and stays allowed (Unbound parity).
+	rcode, _, ok := s.SynthesizeNegative("cow.example.com.", dns.TypeANY, dns.ClassINET)
+	if !ok || rcode != dns.RcodeNameError {
+		t.Fatalf("covering NXDOMAIN for ANY: ok=%v rcode=%d, want NXDOMAIN", ok, rcode)
+	}
+}
+
+// RFC 9824 white-lies variant: a minimally-covering NSEC whose next-name is
+// the "\000" successor sentinel, without the NXNAME bit — BIND9 refuses to
+// cache these (resolver.c has_000_label); the aggressive index must too.
+func TestIndexNegative_WhiteLieZeroLabel(t *testing.T) {
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	soa := nsecTestSOA("example.com.", 3600, 900)
+	whiteLie := nsecTestNSEC("cat.example.com.", "\x00.cat.example.com.", dns.TypeRRSIG, dns.TypeNSEC)
+	indexProof(t, s, "cat.example.com.", []dns.RR{whiteLie},
+		[]dns.RR{soa, whiteLie, nsecTestRRSIG(whiteLie.Hdr.Name, dns.TypeNSEC, 0)})
+
+	if _, _, ok := s.SynthesizeNegative("cat.example.com.", dns.TypeA, dns.ClassINET); ok {
+		t.Fatal("synthesized from a cached white-lies minimally-covering NSEC")
+	}
+	if _, _, ok := s.SynthesizeNegative("dog.example.com.", dns.TypeA, dns.ClassINET); ok {
+		t.Fatal("synthesized from a white-lies record's fabricated interval")
 	}
 }
