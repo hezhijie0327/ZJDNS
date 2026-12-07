@@ -730,7 +730,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ---
 
-## RFC 6761 — 特殊域名  `[RFC 6761: Proposed Standard]`  ⚠️
+## RFC 6761 — 特殊域名  `[RFC 6761: Proposed Standard]`  ✅
 
 **DNS 中具有特殊含义、不应全局解析的域名。**
 
@@ -746,8 +746,12 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ### 我们的实现
 
-- ⚠️ 部分满足：特殊域名按普通名字正常解析/缓存，但 RFC 6761 §6.3/§6.4 要求缓存解析器 SHOULD NOT 转发 localhost/test 查询（应本地应答）；ZJDNS 无 localhost 特判，直接转发上游（行为缺口，SHOULD 级）
-- 不做本地拦截——本地过滤属于策略选择，可由 zone 规则实现
+- Zone 中间件未命中分支做 §6 registry 本地应答（`server/handler/middleware/special.go`，journal 分类 `special`）——**zone 规则优先**：规则命中即按规则响应，未命中才走 registry 默认；zone 规则正是 RFC 要求的"启用上游解析的配置选项"（§6.1.4/§6.2.4）
+- `localhost.` / `*.localhost.`（§6.3.4）：A → 127.0.0.1、AAAA → ::1（AA=1，TTL `DefaultSpecialDomainTTL` 86400——协议定义数据不变），其余类型本地 NXDOMAIN
+- `test.` / `invalid.`（§6.2.4/§6.4.4）与私有地址反向区域 `10.in-addr.arpa.`、`16–31.172.in-addr.arpa.`、`168.192.in-addr.arpa.`（§6.1.4）：全部类型本地 NXDOMAIN（不设 AA——缓存拒绝而非权威语义），不转发上游
+- §6.5 example 域名刻意不做——RFC 明确缓存服务器 SHOULD NOT 特判，正常解析
+- 标签边界匹配（`contest.` 不误判 `test.`）；`.local`/`.onion` 不在本 RFC registry（RFC 6762/7686 领域），未含
+- 回归 `server/handler/middleware/special_test.go`
 
 ---
 
@@ -844,17 +848,16 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ---
 
-## RFC 6975 — Algorithm Understanding in DNSSEC  `[RFC 6975: Proposed Standard]`  ⚠️
+## RFC 6975 — Algorithm Understanding in DNSSEC  `[RFC 6975: Proposed Standard]`  ✅
 
 **EDNS0 选项 DAU（5）/DHU（6）/N3U（7）：解析器向权威宣告支持的签名/摘要/NSEC3 哈希算法。**
 
 ### 我们的实现
 
-- ⚠️ **不再向上游广告 DAU/DHU/N3U**（`edns/edns.go`）：广告是纯优化提示（权威可忽略，合法），
-  且实测发现部分权威（如腾讯 qq.com/tencent-cloud.net NS）会**静默丢弃**同时携带未知 EDNS
-  选项（如 MQTYPE-Query）与 RFC 6975 选项的查询——为兼容这类实现，出站查询不再携带。
-  ZJDNS 支持 DAU 列表 {8,10,13,14,15}（ED448 刻意排除）内的全部算法，权威按默认算法
-  签名即可验证，无功能损失
+- **不广告（§4.2.1，有意不做）**：验证递归解析器的广告只是 **MAY**——不广告从不是合规缺口；且实测部分权威（如腾讯 qq.com/tencent-cloud.net NS）会**静默丢弃**同时携带未知 EDNS 选项（如 MQTYPE-Query）与 RFC 6975 选项的查询。ZJDNS 支持 DAU 列表 {8,10,13,14,15}（ED448 刻意排除）内的全部算法，权威按默认算法签名即可验证，无功能损失
+- **透传（§4.2.2 MUST）**：`dnssec_enforce: false`（非验证解析器）时，客户端查询携带的 DAU/DHU/N3U 被复制到出站查询——`edns.ParseAlgoSignal`（EDNS 中间件解析存 `qctx.AlgoSignal`）→ `Question.Algo` 贯穿解析链 → `resolver.New` 在非验证模式下包装 `buildMsg` 附加（`edns.AttachAlgoSignal`）；验证模式永不广告/透传（§4.2.1，避免兼容性回归）。singleflight 下共享解析结果取 leader 的列表（多下游的合理近似）
+- 不带选项的查询出站不带任何信号；响应侧永不设置这些选项（§4.2.1/§4.2.2 MUST NOT）
+- 回归 `edns/algo_signal_test.go`、`server/resolver/algo_relay_test.go`、`server/handler/middleware/edns_algo_test.go`
 
 ---
 
@@ -944,7 +947,7 @@ Client ← [2字节长度][DNS响应] ← Server  (按序)
 
 - 服务端协商：查询带 TCPKEEPALIVE 选项且传输为流式（tcp/tls/tlcp）时，响应回告真实会话空闲超时（100ms 单位）——plain TCP 1200（`DefaultTCPIdleTimeout` 120s）、DoT/TLCP-DoT 600（`DefaultTCPPoolIdleTimeout` 60s），与监听器的逐消息 read deadline 一致（`edns.QueryTCPKeepalive` + `edns.TCPKeepaliveTimeout`，经 Response/EDNS 中间件接入 `ApplyToMessage`；回归 `TestResponseMiddleware_TCPKeepalive`）
 - 非 TCP 传输（UDP/DoQ/DNSCrypt/DTLS/DTLCP）与 DoH：选项被忽略不回告（§3.3.1 MUST ignore；DoH 接受函数自 2026-09 起忽略而非 FORMERR）
-- ⚠️ 客户端侧（§5.4 SHOULD，出站查询携带/校验对端 keepalive）未实现
+- 客户端侧（§3.2.1/§3.2.2）：池化流式出站查询（tcp/tls/tlcp）经 `pool.Conn.Exchange` 附加空 keepalive 选项（§3.2.1 客户端 MUST 省略 TIMEOUT 值，`edns.AttachTCPKeepalive` 幂等）；响应回告经 `edns.AdvertisedKeepalive` 解析——正值只约束**无 inflight 的空闲期**（readLoop 逐轮 arm + `afterExchange` 空闲时立即 re-arm，绝不掐断慢响应的等待），TIMEOUT=0 时该连接被池拒绝新查询（`IsFull`）且在全部 outstanding 交换排空后关闭（`closeWhenDrained`，§3.2.2），无回告保持 RFC 7766 默认（60s 池 idle）；回归 `server/upstream/pool/keepalive_test.go`
 - 历史：4cefad6 曾完整实现，b8682dc 中间件化重构时调用点硬编码 0 造成静默回归，c6aa391 误信"仍在工作"的注释删掉了残存助手——2026-09 重接
 - 探测：`./zjdns --probe --keepalive tcp://host:port`（协商查询 + 无选项对照，显示回告超时）
 
@@ -1000,7 +1003,7 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 - ECS 选项格式: FAMILY(2) + SOURCE PREFIX-LENGTH(1) + SCOPE PREFIX-LENGTH(1) + ADDRESS(变长)
 - 缓存按 ECS 地址最长前缀匹配分桶；Additional/Authority Section 记录不绑定网络
 - Birthday Attack 缓解：响应 ECS 必须回显查询的 FAMILY/ADDRESS/SOURCE PREFIX（`VerifyECSResponse`，不匹配 → SERVFAIL，防投毒）
-- ⚠️ REFUSED 时去除 ECS 重试：**未实现**（RFC 7871 建议项，暂无部署需求）
+- REFUSED 时去除 ECS 重试（§7.1.2/§7.3 MUST，对 ECS-aware resolver 而言是强制项）：转发 worker（forward.go）与递归权威 worker（ns_concurrent.go）在 REFUSED 且查询携带 SUBNET 时剥除选项以 `DefaultDNSQueryTimeout` 预算重试一次——镜像 MQTYPE optionless fallback 模式（`hasSUBNET`/`removeSUBNET`，`server/resolver/ecs_client.go`）；重试仍 REFUSED 则照旧丢弃（无循环），无 ECS 的 REFUSED 行为不变；剥除重试的成功响应不带 ECS 回显，`VerifyECSResponse(outbound, nil)` 通过不受影响；回归 `server/resolver/ecs_retry_test.go`
 
 ---
 
