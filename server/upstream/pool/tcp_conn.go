@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 	"zjdns/config"
+	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 
@@ -48,11 +49,23 @@ type Conn struct {
 	closeOnce sync.Once
 
 	segmentSize int // 0 = no segmentation
+
+	// keepaliveTimeout is the idle timeout honoured from the upstream's
+	// edns-tcp-keepalive advertisement (RFC 7828 §3.2.2), in nanoseconds;
+	// 0 = the DefaultTCPPoolIdleTimeout default, keepaliveCloseIdle = the
+	// upstream asked for the connection to be closed.
+	keepaliveTimeout atomic.Int64
 }
 
 // dnsIDMask bounds the per-connection tracking ID to the 16-bit DNS message
 // ID space.
 const dnsIDMask = 0xFFFF
+
+// keepaliveCloseIdle is the keepaliveTimeout sentinel for an upstream
+// edns-tcp-keepalive TIMEOUT of 0 (RFC 7828 §3.2.2/§3.4): the server asks
+// for the connection to be closed — no further queries are admitted, and it
+// closes once the outstanding exchanges have drained.
+const keepaliveCloseIdle int64 = -1
 
 func newConn(addr string, conn net.Conn, maxPipe int) *Conn {
 	if maxPipe <= 0 {
@@ -96,6 +109,12 @@ func (c *Conn) Exchange(ctx context.Context, msg *dns.Msg) (response *dns.Msg, e
 	if msg == nil {
 		return nil, errors.New("nil query message")
 	}
+	// RFC 7828 §3.2.1: signal keepalive on the pooled stream exchange — the
+	// option rides the query (OPTION-LENGTH 0, no TIMEOUT), and the
+	// advertisement in the response is honoured below.  Non-pooled fallback
+	// exchanges never reach here: their connection closes after one query,
+	// so keepalive would be meaningless.
+	edns.AttachTCPKeepalive(msg)
 	// msg.ID was rewritten to a tracking ID and Pack() captured it in
 	// msg.Data.  On failure the caller falls back to a transport that
 	// reuses msg.Data without re-Packing (miekg's Exchange) — a stale
@@ -114,6 +133,7 @@ func (c *Conn) Exchange(ctx context.Context, msg *dns.Msg) (response *dns.Msg, e
 		defer func() {
 			c.inFlight.Add(-1)
 			<-c.capacity
+			c.afterExchange()
 		}()
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -213,6 +233,8 @@ func (c *Conn) Exchange(ctx context.Context, msg *dns.Msg) (response *dns.Msg, e
 		if resp == nil {
 			return nil, ErrConnClosed
 		}
+		// RFC 7828 §3.2.2: honour the upstream's keepalive advertisement.
+		c.applyKeepalive(resp)
 		resp.ID = originalID
 		return resp, nil
 	case <-ctx.Done():
@@ -230,7 +252,16 @@ func (c *Conn) readLoop() {
 	var lengthBuf [zdnsutil.DNSFramePrefixLen]byte
 
 	for {
-		_ = c.conn.SetReadDeadline(time.Now().Add(config.DefaultTCPPoolIdleTimeout))
+		// The idle read deadline doubles as the in-flight response wait cap,
+		// so an honoured keepalive advertisement (RFC 7828 §3.2.2 — an idle
+		// timeout, not a response timeout) only applies while the connection
+		// has nothing in flight: a shorter advertisement must never clip a
+		// slow answer.
+		idle := config.DefaultTCPPoolIdleTimeout
+		if ka := c.keepaliveTimeout.Load(); ka > 0 && c.inFlightCount() == 0 {
+			idle = time.Duration(ka)
+		}
+		_ = c.conn.SetReadDeadline(time.Now().Add(idle))
 
 		if _, err := io.ReadFull(c.conn, lengthBuf[:]); err != nil {
 			if !errors.Is(err, io.EOF) {
@@ -334,6 +365,56 @@ func (c *Conn) readLoop() {
 	}
 }
 
+// applyKeepalive honours the upstream's edns-tcp-keepalive advertisement
+// (RFC 7828 §3.2.2): a positive TIMEOUT overrides the idle read deadline —
+// the armed one is replaced on the next idle arm (readLoop iteration or
+// afterExchange) rather than mid-read, so a short advertisement never clips
+// an outstanding answer; a TIMEOUT of 0 asks for the connection to be closed
+// once the outstanding exchanges have drained.  A response without the
+// option keeps the current behaviour (RFC 7766 default handling).
+func (c *Conn) applyKeepalive(resp *dns.Msg) {
+	units, ok := edns.AdvertisedKeepalive(resp)
+	if !ok {
+		return
+	}
+	if units == 0 {
+		if log.IsDebug() {
+			log.Debugf("TCPPOOL: %s requested keepalive close (RFC 7828 §3.2.2) — draining", c.addr)
+		}
+		c.keepaliveTimeout.Store(keepaliveCloseIdle)
+		c.closeWhenDrained()
+		return
+	}
+	c.keepaliveTimeout.Store(int64(time.Duration(units) * 100 * time.Millisecond))
+}
+
+// afterExchange runs when one exchange fully drains: close the connection
+// when the upstream requested it (RFC 7828 §3.2.2 TIMEOUT=0), and otherwise
+// re-arm the honoured idle deadline immediately — the readLoop may sit in a
+// read armed with the previous (up to 60s) idle timeout, and a shorter
+// advertisement must take effect without waiting for it to expire.
+func (c *Conn) afterExchange() {
+	ka := c.keepaliveTimeout.Load()
+	switch {
+	case ka == keepaliveCloseIdle:
+		c.closeWhenDrained()
+	case ka > 0:
+		if c.inFlightCount() == 0 && !c.closed.Load() {
+			_ = c.conn.SetReadDeadline(time.Now().Add(time.Duration(ka)))
+		}
+	}
+}
+
+// closeWhenDrained closes the connection once no exchange is in flight —
+// the RFC 7828 §3.2.2 close is deferred so outstanding responses are still
+// delivered to their waiters.  Called from exchange completion paths, where
+// this exchange's own in-flight slot is already released.
+func (c *Conn) closeWhenDrained() {
+	if c.inFlightCount() == 0 {
+		c.close()
+	}
+}
+
 func (c *Conn) close() {
 	c.closeOnce.Do(func() {
 		c.closed.Store(true)
@@ -351,10 +432,12 @@ func (c *Conn) close() {
 	})
 }
 
-// IsFull reports whether the connection has reached its maximum in-flight
-// query capacity. Uses an atomic counter to avoid the racy len(channel) call.
+// IsFull reports whether the connection is at its maximum in-flight query
+// capacity OR the upstream has requested a keepalive close (RFC 7828
+// §3.2.2 TIMEOUT=0) — either way the pool must not select it for new
+// queries.  Uses an atomic counter to avoid the racy len(channel) call.
 func (c *Conn) IsFull() bool {
-	return c.inFlight.Load() >= c.maxPipe
+	return c.inFlight.Load() >= c.maxPipe || c.keepaliveTimeout.Load() == keepaliveCloseIdle
 }
 
 // IsDead reports whether the connection has been closed.

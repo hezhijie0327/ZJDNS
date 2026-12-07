@@ -40,3 +40,44 @@ func TestTCPKeepaliveTimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestAttachTCPKeepalive(t *testing.T) {
+	AttachTCPKeepalive(nil) // must not panic
+
+	msg := new(dns.Msg)
+	AttachTCPKeepalive(msg)
+	if len(msg.Pseudo) != 1 {
+		t.Fatalf("pseudo options = %d, want 1", len(msg.Pseudo))
+	}
+	ka, ok := msg.Pseudo[0].(*dns.TCPKEEPALIVE)
+	if !ok {
+		t.Fatalf("option type %T, want *dns.TCPKEEPALIVE", msg.Pseudo[0])
+	}
+	if ka.Timeout != 0 {
+		t.Fatalf("client query TIMEOUT = %d, want 0 (RFC 7828 §3.2.1: clients MUST omit the value)", ka.Timeout)
+	}
+
+	// Idempotent: an upper-layer retry reusing the message must not stack it.
+	AttachTCPKeepalive(msg)
+	if len(msg.Pseudo) != 1 {
+		t.Fatalf("pseudo options after re-attach = %d, want 1", len(msg.Pseudo))
+	}
+}
+
+func TestAdvertisedKeepalive(t *testing.T) {
+	if _, ok := AdvertisedKeepalive(nil); ok {
+		t.Error("nil response must not report an advertisement")
+	}
+	if _, ok := AdvertisedKeepalive(new(dns.Msg)); ok {
+		t.Error("option-free response must not report an advertisement")
+	}
+	resp := new(dns.Msg)
+	resp.Pseudo = append(resp.Pseudo, &dns.TCPKEEPALIVE{Timeout: 150})
+	units, ok := AdvertisedKeepalive(resp)
+	if !ok {
+		t.Fatal("response carrying TCPKEEPALIVE must report an advertisement")
+	}
+	if units != 150 {
+		t.Fatalf("advertised units = %d, want 150", units)
+	}
+}

@@ -38,6 +38,38 @@ func TCPKeepaliveTimeout(protocol string) uint16 {
 	return 0
 }
 
+// AttachTCPKeepalive appends the client-side edns-tcp-keepalive query option
+// (RFC 7828 §3.2.1): OPTION-LENGTH 0, no TIMEOUT value — the client only
+// signals its desire to keep the connection open when idle, the timeout is
+// the server's to advertise in responses.  Idempotent: an upper-layer retry
+// reusing the message must not stack the option.
+func AttachTCPKeepalive(msg *dns.Msg) {
+	if msg == nil {
+		return
+	}
+	for _, o := range msg.Pseudo {
+		if _, ok := o.(*dns.TCPKEEPALIVE); ok {
+			return
+		}
+	}
+	msg.Pseudo = append(msg.Pseudo, &dns.TCPKEEPALIVE{})
+}
+
+// AdvertisedKeepalive returns the edns-tcp-keepalive TIMEOUT advertised in a
+// response's pseudo section (RFC 7828 §3.2.2, in 100ms units) and whether
+// the option is present at all.
+func AdvertisedKeepalive(resp *dns.Msg) (uint16, bool) {
+	if resp == nil {
+		return 0, false
+	}
+	for _, o := range resp.Pseudo {
+		if ka, ok := o.(*dns.TCPKEEPALIVE); ok {
+			return ka.Timeout, true
+		}
+	}
+	return 0, false
+}
+
 // IsStreamTransport reports whether the protocol runs over a connection-
 // oriented stream (TCP-style), where transport already authenticates the
 // peer — the basis for RFC 7873 §5.2.3's process-normally guidance.
