@@ -25,6 +25,10 @@ const (
 	DefaultStaleTTL    = 30
 	DefaultStaleMaxAge = 3 * 86400 // seconds — RFC 8767 §6: stale retention window (1–3 days recommended)
 
+	// DefaultSpecialDomainTTL is the TTL of the RFC 6761 §6.3 localhost
+	// loopback answers — protocol-defined data that never changes.
+	DefaultSpecialDomainTTL = 86400
+
 	// DefaultMaxCacheableTTL caps the TTL of incoming records per RFC 8767 §4.
 	DefaultMaxCacheableTTL = 7 * 86400 // RFC 8767 §4: SHOULD cap at 604800 seconds (7 days)
 

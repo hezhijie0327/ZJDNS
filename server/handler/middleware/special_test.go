@@ -1,0 +1,175 @@
+package middleware
+
+import (
+	"context"
+	"testing"
+	"zjdns/config"
+	"zjdns/server/handler"
+	"zjdns/zone"
+
+	"codeberg.org/miekg/dns"
+)
+
+// specialZones builds a Zone middleware with no rules — every query falls
+// through the evaluator to the RFC 6761 check.
+func specialZones() *Zone {
+	return &Zone{evaluator: zone.New()}
+}
+
+// specialQctx builds the query context for a canonical qname queried by the
+// given RR type (the fork carries the question type inside the RR).
+func specialQctx(t *testing.T, qname string, rr dns.RR) *handler.QueryContext {
+	t.Helper()
+	rr.Header().Name = qname
+	rr.Header().Class = dns.ClassINET
+	req := new(dns.Msg)
+	req.Question = []dns.RR{rr}
+	return (&handler.QueryContext{Req: req}).InitQuestion()
+}
+
+// TestSpecialDomain_Localhost verifies the §6.3 behaviour: address queries
+// get the protocol-defined loopback answers (AA set), everything else an
+// immediate NXDOMAIN — all without consulting the next handler.
+func TestSpecialDomain_Localhost(t *testing.T) {
+	z := specialZones()
+	nextCalled := false
+	h := z.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
+		nextCalled = true
+		return nil
+	}))
+
+	qctx := specialQctx(t, "localhost.", &dns.A{})
+	if err := h.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+	if nextCalled {
+		t.Fatal("localhost A must be answered locally (RFC 6761 §6.3.4)")
+	}
+	if qctx.Res == nil || qctx.Res.Rcode != dns.RcodeSuccess || len(qctx.Res.Answer) != 1 {
+		t.Fatalf("localhost A: bad response %+v, want one answer", qctx.Res)
+	}
+	a, ok := qctx.Res.Answer[0].(*dns.A)
+	if !ok || a.Addr.String() != "127.0.0.1" || !qctx.Res.Authoritative {
+		t.Fatalf("localhost A answer = %+v, want 127.0.0.1 with AA", qctx.Res.Answer[0])
+	}
+	if a.Hdr.TTL != config.DefaultSpecialDomainTTL {
+		t.Fatalf("localhost A TTL = %d, want %d", a.Hdr.TTL, config.DefaultSpecialDomainTTL)
+	}
+
+	qctx = specialQctx(t, "localhost.", &dns.AAAA{})
+	_ = h.ServeDNS(context.Background(), qctx)
+	aaaa, ok := qctx.Res.Answer[0].(*dns.AAAA)
+	if !ok || aaaa.Addr.String() != "::1" {
+		t.Fatalf("localhost AAAA answer = %v, want ::1", qctx.Res.Answer)
+	}
+
+	qctx = specialQctx(t, "localhost.", &dns.TXT{})
+	_ = h.ServeDNS(context.Background(), qctx)
+	if qctx.Res == nil || qctx.Res.Rcode != dns.RcodeNameError {
+		t.Fatalf("localhost TXT rcode = %v, want NXDOMAIN", qctx.Res)
+	}
+
+	// Names falling within .localhost are special too.
+	qctx = specialQctx(t, "app.localhost.", &dns.A{})
+	_ = h.ServeDNS(context.Background(), qctx)
+	if nextCalled || qctx.Res == nil || len(qctx.Res.Answer) != 1 {
+		t.Fatalf("app.localhost. A must answer 127.0.0.1 locally, got %+v", qctx.Res)
+	}
+}
+
+// TestSpecialDomain_Negative verifies the §6.1/§6.2/§6.4 registries get an
+// immediate NXDOMAIN without upstream resolution.
+func TestSpecialDomain_Negative(t *testing.T) {
+	names := []string{
+		"test.", "any.test.", // §6.2
+		"invalid.", "x.invalid.", // §6.4
+		"4.3.2.1.10.in-addr.arpa.",      // §6.1: 10/8
+		"5.4.3.2.16.172.in-addr.arpa.",  // §6.1: 172.16/12
+		"31.172.in-addr.arpa.",          // §6.1: zone apex
+		"9.8.7.6.168.192.in-addr.arpa.", // §6.1: 192.168/16
+	}
+	for _, name := range names {
+		z := specialZones()
+		h := z.Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
+			t.Errorf("%s: reached the next handler — must be denied locally", name)
+			return nil
+		}))
+		qctx := specialQctx(t, name, &dns.PTR{})
+		if err := h.ServeDNS(context.Background(), qctx); err != nil {
+			t.Fatalf("%s: ServeDNS: %v", name, err)
+		}
+		if qctx.Res == nil || qctx.Res.Rcode != dns.RcodeNameError {
+			t.Errorf("%s: rcode = %v, want NXDOMAIN (RFC 6761)", name, qctx.Res)
+		}
+		if qctx.Res != nil && qctx.Res.Authoritative {
+			t.Errorf("%s: NXDOMAIN must not carry AA (cache-resolver denial, not authority)", name)
+		}
+	}
+}
+
+// TestSpecialDomain_ZoneRuleWins verifies the operator's zone rule takes
+// precedence over the registry default — the RFC's "configuration option to
+// enable upstream resolution" is the zone rule (§6.1.4/§6.2.4).
+func TestSpecialDomain_ZoneRuleWins(t *testing.T) {
+	evaluator := zone.New()
+	if err := evaluator.LoadRules([]config.ZoneRule{
+		{Name: "box.test.", Rcode: dns.RcodeSuccess, Answer: []config.ZoneRecord{
+			{Name: "box.test.", Type: dns.TypeA, Content: "192.0.2.53"},
+		}},
+	}); err != nil {
+		t.Fatalf("LoadRules: %v", err)
+	}
+	z := &Zone{evaluator: evaluator}
+	h := z.Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
+		t.Error("next handler reached — the zone rule must win over the registry default")
+		return nil
+	}))
+
+	qctx := specialQctx(t, "box.test.", &dns.A{})
+	if err := h.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+	if qctx.Res == nil || qctx.Res.Rcode != dns.RcodeSuccess || len(qctx.Res.Answer) != 1 {
+		t.Fatalf("zone-ruled test name answered %+v, want the rule's A record", qctx.Res)
+	}
+}
+
+// TestSpecialDomain_ExampleNotSpecial verifies §6.5: the example domains are
+// resolved normally — the RFC forbids caching servers from treating them as
+// special.
+func TestSpecialDomain_ExampleNotSpecial(t *testing.T) {
+	for _, name := range []string{"example.com.", "www.example.org.", "a.example.net.", "deep.sub.example."} {
+		z := specialZones()
+		nextCalled := false
+		h := z.Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
+			nextCalled = true
+			return nil
+		}))
+		qctx := specialQctx(t, name, &dns.A{})
+		if err := h.ServeDNS(context.Background(), qctx); err != nil {
+			t.Fatalf("%s: ServeDNS: %v", name, err)
+		}
+		if !nextCalled {
+			t.Errorf("%s: answered locally — §6.5 says resolve normally", name)
+		}
+	}
+}
+
+// TestSpecialDomain_NonSpecialPasses verifies regular names are untouched.
+func TestSpecialDomain_NonSpecialPasses(t *testing.T) {
+	for _, name := range []string{"localhost.example.com.", "contest.", "invalid.example.", "arpa.test.example.com."} {
+		z := specialZones()
+		nextCalled := false
+		h := z.Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
+			nextCalled = true
+			return nil
+		}))
+		qctx := specialQctx(t, name, &dns.A{})
+		if err := h.ServeDNS(context.Background(), qctx); err != nil {
+			t.Fatalf("%s: ServeDNS: %v", name, err)
+		}
+		if !nextCalled {
+			t.Errorf("%s: falsely treated as a special-use name", name)
+		}
+	}
+}
