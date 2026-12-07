@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/netip"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 	"zjdns/cache"
@@ -474,14 +473,8 @@ func TestQueryUpstream_MQTypeServfailRetry(t *testing.T) {
 	}
 }
 
-// cpuTimeMS reports this process's user CPU time in milliseconds.
-func cpuTimeMS() float64 {
-	var ru syscall.Rusage
-	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
-		return 0
-	}
-	return (float64(ru.Utime.Sec) + float64(ru.Utime.Usec)/1e6) * 1000
-}
+// cpuTimeMS lives in the platform build files (cputime_unix_test.go /
+// cputime_windows_test.go) — Getrusage has no Windows counterpart.
 
 // TestQueryUpstream_DeadPrimariesNoSpin measures the CPU share of one
 // queryUpstream window with an instantly-failing primary and a slow
