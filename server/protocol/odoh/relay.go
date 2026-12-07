@@ -345,11 +345,16 @@ func (s *Service) resolveTarget(ctx context.Context, name string, allowPrivate b
 }
 
 // parseRelayTarget validates the routing query of a relay request: exactly
-// the targethost and targetpath parameters, nothing else — repeated or
-// unknown parameters are a non-conforming client and rejected.  self is the
-// authority the client used to reach this relay — a request naming it again
-// is a loop.  The routing is parsed once into the relayTarget fields every
-// later stage reads (port policy, dial address, TLS ServerName).
+// the targethost and targetpath parameters, nothing else — repeated
+// parameters, unknown names, empty segments (a trailing "&"), and
+// percent-encoded parameter names are all rejected as the non-conforming
+// client they are (the template contract is {?targethost,targetpath}, RFC
+// 9230 §4.1; url.ParseQuery's leniency toward malformed pairs is not
+// honored).  self is the authority the client used to reach this relay — a
+// request naming it again is a loop.  The routing is parsed once into the
+// relayTarget fields every later stage reads (port policy, dial address,
+// TLS ServerName); a bracketed non-IP host loses its brackets and is
+// forwarded as the name.
 func parseRelayTarget(rawQuery, self string) (relayTarget, error) {
 	var hostParam, path string
 	params := 0

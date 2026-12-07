@@ -345,12 +345,15 @@ func (c *Client) WarmUpHTTPS(_ context.Context, server *config.UpstreamServer) {
 	log.Debugf("UPSTREAM: pre-warmed DoH transport for %s (key=%s)", server.Address, ep.key)
 }
 
-// WarmUpODOH pre-creates the oDoH endpoint (its HTTP hops included) and
-// prefetches the target's key configs, so the first query skips the
-// discovery GET (and, through a relay, the extra hop it would pay).  The
-// endpoint is the same cached instance the exchange takes; the configs are
-// transport-independent, so the TLS-transport prefetch of an odoh-tlcp or
-// odoh3 upstream still serves their query path.
+// WarmUpODOH pre-fetches the target's key configs so the first query skips
+// the discovery GET (and, through a relay, the extra hop it would pay), and
+// pre-builds the HTTP clients the hops reuse (string-keyed by host, so the
+// query path picks them up).  The endpoint cache itself is pointer-keyed by
+// UpstreamServer and the warm-up passes a per-goroutine copy — the query
+// path always builds its own endpoint; only the configs and HTTP-client
+// prefetch survive into the exchange.  The configs are transport-
+// independent, so the TLS-transport fetch of an odoh-tlcp or odoh3 upstream
+// still serves their query path.
 func (c *Client) WarmUpODOH(ctx context.Context, server *config.UpstreamServer) {
 	ep, err := c.odohEndpointFor(server, c.odohTransportFor(server))
 	if err != nil {

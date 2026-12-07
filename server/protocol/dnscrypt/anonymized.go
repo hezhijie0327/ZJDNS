@@ -635,7 +635,11 @@ func (r *relayConfig) portAllowed(port uint16) bool {
 // uses the simpler rule: target port == our DNSCrypt UDP port and the
 // target IP is one of the host's interface addresses).  The interface scan
 // is a syscall — it reads a snapshot refreshed at most every
-// DefaultDNSCryptRelaySelfAddrRefresh, never per packet.
+// DefaultDNSCryptRelaySelfAddrRefresh, never per packet.  The snapshot is a
+// deliberate bounded trade: an interface address added mid-window is
+// missed for ≤ the refresh interval (self-relay is a single-hop loop, not
+// an amplification loop), and a failed refresh leaves the previous
+// snapshot standing.
 func (r *relayConfig) isSelf(target netip.Addr, port uint16) bool {
 	if port != r.ownPort {
 		return false
@@ -689,21 +693,20 @@ func (p *relaySockets) acquire() *net.UDPConn {
 	return c
 }
 
-// release drains a returned socket and parks it for reuse, closing it when
-// the pool is full.
+// release drains a returned socket's pending datagrams and parks it for
+// reuse, closing it when the pool is full — or when the platform cannot
+// prove the queue dry (a stale datagram must never be readable by the next
+// borrower: a late same-target response is indistinguishable on the wire
+// from a fresh one, and the client's nonce check would turn it into a
+// wasted round trip).
 func (p *relaySockets) release(c *net.UDPConn) {
 	if p == nil {
 		_ = c.Close()
 		return
 	}
-	// Non-blocking drain: a deadline of now turns any pending datagram read
-	// into an immediate timeout error.
-	_ = c.SetReadDeadline(time.Now())
-	var drop [1500]byte
-	for {
-		if _, _, err := c.ReadFromUDP(drop[:]); err != nil {
-			break
-		}
+	if !drainRelaySocket(c) {
+		_ = c.Close()
+		return
 	}
 	select {
 	case p.free <- c:
@@ -714,7 +717,9 @@ func (p *relaySockets) release(c *net.UDPConn) {
 
 // closeAll closes every parked socket — the shutdown sweep (in-flight
 // exchanges are gone by the time it runs; a straggler release after it
-// re-parks or closes, both harmless on a stopped server).
+// re-parks or closes, both harmless on a stopped server).  A shutdown that
+// times out (ctx.Done) skips the sweep: the ≤ pool-cap parked fds stay open
+// until process exit — bounded, and reclaimed by the OS.
 func (p *relaySockets) closeAll() {
 	if p == nil {
 		return
