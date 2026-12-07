@@ -49,7 +49,7 @@ func TestDNSSECCacheable(t *testing.T) {
 		{true, 12, true, "validated + NSEC-missing EDE"},
 		{true, dns.ExtendedErrorRRSIGsMissing, true, "validated + RRSIGs-missing EDE"},
 		{false, 0, true, "unvalidated + no EDE (insecure/unsigned → cache)"},
-		{false, dns.ExtendedErrorRRSIGsMissing, true, "unvalidated + RRSIGs-missing (insecure treatment → cache)"},
+		{false, dns.ExtendedErrorRRSIGsMissing, false, "unvalidated + RRSIGs-missing → DO NOT cache (signed-zone fail-closed, RFC 4035 §5.2)"},
 		{false, 6, false, "unvalidated + DNSBogus → DO NOT cache"},
 		{false, 7, false, "unvalidated + signature-expired → DO NOT cache"},
 		{false, 8, false, "unvalidated + not-yet-valid → DO NOT cache"},
@@ -100,9 +100,12 @@ func TestCacheStore_BogusEDENotCached(t *testing.T) {
 	}
 }
 
-// TestCacheStore_RRSIGsMissingCached verifies the inverse: EDE
-// RRSIGs-missing keeps the existing insecure treatment and stays cacheable.
-func TestCacheStore_RRSIGsMissingCached(t *testing.T) {
+// TestCacheStore_RRSIGsMissingNotCached verifies the fail-closed rule: an
+// unvalidated result carrying EDE RRSIGs-missing joins the bogus class — a
+// zone the chain proves signed must carry signatures on every RRset (RFC
+// 4035 §5.2), and caching a signature-stripped answer would hand
+// interception a cache lifetime.
+func TestCacheStore_RRSIGsMissingNotCached(t *testing.T) {
 	store := testStore(t)
 	defer func() { _ = store.Close() }()
 
@@ -116,15 +119,14 @@ func TestCacheStore_RRSIGsMissingCached(t *testing.T) {
 			Answer:    []dns.RR{testARecord("192.0.2.1")},
 			Rcode:     dns.RcodeSuccess,
 			Cacheable: true,
-			DNSSECEDE: dns.ExtendedErrorRRSIGsMissing, // EDE 22 — insecure treatment
+			DNSSECEDE: dns.ExtendedErrorRRSIGsMissing, // EDE 10 — fail-closed class
 		},
 	}).InitQuestion()
 	m := &CacheStore{store: store}
 	m.buildSuccess(qctx)
 
-	entry, found, _ := store.Get("example.com.", dns.TypeA, dns.ClassINET, nil)
-	if !found || entry == nil {
-		t.Fatal("RRSIGs-missing result must stay cacheable")
+	if _, found, _ := store.Get("example.com.", dns.TypeA, dns.ClassINET, nil); found {
+		t.Fatal("RRSIGs-missing result must not be cached (signed-zone fail-closed)")
 	}
 }
 
