@@ -62,11 +62,13 @@ func TestQueryUpstream_NXDOMAINEarlyReturn(t *testing.T) {
 	}
 }
 
-// TestQueryUpstream_ZeroWindowNXDOMAINDrain verifies the zero-window fast
-// path (DefaultNXDOMAINDeferralWindow = 0): the first collected NXDOMAIN is
-// served immediately, without per-query timer churn, while a concurrently
-// arriving NOERROR winner still outranks it.
-func TestQueryUpstream_ZeroWindowNXDOMAINDrain(t *testing.T) {
+// TestQueryUpstream_LoneNXDOMAINDeferralWindow verifies the lone-vote path:
+// a single NXDOMAIN with the peer still silent pays the deferral window, and
+// a NOERROR arriving inside the window outranks it while one arriving after
+// window expiry does not.  (The 1s NOERROR here lands after the window —
+// the collected NXDOMAIN serves at window expiry, still bounded far below
+// the slowest-upstream tail.)
+func TestQueryUpstream_LoneNXDOMAINDeferralWindow(t *testing.T) {
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
 		"10.0.0.1:53": nsReplyAfter(10*time.Millisecond, dns.RcodeNameError),
 		"10.0.0.2:53": nsReplyAfter(1*time.Second, dns.RcodeSuccess),
@@ -80,17 +82,77 @@ func TestQueryUpstream_ZeroWindowNXDOMAINDrain(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	start := time.Now()
-	qr := r.Query(ctx, Question{Name: "zerowindow.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil)
+	qr := r.Query(ctx, Question{Name: "lonevote.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil)
 	elapsed := time.Since(start)
 
 	if qr.Err != nil {
 		t.Fatalf("unexpected error: %v", qr.Err)
 	}
 	if qr.Rcode != dns.RcodeNameError {
-		t.Fatalf("rcode = %s, want the collected NXDOMAIN served by the zero-window fast path", dns.RcodeToString[qr.Rcode])
+		t.Fatalf("rcode = %s, want the collected NXDOMAIN served at window expiry (the NOERROR arrived too late to race it)", dns.RcodeToString[qr.Rcode])
 	}
 	if elapsed > 500*time.Millisecond {
-		t.Fatalf("zero-window NXDOMAIN served after %v, want < 500ms", elapsed)
+		t.Fatalf("lone-vote NXDOMAIN served after %v, want < 500ms", elapsed)
+	}
+}
+
+// TestQueryUpstream_NXDOMAINCorroborationEarlyServe verifies the second
+// independent NXDOMAIN vote serves immediately — the answer must not wait
+// out the rest of DefaultNXDOMAINDeferralWindow.
+func TestQueryUpstream_NXDOMAINCorroborationEarlyServe(t *testing.T) {
+	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
+		"10.0.0.1:53": nsReplyAfter(10*time.Millisecond, dns.RcodeNameError),
+		"10.0.0.2:53": nsReplyAfter(30*time.Millisecond, dns.RcodeNameError),
+		"10.0.0.3:53": nsReplyAfter(1*time.Second, dns.RcodeSuccess),
+	}}
+	r := newTestResolver(client)
+	r.ConfigureServers([]config.UpstreamServer{
+		{Address: "10.0.0.1:53", Protocol: config.ProtoUDP},
+		{Address: "10.0.0.2:53", Protocol: config.ProtoUDP},
+		{Address: "10.0.0.3:53", Protocol: config.ProtoUDP},
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	qr := r.Query(ctx, Question{Name: "corroborated.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil)
+	elapsed := time.Since(start)
+
+	if qr.Err != nil {
+		t.Fatalf("unexpected error: %v", qr.Err)
+	}
+	if qr.Rcode != dns.RcodeNameError {
+		t.Fatalf("rcode = %s, want the corroborated NXDOMAIN", dns.RcodeToString[qr.Rcode])
+	}
+	if elapsed >= config.DefaultNXDOMAINDeferralWindow {
+		t.Fatalf("corroborated NXDOMAIN served after %v, want < the %v deferral window", elapsed, config.DefaultNXDOMAINDeferralWindow)
+	}
+}
+
+// TestQueryUpstream_NXDOMAINWindowRacesRealNOERROR verifies the window buys
+// protection: a lone fast NXDOMAIN must NOT beat a real NOERROR that arrives
+// inside the deferral window — the injected-NXDOMAIN shape the window exists
+// for.
+func TestQueryUpstream_NXDOMAINWindowRacesRealNOERROR(t *testing.T) {
+	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
+		"10.0.0.1:53": nsReplyAfter(10*time.Millisecond, dns.RcodeNameError),
+		"10.0.0.2:53": nsReplyAfter(100*time.Millisecond, dns.RcodeSuccess),
+	}}
+	r := newTestResolver(client)
+	r.ConfigureServers([]config.UpstreamServer{
+		{Address: "10.0.0.1:53", Protocol: config.ProtoUDP},
+		{Address: "10.0.0.2:53", Protocol: config.ProtoUDP},
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	qr := r.Query(ctx, Question{Name: "injected.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil)
+
+	if qr.Err != nil {
+		t.Fatalf("unexpected error: %v", qr.Err)
+	}
+	if qr.Rcode != dns.RcodeSuccess {
+		t.Fatalf("rcode = %s, want the real NOERROR to win inside the deferral window", dns.RcodeToString[qr.Rcode])
 	}
 }
 

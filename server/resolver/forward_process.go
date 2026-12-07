@@ -140,7 +140,7 @@ func (r *Resolver) filterRecordsByCIDR(records []dns.RR, matchTags []string) ([]
 // answers. ZJDNS in forwarding mode queries recursive resolvers (always AA=0), so the
 // check is intentionally skipped — it would incorrectly reject all recursive responses.
 // Returns true if the goroutine should return (result sent or handled).
-func (r *Resolver) processUpstreamResponse(queryResult *upstream.Result, server *config.UpstreamServer, question Question, resultChan chan<- QueryResult, nxdomainResult *atomic.Pointer[QueryResult], nxdomainCh chan<- struct{}, activeConnections *atomic.Int32, cancel context.CancelCauseFunc, groupCtx context.Context, cidrFilterRefused *atomic.Bool, lastEDE *atomic.Pointer[dns.EDE], coord *fallbackCoord) bool {
+func (r *Resolver) processUpstreamResponse(queryResult *upstream.Result, server *config.UpstreamServer, question Question, resultChan chan<- QueryResult, nxdomainResult *atomic.Pointer[QueryResult], nxdomainVotes *atomic.Int32, nxdomainCh chan<- struct{}, activeConnections *atomic.Int32, cancel context.CancelCauseFunc, groupCtx context.Context, cidrFilterRefused *atomic.Bool, lastEDE *atomic.Pointer[dns.EDE], coord *fallbackCoord) bool {
 	// RFC 5452 §9.3: reject responses that do not echo the query's question.
 	// The forwarding path already checks the response ID (spoofguard); the
 	// question echo closes the cross-name replay variant.
@@ -286,13 +286,18 @@ func (r *Resolver) processUpstreamResponse(queryResult *upstream.Result, server 
 			Server:        server.Address,
 			UpstreamEDE:   noCacheEDE,
 		}
-		if nxdomainResult.CompareAndSwap(nil, &nxRes) {
-			// First NXDOMAIN collected — arm the deferral window in the
-			// wait loop (first-wins; same principle as the recursive walk).
-			select {
-			case nxdomainCh <- struct{}{}:
-			default:
-			}
+		// Every vote wakes the wait loop: the first arms the deferral window,
+		// a corroborating vote (DefaultNXDOMAINCorroborationVotes) serves the
+		// collected NXDOMAIN without burning the rest of the window.  The
+		// increment precedes the signal so a woken loop reads the updated
+		// count (channel send/receive gives the happens-before edge).
+		first := nxdomainResult.CompareAndSwap(nil, &nxRes)
+		nxdomainVotes.Add(1)
+		select {
+		case nxdomainCh <- struct{}{}:
+		default:
+		}
+		if first {
 			// A fallback may have been adopted between this CAS and now —
 			// fill the negative cache directly (mirrors the NOERROR path).
 			coord.maybeBackfill(func() { r.fillCacheFromResult(coord, &nxRes) })

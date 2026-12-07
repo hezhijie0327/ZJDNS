@@ -168,12 +168,20 @@ const (
 
 	// DefaultNXDOMAINDeferralWindow bounds how long an all-NXDOMAIN fan-out
 	// waits for a real NOERROR to race a (possibly injected) NXDOMAIN after
-	// the first NXDOMAIN arrives.  0 serves the first NXDOMAIN immediately
-	// (the fan-out is concurrent); raise to ~150ms to restore the NOERROR
-	// race at a fixed delay on censored domains.  The recursive walk's
-	// poisonguard verdict + TCP fallback still gate poisoned responses;
-	// forwarding spoofguard covers the A/AAAA injection case.
-	DefaultNXDOMAINDeferralWindow = 0 * time.Second
+	// the first NXDOMAIN arrives.  Corroboration shortens the wait: a second
+	// independent NXDOMAIN vote serves immediately without burning the rest
+	// of the window, so the full window is paid only by a LONE vote with the
+	// other upstreams still silent — exactly the injected-NXDOMAIN shape.
+	// The recursive walk's poisonguard verdict + TCP fallback still gate
+	// poisoned responses; forwarding spoofguard covers the A/AAAA injection
+	// case.
+	DefaultNXDOMAINDeferralWindow = 150 * time.Millisecond
+
+	// DefaultNXDOMAINCorroborationVotes is the NXDOMAIN vote count that
+	// serves the collected NXDOMAIN immediately, skipping the remainder of
+	// DefaultNXDOMAINDeferralWindow.  Two independent upstreams agreeing on
+	// NXDOMAIN mirror spoofguard's identical-repeat confirm discipline.
+	DefaultNXDOMAINCorroborationVotes = 2
 
 	// DefaultFallbackTimeout is the adoption gate for fallback upstreams
 	// (UpstreamServer.Fallback): every upstream races from t=0, but a

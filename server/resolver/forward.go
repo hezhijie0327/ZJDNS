@@ -73,8 +73,14 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 	}
 	resultChan := make(chan QueryResult, chanCap)
 	var nxdomainResult atomic.Pointer[QueryResult]
-	// nxdomainCh wakes the wait loop on the first collected NXDOMAIN so the
-	// deferral window starts from the earliest possible instant.
+	// nxdomainVotes counts primary NXDOMAIN responses (including one server's
+	// optionless-retry repeat — an upstream that answers NXDOMAIN twice is
+	// its own corroboration, mirroring spoofguard's identical-repeat
+	// confirm).  Reaching DefaultNXDOMAINCorroborationVotes serves the
+	// collected NXDOMAIN without burning the rest of the deferral window.
+	var nxdomainVotes atomic.Int32
+	// nxdomainCh wakes the wait loop on every NXDOMAIN vote — the first arms
+	// the deferral window, a corroborating one serves immediately.
 	nxdomainCh := make(chan struct{}, 1)
 	queryCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(errors.New("query completed"))
@@ -258,7 +264,7 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 				pool.DefaultMessage.Put(msg)
 
 				if queryResult.Error == nil && queryResult.Response != nil {
-					if handled := r.processUpstreamResponse(queryResult, server, question, resultChan, &nxdomainResult, nxdomainCh, &activeConnections, cancel, groupCtx, &cidrFilterRefused, &lastUpstreamEDE, coord); handled {
+					if handled := r.processUpstreamResponse(queryResult, server, question, resultChan, &nxdomainResult, &nxdomainVotes, nxdomainCh, &activeConnections, cancel, groupCtx, &cidrFilterRefused, &lastUpstreamEDE, coord); handled {
 						return nil
 					}
 				}
@@ -301,11 +307,12 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 
 	// First-wins: wait for the first successful result from any upstream.
 	// The first collected NXDOMAIN arms a bounded deferral window
-	// (DefaultNXDOMAINDeferralWindow, 0 = serve immediately — GFW pollution
-	// toward trusted forwarding resolvers is A/AAAA injection, not NXDOMAIN;
-	// spoofguard covers the injection case).  Without the early return, an
-	// all-NXDOMAIN fan-out waited for EVERY upstream — one hung resolver
-	// (9s timeout) delayed a 10ms NXDOMAIN to its full tail.
+	// (DefaultNXDOMAINDeferralWindow) so a real NOERROR can still race a
+	// possibly injected NXDOMAIN; a corroborating second vote serves the
+	// NXDOMAIN immediately instead of burning the rest of the window.  A
+	// lone vote with the other upstreams still silent pays the full window —
+	// the injected-NXDOMAIN shape.  Without any window an all-NXDOMAIN
+	// fan-out would still be bounded by first-vote, not slowest-upstream.
 	var deferralTimer *time.Timer
 	var deferralCh <-chan time.Time
 	defer func() {
@@ -375,9 +382,9 @@ waitLoop:
 				}
 			}
 		case <-nxdomainCh:
-			if config.DefaultNXDOMAINDeferralWindow <= 0 {
-				// Zero window: serve the collected NXDOMAIN immediately — no
-				// per-query timer churn (mirrors the recursive walk's fast
+			if config.DefaultNXDOMAINDeferralWindow <= 0 || nxdomainVotes.Load() >= config.DefaultNXDOMAINCorroborationVotes {
+				// Zero window, or a corroborating vote: serve the collected
+				// NXDOMAIN immediately (mirrors the recursive walk's fast
 				// path, queryNameserversConcurrent).  Same drain as the
 				// deferred path below: a NOERROR winner can enter the
 				// buffered channel concurrently with this arm, and the
