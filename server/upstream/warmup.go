@@ -96,7 +96,7 @@ func (c *Client) warmUpConnection(ctx context.Context, server *config.UpstreamSe
 	case config.ProtoODOH, config.ProtoODOHTLCP, config.ProtoODOH3:
 		// oDoH warm-up = target configs prefetch; odoh-tlcp / odoh3 use
 		// their own record layer inside the same call.
-		c.tlsClient.WarmUpODOH(ctx, server)
+		c.odohClient.WarmUp(ctx, server)
 	case config.ProtoDNSCrypt, config.ProtoDNSCryptTCP:
 		c.dnscryptClient.WarmUp(ctx, server)
 	default:

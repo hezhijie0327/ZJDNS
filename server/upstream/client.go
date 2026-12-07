@@ -15,6 +15,7 @@ import (
 	zpool "zjdns/internal/pool"
 	"zjdns/server/defense"
 	"zjdns/server/upstream/dnscrypt"
+	odohclient "zjdns/server/upstream/odoh"
 	"zjdns/server/upstream/plain"
 	"zjdns/server/upstream/pool"
 
@@ -53,6 +54,7 @@ type Client struct {
 	tlsClient      *tlsclient.Client
 	tlcpClient     *tlcpclient.Client
 	dnscryptClient *dnscrypt.Client
+	odohClient     *odohclient.Client
 
 	proxyDialers *lrumap.Map[string, *socks5.Dialer]
 
@@ -127,6 +129,18 @@ func New() *Client {
 	c.tlsClient = tlsclient.New(dohClient, doh3Client, dotPool, quicPool, sessionCache, quicSessionCache, dtlsSessions, c.proxyDialer, timeout)
 	c.tlcpClient = tlcpclient.New(c.proxyDialer, timeout)
 	c.dnscryptClient = dnscrypt.New(c.proxyDialer)
+	// The oDoH client owns the seal/open + discovery logic; the record
+	// layers are injected as hop builders (eTLS / HTTP/3 from the tls
+	// client, TLCP per query via ExecuteWith).
+	c.odohClient = odohclient.New(odohclient.Config{
+		HopFor: func(server *config.UpstreamServer) odohclient.HopBuilder {
+			if server.Protocol == config.ProtoODOH3 {
+				return c.tlsClient.ODOHH3Hops(server)
+			}
+			return c.tlsClient.ODOHTLSHops(server)
+		},
+		ETLSConfig: c.tlsClient.ETLSClientConfig,
+	})
 
 	return c
 }

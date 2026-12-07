@@ -7,11 +7,11 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"syscall"
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	"zjdns/internal/resolv"
+	odohclient "zjdns/server/upstream/odoh"
 
 	"codeberg.org/miekg/dns"
 	eTLS "gitlab.com/go-extension/tls"
@@ -112,18 +112,12 @@ func transportKey(host, serverName string, skipVerify bool, proxyURL string) str
 	return b.String()
 }
 
-// shouldRetryHTTP checks whether an HTTP/2 error warrants recreating the client
-// and retrying.
+// shouldRetryHTTP checks whether an HTTP/2 error warrants recreating the
+// client and retrying — the shared policy lives with the oDoH hop transports
+// (odoh.ShouldRetryHTTP), which this package also feeds as the TLS-family
+// retryable predicate.
 func shouldRetryHTTP(err error) bool {
-	netErr, ok := errors.AsType[net.Error](err)
-	if ok && netErr.Timeout() {
-		return true
-	}
-	// Also retry on transient operation errors (connection reset, etc.).
-	// net.OpError.Temporary is deprecated (Go 1.18) — check the underlying
-	// syscall errors directly.
-	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
-		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ETIMEDOUT)
+	return odohclient.ShouldRetryHTTP(err)
 }
 
 func (c *Client) createDOHClient(host, serverName string, skipVerify bool, proxyURL string, tlsConfig *eTLS.Config) *http.Client {

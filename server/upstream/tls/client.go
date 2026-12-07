@@ -14,7 +14,6 @@ import (
 	"zjdns/internal/ktls"
 	"zjdns/internal/log"
 	"zjdns/internal/lrumap"
-	"zjdns/internal/pending"
 	"zjdns/server/upstream/pool"
 	socks5 "zjdns/server/upstream/socks5"
 
@@ -46,17 +45,6 @@ type Client struct {
 	// transport key, base TLS configs) keyed by *UpstreamServer identity —
 	// see dohEndpoint.
 	dohEndpoints *lrumap.Map[*config.UpstreamServer, *dohEndpoint]
-
-	// odohEndpoints caches the per-upstream oDoH target/relay pair keyed by
-	// *UpstreamServer identity — see odohEndpoint.
-	odohEndpoints *lrumap.Map[*config.UpstreamServer, *odohEndpoint]
-	// odohConfigGroup singleflights target key-config fetches: a burst of
-	// first queries against one target must produce one GET
-	// /.well-known/odohconfigs, not one per goroutine.
-	odohConfigGroup *pending.ResultGroup[string, *odohConfigEntry]
-	// odohConfigs caches fetched target key configs (RFC 9230 §5) by target
-	// host, refreshed on expiry or a 401 rejection.
-	odohConfigs *lrumap.Map[string, *odohConfigEntry]
 
 	getProxy func(*config.UpstreamServer) *socks5.Dialer
 
@@ -90,9 +78,6 @@ func New(
 		dohTransports:    lrumap.New[string, *http.Client](config.DefaultTransportMax * 2),
 		doh3Transports:   lrumap.New[string, *http.Client](config.DefaultTransportMax),
 		dohEndpoints:     lrumap.New[*config.UpstreamServer, *dohEndpoint](config.DefaultTransportMax * 2),
-		odohEndpoints:    lrumap.New[*config.UpstreamServer, *odohEndpoint](config.DefaultTransportMax * 2),
-		odohConfigGroup:  pending.NewResultGroup[string, *odohConfigEntry](),
-		odohConfigs:      lrumap.New[string, *odohConfigEntry](config.DefaultTransportMax),
 		getProxy:         getProxy,
 		timeout:          timeout,
 	}
@@ -343,28 +328,6 @@ func (c *Client) WarmUpHTTPS(_ context.Context, server *config.UpstreamServer) {
 	}
 	c.createDOHClient(ep.url.Host, server.ServerName, server.SkipTLSVerify, server.Proxy, ep.eTLSCfg)
 	log.Debugf("UPSTREAM: pre-warmed DoH transport for %s (key=%s)", server.Address, ep.key)
-}
-
-// WarmUpODOH pre-fetches the target's key configs so the first query skips
-// the discovery GET (and, through a relay, the extra hop it would pay), and
-// pre-builds the HTTP clients the hops reuse (string-keyed by host, so the
-// query path picks them up).  The endpoint cache itself is pointer-keyed by
-// UpstreamServer and the warm-up passes a per-goroutine copy — the query
-// path always builds its own endpoint; only the configs and HTTP-client
-// prefetch survive into the exchange.  The configs are transport-
-// independent, so the TLS-transport fetch of an odoh-tlcp or odoh3 upstream
-// still serves their query path.
-func (c *Client) WarmUpODOH(ctx context.Context, server *config.UpstreamServer) {
-	ep, err := c.odohEndpointFor(server, c.odohTransportFor(server))
-	if err != nil {
-		log.Debugf("UPSTREAM: pre-warm oDoH parse %s: %v", server.Address, err)
-		return
-	}
-	if _, err := c.odohConfigFor(ctx, ep, server); err != nil {
-		log.Debugf("UPSTREAM: pre-warm oDoH configs %s: %v", server.Address, err)
-		return
-	}
-	log.Debugf("UPSTREAM: pre-warmed oDoH for %s (POST %s)", server.Address, ep.postURL.Host)
 }
 
 // WarmUpHTTP3 pre-creates a DoH3 transport.  The ctx parameter is unused

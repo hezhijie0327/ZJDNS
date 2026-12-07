@@ -1,9 +1,9 @@
-package tls
+package odoh
 
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
+	stdtls "crypto/tls"
 	"encoding/binary"
 	"io"
 	"net"
@@ -115,8 +115,37 @@ func (s *odohTargetStub) rotate(t *testing.T) {
 
 func newODoHTestClient(t *testing.T) *Client {
 	t.Helper()
-	base := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{ForceAttemptHTTP2: true}}
-	return New(base, base, nil, nil, nil, nil, nil, nil, 5*time.Second)
+	// Record-layer-free builders wired straight from the stdlib and
+	// quic-go: TLS hops ride a standard http.Transport honoring the
+	// upstream's SkipTLSVerify (the in-process stubs serve self-signed
+	// certificates), HTTP/3 hops ride a quic-go http3.Transport.  The
+	// production wiring injects the tls client's builders instead.
+	return New(Config{
+		HopFor: func(server *config.UpstreamServer) HopBuilder {
+			if server.Protocol == config.ProtoODOH3 {
+				//nolint:gosec // G402: tests dial in-process httptest/QUIC stubs serving self-signed certificates
+				h3t := &http3.Transport{
+					TLSClientConfig: &stdtls.Config{InsecureSkipVerify: true}, //nolint:gosec // G402: see above
+				}
+				client := &http.Client{Timeout: 10 * time.Second, Transport: h3t}
+				return func(*Endpoint) Transport {
+					return Transport{NewClient: func(_, _ string) *http.Client { return client }}
+				}
+			}
+			tr := &http.Transport{
+				ForceAttemptHTTP2: true,
+				//nolint:gosec // G402: tests dial in-process httptest stubs; the flag follows the operator's own setting
+				TLSClientConfig: &stdtls.Config{InsecureSkipVerify: server.SkipTLSVerify},
+			}
+			return func(*Endpoint) Transport {
+				return Transport{NewClient: func(_, _ string) *http.Client {
+					// No redirects — the real factories never follow them
+					// (a relayed query must not re-send to an unnamed host).
+					return &http.Client{Timeout: 10 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+				}}
+			}
+		},
+	})
 }
 
 // TestExecuteODoHRoundTrip pins the full client path: config discovery,
@@ -128,12 +157,12 @@ func TestExecuteODoHRoundTrip(t *testing.T) {
 
 	c := newODoHTestClient(t)
 	msg := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
-	out, err := c.ExecuteODoH(context.Background(), msg, &config.UpstreamServer{
+	out, err := c.Execute(context.Background(), msg, &config.UpstreamServer{
 		Address:       srv.URL + "/dns-query",
 		SkipTLSVerify: true,
 	})
 	if err != nil {
-		t.Fatalf("ExecuteODoH: %v", err)
+		t.Fatalf("Execute: %v", err)
 	}
 	if !out.Response || len(out.Question) != 1 || out.Question[0].Header().Name != "example.com." {
 		t.Fatalf("unexpected response: response=%v question=%+v", out.Response, out.Question)
@@ -186,13 +215,13 @@ func TestExecuteODoHViaRelayTemplate(t *testing.T) {
 
 	c := newODoHTestClient(t)
 	msg := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
-	out, err := c.ExecuteODoH(context.Background(), msg, &config.UpstreamServer{
+	out, err := c.Execute(context.Background(), msg, &config.UpstreamServer{
 		Address:       target.URL + "/dns-query",
 		Relay:         relay.URL + "/proxy{?targethost,targetpath}",
 		SkipTLSVerify: true,
 	})
 	if err != nil {
-		t.Fatalf("ExecuteODoH via relay: %v", err)
+		t.Fatalf("Execute via relay: %v", err)
 	}
 	if !out.Response {
 		t.Fatal("relayed response missing")
@@ -217,17 +246,17 @@ func TestExecuteODoHRefetchOn401(t *testing.T) {
 
 	// Prime the config cache with the original key.
 	msg := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
-	if _, err := c.ExecuteODoH(context.Background(), msg, server); err != nil {
-		t.Fatalf("initial ExecuteODoH: %v", err)
+	if _, err := c.Execute(context.Background(), msg, server); err != nil {
+		t.Fatalf("initial Execute: %v", err)
 	}
 
 	// Rotate the target key: the cached config is now stale.
 	stub.rotate(t)
 	stub.newKeyLoaded.Store(true)
 
-	out, err := c.ExecuteODoH(context.Background(), msg, server)
+	out, err := c.Execute(context.Background(), msg, server)
 	if err != nil {
-		t.Fatalf("ExecuteODoH after rotation: %v", err)
+		t.Fatalf("Execute after rotation: %v", err)
 	}
 	if !out.Response {
 		t.Fatal("post-rotation response missing")
@@ -261,12 +290,12 @@ func TestExecuteODoHRejectsRedirect(t *testing.T) {
 
 	c := newODoHTestClient(t)
 	msg := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
-	_, err := c.ExecuteODoH(context.Background(), msg, &config.UpstreamServer{
+	_, err := c.Execute(context.Background(), msg, &config.UpstreamServer{
 		Address:       srv.URL + "/dns-query",
 		SkipTLSVerify: true,
 	})
 	if err == nil || !strings.Contains(err.Error(), "302") {
-		t.Fatalf("ExecuteODoH error = %v, want the unfollowed HTTP 302 status", err)
+		t.Fatalf("Execute error = %v, want the unfollowed HTTP 302 status", err)
 	}
 	if n := followed.Load(); n != 0 {
 		t.Fatalf("redirect was followed: landing server hit %d time(s)", n)
@@ -296,7 +325,7 @@ func TestODoHEndpointVerificationNames(t *testing.T) {
 				ServerName: tc.serverName,
 				Relay:      tc.relay,
 			}
-			ep, err := c.odohEndpointFor(srv, c.odohTransportFor(srv))
+			ep, err := c.EndpointFor(srv, c.transportFor(srv))
 			if err != nil {
 				t.Fatalf("odohEndpointFor: %v", err)
 			}
@@ -418,7 +447,7 @@ func TestExecuteODoHWithHopNames(t *testing.T) {
 
 	c := newODoHTestClient(t)
 	msg := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
-	out, err := c.ExecuteODoHWith(context.Background(), msg, &config.UpstreamServer{
+	out, err := c.ExecuteWith(context.Background(), msg, &config.UpstreamServer{
 		Address:    target.URL + "/dns-query",
 		ServerName: "target.test",
 		Relay:      relay.URL + "/proxy{?targethost,targetpath}",
@@ -502,7 +531,7 @@ func newODoHH3Server(t *testing.T, h http.Handler) string {
 		t.Fatal(err)
 	}
 	transport := &quic.Transport{Conn: pc}
-	listener, err := transport.ListenEarly(&tls.Config{
+	listener, err := transport.ListenEarly(&stdtls.Config{
 		Certificates: certSrc.TLS.Certificates,
 		NextProtos:   config.NextProtoDOH3,
 	}, &quic.Config{MaxIdleTimeout: 10 * time.Second})
@@ -534,10 +563,10 @@ func newODoHH3Server(t *testing.T, h http.Handler) string {
 	return pc.LocalAddr().String()
 }
 
-// TestExecuteODoHHTTP3RoundTrip pins oDoH over QUIC in-process: config
+// TestExecuteODOH3RoundTrip pins oDoH over QUIC in-process: config
 // discovery and the sealed POST both ride HTTP/3 to an in-process DoH3
 // server.
-func TestExecuteODoHHTTP3RoundTrip(t *testing.T) {
+func TestExecuteODOH3RoundTrip(t *testing.T) {
 	stub := newODoHTargetStub(t)
 	addr := newODoHH3Server(t, stub.mux())
 
@@ -545,7 +574,7 @@ func TestExecuteODoHHTTP3RoundTrip(t *testing.T) {
 	msg := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
 	// ExecuteODoH dispatches the hop transport by the upstream's protocol —
 	// ProtoODOH3 rides HTTP/3.
-	out, err := c.ExecuteODoH(context.Background(), msg, &config.UpstreamServer{
+	out, err := c.Execute(context.Background(), msg, &config.UpstreamServer{
 		Address:       "https://" + addr + "/dns-query",
 		Protocol:      config.ProtoODOH3,
 		SkipTLSVerify: true,
