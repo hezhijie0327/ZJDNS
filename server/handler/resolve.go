@@ -2,13 +2,17 @@ package handler
 
 import (
 	"context"
+	"sync/atomic"
 	"zjdns/cache"
+	"zjdns/config"
 	"zjdns/edns"
-	zdnsutil "zjdns/internal/dnsutil"
+	"zjdns/internal/log"
 	"zjdns/internal/pool"
 	"zjdns/internal/ttl"
 	"zjdns/server/resolver"
 	"zjdns/server/resolver/dnssec"
+
+	zdnsutil "zjdns/internal/dnsutil"
 
 	"codeberg.org/miekg/dns"
 )
@@ -36,6 +40,10 @@ type Secondary struct {
 
 // NewSecondary creates a Secondary lookup from the shared chain
 // collaborators (nil store/pending skip those stages).
+// ecsEchoMismatchCount samples the background-path ECS-echo-mismatch Warn
+// (the miss path has its own counter in middleware) — atomic, hot path.
+var ecsEchoMismatchCount atomic.Uint64
+
 func NewSecondary(store cache.Store, res Resolver, pending *PendingRequests) *Secondary {
 	return &Secondary{store: store, resolver: res, pending: pending}
 }
@@ -91,11 +99,27 @@ func (s *Secondary) Lookup(ctx context.Context, qname string, qtype, qclass uint
 // §5.3.3 TTL cap.  Returns true when the entry was written.  This is the only
 // path that populates the response cache from a QueryResult — the miss path,
 // background refreshes and MQTYPE additional types all funnel through it.
+//
+// The RFC 7871 §7.2.1 echo verification lives HERE, not only on the miss
+// path: background writers (prefetch, stale refresh, MQTYPE merge, TC drain)
+// carry no QueryContext, so a §7.2.1 check above this gate would exempt them
+// from the poison gate the miss path enforces.  ecsOpt is the same option the
+// caller passed to resolver.Query — OutboundECS re-derives the §7.1.1-clamped
+// copy the response's echo must match.
 func StoreIfCacheable(store cache.Store, qname string, qtype, qclass uint16, ecsOpt *edns.ECSOption, qr *resolver.QueryResult) bool {
 	// Belt-and-suspenders beside qr.Cacheable: a response carrying a
 	// ZJDNS no-cache EDE (fallback provenance, defense uncertainty) is
 	// refused even if a producer forgot to clear Cacheable.
 	if !qr.Cacheable || qr.Truncated || edns.IsZJDNSNoCacheEDE(qr.UpstreamEDE) || !resolver.DNSSECCacheable(qr.Validated, qr.DNSSECEDE) {
+		return false
+	}
+	if !edns.VerifyECSResponse(edns.OutboundECS(ecsOpt), qr.ECS) {
+		// Security-relevant event (spoofed or misrouted response) — sampled
+		// Warn: an upstream that consistently rewrites ECS (or a spoofer)
+		// hits this branch at full query rate and would flood the log.
+		if n := ecsEchoMismatchCount.Add(1); n%config.DefaultECSMismatchWarnEvery == 1 {
+			log.Warnf("EDNS: ECS echo mismatch for %s — refusing cache write (spoofed or misrouted, RFC 7871 §7.2.1) [%dth]", qname, n)
+		}
 		return false
 	}
 	// RFC 4035 §5.3.3: cap TTL of authenticated RRsets.
