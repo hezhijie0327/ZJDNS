@@ -1,29 +1,31 @@
-# benchclient all-protocol baseline (2026-12-08, arm64, workers=32, 10s/protocol section A, 5s/protocol section B, log_level=error)
-# oDoH: RFC 9230 HPKE per-query cost is protocol-mandated (seal + open on both peers).  Client and server
-# share one box here, so the oDoH rows understate the server — see "oDoH cost" in loadtest.md.
-# Every row fail=0: the dtls/dtlcp stalls and tls/dtlcp fail counts of the previous baseline are gone.
-# Section A — dedicated listeners (the section 2 server config):
-proto=udp        ok=1226869  fail=0      qps=122683.9   avg=0.26    ms min=0.02    ms max=1.83    ms
-proto=tcp        ok=1385699  fail=0      qps=138567.2   avg=0.23    ms min=0.02    ms max=0.95    ms
-proto=tls        ok=1451617  fail=0      qps=145158.5   avg=0.22    ms min=0.03    ms max=4.70    ms
-proto=quic       ok=873491   fail=0      qps=87346.3    avg=0.37    ms min=0.05    ms max=5.18    ms
-proto=https      ok=699836   fail=0      qps=69980.3    avg=0.46    ms min=0.04    ms max=5.02    ms
-proto=http3      ok=738787   fail=0      qps=73877.6    avg=0.43    ms min=0.07    ms max=3.80    ms
-proto=odoh       ok=309960   fail=0      qps=30994.4    avg=1.03    ms min=0.17    ms max=38.08   ms
-proto=dtls       ok=736937   fail=0      qps=73689.7    avg=0.43    ms min=0.04    ms max=5.35    ms
-proto=tlcp       ok=1393429  fail=0      qps=139340.1   avg=0.23    ms min=0.03    ms max=6.86    ms
-proto=http-tlcp  ok=776591   fail=0      qps=77657.0    avg=0.41    ms min=0.22    ms max=1.98    ms
-proto=dtlcp      ok=806708   fail=0      qps=80668.0    avg=0.39    ms min=0.03    ms max=1.95    ms
-proto=dnscrypt   ok=1088695  fail=0      qps=108866.6   avg=0.29    ms min=0.06    ms max=1.43    ms
-proto=dnscrypt-tcp ok=310030 fail=0      qps=31001.0    avg=1.03    ms min=0.15    ms max=142.63  ms
+# benchclient all-protocol baseline (2026-12-08, x64 WSL2 (Windows host), workers=32, 10s/protocol section A, 5s/protocol section B, log_level=error)
+# The previous baseline ran on an arm64 box — absolute QPS is NOT comparable
+# across machines (see "compare binaries by an interleaved A/B" in loadtest.md);
+# the row set and the fail=0 gate are the regression contract.
+# Section A — dedicated listeners (the section 2 server config; the oDoH TLS
+# family on the standalone odoh entry, port 10445):
+proto=udp        ok=716978   fail=0      qps=71693.6    avg=0.44    ms min=0.01    ms max=9.65    ms
+proto=tcp        ok=301721   fail=0      qps=30170.1    avg=1.06    ms min=0.02    ms max=7.76    ms
+proto=tls        ok=356523   fail=0      qps=35647.3    avg=0.90    ms min=0.02    ms max=46.79   ms
+proto=quic       ok=662055   fail=0      qps=66202.4    avg=0.48    ms min=0.05    ms max=224.57  ms
+proto=https      ok=226119   fail=0      qps=22610.8    avg=1.41    ms min=0.12    ms max=47.49   ms
+proto=http3      ok=264266   fail=0      qps=26422.8    avg=1.21    ms min=0.16    ms max=31.02   ms
+proto=odoh       ok=83034    fail=0      qps=8300.8     avg=3.85    ms min=0.44    ms max=44.97   ms
+proto=dtls       ok=284969   fail=0      qps=28491.6    avg=1.12    ms min=0.03    ms max=49.08   ms
+proto=tlcp       ok=289100   fail=0      qps=28908.0    avg=1.10    ms min=0.02    ms max=47.48   ms
+proto=http-tlcp  ok=190829   fail=0      qps=19078.1    avg=1.67    ms min=0.47    ms max=68.49   ms
+proto=dtlcp      ok=328423   fail=0      qps=32840.5    avg=0.97    ms min=0.02    ms max=44.24   ms
+proto=dnscrypt   ok=455792   fail=0      qps=45575.4    avg=0.70    ms min=0.05    ms max=17.49   ms
+proto=dnscrypt-tcp ok=221156   fail=0      qps=22112.0    avg=1.44    ms min=0.09    ms max=22.55   ms
 # Section B — one port for the web family: HTTPS + HTTPoverTLCP on TCP 11443, HTTP3 on UDP 11443, oDoH riding
 # all three; the *-relay rows post through a relay instance (11446) that forwards to the same target
 # (the relay fixture needs relay: {allow_ports: [11443]} — the default 443-only allowlist denies the test port):
-proto=https      ok=343337   fail=0      qps=68663.0    avg=0.46    ms min=0.05    ms max=5.47    ms
-proto=http-tlcp  ok=387246   fail=0      qps=77444.9    avg=0.41    ms min=0.22    ms max=4.68    ms
-proto=http3      ok=324573   fail=0      qps=64910.0    avg=0.49    ms min=0.07    ms max=17.97   ms
-proto=odoh       ok=151609   fail=0      qps=30313.2    avg=1.05    ms min=0.18    ms max=9.72    ms
-proto=odoh-tlcp  ok=168790   fail=0      qps=33752.8    avg=0.94    ms min=0.42    ms max=5.03    ms
-proto=odoh3      ok=199288   fail=0      qps=39855.4    avg=0.80    ms min=0.17    ms max=9.12    ms
-proto=odoh-relay       ok=122236 fail=0  qps=24444.2    avg=1.30    ms min=0.23    ms max=8.57    ms
-proto=odoh-tlcp-relay  ok=101706 fail=0  qps=20336.4    avg=1.57    ms min=0.88    ms max=10.78   ms
+proto=https      ok=94923    fail=0      qps=18982.7    avg=1.68    ms min=0.14    ms max=89.27   ms
+proto=http-tlcp  ok=105216   fail=0      qps=21038.0    avg=1.52    ms min=0.57    ms max=60.14   ms
+proto=http3      ok=142286   fail=0      qps=28453.6    avg=1.12    ms min=0.16    ms max=50.51   ms
+proto=odoh       ok=53518    fail=0      qps=10695.8    avg=2.99    ms min=0.40    ms max=77.40   ms
+proto=odoh-tlcp  ok=58960    fail=0      qps=11781.4    avg=2.71    ms min=1.00    ms max=57.40   ms
+proto=odoh3      ok=72587    fail=0      qps=14514.5    avg=2.20    ms min=0.25    ms max=57.79   ms
+# the last odoh / odoh-tlcp pair posts through the 11446 relay instance (odoh-relay / odoh-tlcp-relay rows):
+proto=odoh       ok=40893    fail=0      qps=8173.8     avg=3.91    ms min=0.69    ms max=97.14   ms
+proto=odoh-tlcp  ok=22945    fail=0      qps=4584.9     avg=6.96    ms min=3.17    ms max=54.16   ms
