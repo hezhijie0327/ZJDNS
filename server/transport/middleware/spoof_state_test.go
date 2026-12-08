@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 	"zjdns/config"
+	"zjdns/internal/pool"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -480,5 +481,40 @@ func TestSpoofguard_IdenticalRepeatNotDivergent(t *testing.T) {
 	}
 	if !s.confirmed {
 		t.Fatal("identical repeat must set confirmed")
+	}
+}
+
+// TestUnpackCandidate_Truncated2048NoWirePoolAliasing pins the R1 P1 fix:
+// a candidate whose cap==2048 buffer fails to Unpack used to reach
+// Message.Put with Data still attached, so ReleaseWire routed the
+// state-owned, reused copyBuf into the wire pool (cap-class ownership) —
+// a later AcquireWire consumer and the next copyData write would alias the
+// same array.  The failure path must detach Data before Put.
+func TestUnpackCandidate_Truncated2048NoWirePoolAliasing(t *testing.T) {
+	s := &spoofguardState{}
+	// 2048 bytes of non-DNS wire: hits the exact-capacity class of
+	// pool.wireBufferSize AND fails to parse — the two conditions that made
+	// the old Put route copyBuf into the wire pool.
+	garbage := make([]byte, 2048)
+	if r := s.unpackCandidate(garbage, len(garbage)); r != nil {
+		t.Fatal("non-DNS garbage must not parse into a candidate")
+	}
+	if s.copyBuf == nil {
+		t.Fatal("copyData should have sized copyBuf from the candidate")
+	}
+
+	// AcquireWire on the fresh pool: on the old code the just-Put copyBuf is
+	// the pooled buffer (single-goroutine sync.Pool returns it with high
+	// probability).  The next copyData write must not corrupt it.
+	acquired := pool.AcquireWire(len(garbage))
+	t.Cleanup(func() { pool.ReleaseWire(acquired) })
+
+	for i := range s.copyBuf {
+		s.copyBuf[i] = 0xA5
+	}
+	for i, b := range acquired[:32] {
+		if b == 0xA5 {
+			t.Fatalf("wire-pool buffer aliases the spoof state copyBuf (offset %d overwritten by the next copyData)", i)
+		}
 	}
 }

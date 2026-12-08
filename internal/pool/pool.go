@@ -83,12 +83,15 @@ func AcquireWire(n int) []byte {
 // ReleaseWire returns a buffer to the wire pool; only exact-class capacities
 // are accepted (grown or foreign buffers are dropped to the GC).
 //
-// No clear: every consumer fully overwrites the consumed range before the
-// buffer is handed on (AcquireWire's contract — Pack writes [0,len) end to
-// end, serve-path consumers copy exact-length wires), so a memset per
-// released response (2 KB) was pure cost on the hot path.  New consumers
-// MUST keep the write-full-range-before-read invariant, same as
-// releasePacketBuf.
+// Ownership contract: capacity-class routing means ANY 2048-cap []byte handed
+// over becomes pool property.  Callers therefore must not route reusable
+// state-owned buffers through Msg.Data when the message reaches Put — detach
+// Data first (see spoof_state.go unpackCandidate).  Every AcquireWire
+// consumer fully overwrites the consumed range before the buffer is handed
+// on (Pack writes [0,len) end to end, serve-path consumers copy exact-length
+// wires), so a memset per released response (2 KB) was pure cost on the hot
+// path.  New consumers MUST keep the write-full-range-before-read invariant,
+// same as releasePacketBuf.
 func ReleaseWire(buf []byte) {
 	if cap(buf) == wireBufferSize {
 		b := buf[:wireBufferSize]

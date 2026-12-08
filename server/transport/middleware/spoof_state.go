@@ -206,11 +206,16 @@ func (s *spoofguardState) copyData(raw []byte, n int) []byte {
 }
 
 // unpackCandidate unpacks raw[:n] into a pooled message, detaching Data
-// before return; nil when the wire does not parse.
+// before return; nil when the wire does not parse.  The failure path nils
+// Data before Put for the same reason the success path detaches: Message.Put
+// routes msg.Data into the wire pool when cap==2048, and copyBuf is
+// state-owned and reused — a 2048-byte candidate that fails to parse must
+// never hand that buffer to the pool (cross-owner aliasing).
 func (s *spoofguardState) unpackCandidate(raw []byte, n int) *dns.Msg {
 	resp := zpool.DefaultMessage.Get()
 	resp.Data = s.copyData(raw, n)
 	if err := resp.Unpack(); err != nil {
+		resp.Data = nil
 		zpool.DefaultMessage.Put(resp)
 		return nil
 	}
