@@ -239,9 +239,12 @@ func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *con
 	// capture gates this exact datagram against the armed fingerprint.  TTL
 	// 0 (capture unavailable) is never a positive verification.
 	// Non-A/AAAA queries (DNSKEY, NS, DS, HTTPS, TXT, …) are not injection
-	// targets, so a Validate-passing TTL also teaches the baseline when
-	// hopguard is enabled — preventing learning starvation while A/AAAA
-	// queries take the fast-return path.
+	// targets, so a Validate-passing TTL also teaches the baseline once it
+	// is armed — but NOT during learning: this single-read path trusts its
+	// first ID-matching datagram with no collect discipline, so under
+	// injection that datagram is the forger's (R1: the DNSKEY sub-query
+	// poisoning vector).  Armed traffic is Validate-gated and safe to
+	// calibrate with.
 	var hg *defense.HopGuard
 	if server.HasDefense(config.DefenseHopguard) {
 		hg = c.hopGuard
@@ -249,7 +252,7 @@ func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *con
 	isAQtype := len(msg.Question) > 0 &&
 		(dns.RRToType(msg.Question[0]) == dns.TypeA || dns.RRToType(msg.Question[0]) == dns.TypeAAAA)
 	ttlOK := hg != nil && respTTL != 0 && hg.Validate(server.Address, respTTL)
-	if ttlOK && !isAQtype {
+	if ttlOK && !isAQtype && hg.Confident(server.Address) {
 		hg.Feed(server.Address, respTTL)
 	}
 	verified := ttlOK && hg.Confident(server.Address)
