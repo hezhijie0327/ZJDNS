@@ -6,7 +6,7 @@
 > see [docs/README.md](../README.md).
 
 This guide describes how to run **all-protocol load tests** against ZJDNS and analyze bottlenecks / leaks.
-The load-test tool `benchclient` reuses the production code path (`server/upstream.Client` — the same egress
+The load-test tool `benchclient` reuses the production code path (`server/transport.Stack` — the same egress
 as real forwarding/recursion traffic); the server and client each expose a pprof endpoint, so profiles from
 both sides can be captured simultaneously for comparative analysis.
 
@@ -45,15 +45,22 @@ mkdir -p /tmp/zjdns-bench && cat > /tmp/zjdns-bench/server.json << 'EOF'
   "server": {
     "pprof": "6060",
     "log_level": "error",
-    "protocol": {
-      "udp": "10533", "tcp": "10533", "tls": "10853", "quic": "10784",
-      "https": { "port": "10443", "endpoint": "/dns-query" },
-      "http3": { "port": "10444", "endpoint": "/dns-query" },
-      "odoh": { "port": "10445", "target_path": "/dns-query", "relay_path": "/proxy", "mode": "dual" },
-      "dtls": "10434", "dnscrypt": "12443", "tlcp": "10850",
-      "http_tlcp": { "port": "10440", "endpoint": "/dns-query" },
-      "dtlcp": "8542"
-    },
+    "listeners": [
+      { "proto": "udp", "port": "10533" },
+      { "proto": "tcp", "port": "10533" },
+      { "proto": "tls", "port": "10853" },
+      { "proto": "quic", "port": "10784" },
+      { "proto": "https", "port": "10443", "path": "/dns-query",
+        "riders": [ { "name": "odoh", "target_path": "/dns-query", "relay_path": "/proxy", "mode": "dual" } ] },
+      { "proto": "http3", "port": "10444", "path": "/dns-query",
+        "riders": [ { "name": "odoh", "mode": "dual" } ] },
+      { "proto": "dtls", "port": "10434" },
+      { "proto": "dnscrypt", "port": "12443" },
+      { "proto": "tlcp", "port": "10850" },
+      { "proto": "http-tlcp", "port": "10440", "path": "/dns-query",
+        "riders": [ { "name": "odoh", "mode": "dual" } ] },
+      { "proto": "dtlcp", "port": "8542" }
+    ],
     "certificate": {
       "domain": "zjdns-test.local",
       "tls": { "self_signed": true },
@@ -65,7 +72,7 @@ mkdir -p /tmp/zjdns-bench && cat > /tmp/zjdns-bench/server.json << 'EOF'
     },
     "features": { "cache": {} }
   },
-  "upstream": [{ "address": "223.5.5.5:53", "protocol": "udp" }],
+  "upstream": [{ "address": "223.5.5.5:53", "proto": "udp" }],
   "zone": [
     { "name": "www.bench.test", "answer": [ { "type": 1, "ttl": 3600, "content": "1.2.3.4" } ] }
   ]
@@ -212,15 +219,15 @@ cat > /tmp/zjdns-bench/server-odoh.json << 'EOF'
   "server": {
     "pprof": "6060",
     "log_level": "error",
-    "protocol": {
-      "udp": "11533",
-      "https": { "port": "11443", "endpoint": "/dns-query" },
-      "http_tlcp": { "port": "11443", "endpoint": "/dns-query" },
-      "http3": { "port": "11443", "endpoint": "/dns-query" },
-      "odoh":      { "port": "11443", "target_path": "/dns-query", "relay_path": "/proxy", "mode": "dual" },
-      "odoh3":     { "port": "11443", "mode": "dual" },
-      "odoh_tlcp": { "port": "11443", "mode": "dual" }
-    },
+    "listeners": [
+      { "proto": "udp", "port": "11533" },
+      { "proto": "https", "port": "11443", "path": "/dns-query",
+        "riders": [ { "name": "odoh", "target_path": "/dns-query", "relay_path": "/proxy", "mode": "dual" } ] },
+      { "proto": "http-tlcp", "port": "11443", "path": "/dns-query",
+        "riders": [ { "name": "odoh", "mode": "dual" } ] },
+      { "proto": "http3", "port": "11443", "path": "/dns-query",
+        "riders": [ { "name": "odoh", "mode": "dual" } ] }
+    ],
     "certificate": {
       "domain": "zjdns-test.local",
       "tls": { "self_signed": true },
@@ -228,7 +235,7 @@ cat > /tmp/zjdns-bench/server-odoh.json << 'EOF'
     },
     "features": { "cache": {} }
   },
-  "upstream": [{ "address": "223.5.5.5:53", "protocol": "udp" }],
+  "upstream": [{ "address": "223.5.5.5:53", "proto": "udp" }],
   "zone": [
     { "name": "www.bench.test", "answer": [ { "type": 1, "ttl": 3600, "content": "1.2.3.4" } ] }
   ]
@@ -238,23 +245,23 @@ cat > /tmp/zjdns-bench/server-relay.json << 'EOF'
 {
   "server": {
     "log_level": "error",
-    "protocol": {
-      "https": { "port": "11446", "endpoint": "/dns-query" },
-      "http_tlcp": { "port": "11446", "endpoint": "/dns-query" },
-      "odoh":      { "port": "11446", "mode": "relay",
-                     "relay_allow_private": true, "relay_skip_tls_verify": true,
-                     "relay_allow_ports": [11443] },
-      "odoh_tlcp": { "port": "11446", "mode": "relay",
-                     "relay_allow_private": true, "relay_skip_tls_verify": true,
-                     "relay_allow_ports": [11443] }
-    },
+    "listeners": [
+      { "proto": "https", "port": "11446", "path": "/dns-query",
+        "riders": [ { "name": "odoh", "mode": "relay",
+                      "relay_allow_private": true, "relay_skip_tls_verify": true,
+                      "relay_allow_ports": [11443] } ] },
+      { "proto": "http-tlcp", "port": "11446", "path": "/dns-query",
+        "riders": [ { "name": "odoh", "mode": "relay",
+                      "relay_allow_private": true, "relay_skip_tls_verify": true,
+                      "relay_allow_ports": [11443] } ] }
+    ],
     "certificate": {
       "domain": "zjdns-relay.local",
       "tls": { "self_signed": true },
       "tlcp": { "self_signed": true }
     }
   },
-  "upstream": [{ "address": "223.5.5.5:53", "protocol": "udp" }]
+  "upstream": [{ "address": "223.5.5.5:53", "proto": "udp" }]
 }
 EOF
 chmod 600 /tmp/zjdns-bench/server-odoh.json /tmp/zjdns-bench/server-relay.json

@@ -961,7 +961,7 @@ graph LR
     class UP ext
 ```
 
-> Four pool types (`server/upstream/pool/`): TCP/DoT/DTLS/TLCP/DTLCP use
+> Four pool types (`server/transport/pool/`): TCP/DoT/DTLS/TLCP/DTLCP use
 > **ConnPool**, UDP/DNSCrypt-UDP use **UDPPool**, DNSCrypt-TCP uses **RawPool**
 > (length-prefixed frame reuse, no DNS parsing, nonce-prefix routing), DoQ uses the **QUIC connection pool**,
 > DoH/DoH3/HTTP-TLCP use the HTTP transport cache.

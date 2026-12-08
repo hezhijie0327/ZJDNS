@@ -11,7 +11,7 @@
 ### DNS 解析
 
 - **递归解析**：从 IANA 根服务器逐级走到权威服务器，完整 DNSSEC 信任链；QNAME 最小化（[RFC 9156](docs/rfc/rfc9156.txt)，默认启用）；zone-cut 委派缓存（NS + DS，LRU）让子域查询跳过已知层级；CNAME 链最大 16 级防循环
-- **上游转发**：多上游并发查询、首胜策略；`fallback` 上游并发但只在主上游超时/全失败后采纳（EDE 65280 标记、全链不缓存）；`protocol: "recursive"` 显式纯递归
+- **上游转发**：多上游并发查询、首胜策略；`fallback` 上游并发但只在主上游超时/全失败后采纳（EDE 65280 标记、全链不缓存）；`proto: "recursive"` 显式纯递归
 - **并发去重**：同 key 并发 miss 合并为一次上游查询
 - **紧凑否认**：[RFC 9824](docs/rfc/rfc9824.txt) —— 出站查询设 CO 位，上游 NXNAME 信号自动恢复 NXDOMAIN 语义
 - **分片避免**：[RFC 9715](docs/rfc/rfc9715.txt) —— UDP 响应 1400 字节上限，超限 TC + TCP 重试
@@ -33,7 +33,7 @@
 | DTLS | 853 | UDP + DTLS 1.2+ | [RFC 8094](docs/rfc/rfc8094.txt) |
 | DTLCP | 853 | UDP + SM2/SM3/SM4 | GM/T 0128-2023 |
 
-端口全部可配；同一端口多协议共享（TCP 443 = DoH + DoH-TLCP + DNSCrypt，UDP 443 = DoH3，TCP 853 = DoT + TLCP DoT，UDP 853 = DoQ + DTLS + DTLCP），校验器静态拒绝非法组合。oDoH 服务端按传输家族拆成三个独立块（`protocol.odoh` / `odoh3` / `odoh_tlcp`），各自控制启停与 mode/路径/relay 策略：`odoh` 端口等于 `https` 端口时搭 DoH 监听，否则绑独立 TLS；`odoh3` / `odoh_tlcp` 无自己的 socket，端口必须等于 `http3` / `http_tlcp` 端口（骑对应监听）。三家族共享一份 HPKE 身份（`certificate.odoh`）。
+端口全部可配；同一端口多协议共享（TCP 443 = DoH + DoH-TLCP + DNSCrypt，UDP 443 = DoH3，TCP 853 = DoT + TLCP DoT，UDP 853 = DoQ + DTLS + DTLCP），校验器静态拒绝非法组合。oDoH 服务端按传输家族拆成三个独立站点，在 `server.listeners[]` 里声明：`odoh` 条目（端口独立时绑独立 TLS 监听）或 `odoh` rider 挂到 `https` / `http3` / `http-tlcp` 监听上——搭车在 schema 里显式声明，不做端口相等推断。各站点独立控制启停与 mode/路径/relay 策略；三家族共享一份 HPKE 身份（`certificate.odoh`）。
 
 ### 隐私与匿名
 
@@ -89,10 +89,10 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT         # DNSCrypt 证书
 ### 上游服务器
 
 ```json
-{ "address": "223.5.5.5:853", "protocol": "tls", "server_name": "dns.alidns.com" }
+{ "address": "223.5.5.5:853", "proto": "tls", "server_name": "dns.alidns.com" }
 ```
 
-`protocol`：`udp` `tcp` `tls` `quic` `https` `http3` `odoh` `odoh3` `odoh-tlcp` `dtls` `tlcp` `http-tlcp` `dtlcp` `dnscrypt` `dnscrypt-tcp` `recursive`；`sdns://` 地址自动推导协议。
+`proto`：`udp` `tcp` `tls` `quic` `https` `http3` `odoh` `odoh3` `odoh-tlcp` `dtls` `tlcp` `http-tlcp` `dtlcp` `dnscrypt` `dnscrypt-tcp` `recursive`；`sdns://` 地址自动推导协议。
 
 | 字段 | 说明 |
 |------|------|
@@ -114,16 +114,27 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT         # DNSCrypt 证书
 ```json
 {
   "server": {
-    "protocol": {
-      "udp": "53", "tcp": "53", "tls": "853", "quic": "853",
-      "https":     { "port": "443", "endpoint": "/dns-query" },
-      "http3":     { "port": "443", "endpoint": "/dns-query" },
-      "http_tlcp": { "port": "443", "endpoint": "/dns-query" },
-      "dtls": "853", "tlcp": "853", "dtlcp": "853", "dnscrypt": "443",
-      "odoh":      { "port": "443", "target_path": "/dns-query", "relay_path": "/proxy", "configs_path": "/.well-known/odohconfigs", "mode": "dual" },
-      "odoh3":     { "port": "443", "mode": "dual" },
-      "odoh_tlcp": { "port": "443", "mode": "dual" }
-    },
+    "listeners": [
+      { "proto": "udp", "port": "53" },
+      { "proto": "tcp", "port": "53" },
+      { "proto": "tls", "port": "853" },
+      { "proto": "quic", "port": "853" },
+      { "proto": "https", "port": "443", "path": "/dns-query",
+        "riders": [ { "name": "odoh", "mode": "dual" } ] },
+      { "proto": "http3", "port": "443", "path": "/dns-query",
+        "riders": [ { "name": "odoh", "mode": "dual" } ] },
+      { "proto": "http-tlcp", "port": "443", "path": "/dns-query",
+        "riders": [ { "name": "odoh", "mode": "dual" } ] },
+      { "proto": "dtls", "port": "853" },
+      { "proto": "tlcp", "port": "853" },
+      { "proto": "dtlcp", "port": "853" },
+      { "proto": "dnscrypt", "port": "443",
+        "anonymized_relay": {
+          "allowed_ports": [443, 53],
+          "blacklisted_ips": ["100.64.0.0/10"],
+          "allow_private_targets": false
+        } }
+    ],
     "certificate": {
       "domain": "dns.example.com",
       "tls":   { "self_signed": true },
@@ -131,12 +142,7 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT         # DNSCrypt 证书
       "odoh":  { "key_rotation_period": "168h", "key_rotation_overlap": "24h" },
       "dnscrypt": {
         "public_key": "…", "private_key": "…",
-        "key_rotation_period": "8h",
-        "anonymized": {
-          "allowed_ports": [443, 53],
-          "blacklisted_ips": ["100.64.0.0/10"],
-          "allow_private_targets": false
-        }
+        "key_rotation_period": "8h"
       }
     },
     "trusted_proxies": ["173.245.48.0/20"],
@@ -150,10 +156,10 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT         # DNSCrypt 证书
     }
   },
   "upstream": [
-    { "address": "https://odoh.example.com/dns-query", "protocol": "odoh",
+    { "address": "https://odoh.example.com/dns-query", "proto": "odoh",
       "server_name": "odoh.example.com",
       "relay": "https://odoh-proxy.example.com/proxy{?targethost,targetpath}" },
-    { "address": "sdns://<dnscrypt-relay>/<dnscrypt-server>", "protocol": "dnscrypt" }
+    { "address": "sdns://<dnscrypt-relay>/<dnscrypt-server>", "proto": "dnscrypt" }
   ]
 }
 ```
@@ -184,8 +190,8 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT         # DNSCrypt 证书
     { "tag": "corp",   "type": "ip",     "rule": ["10.0.0.0/8"] }
   ],
   "upstream": [
-    { "address": "8.8.8.8:53",         "protocol": "udp", "match": ["google"] },
-    { "address": "114.114.114.114:53", "protocol": "udp", "match": ["cn"] }
+    { "address": "8.8.8.8:53",         "proto": "udp", "match": ["google"] },
+    { "address": "114.114.114.114:53", "proto": "udp", "match": ["cn"] }
   ]
 }
 ```

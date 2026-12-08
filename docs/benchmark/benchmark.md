@@ -44,7 +44,7 @@ When dnsperf runs on the same host as ZJDNS, UDP results are bounded by client C
 {
   "server": {
     "log_level": "error",
-    "protocol": { "udp": "10533", "tcp": "10533" },
+    "listeners": [{ "proto": "udp", "port": "10533" }, { "proto": "tcp", "port": "10533" }],
     "features": { "cache": { "entries": { "limit": { "mem": 100 } } } }
   },
   "zone": [
@@ -87,7 +87,7 @@ openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
 {
   "server": {
     "log_level": "error",
-    "protocol": { "tls": "10554" },
+    "listeners": [{ "proto": "tls", "port": "10554" }],
     "features": { "cache": { "entries": { "limit": { "mem": 100 } } } },
     "certificate": {
       "domain": "localhost",

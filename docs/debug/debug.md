@@ -954,7 +954,7 @@ R=$(./zjdns --dnsstamp --encode --proto odoh-relay --stamp-addr 203.0.113.10 \
 ./zjdns --dnsstamp --decode "sdns://${R#sdns://}/${T#sdns://}"   # adds "relay": "https://relay.example.com/proxy{?targethost,targetpath}"
 
 # Upstream entry: the whole chain in one stamp
-# { "address": "sdns://<relay>/<target>", "protocol": "odoh-tlcp" }
+# { "address": "sdns://<relay>/<target>", "proto": "odoh-tlcp" }
 ```
 
 For a loopback run of that entry use `odoh-target --provider-name
@@ -1012,17 +1012,17 @@ plain UDP listener is the routedns target's backend):
 {
   "server": {
     "log_level": "warn",
-    "protocol": {
-      "udp": "10533",
-      "odoh": { "port": "10445", "target_path": "/dns-query", "relay_path": "/proxy", "mode": "dual" }
-    },
+    "listeners": [
+      { "proto": "udp", "port": "10533" },
+      { "proto": "odoh", "port": "10445", "target_path": "/dns-query", "relay_path": "/proxy", "mode": "dual" }
+    ],
     "certificate": {
       "domain": "zjdns-test.local",
       "tls": { "cert_file": "/tmp/zjdns.crt", "key_file": "/tmp/zjdns.crt.key" },
       "odoh": { "key_seed": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7" }
     }
   },
-  "upstream": [{ "address": "223.5.5.5:53", "protocol": "udp" }]
+  "upstream": [{ "address": "223.5.5.5:53", "proto": "udp" }]
 }
 ```
 
@@ -1145,13 +1145,13 @@ cat > /tmp/zjdns-dtls-server.json << 'CONF'
 {
   "server": {
     "log_level": "debug",
-    "protocol": { "udp": "10533", "tcp": "10533", "dtls": "10434" },
+    "listeners": [{ "proto": "udp", "port": "10533" }, { "proto": "tcp", "port": "10533" }, { "proto": "dtls", "port": "10434" }],
     "certificate": {
       "domain": "zjdns-test.local",
       "tls": { "cert_file": "/tmp/zjdns-certs/cert.pem", "key_file": "/tmp/zjdns-certs/key.pem" }
     }
   },
-  "upstream": [{ "protocol": "recursive" }]
+  "upstream": [{ "proto": "recursive" }]
 }
 CONF
 
@@ -1454,21 +1454,21 @@ For interactive debugging, create `config.debug.json` (not committed):
 {
   "server": {
     "log_level": "debug",
-    "protocol": {
-      "udp": "15353",
-      "tcp": "15353"
-    },
+    "listeners": [
+      { "proto": "udp", "port": "15353" },
+      { "proto": "tcp", "port": "15353" }
+    ],
     "features": {
       "dnssec_enforce": true,
 
       "latency_probe": [
-        { "protocol": "ping", "timeout": 200 },
-        { "protocol": "tcp", "port": 443, "timeout": 200 }
+        { "proto": "ping", "timeout": 200 },
+        { "proto": "tcp", "port": 443, "timeout": 200 }
       ]
     }
   },
   "upstream": [
-    { "protocol": "recursive", "poisonguard": true, "splitguard": true }
+    { "proto": "recursive", "defense": ["poisonguard", "splitguard"] }
   ]
 }
 ```
@@ -1547,17 +1547,17 @@ dig @127.0.0.1 -p 15353 zjdns.stats CH TXT +short | grep top-rcode2
 
 ```bash
 # External upstream (DNSPod, requires skip_tls_verify)
-./zjdns -config <(echo '{"server":{"protocol":{"udp":"53535"}},"upstream":[{"address":"https://sm2.doh.pub/dns-query","protocol":"http-tlcp","server_name":"sm2.doh.pub","skip_tls_verify":true}]}') &
+./zjdns -config <(echo '{"server":{"listeners":[{"proto":"udp","port":"53535"}]},"upstream":[{"address":"https://sm2.doh.pub/dns-query","proto":"http-tlcp","server_name":"sm2.doh.pub","skip_tls_verify":true}]}') &
 
 # Self-hosted TLCP server (self-signed SM2 certs)
-./zjdns -config <(echo '{"server":{"protocol":{"tlcp":"8530","http_tlcp":{"port":"4430","endpoint":"/dns-query"}},"certificate":{"domain":"tlcp.local","tlcp":{"self_signed":true}}},"upstream":[{"protocol": "recursive"}]}') &
+./zjdns -config <(echo '{"server":{"listeners":[{"proto":"tlcp","port":"8530"},{"proto":"http-tlcp","port":"4430"}],"certificate":{"domain":"tlcp.local","tlcp":{"self_signed":true}}},"upstream":[{"proto": "recursive"}]}') &
 
 # TLCP HTTPS loopback
-./zjdns -config <(echo '{"server":{"protocol":{"udp":"55454"}},"upstream":[{"address":"https://127.0.0.1:4430/dns-query","protocol":"http-tlcp","server_name":"ZJDNS TLCP","skip_tls_verify":true}]}') &
+./zjdns -config <(echo '{"server":{"listeners":[{"proto":"udp","port":"55454"}]},"upstream":[{"address":"https://127.0.0.1:4430/dns-query","proto":"http-tlcp","server_name":"ZJDNS TLCP","skip_tls_verify":true}]}') &
 dig @127.0.0.1 -p 55454 www.baidu.com A +short
 
 # DTLCP loopback (use [::1] on Windows)
-./zjdns -config <(echo '{"server":{"protocol":{"dtlcp":"8542"},"certificate":{"domain":"dtlcp.local","tlcp":{"self_signed":true}}},"upstream":[{"protocol": "recursive"}]}') &
-./zjdns -config <(echo '{"server":{"protocol":{"udp":"55454"}},"upstream":[{"address":"127.0.0.1:8542","protocol":"dtlcp","server_name":"dtlcp.local","skip_tls_verify":true}]}') &
+./zjdns -config <(echo '{"server":{"listeners":[{"proto":"dtlcp","port":"8542"}],"certificate":{"domain":"dtlcp.local","tlcp":{"self_signed":true}}},"upstream":[{"proto": "recursive"}]}') &
+./zjdns -config <(echo '{"server":{"listeners":[{"proto":"udp","port":"55454"}]},"upstream":[{"address":"127.0.0.1:8542","proto":"dtlcp","server_name":"dtlcp.local","skip_tls_verify":true}]}') &
 dig @127.0.0.1 -p 55454 www.baidu.com A +short
 ```
