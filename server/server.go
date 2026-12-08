@@ -23,7 +23,7 @@ import (
 	"zjdns/server/protocol/shared"
 	"zjdns/server/protocol/tls"
 	"zjdns/server/resolver"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 	"zjdns/zone"
 
 	"codeberg.org/miekg/dns"
@@ -42,7 +42,7 @@ import (
 type Server struct {
 	config      *config.ServerConfig
 	handler     *handler.Handler
-	queryClient *upstream.Client
+	queryClient *transport.Stack
 	dnsResolver *resolver.Resolver
 
 	// Shared collaborators owned here (NOT re-exposed through Handler):

@@ -7,7 +7,7 @@ import (
 	"zjdns/cache"
 	"zjdns/config"
 	"zjdns/edns"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -74,7 +74,7 @@ func TestAlgoSignalRelayedWhenNotValidating(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var relayed bool
 			client := &fakeNSClient{handlers: map[string]nsScriptHandler{
-				"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+				"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 					dau, dhu, n3u := algoProbe(msg, sig)
 					relayed = dau && dhu && n3u
 					return nsReply(msg, dns.RcodeNameError)
@@ -98,7 +98,7 @@ func TestAlgoSignalRelayedWhenNotValidating(t *testing.T) {
 func TestAlgoSignalAbsentQuestion(t *testing.T) {
 	var leaked bool
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
-		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			for _, o := range msg.Pseudo {
 				switch o.(type) {
 				case *dns.DAU, *dns.DHU, *dns.N3U:

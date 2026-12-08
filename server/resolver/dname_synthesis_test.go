@@ -16,7 +16,7 @@ import (
 	"zjdns/internal/lrumap"
 	"zjdns/server/defense"
 	"zjdns/server/resolver/dnssec"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -166,7 +166,7 @@ func TestResolveInner_BareDNAMESynthesizesCNAME(t *testing.T) {
 	rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 	t.Cleanup(func() { rootHints = oldHints })
 
-	rootHandler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+	rootHandler := func(ctx context.Context, msg *dns.Msg) *transport.Result {
 		qname := ""
 		qtype := uint16(0)
 		if len(msg.Question) > 0 {
@@ -184,11 +184,11 @@ func TestResolveInner_BareDNAMESynthesizesCNAME(t *testing.T) {
 			resp.Ns = append(resp.Ns, &dns.NS{Hdr: dns.Header{Name: "test.", Class: dns.ClassINET, TTL: 300}, Ns: "ns.test."})
 			resp.Extra = append(resp.Extra, aRec("ns.test.", "10.9.0.2"))
 		}
-		return &upstream.Result{Response: resp}
+		return &transport.Result{Response: resp}
 	}
 	// The test. authority answers the queried name with a bare DNAME at the
 	// b.example.test. cut — no synthesized CNAME (§2.4 dropped en route).
-	testHandler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+	testHandler := func(ctx context.Context, msg *dns.Msg) *transport.Result {
 		qname := ""
 		qtype := uint16(0)
 		if len(msg.Question) > 0 {
@@ -199,13 +199,13 @@ func TestResolveInner_BareDNAMESynthesizesCNAME(t *testing.T) {
 		resp.Authoritative = true
 		if qtype == dns.TypeA && strings.EqualFold(qname, "a.b.example.test.") {
 			resp.Answer = append(resp.Answer, dnameRec("b.example.test.", "target.example.net.", 300))
-			return &upstream.Result{Response: resp}
+			return &transport.Result{Response: resp}
 		}
 		// Empty non-terminals / misses: authoritative NODATA.
 		resp.Ns = append(resp.Ns, &dns.SOA{Hdr: dns.Header{Name: "test.", Class: dns.ClassINET, TTL: 900}, Minttl: 60})
-		return &upstream.Result{Response: resp}
+		return &transport.Result{Response: resp}
 	}
-	netHandler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+	netHandler := func(ctx context.Context, msg *dns.Msg) *transport.Result {
 		qname := ""
 		qtype := uint16(0)
 		if len(msg.Question) > 0 {
@@ -216,10 +216,10 @@ func TestResolveInner_BareDNAMESynthesizesCNAME(t *testing.T) {
 		resp.Authoritative = true
 		if qtype == dns.TypeA && strings.EqualFold(qname, "a.target.example.net.") {
 			resp.Answer = append(resp.Answer, aRec("a.target.example.net.", "192.0.2.55"))
-			return &upstream.Result{Response: resp}
+			return &transport.Result{Response: resp}
 		}
 		resp.Ns = append(resp.Ns, &dns.SOA{Hdr: dns.Header{Name: "net.", Class: dns.ClassINET, TTL: 900}, Minttl: 60})
-		return &upstream.Result{Response: resp}
+		return &transport.Result{Response: resp}
 	}
 
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
@@ -276,25 +276,25 @@ func TestResolveInner_DNAMEOverflowYXDOMAIN(t *testing.T) {
 	rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 	t.Cleanup(func() { rootHints = oldHints })
 
-	rootHandler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+	rootHandler := func(ctx context.Context, msg *dns.Msg) *transport.Result {
 		if len(msg.Question) > 0 && dns.RRToType(msg.Question[0]) == dns.TypeDNSKEY {
 			return nsReply(msg, dns.RcodeSuccess)
 		}
 		resp := zdnsutil.SetReply(new(dns.Msg), msg)
 		resp.Ns = append(resp.Ns, &dns.NS{Hdr: dns.Header{Name: "test.", Class: dns.ClassINET, TTL: 300}, Ns: "ns.test."})
 		resp.Extra = append(resp.Extra, aRec("ns.test.", "10.9.0.2"))
-		return &upstream.Result{Response: resp}
+		return &transport.Result{Response: resp}
 	}
-	testHandler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+	testHandler := func(ctx context.Context, msg *dns.Msg) *transport.Result {
 		resp := zdnsutil.SetReply(new(dns.Msg), msg)
 		resp.Authoritative = true
 		if len(msg.Question) > 0 && dns.RRToType(msg.Question[0]) == dns.TypeA &&
 			strings.EqualFold(msg.Question[0].Header().Name, "a.b.example.test.") {
 			resp.Answer = append(resp.Answer, dnameRec("b.example.test.", longTarget, 300))
-			return &upstream.Result{Response: resp}
+			return &transport.Result{Response: resp}
 		}
 		resp.Ns = append(resp.Ns, &dns.SOA{Hdr: dns.Header{Name: "test.", Class: dns.ClassINET, TTL: 900}, Minttl: 60})
-		return &upstream.Result{Response: resp}
+		return &transport.Result{Response: resp}
 	}
 
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{

@@ -25,3 +25,9 @@ type Dialer interface {
 	// ASSOCIATE relay); the caller writes datagrams and reads replies.
 	ListenPacket(ctx context.Context) (net.PacketConn, error)
 }
+
+// Closer is the dialer lifecycle: the proxy dialer cache closes evicted
+// dialers (local resource cleanup — UDP relay conn close, no network I/O).
+type Closer interface {
+	Close() error
+}

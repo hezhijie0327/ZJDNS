@@ -25,7 +25,7 @@ import (
 	"zjdns/server/resolver"
 	"zjdns/server/resolver/dnssec"
 	"zjdns/server/resolver/probe"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 	"zjdns/zone"
 
 	"codeberg.org/miekg/dns"
@@ -64,8 +64,8 @@ func (s *Server) initZoneAndRulesets(cfg *config.ServerConfig, cacheStore cache.
 
 // initQueryClient creates the upstream query client with transport pools
 // and optional KTLS offload.
-func (s *Server) initQueryClient(cfg *config.ServerConfig) *upstream.Client {
-	client := upstream.New()
+func (s *Server) initQueryClient(cfg *config.ServerConfig) *transport.Stack {
+	client := transport.NewStack()
 	if cfg.Server.Features.KTLS != nil {
 		client.SetKTLS(cfg.Server.Features.KTLS.KernelTX, cfg.Server.Features.KTLS.KernelRX)
 	}
@@ -100,7 +100,7 @@ func isRecursiveMode(cfg *config.ServerConfig) bool {
 
 // initDNSResolver wires together the recursive/forward resolver, security
 // validators, and CIDR matcher.
-func (s *Server) initDNSResolver(cfg *config.ServerConfig, queryClient *upstream.Client, ednsH *edns.Handler, cacheStore cache.Store, rulesetEngine *ruleset.Engine) (*resolver.Resolver, error) {
+func (s *Server) initDNSResolver(cfg *config.ServerConfig, queryClient *transport.Stack, ednsH *edns.Handler, cacheStore cache.Store, rulesetEngine *ruleset.Engine) (*resolver.Resolver, error) {
 	cryptoValidator := dnssec.NewCryptoValidator(cacheStore)
 
 	// Load root files only when recursive resolution is configured.
@@ -128,7 +128,7 @@ func (s *Server) initDNSResolver(cfg *config.ServerConfig, queryClient *upstream
 
 // warmUpConnections pre-establishes transport connections to all configured
 // secure upstream servers.
-func (s *Server) warmUpConnections(cfg *config.ServerConfig, queryClient *upstream.Client) {
+func (s *Server) warmUpConnections(cfg *config.ServerConfig, queryClient *transport.Stack) {
 	if len(cfg.Upstream) == 0 {
 		return
 	}

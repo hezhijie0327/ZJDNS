@@ -7,7 +7,7 @@ import (
 	"zjdns/edns"
 	"zjdns/internal/lrumap"
 	"zjdns/server/defense"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 )
@@ -60,7 +60,7 @@ func TestConfigureServers_DefenseFlagPropagation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ednsHandler, _ := edns.NewHandler(config.ECSConfig{})
-			queryClient := upstream.New()
+			queryClient := transport.NewStack()
 			r := &Resolver{
 				queryClient: queryClient,
 				edns:        ednsHandler,

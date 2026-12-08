@@ -6,7 +6,7 @@ import (
 	"time"
 	"zjdns/config"
 	"zjdns/edns"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -163,11 +163,11 @@ func TestQueryUpstream_StragglerCanceled(t *testing.T) {
 	stragglerCanceled := &atomicBool{ch: make(chan struct{}, 1)}
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
 		"10.0.0.1:53": nsReplyAfter(10*time.Millisecond, dns.RcodeNameError),
-		"10.0.0.2:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.2:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			select {
 			case <-ctx.Done():
 				stragglerCanceled.set()
-				return &upstream.Result{Error: ctx.Err()}
+				return &transport.Result{Error: ctx.Err()}
 			case <-time.After(5 * time.Second):
 				return nsReply(msg, dns.RcodeSuccess)
 			}

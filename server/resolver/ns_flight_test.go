@@ -9,7 +9,7 @@ import (
 	"zjdns/config"
 	"zjdns/internal/log"
 	"zjdns/server/defense"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 )
@@ -138,7 +138,7 @@ func TestResolveNSAddrFlight_LeaderIntrinsicBudget(t *testing.T) {
 func TestQueryNameservers_InflightCapDropsQueries(t *testing.T) {
 	var calls atomic.Int64
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
-		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			calls.Add(1)
 			return nsReply(msg, dns.RcodeSuccess)
 		},

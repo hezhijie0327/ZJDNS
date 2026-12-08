@@ -7,7 +7,7 @@ import (
 	"time"
 	"zjdns/cache"
 	"zjdns/config"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 )
@@ -78,11 +78,11 @@ func TestQueryUpstream_HedgedWaveFiresAfterDelay(t *testing.T) {
 // must start immediately instead of waiting out DefaultUpstreamHedgeDelay.
 func TestQueryUpstream_HedgedWaveFiresEarlyOnDeadFirstWave(t *testing.T) {
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
-		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
-			return &upstream.Result{Error: errors.New("connection refused")}
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
+			return &transport.Result{Error: errors.New("connection refused")}
 		},
-		"10.0.0.2:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
-			return &upstream.Result{Error: errors.New("connection refused")}
+		"10.0.0.2:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
+			return &transport.Result{Error: errors.New("connection refused")}
 		},
 		"10.0.0.3:53": nsReplyAfter(5*time.Millisecond, dns.RcodeSuccess),
 		"10.0.0.4:53": nsReplyAfter(2*time.Second, dns.RcodeSuccess),

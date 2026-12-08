@@ -10,12 +10,13 @@ package transport
 import (
 	"context"
 	stdtls "crypto/tls"
+	"net/http"
 	"slices"
 	"time"
 	"zjdns/config"
 	"zjdns/internal/lrumap"
 	"zjdns/server/proxy"
-	"zjdns/server/upstream/pool"
+	"zjdns/server/transport/pool"
 
 	"codeberg.org/miekg/dns"
 	eTLS "gitlab.com/go-extension/tls"
@@ -39,6 +40,24 @@ type Response struct {
 	Msg      *dns.Msg
 	Protocol string
 	Verified bool
+	Error    error
+}
+
+// Hop carries the oDoH HTTP hops — target config discovery, direct POSTs,
+// relay POSTs.  Invalidate is nil when the transport keeps no connection
+// pool to drop; a nil Retryable selects the shared HTTP policy.  Defined
+// here so the Deps wiring slots can reference the shape without importing
+// the odoh package (the odoh package aliases it).
+type Hop struct {
+	// NewClient returns the cached client for host (URL host:port),
+	// verifying the peer as name.
+	NewClient func(host, name string) *http.Client
+	// Invalidate drops a client whose connections went stale so the next
+	// NewClient rebuilds it; nil when the transport keeps no pool to drop.
+	Invalidate func(host, name string, client *http.Client)
+	// Retryable reports whether err is a transport failure worth a fresh
+	// client; nil selects the shared HTTP policy (ShouldRetryHTTP).
+	Retryable func(error) bool
 }
 
 // Transport performs one DNS exchange over one line.
@@ -70,6 +89,20 @@ type Deps struct {
 	TLSSessions  eTLS.ClientSessionCache
 	QUICSessions stdtls.ClientSessionCache
 	DTLSSessions *lrumap.DTLSSessionStore
+
+	// —— factory wiring slots —————————————————————————————————
+	// The record-layer factories populate these during Stack build; the
+	// odoh factories (built later in the fixed line order) consume them.
+	// Contracts: ODOHTLSHops / ODOHH3Hops hold func(*config.UpstreamServer)
+	// odoh.HopBuilder; ODOHTLCPHop holds func(*config.UpstreamServer)
+	// func(host, name string) *http.Client; ODOHETLSConfig holds
+	// func(*config.UpstreamServer) *eTLS.Config.
+	ODOHTLSHops    any
+	ODOHH3Hops     any
+	ODOHTLCPHop    any
+	ODOHETLSConfig any
+
+	capabilities []any
 }
 
 // Middleware composes behaviour around a Transport.  Middlewares are pure
@@ -87,4 +120,15 @@ func Chain(outermost ...Middleware) Middleware {
 		}
 		return next
 	}
+}
+
+// Expose registers a line package's shared client for Stack lifecycle
+// fan-out (Close, ReapDeadConns, kTLS); factories call it once per client.
+func (d *Deps) Expose(capability any) {
+	d.capabilities = append(d.capabilities, capability)
+}
+
+// Capabilities returns everything the factories exposed.
+func (d *Deps) Capabilities() []any {
+	return d.capabilities
 }

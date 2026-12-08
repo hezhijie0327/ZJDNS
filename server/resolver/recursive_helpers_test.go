@@ -12,7 +12,7 @@ import (
 	"zjdns/edns"
 	"zjdns/internal/log"
 	"zjdns/internal/lrumap"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -201,7 +201,7 @@ func TestResolveNextNameservers_UsesInBailiwickGlue(t *testing.T) {
 func TestResolveNextNameservers_CoveredGlueProceedsInBackground(t *testing.T) {
 	var calls atomic.Int64
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
-		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			calls.Add(1)
 			// never answers within any budget
 			return nsReplyAfter(10*time.Second, dns.RcodeSuccess)(ctx, msg)

@@ -10,7 +10,7 @@ import (
 	"zjdns/cache"
 	"zjdns/config"
 	"zjdns/edns"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 )
@@ -53,7 +53,7 @@ func newFallbackTestResolver(t *testing.T, client UpstreamClient) (*Resolver, ca
 // nsReplyAAfter answers NOERROR with a single A record after a delay, or
 // errors out when the context is canceled first.
 func nsReplyAAfter(delay time.Duration, ip string) nsScriptHandler {
-	return func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+	return func(ctx context.Context, msg *dns.Msg) *transport.Result {
 		select {
 		case <-time.After(delay):
 			res := nsReply(msg, dns.RcodeSuccess)
@@ -63,7 +63,7 @@ func nsReplyAAfter(delay time.Duration, ip string) nsScriptHandler {
 			}}
 			return res
 		case <-ctx.Done():
-			return &upstream.Result{Error: ctx.Err()}
+			return &transport.Result{Error: ctx.Err()}
 		}
 	}
 }
@@ -72,7 +72,7 @@ func nsReplyAAfter(delay time.Duration, ip string) nsScriptHandler {
 // denials always do — and an empty NXDOMAIN would not be cacheable) after a
 // delay, or errors out on context cancel.
 func nsReplyNXWithSOAAfter(delay time.Duration) nsScriptHandler {
-	return func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+	return func(ctx context.Context, msg *dns.Msg) *transport.Result {
 		select {
 		case <-time.After(delay):
 			res := nsReply(msg, dns.RcodeNameError)
@@ -88,7 +88,7 @@ func nsReplyNXWithSOAAfter(delay time.Duration) nsScriptHandler {
 			}}
 			return res
 		case <-ctx.Done():
-			return &upstream.Result{Error: ctx.Err()}
+			return &transport.Result{Error: ctx.Err()}
 		}
 	}
 }
@@ -176,11 +176,11 @@ func TestQueryUpstream_BackgroundFillAfterAdoption(t *testing.T) {
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
 		"10.0.0.1:53": nsReplyAAfter(120*time.Millisecond, "192.0.2.1"),
 		"10.0.0.2:53": nsReplyAAfter(10*time.Millisecond, "192.0.2.2"),
-		"10.0.0.3:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.3:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			select {
 			case <-ctx.Done():
 				stragglerCanceled.set()
-				return &upstream.Result{Error: ctx.Err()}
+				return &transport.Result{Error: ctx.Err()}
 			case <-time.After(5 * time.Second):
 				return nsReply(msg, dns.RcodeSuccess)
 			}
@@ -310,7 +310,7 @@ func TestQueryUpstream_FallbackNXDOMAINAdopted(t *testing.T) {
 // adopted normally but marked uncacheable.
 func TestQueryUpstream_CascadedFallbackEDENotCached(t *testing.T) {
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
-		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			res := nsReply(msg, dns.RcodeSuccess)
 			res.Response.Answer = []dns.RR{&dns.A{
 				Hdr:  dns.Header{Name: msg.Question[0].Header().Name, Class: dns.ClassINET, TTL: 300},
@@ -376,11 +376,11 @@ func TestQueryUpstream_NoFallbackConfiguredUnchanged(t *testing.T) {
 func TestQueryUpstream_FallbackAlwaysQueried(t *testing.T) {
 	counter := &invocationCounter{counts: map[string]int{}}
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
-		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			counter.bump("10.0.0.1:53")
 			return nsReplyAfter(10*time.Millisecond, dns.RcodeSuccess)(ctx, msg)
 		},
-		"10.0.0.2:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.2:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			counter.bump("10.0.0.2:53")
 			return nsReplyAfter(10*time.Millisecond, dns.RcodeSuccess)(ctx, msg)
 		},
@@ -408,8 +408,8 @@ func TestQueryUpstream_FastFailPrimaryEarlyAdoption(t *testing.T) {
 	for range 10 {
 		client := &fakeNSClient{handlers: map[string]nsScriptHandler{
 			// Primary errors out instantly (dead upstream).
-			"10.0.0.1:53": func(context.Context, *dns.Msg) *upstream.Result {
-				return &upstream.Result{Error: errFastFailPrimary}
+			"10.0.0.1:53": func(context.Context, *dns.Msg) *transport.Result {
+				return &transport.Result{Error: errFastFailPrimary}
 			},
 			// Fallback answers at 15ms — far inside the 1s gate below.
 			"10.0.0.2:53": nsReplyAAfter(15*time.Millisecond, "192.0.2.2"),
@@ -445,7 +445,7 @@ func TestQueryUpstream_FastFailPrimaryEarlyAdoption(t *testing.T) {
 // client for otherwise-resolvable names.
 func TestQueryUpstream_MQTypeServfailRetry(t *testing.T) {
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
-		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			if hasMQQUERY(msg.Pseudo) {
 				return nsReply(msg, dns.RcodeServerFailure)
 			}
@@ -485,8 +485,8 @@ func TestQueryUpstream_DeadPrimariesNoSpin(t *testing.T) {
 	const fallbackDelay = 400 * time.Millisecond
 
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
-		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
-			return &upstream.Result{Error: errFastFailPrimary}
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
+			return &transport.Result{Error: errFastFailPrimary}
 		},
 		"10.0.0.2:53": nsReplyAAfter(fallbackDelay, "192.0.2.9"),
 	}}

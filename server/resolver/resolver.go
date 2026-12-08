@@ -18,7 +18,7 @@ import (
 	"zjdns/internal/statestore"
 	"zjdns/server/defense"
 	"zjdns/server/resolver/dnssec"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 )
@@ -142,7 +142,7 @@ type Validator struct {
 // UpstreamClient is the interface for sending DNS queries to upstream servers,
 // defined in the consumer package so the resolver depends on an abstraction.
 type UpstreamClient interface {
-	ExecuteQuery(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) *upstream.Result
+	ExecuteQuery(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) *transport.Result
 }
 
 // Config bundles the dependencies needed to construct a Resolver.

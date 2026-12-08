@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -15,8 +15,8 @@ import (
 // verdict stands and the interceptor fires.
 func enforceStubClient() *fakeNSClient {
 	return &fakeNSClient{handlers: map[string]nsScriptHandler{
-		"stub:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
-			return &upstream.Result{Error: errors.New("stub: no retry answer")}
+		"stub:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
+			return &transport.Result{Error: errors.New("stub: no retry answer")}
 		},
 	}}
 }

@@ -9,7 +9,7 @@ import (
 	"zjdns/config"
 	"zjdns/edns"
 	"zjdns/server/defense"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -63,7 +63,7 @@ func TestRemoveSUBNET(t *testing.T) {
 func TestQueryUpstream_REFUSEDWithECSRetriesOptionless(t *testing.T) {
 	var calls atomic.Int32
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
-		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			if calls.Add(1) == 1 {
 				if !hasSUBNET(msg.Pseudo) {
 					t.Error("first query should carry the ECS SUBNET")
@@ -100,7 +100,7 @@ func TestQueryUpstream_REFUSEDWithECSRetriesOptionless(t *testing.T) {
 func TestQueryUpstream_REFUSEDStickyWithoutECS(t *testing.T) {
 	var calls atomic.Int32
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
-		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			calls.Add(1)
 			return nsReply(msg, dns.RcodeRefused)
 		},
@@ -126,7 +126,7 @@ func TestQueryUpstream_REFUSEDStickyWithoutECS(t *testing.T) {
 func TestQueryUpstream_REFUSEDWithoutECSIsNotRetried(t *testing.T) {
 	var calls atomic.Int32
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
-		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			calls.Add(1)
 			return nsReply(msg, dns.RcodeRefused)
 		},
@@ -152,7 +152,7 @@ func TestQueryUpstream_REFUSEDWithoutECSIsNotRetried(t *testing.T) {
 func TestQueryNameservers_REFUSEDWithECSRetriesOptionless(t *testing.T) {
 	var calls atomic.Int32
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
-		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			if calls.Add(1) == 1 {
 				if !hasSUBNET(msg.Pseudo) {
 					t.Error("first query should carry the ECS SUBNET")

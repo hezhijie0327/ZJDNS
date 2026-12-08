@@ -11,7 +11,7 @@ import (
 	"zjdns/config"
 	"zjdns/edns"
 	"zjdns/server/resolver/dnssec"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 )
@@ -22,9 +22,9 @@ type countingErrClient struct {
 	calls atomic.Int64
 }
 
-func (c *countingErrClient) ExecuteQuery(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) *upstream.Result {
+func (c *countingErrClient) ExecuteQuery(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) *transport.Result {
 	c.calls.Add(1)
-	return &upstream.Result{Error: errors.New("upstream down")}
+	return &transport.Result{Error: errors.New("upstream down")}
 }
 
 // newFailureCacheResolver wires a Resolver whose upstream always fails, with
@@ -159,7 +159,7 @@ func TestFailureCache_ECSQueriesBypass(t *testing.T) {
 		t.Fatal("ECS query failure must not be recorded")
 	}
 	// Seed a failure via an ECS-less query, then confirm the ECS query
-	// still reaches upstream.
+	// still reaches transport.
 	r.recordFailure(q, &QueryResult{Err: errors.New("zone down"), DNSSECEDE: dns.ExtendedErrorDNSBogus})
 	before := client.calls.Load()
 	if qr := r.Query(t.Context(), q, ecs); qr == nil || errors.Is(qr.Err, ErrCachedResolutionFailure) {

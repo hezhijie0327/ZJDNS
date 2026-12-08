@@ -14,7 +14,7 @@ import (
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
 	"zjdns/server/resolver/dnssec"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 )
@@ -139,7 +139,7 @@ func (r *Resolver) filterRecordsByCIDR(records []dns.RR, matchTags []string) ([]
 // answers. ZJDNS in forwarding mode queries recursive resolvers (always AA=0), so the
 // check is intentionally skipped — it would incorrectly reject all recursive responses.
 // Returns true if the goroutine should return (result sent or handled).
-func (r *Resolver) processUpstreamResponse(queryResult *upstream.Result, server *config.UpstreamServer, question Question, resultChan chan<- QueryResult, nxdomainResult *atomic.Pointer[QueryResult], nxdomainVotes *atomic.Int32, nxdomainCh chan<- struct{}, activeConnections *atomic.Int32, cancel context.CancelCauseFunc, groupCtx context.Context, cidrFilterRefused *atomic.Bool, lastEDE *atomic.Pointer[dns.EDE], coord *fallbackCoord) bool {
+func (r *Resolver) processUpstreamResponse(queryResult *transport.Result, server *config.UpstreamServer, question Question, resultChan chan<- QueryResult, nxdomainResult *atomic.Pointer[QueryResult], nxdomainVotes *atomic.Int32, nxdomainCh chan<- struct{}, activeConnections *atomic.Int32, cancel context.CancelCauseFunc, groupCtx context.Context, cidrFilterRefused *atomic.Bool, lastEDE *atomic.Pointer[dns.EDE], coord *fallbackCoord) bool {
 	// RFC 5452 §9.3: reject responses that do not echo the query's question.
 	// The forwarding path already checks the response ID (spoofguard); the
 	// question echo closes the cross-name replay variant.
@@ -335,7 +335,7 @@ func (r *Resolver) handleRecursiveQuery(recursiveParentCtx context.Context, serv
 	// Authority, so they ARE forwarded as first-wins — consistent with the
 	// forwarding fan-out, where a collected NXDOMAIN is served after the
 	// (default zero) deferral window without waiting for the slowest
-	// upstream.
+	// transport.
 	if len(qr.Answer) == 0 && len(qr.Authority) == 0 {
 		return false
 	}

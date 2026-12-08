@@ -6,7 +6,7 @@ import (
 	"time"
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -62,26 +62,26 @@ func TestResolve_PoisonProbeOverlapsDataQuery(t *testing.T) {
 				return &dns.NS{Hdr: dns.Header{Name: "child.test.", Class: dns.ClassINET, TTL: 300}, Ns: name}
 			}
 
-			rootHandler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+			rootHandler := func(ctx context.Context, msg *dns.Msg) *transport.Result {
 				if len(msg.Question) > 0 && dns.RRToType(msg.Question[0]) == dns.TypeDNSKEY {
 					return nsReply(msg, dns.RcodeSuccess)
 				}
 				resp := zdnsutil.SetReply(new(dns.Msg), msg)
 				resp.Ns = append(resp.Ns, tldNS("ns1.test."), tldNS("ns2.test."))
 				resp.Extra = append(resp.Extra, aRec("ns1.test.", "10.9.0.2"), aRec("ns2.test.", "10.9.0.3"))
-				return &upstream.Result{Response: resp}
+				return &transport.Result{Response: resp}
 			}
 			mkTLDHandler := func() nsScriptHandler {
-				return func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+				return func(ctx context.Context, msg *dns.Msg) *transport.Result {
 					if len(msg.Pseudo) == 0 {
 						// Bare query = the hijack probe.
 						if c.poisonProbe {
 							resp := zdnsutil.SetReply(new(dns.Msg), msg)
 							resp.Answer = append(resp.Answer, aRec(qname, "93.46.8.89")) // GFW blackhole injection
-							return &upstream.Result{Response: resp}
+							return &transport.Result{Response: resp}
 						}
 						if !delayed(ctx, levelDelay) {
-							return &upstream.Result{Error: ctx.Err()}
+							return &transport.Result{Error: ctx.Err()}
 						}
 						return nsReply(msg, dns.RcodeSuccess) // clean — no answer records
 					}
@@ -89,16 +89,16 @@ func TestResolve_PoisonProbeOverlapsDataQuery(t *testing.T) {
 					resp := zdnsutil.SetReply(new(dns.Msg), msg)
 					resp.Ns = append(resp.Ns, childNS("ns1.child.test."), childNS("ns2.child.test."))
 					resp.Extra = append(resp.Extra, aRec("ns1.child.test.", "10.9.0.4"), aRec("ns2.child.test.", "10.9.0.5"))
-					return &upstream.Result{Response: resp}
+					return &transport.Result{Response: resp}
 				}
 			}
-			childHandler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+			childHandler := func(ctx context.Context, msg *dns.Msg) *transport.Result {
 				if !delayed(ctx, levelDelay) {
-					return &upstream.Result{Error: ctx.Err()}
+					return &transport.Result{Error: ctx.Err()}
 				}
 				resp := zdnsutil.SetReply(new(dns.Msg), msg)
 				resp.Answer = append(resp.Answer, aRec(qname, "192.0.2.1"))
-				return &upstream.Result{Response: resp}
+				return &transport.Result{Response: resp}
 			}
 
 			client := &fakeNSClient{handlers: map[string]nsScriptHandler{

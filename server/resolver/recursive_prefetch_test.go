@@ -13,7 +13,7 @@ import (
 	"zjdns/internal/lrumap"
 	"zjdns/server/defense"
 	"zjdns/server/resolver/dnssec"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -68,7 +68,7 @@ func TestResolve_FirstIterationDNSKEYPrefetch(t *testing.T) {
 			keyArrived := make(chan struct{})
 			var keyOnce sync.Once
 
-			rootHandler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+			rootHandler := func(ctx context.Context, msg *dns.Msg) *transport.Result {
 				if len(msg.Question) > 0 && dns.RRToType(msg.Question[0]) == dns.TypeDNSKEY {
 					dnskeySeen.Store(true)
 					keyOnce.Do(func() { close(keyArrived) })
@@ -80,7 +80,7 @@ func TestResolve_FirstIterationDNSKEYPrefetch(t *testing.T) {
 				select {
 				case <-keyArrived:
 				case <-ctx.Done():
-					return &upstream.Result{Error: ctx.Err()}
+					return &transport.Result{Error: ctx.Err()}
 				}
 				resp := zdnsutil.SetReply(new(dns.Msg), msg)
 				resp.Ns = append(resp.Ns, &dns.NS{
@@ -88,15 +88,15 @@ func TestResolve_FirstIterationDNSKEYPrefetch(t *testing.T) {
 					Ns:  "ns.test.",
 				})
 				resp.Extra = append(resp.Extra, aRec("ns.test.", "10.9.0.2"))
-				return &upstream.Result{Response: resp}
+				return &transport.Result{Response: resp}
 			}
-			tldHandler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+			tldHandler := func(ctx context.Context, msg *dns.Msg) *transport.Result {
 				if len(msg.Question) > 0 && dns.RRToType(msg.Question[0]) == dns.TypeDNSKEY {
 					dnskeySeen.Store(true)
 				}
 				resp := zdnsutil.SetReply(new(dns.Msg), msg)
 				resp.Answer = append(resp.Answer, aRec("example.test.", "192.0.2.1"))
-				return &upstream.Result{Response: resp}
+				return &transport.Result{Response: resp}
 			}
 
 			client := &fakeNSClient{handlers: map[string]nsScriptHandler{

@@ -13,7 +13,7 @@ import (
 	"zjdns/server/defense"
 	"zjdns/server/resolver"
 	"zjdns/server/resolver/dnssec"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -24,7 +24,7 @@ import (
 // be injected into the middleware chain without two-phase init.
 func initResolver(
 	cfg *config.ServerConfig,
-	queryClient *upstream.Client,
+	queryClient *transport.Stack,
 	cryptoValidator *dnssec.CryptoValidator,
 	poisonDetector defense.Detector,
 	ednsHandler *edns.Handler,

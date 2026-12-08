@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 	"zjdns/config"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -108,7 +108,7 @@ func TestRestoreCompactNXNAME_Guards(t *testing.T) {
 // upstream compact NODATA is served as NXDOMAIN with CompactRestored=true,
 // while ordinary NODATA and a real NXDOMAIN leave the flag false.
 func TestQueryUpstream_CompactRestoredFlag(t *testing.T) {
-	compactHandler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+	compactHandler := func(ctx context.Context, msg *dns.Msg) *transport.Result {
 		res := nsReply(msg, dns.RcodeSuccess)
 		res.Response.Ns = append(res.Response.Ns, &dns.NSEC{
 			Hdr:        dns.Header{Name: msg.Question[0].Header().Name, Class: dns.ClassINET, TTL: 300},
@@ -117,7 +117,7 @@ func TestQueryUpstream_CompactRestoredFlag(t *testing.T) {
 		})
 		return res
 	}
-	plainHandler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+	plainHandler := func(ctx context.Context, msg *dns.Msg) *transport.Result {
 		return nsReply(msg, dns.RcodeSuccess)
 	}
 	nxHandler := nsReplyAfter(0, dns.RcodeNameError)

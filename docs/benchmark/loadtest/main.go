@@ -1,6 +1,6 @@
 // benchclient is a multi-protocol DNS load generator for ZJDNS.
 //
-// It reuses the production upstream.Client — the same code path real
+// It reuses the production transport.Stack — the same code path real
 // forwarding/recursive traffic uses — and can drive every protocol the
 // server listens on (UDP, TCP, TLS, QUIC, HTTPS, HTTP3, DTLS, TLCP,
 // HTTP-TLCP, DTLCP, DNSCrypt).  It exposes its own pprof endpoint so
@@ -31,7 +31,7 @@ import (
 	"time"
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -100,7 +100,7 @@ func main() {
 		_ = http.ListenAndServe(*pprofAddr, nil) // _ = error: diagnostics endpoint, best-effort
 	}()
 
-	client := upstream.New()
+	client := transport.NewStack()
 	defer client.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())

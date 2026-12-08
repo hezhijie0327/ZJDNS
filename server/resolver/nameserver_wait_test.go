@@ -12,7 +12,7 @@ import (
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/server/defense"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -22,7 +22,7 @@ import (
 // Each address gets its own handler so per-server timing (fast vs slow
 // NXDOMAIN, racing NOERROR) can be scripted independently.
 
-type nsScriptHandler func(ctx context.Context, msg *dns.Msg) *upstream.Result
+type nsScriptHandler func(ctx context.Context, msg *dns.Msg) *transport.Result
 
 type fakeNSClient struct {
 	mu       sync.Mutex
@@ -52,34 +52,34 @@ func (a *atomicBool) await(timeout time.Duration) bool {
 	}
 }
 
-func (f *fakeNSClient) ExecuteQuery(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) *upstream.Result {
+func (f *fakeNSClient) ExecuteQuery(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) *transport.Result {
 	f.mu.Lock()
 	h, ok := f.handlers[server.Address]
 	f.mu.Unlock()
 	if !ok {
-		return &upstream.Result{Error: errors.New("unscripted address " + server.Address)}
+		return &transport.Result{Error: errors.New("unscripted address " + server.Address)}
 	}
 	return h(ctx, msg)
 }
 
 // nsReply builds an rcode response echoing the query's question (the
 // responseEchoesQuestion gate rejects anything else).
-func nsReply(msg *dns.Msg, rcode int) *upstream.Result {
+func nsReply(msg *dns.Msg, rcode int) *transport.Result {
 	resp := zdnsutil.SetReply(new(dns.Msg), msg)
 	resp.Rcode = uint16(rcode) //nolint:gosec // G115: rcode — protocol-bounded uint16
-	return &upstream.Result{Response: resp}
+	return &transport.Result{Response: resp}
 }
 
 // nsReplyAfter answers with the given rcode after a delay, or errors out when
 // the context is canceled first (the caller's cancel propagation must abort
 // stragglers).
 func nsReplyAfter(delay time.Duration, rcode int) nsScriptHandler {
-	return func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+	return func(ctx context.Context, msg *dns.Msg) *transport.Result {
 		select {
 		case <-time.After(delay):
 			return nsReply(msg, rcode)
 		case <-ctx.Done():
-			return &upstream.Result{Error: ctx.Err()}
+			return &transport.Result{Error: ctx.Err()}
 		}
 	}
 }
@@ -212,7 +212,7 @@ func TestQueryNameservers_MQTypeRetryRootCancelPropagation(t *testing.T) {
 	retryAborted := make(chan time.Duration, 1)
 	var calls atomic.Int32
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
-		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			if calls.Add(1) == 1 {
 				// First attempt carries MQQUERY — refuse it (authority
 				// rejecting the unknown EDNS option, RFC 10029 §3.5).
@@ -224,7 +224,7 @@ func TestQueryNameservers_MQTypeRetryRootCancelPropagation(t *testing.T) {
 			start := time.Now()
 			<-ctx.Done()
 			retryAborted <- time.Since(start)
-			return &upstream.Result{Error: ctx.Err()}
+			return &transport.Result{Error: ctx.Err()}
 		},
 	}}
 	r := newTestRecursiveNS(client)
@@ -279,13 +279,13 @@ func scriptItoa(i int) string {
 func TestProbeTLDForPoison_AnyPoisonedWins(t *testing.T) {
 	qname := "www.example.com."
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
-		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			return nsReply(msg, dns.RcodeSuccess) // clean — no answer records
 		},
-		"10.0.0.2:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.2:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			resp := zdnsutil.SetReply(new(dns.Msg), msg)
 			resp.Answer = append(resp.Answer, aRec(qname, "93.46.8.89")) // GFW blackhole injection
-			return &upstream.Result{Response: resp}
+			return &transport.Result{Response: resp}
 		},
 		"10.0.0.3:53": nsReplyAfter(5*time.Second, dns.RcodeSuccess), // slow peer — bounded by probe timeout
 	}}
@@ -310,10 +310,10 @@ func TestProbeTLDForPoison_AnyPoisonedWins(t *testing.T) {
 func TestProbeTLDForPoison_AllClean(t *testing.T) {
 	qname := "www.example.com."
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
-		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			return nsReply(msg, dns.RcodeSuccess)
 		},
-		"10.0.0.2:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.2:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			return nsReply(msg, dns.RcodeSuccess)
 		},
 	}}
@@ -335,11 +335,11 @@ func TestQueryNameservers_StragglerCanceled(t *testing.T) {
 	stragglerCanceled := &atomicBool{ch: make(chan struct{}, 1)}
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
 		"10.0.0.1:53": nsReplyAfter(10*time.Millisecond, dns.RcodeNameError),
-		"10.0.0.2:53": func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+		"10.0.0.2:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
 			select {
 			case <-ctx.Done():
 				stragglerCanceled.set()
-				return &upstream.Result{Error: ctx.Err()}
+				return &transport.Result{Error: ctx.Err()}
 			case <-time.After(5 * time.Second):
 				return nsReply(msg, dns.RcodeSuccess)
 			}
@@ -421,13 +421,13 @@ func TestFilterByFamily_Policies(t *testing.T) {
 // fail instantly, so the answer can only arrive via the widened remainder
 // after DefaultFanoutWidenDelay — the walk must still succeed.
 func TestQueryNameserversConcurrent_WidenBeyondFirstBatch(t *testing.T) {
-	handler := func(ctx context.Context, msg *dns.Msg) *upstream.Result {
+	handler := func(ctx context.Context, msg *dns.Msg) *transport.Result {
 		resp := zdnsutil.SetReply(new(dns.Msg), msg)
 		resp.Answer = append(resp.Answer, aRec("widen.test.", "192.0.2.1"))
-		return &upstream.Result{Response: resp}
+		return &transport.Result{Response: resp}
 	}
-	fail := func(context.Context, *dns.Msg) *upstream.Result {
-		return &upstream.Result{Error: errors.New("unreachable")}
+	fail := func(context.Context, *dns.Msg) *transport.Result {
+		return &transport.Result{Error: errors.New("unreachable")}
 	}
 	handlers := map[string]nsScriptHandler{}
 	servers := make([]string, 0, config.DefaultFanoutFirstBatch+2)

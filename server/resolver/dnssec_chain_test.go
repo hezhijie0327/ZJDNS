@@ -16,7 +16,7 @@ import (
 	"zjdns/internal/lrumap"
 	"zjdns/server/defense"
 	"zjdns/server/resolver/dnssec"
-	"zjdns/server/upstream"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -70,7 +70,7 @@ func aRec(name, ip string) *dns.A {
 // newTestRecursive creates a minimal Recursive for unit testing.
 func newTestRecursive() *Recursive {
 	ednsHandler, _ := edns.NewHandler(config.ECSConfig{})
-	queryClient := upstream.New()
+	queryClient := transport.NewStack()
 
 	r := &Resolver{
 		queryClient: queryClient,
