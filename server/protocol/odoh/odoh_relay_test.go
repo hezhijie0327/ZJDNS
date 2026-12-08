@@ -216,22 +216,45 @@ func TestOdohParseHopHost(t *testing.T) {
 	}
 }
 
-// TestOdohCheckHopAddr pins the relay destination policy address by address.
+// TestOdohCheckHopAddr pins the shared relay destination policy address by
+// address — through the same gate (config.CheckRelayTarget) the DNSCrypt
+// relay runs, including the TEST-NET and CGN entries of the §10.3 table.
 func TestOdohCheckHopAddr(t *testing.T) {
 	denied := []string{
 		"127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "0.0.0.0",
 		"224.0.0.1", "255.255.255.255", "100.64.0.1", "100.100.100.200", "100.127.255.254",
+		"192.0.2.1", "198.51.100.7", "203.0.113.9", "198.18.0.1",
 		"::1", "::", "fd00::1", "fe80::1", "ff02::1", "::ffff:127.0.0.1", "::ffff:100.100.100.200",
 	}
 	for _, s := range denied {
-		if err := checkHopAddr(netip.MustParseAddr(s)); !errors.Is(err, errTargetDenied) {
-			t.Errorf("checkHopAddr(%s) = %v, want denied", s, err)
+		if err := config.CheckRelayTarget(netip.MustParseAddr(s), nil); err == nil {
+			t.Errorf("CheckRelayTarget(%s) = nil, want denied", s)
 		}
 	}
 	allowed := []string{"1.1.1.1", "8.8.8.8", "100.63.255.255", "100.128.0.1", "2606:4700::1111", "::ffff:1.1.1.1"}
 	for _, s := range allowed {
-		if err := checkHopAddr(netip.MustParseAddr(s)); err != nil {
-			t.Errorf("checkHopAddr(%s) = %v, want allowed", s, err)
+		if err := config.CheckRelayTarget(netip.MustParseAddr(s), nil); err != nil {
+			t.Errorf("CheckRelayTarget(%s) = %v, want allowed", s, err)
+		}
+	}
+	// The opt-ins: allow_private_targets admits the lab nets and loopback
+	// (never link-local or the special-use table); allow_any_target lifts
+	// everything — the WARP range included.
+	anyPolicy := &config.RelayPolicy{AllowAnyTarget: true}
+	for _, s := range []string{"100.64.0.1", "169.254.169.254", "192.0.2.1", "127.0.0.1"} {
+		if err := config.CheckRelayTarget(netip.MustParseAddr(s), anyPolicy); err != nil {
+			t.Errorf("CheckRelayTarget(%s, any) = %v, want allowed", s, err)
+		}
+	}
+	private := &config.RelayPolicy{AllowPrivateTargets: true}
+	for _, s := range []string{"127.0.0.1", "10.0.0.1"} {
+		if err := config.CheckRelayTarget(netip.MustParseAddr(s), private); err != nil {
+			t.Errorf("CheckRelayTarget(%s, private) = %v, want allowed", s, err)
+		}
+	}
+	for _, s := range []string{"100.64.0.1", "169.254.169.254", "192.0.2.1"} {
+		if err := config.CheckRelayTarget(netip.MustParseAddr(s), private); err == nil {
+			t.Errorf("CheckRelayTarget(%s, private) = nil, want denied", s)
 		}
 	}
 }

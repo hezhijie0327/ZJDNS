@@ -63,15 +63,20 @@ func IsSpecialUseRelayTarget(ip netip.Addr) bool {
 
 // CheckRelayTarget applies the shared relay destination policy to one
 // candidate address.  A nil error admits the dial; the error text is the
-// gate's reason for the relay's own logging.
-func CheckRelayTarget(ip netip.Addr, allowPrivate bool) error {
-	if !ip.IsValid() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
-		return relayTargetDeniedError{ip: ip, reason: "not a routable unicast address"}
+// gate's reason for the relay's own logging.  nil policy = the defaults
+// (public unicast only, outside the §10.3 table).
+func CheckRelayTarget(ip netip.Addr, policy *RelayPolicy) error {
+	allowPrivate := policy != nil && policy.AllowPrivateTargets
+	allowAny := policy != nil && policy.AllowAnyTarget
+	if !allowAny {
+		if !ip.IsValid() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
+			return relayTargetDeniedError{ip: ip, reason: "not a routable unicast address"}
+		}
+		if IsSpecialUseRelayTarget(ip) {
+			return relayTargetDeniedError{ip: ip, reason: "special-use range (draft §10.3)"}
+		}
 	}
-	if IsSpecialUseRelayTarget(ip) {
-		return relayTargetDeniedError{ip: ip, reason: "special-use range (draft §10.3)"}
-	}
-	if !allowPrivate && (ip.IsLoopback() || ip.IsPrivate()) {
+	if !allowPrivate && !allowAny && (ip.IsLoopback() || ip.IsPrivate()) {
 		return relayTargetDeniedError{ip: ip, reason: "private address (allow_private_targets opts in)"}
 	}
 	return nil

@@ -65,7 +65,11 @@ type familyState struct {
 	// relayAllNonReserved admits every target port >= 1024 on top of the
 	// allowlist (RelayPolicy.AllowNonReservedPorts).
 	relayAllNonReserved bool
-	relayClient         *http.Client
+	// relayAllowAny lifts every address-class and port restriction
+	// (RelayPolicy.AllowAnyTarget — the experiment switch; the
+	// blacklisted_ips deny list still applies).
+	relayAllowAny bool
+	relayClient   *http.Client
 }
 
 // keySeedSize is the minimum oDoH HPKE seed length (X25519 scalar).
@@ -173,12 +177,14 @@ func resolveFamily(proto, name string, c *Family) (*familyState, error) {
 	}
 	relayAllowPrivate := false
 	relaySkipTLSVerify := false
+	relayAllowAny := false
 	ports := config.DefaultRelayAllowPorts
 	allNonReserved := false
 	var relayBlacklist []netip.Prefix
 	if c.Relay != nil {
 		relayAllowPrivate = c.Relay.AllowPrivateTargets
 		relaySkipTLSVerify = c.Relay.SkipTLSVerify
+		relayAllowAny = c.Relay.AllowAnyTarget
 		// Explicit entries replace the default; the non-reserved switch
 		// admits everything >= 1024 on top (both honored when both set —
 		// the shared RelayPolicy semantics).
@@ -215,13 +221,18 @@ func resolveFamily(proto, name string, c *Family) (*familyState, error) {
 		relaySkipTLSVerify:  relaySkipTLSVerify,
 		relayPorts:          relayPorts,
 		relayAllNonReserved: allNonReserved,
+		relayAllowAny:       relayAllowAny,
 		relayBlacklist:      relayBlacklist,
 	}, nil
 }
 
 // allowsTargetPort reports whether the relay may forward to port p:
-// the explicit allowlist, or any non-reserved port under the switch.
+// every port under allow_any_target, the explicit allowlist, or any
+// non-reserved port under the switch.
 func (f *familyState) allowsTargetPort(p int) bool {
+	if f.relayAllowAny {
+		return true
+	}
 	if _, allowed := f.relayPorts[p]; allowed {
 		return true
 	}

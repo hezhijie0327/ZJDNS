@@ -59,6 +59,8 @@ type relaySelfAddrs struct {
 // default — behavior is unchanged when the feature is off).
 type relayConfig struct {
 	allowNonReservedPorts bool
+	allowAnyTarget        bool
+	allowPrivateTargets   bool
 	allowedPorts          map[uint16]struct{}
 	blacklist             []netip.Prefix
 	ownPort               uint16
@@ -156,6 +158,8 @@ func newRelayConfig(cfg *config.RelayPolicy, port string) (*relayConfig, error) 
 	}
 	r := &relayConfig{
 		allowNonReservedPorts: cfg.AllowNonReservedPorts,
+		allowAnyTarget:        cfg.AllowAnyTarget,
+		allowPrivateTargets:   cfg.AllowPrivateTargets,
 		allowedPorts:          make(map[uint16]struct{}, len(ports)),
 		ownPort:               uint16(ownPort), //nolint:gosec // G115: ParseUint(_, 10, 16) bounds the value
 		certCache:             lrumap.New[string, certCacheEntry](config.DefaultDNSCryptRelayCertCacheSize),
@@ -163,12 +167,17 @@ func newRelayConfig(cfg *config.RelayPolicy, port string) (*relayConfig, error) 
 		isGlobal:              isGlobalTarget,
 		gates:                 defaultRelayGates(),
 	}
-	if cfg.AllowPrivateTargets {
-		// Lab opt-in (the shared RelayPolicy AllowPrivateTargets — oDoH
-		// relay_allow_private parity): the global-address gate drops
-		// everything but private ranges, so the check becomes plain
-		// routability.  The §10.3 special-use table still applies — those
-		// ranges are unroutable, not merely private.
+	switch {
+	case cfg.AllowAnyTarget:
+		// The experiment switch: every address class and every port
+		// qualifies (blacklisted_ips still wins — the deny list applies
+		// on top of every relaxation).
+		r.isGlobal = isAnyTarget
+	case cfg.AllowPrivateTargets:
+		// Lab opt-in (the shared RelayPolicy AllowPrivateTargets): the
+		// global-address gate drops everything but private ranges, so the
+		// check becomes plain routability.  The §10.3 special-use table
+		// still applies — those ranges are unroutable, not merely private.
 		r.isGlobal = isRelayableTarget
 	}
 	for _, p := range ports {
@@ -548,8 +557,12 @@ func relayAddrFromBytes(b []byte) netip.Addr {
 // Rust registry-based check — see the HANDOVER relay design; this gate is
 // now aligned with §10.3.)
 func isGlobalTarget(ip netip.Addr) bool {
-	return config.CheckRelayTarget(ip, false) == nil
+	return config.CheckRelayTarget(ip, nil) == nil
 }
+
+// isAnyTarget is the allow_any_target gate: every address qualifies —
+// the port gate relaxes alongside it (portAllowed).
+func isAnyTarget(netip.Addr) bool { return true }
 
 // isRelayableTarget is the allow_private_targets gate: the shared
 // destination policy (config.CheckRelayTarget) with the private opt-in —
@@ -557,7 +570,7 @@ func isGlobalTarget(ip netip.Addr) bool {
 // unspecified, multicast and the §10.3 special-use table stay rejected
 // (unroutable by definition, not merely private).
 func isRelayableTarget(ip netip.Addr) bool {
-	return config.CheckRelayTarget(ip, true) == nil
+	return config.CheckRelayTarget(ip, &config.RelayPolicy{AllowPrivateTargets: true}) == nil
 }
 
 // relayFromIsTarget reports whether the datagram's source address equals the
@@ -578,12 +591,16 @@ func (r *relayConfig) blacklisted(ip netip.Addr) bool {
 	return false
 }
 
-// portAllowed applies the target-port policy: any non-reserved port when
+// portAllowed applies the target-port policy: every port under
+// allow_any_target, else any non-reserved port when
 // allow_non_reserved_ports is set, else the explicit allowed_ports list
 // (ref: the same two-term expression).  An empty list compiled in the
 // shared 443 default (config.DefaultRelayAllowPorts) — a relay without
 // explicit ports forwards 443 targets, identical to the oDoH relay.
 func (r *relayConfig) portAllowed(port uint16) bool {
+	if r.allowAnyTarget {
+		return true
+	}
 	if _, ok := r.allowedPorts[port]; ok {
 		return true
 	}

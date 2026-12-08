@@ -140,11 +140,19 @@ type RelayPolicy struct {
 	// AllowPorts; both are honored when both are set).
 	AllowNonReservedPorts bool `json:"allow_non_reserved_ports,omitzero"`
 	// AllowPrivateTargets lifts the public-address requirement for relay
-	// targets — loopback, RFC 1918 and link-local addresses become
-	// reachable through the relay.  For tests and lab topologies; a
-	// production relay must not forward into private networks
-	// (SSRF-style reachability).
+	// targets — loopback, RFC 1918 and IPv6 ULA lab nets become reachable
+	// through the relay.  For tests and lab topologies; a production
+	// relay must not forward into private networks (SSRF-style
+	// reachability).
 	AllowPrivateTargets bool `json:"allow_private_targets,omitzero"`
+	// AllowAnyTarget lifts EVERY target restriction: CGN / shared-address
+	// space (RFC 6598 — the Cloudflare WARP range), link-local, reserved
+	// and the other §10.3 special-use ranges all become forwardable, and
+	// the port gate opens to every port.  Strictly an experiment switch —
+	// the draft names these ranges as relay MUST-rejects — and
+	// blacklisted_ips still wins: the deny list applies on top of every
+	// relaxation.
+	AllowAnyTarget bool `json:"allow_any_target,omitzero"`
 	// BlacklistedIPs are never accepted as relay targets (CIDR prefix or
 	// bare IP), even under AllowPrivateTargets.
 	BlacklistedIPs []string `json:"blacklisted_ips,omitzero"`
