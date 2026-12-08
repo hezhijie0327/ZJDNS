@@ -74,6 +74,9 @@ type relayConfig struct {
 	// accept loopback targets — dev/CI hosts rarely hold a globally
 	// routable address to bind a mock target on.
 	isGlobal func(netip.Addr) bool
+	// gates is the ordered target gate chain (nil for struct-literal
+	// configs in tests — relayExchange falls back to the standard chain).
+	gates []relayGate
 }
 
 // relaySockets recycles the relay's forwarding sockets: under load each
@@ -176,6 +179,7 @@ func newRelayConfig(cfg *config.Anonymized, port string) (*relayConfig, error) {
 		certCache:             lrumap.New[string, certCacheEntry](config.DefaultDNSCryptRelayCertCacheSize),
 		sockets:               newRelaySockets(config.DefaultDNSCryptRelaySocketPoolIdle),
 		isGlobal:              isGlobalTarget,
+		gates:                 defaultRelayGates(),
 	}
 	if cfg.AllowPrivateTargets {
 		// Lab opt-in (mirrors the oDoH relay's relay_allow_private): the
@@ -269,49 +273,22 @@ func (s *Server) relayExchange(ctx context.Context, b []byte, clientAddr net.Add
 	}
 	payload := b[len(relayQueryMagic):]
 	target := relayAddrFromBytes(payload[:16])
-	if !r.isGlobal(target) {
-		if log.IsDebug() {
-			log.Debugf("DNSCRYPT: relay query from %s: target %s is not a global address", clientAddr, target)
-		}
-		return
-	}
-	if r.blacklisted(target) {
-		if log.IsDebug() {
-			log.Debugf("DNSCRYPT: relay query from %s: target %s blacklisted", clientAddr, target)
-		}
-		return
-	}
 	port := binary.BigEndian.Uint16(payload[16:relayOverhead])
-	if !r.portAllowed(port) {
-		if log.IsDebug() {
-			log.Debugf("DNSCRYPT: relay query from %s: target port %d forbidden", clientAddr, port)
-		}
-		return
-	}
-	if r.isSelf(target, port) {
-		if log.IsDebug() {
-			log.Debugf("DNSCRYPT: relay query from %s: target %s:%d is this server (would relay to self)", clientAddr, target, port)
-		}
-		return
-	}
 	inner := payload[relayOverhead:]
-	if len(inner) < relayMinInnerQuerySize || len(inner) > config.DefaultDNSCryptRelayMaxPacketSize {
-		if log.IsDebug() {
-			log.Debugf("DNSCRYPT: relay query from %s: unexpected encapsulated query length %d", clientAddr, len(inner))
-		}
-		return
+
+	// The ordered gate chain decides — slice order is rejection precedence.
+	chk := relayCheck{target: target, port: port, inner: inner, r: r}
+	gates := r.gates
+	if gates == nil {
+		gates = defaultRelayGates() // struct-literal configs in tests
 	}
-	if len(inner) > len(quicV1Magic) && bytes.Equal(inner[:len(quicV1Magic)], quicV1Magic[:]) {
-		if log.IsDebug() {
-			log.Debugf("DNSCRYPT: relay query from %s: QUIC protocol confusion", clientAddr)
+	for _, gate := range gates {
+		if reason := gate.check(&chk); reason != "" {
+			if log.IsDebug() {
+				log.Debugf("DNSCRYPT: relay query from %s: %s", clientAddr, reason)
+			}
+			return
 		}
-		return
-	}
-	if startsRelayQuery(inner) {
-		if log.IsDebug() {
-			log.Debugf("DNSCRYPT: relay query from %s: nested relay query (loop)", clientAddr)
-		}
-		return
 	}
 
 	// Certificate queries are the only cache-eligible class (§10.3): parse
