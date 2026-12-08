@@ -4,7 +4,9 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0--Commons%20Clause-blue)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go)](https://go.dev/)
 
-高性能递归 DNS 服务器：DNSSEC 完整信任链、五层防污染、纯内存缓存、全协议加密传输（DoT / DoQ / DoH / DoH3 / DTLS / (PQ)DNSCrypt / TLCP / DTLCP）、oDoH 匿名查询（RFC 9230）与匿名 DNSCrypt 中继，KTLS 内核卸载。Go 1.27，纯 Go 交叉编译（`CGO_ENABLED=0`）。工程契约与架构见 [AGENTS.md](AGENTS.md)。
+高性能递归 DNS 服务器：DNSSEC 完整信任链、五层防污染、纯内存缓存、全协议加密传输（DoT / DoQ / DoH / DoH3 / DTLS / (PQ)DNSCrypt / TLCP / DTLCP）、oDoH 匿名查询（RFC 9230）与匿名 DNSCrypt 中继，KTLS 内核卸载。Go 1.27，纯 Go 交叉编译（`CGO_ENABLED=0`）。
+
+**架构即插件**：一张协议描述符表驱动校验与装配；16 条出向线路原生实现 `Transport` 接口经 registry 分发；防御与跨线路回退是 `Middleware`，按 `defense[]` 管道组合；入向监听器统一 `Listener` 生命周期由 Supervisor 按显式优先级启停；rider（oDoH）以 HTTP 中间件挂载到任意 HTTP 族监听。新协议 = 一个包 + 一条注册装配项，核心代码零改动。工程契约与架构见 [AGENTS.md](AGENTS.md)。
 
 ## 特性
 
@@ -33,7 +35,7 @@
 | DTLS | 853 | UDP + DTLS 1.2+ | [RFC 8094](docs/rfc/rfc8094.txt) |
 | DTLCP | 853 | UDP + SM2/SM3/SM4 | GM/T 0128-2023 |
 
-端口全部可配；同一端口多协议共享（TCP 443 = DoH + DoH-TLCP + DNSCrypt，UDP 443 = DoH3，TCP 853 = DoT + TLCP DoT，UDP 853 = DoQ + DTLS + DTLCP），校验器静态拒绝非法组合。oDoH 服务端按传输家族拆成三个独立站点，在 `server.listeners[]` 里声明：`odoh` 条目（端口独立时绑独立 TLS 监听）或 `odoh` rider 挂到 `https` / `http3` / `http-tlcp` 监听上——搭车在 schema 里显式声明，不做端口相等推断。各站点独立控制启停与 mode/路径/relay 策略；三家族共享一份 HPKE 身份（`certificate.odoh`）。
+端口全部可配；同一端口多协议共享（TCP 443 = DoH + DoH-TLCP + DNSCrypt，UDP 443 = DoH3，TCP 853 = DoT + TLCP DoT，UDP 853 = DoQ + DTLS + DTLCP），可共享组合由描述符表的 demux 拓扑静态判定，校验器拒绝非法组合。oDoH 服务端是三个独立站点，在 `server.listeners[]` 里声明：`odoh` 条目（端口独立时绑独立 TLS 监听）或 `odoh` rider 挂到 `https` / `http3` / `http-tlcp` 监听上——搭车在 schema 里显式声明，不做端口相等推断。各站点独立控制启停与 mode/路径/relay 策略；三家族共享一份 HPKE 身份（`certificate.odoh`）。
 
 ### 隐私与匿名
 
@@ -86,6 +88,15 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT         # DNSCrypt 证书
 
 `--generate-config` 的产物覆盖全部可配置项并随配置面同步（golden 测试保证不漂移）；以下为最常用子集。
 
+### 服务端监听（listeners[]）
+
+每个条目 = 一个监听器：`proto` 选协议（描述符表见 `config/protocol.go`——它是校验与装配的唯一协议知识源）、`port` 缺省取协议默认、HTTP 族可配 `path`。两个监听器可共享一个端口（描述符 `Shares` 拓扑判定，如 TCP 443 的 DoH 锚定组）；rider 以 `riders[]` 显式挂载（oDoH 挂上 `https` / `http3` / `http-tlcp` 即服务对应家族，无需端口推断）。
+
+```json
+{ "proto": "https", "port": "443", "path": "/dns-query",
+  "riders": [ { "name": "odoh", "mode": "dual" } ] }
+```
+
 ### 上游服务器
 
 ```json
@@ -104,7 +115,7 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT         # DNSCrypt 证书
 | `proxy` | SOCKS5：`socks5://[user:pass@]host:port` |
 | `fallback` | 兜底上游（见特性） |
 | `match` | 规则集标签分流（`!tag` 取反） |
-| `poisonguard` `spoofguard` `hopguard` `splitguard` `capsguard` | 五层防污染，逐上游开关 |
+| `defense` | 有序防御中间件管道，如 `["poisonguard", "spoofguard", "hopguard", "capsguard"]`（五层：poisonguard 递归越权检测、spoofguard UDP 多读确认、hopguard TTL 指纹、splitguard TCP 分段、capsguard 0x20 随机化；列表顺序即组合顺序） |
 | `mqtype` | RFC 10029 捆绑 QTYPE 列表（如 `[1, 28]`） |
 | `privacy_profile` | `strict`（默认）/ `opportunistic` |
 | `skip_tls_verify` `skip_cache` | 跳过证书验证 / 禁缓存 |
