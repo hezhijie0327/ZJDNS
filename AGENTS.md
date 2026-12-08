@@ -300,7 +300,7 @@ Execution order (outermost → innermost):
 
 1. `Stats` — the single request-journal recording site; materialises the outcome classification (`qctx.Result`) set by the deciding middleware
 2. `ResponseMiddleware` — EDNS / Cookie / EDE finalisation
-3. `EDNSMiddleware` — ECS parsing, DNS Cookie validation (RFC 7873/9018); parse-then-validate — every qctx EDNS field is populated before any short-circuit
+3. `EDNSMiddleware` — ECS parsing, DNS Cookie validation (RFC 7873/9018; the RDATA legality set is 16-48 server-side, `certificate.cookie_secret` seeds the anycast-shared signing secret per RFC 9018 §4.4); parse-then-validate — every qctx EDNS field is populated before any short-circuit
 4. `MQTYPE` — RFC 10029 multi-QTYPE merge (recursive mode) + FORMERR (§3.3); forwarding mode also merges locally
 5. `CacheStoreMiddleware` — miss-path response building (via the shared `buildFreshResponse`, see below), cache write (via `handler.StoreIfCacheable`), latency probe
 6. `ValidationMiddleware` — domain / label / NXNAME-AXFR-IXFR rejection (RFC 9824 §3.5)
@@ -353,7 +353,7 @@ All layers share a mutable `QueryContext`. Any layer may short-circuit by settin
 
 | Mechanism | Layer | Algorithm |
 |-----------|-------|-----------|
-| **Hopguard** | UDP upstream | IP TTL fingerprint: auto-learn baseline, reject responses with TTL outside ±2 range; learns only from corroborated samples (armed baseline or identical-repeat/silence-confirmed); hopguard-only mode runs the spoofguard collect discipline until armed |
+| **Hopguard** | UDP upstream | IP TTL fingerprint: auto-learn baseline, reject responses with TTL outside ±2 range; learns ONLY from corroborated samples (armed baseline = Validate-gated traffic, identical-repeat, cross-round match) — the silence-confirm gates and the hopguard-only single-read path are Verify-gated out (R1: the DNSKEY sub-query poisoning vector); hopguard-only mode runs the spoofguard collect discipline until armed |
 | **Spoofguard** | UDP upstream | Multi-read loop (adaptive window: 150ms single packet, 500ms multi-packet; identical repeats confirm immediately): fast-accept `AN>=2`/`NS>0`/`AD=1`; EDNS responses are candidates (richness tie-break); bare single-answer A/AAAA → collect — a lone response serves directly, ambiguity triggers re-query confirm (≤3 rounds) |
 | **Poisonguard** | Recursive | Zone-authority cross-validation on resolved answers |
 | **Splitguard** | TCP upstream | Random [1,4] payload segmentation (no time jitter) |

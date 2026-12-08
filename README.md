@@ -43,6 +43,7 @@
 - **oDoH 密钥轮换**（可选）：`certificate.odoh.key_rotation_period` 周期换发目标密钥（三家族共享同一身份），`key_rotation_overlap`（默认 24h = 一个 configs 缓存生存期）让退役密钥继续可解密——持旧配置的客户端拿到应答而非 401
 - **匿名 DNSCrypt**（[draft §10](docs/rfc/draft-denis-dprive-dnscrypt.txt)）：服务端 relay 是 dnscrypt listener 上的 `anonymized` rider（`mode: relay` = 纯 relay，普通查询拒绝——§10.3 的 relay 义务清单不含解密职责；`mode: dual` 与解密服务并存；`relay: {allow_ports, allow_non_reserved_ports, allow_private_targets, allow_any_target, blacklisted_ips}` 与 oDoH 共用同一 `RelayPolicy` 词汇（空 `allow_ports` = 默认 443；`allow_any_target` 为实验开关，放行全部地址与端口——WARP 的 100.64/10 段含内——`blacklisted_ips` 仍优先），防放大校验、中继证书缓存）；客户端上游 `relay` 字段或两段式 stamp `sdns://<relay>/<server>`——resolver 只见 relay，relay 无法解密
 - **DNSCrypt 密钥轮换**：`certificate.dnscrypt.key_rotation_period` 配置短期密钥窗口换发周期（默认 8h，与参考实现同值）；旧窗口在证书有效期内继续可解密
+- **DNS Cookie**（RFC 7873/9018）：服务端 cookie 密码学校验 + 24h 自动轮换；`certificate.cookie_secret`（32 个 hex 字符）为 anycast 多实例注入共享签名密钥（RFC 9018 §4.4——各实例返回一致 cookie）
 - **SOCKS5 代理**：每上游可选（TCP CONNECT + UDP ASSOCIATE，[RFC 1928](docs/rfc/rfc1928.txt)）
 - **TLS 隐私 Profile**：[RFC 8310](docs/rfc/rfc8310.txt) strict（默认）/ opportunistic
 

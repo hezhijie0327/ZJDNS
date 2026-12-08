@@ -2236,3 +2236,4 @@ Client ⇄ 数据透传 ⇄ Target
 | 递归上游查询 EDNS 载荷 4096 超 R5 推荐 1400 | RFC 9715 | 中 — 可能招致分片 | DNSSEC 签名引用/证明常超 1232，4096 是递归解析的实际需要；客户端侧仍用 1232 |
 | ~~无 EDNS 客户端在加密传输上默认填充~~ **已解决（2026-12）** | RFC 7830 §4 / RFC 6891 §6.1.3 | — | 2026-09 曾刻意为 legacy 客户端附加 OPT+PADDING；2026-12 严格合规批次移除该行为（OPT 需请求携带 EDNS，`shouldAddEDNS = req.UDPSize != 0`），偏离不复存在 |
 | RFC 7958 §5 未验证 IANA 随附 CMS/PGP detached 签名 | RFC 7958 §5 | 低 — 仅 HTTPS + 内部一致性（KeyTag/摘要比对）兜底 | RFC 仅 SHOULD HTTPS（已做）；签名校验需 CMS 解析栈，2026-12 审计记录 |
+| 递归上游未启用 `dnssec_enforce`（显式配置 `{"proto": "recursive"}` 时默认关闭）时，验证失败的 bogus 数据仍透传（AD 恒不置位） | RFC 4035 §3.2.3（AD 位 MUST 已满足）/ RFC 4033 §3.1.3（bogus 定义） | 中（仅当显式关闭）— 客户端可据 AD=0 区分，但 bogus 数据到达应用 | operator opt-out 设计：默认配置（`NewDefaultServerConfig`）对递归上游恒 `dnssec_enforce: true`（fail-closed），2026-12 R1 审计实测记录 |
