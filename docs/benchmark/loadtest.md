@@ -89,7 +89,11 @@ dig @127.0.0.1 -p 10533 www.bench.test A +short   # should print 1.2.3.4
 
 > **Port conflicts**: before starting, confirm the ports are not held by another instance (`lsof -i :10533`).
 > When restarting repeatedly during testing, use `pkill -f zjdns-server` to clean up leftovers (stale instances
-> hold ports and skew results).
+> hold ports and skew results).  On macOS the sample `pprof: "6060"` collides with the system AirPlay
+> receiver (ports 6000-6065) — the bind silently fails and the listener never starts (2026-12 R1 audit
+> note; use e.g. `16060` there, and note the pprof listener requires the `initPprof`-before-assembly
+> order pinned by `TestNewPprofAdapterWired`).  The DNSCrypt listener binds its own UDP port (10535 in
+> the sample above) — plain UDP and DNSCrypt do not share a port (descriptor Shares topology).
 
 ## 3. Client build and usage
 

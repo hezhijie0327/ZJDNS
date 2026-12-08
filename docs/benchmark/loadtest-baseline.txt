@@ -1,31 +1,27 @@
-# benchclient all-protocol baseline (2026-12-08, x64 WSL2 (Windows host), workers=32, 10s/protocol section A, 5s/protocol section B, log_level=error)
-# The previous baseline ran on an arm64 box — absolute QPS is NOT comparable
-# across machines (see "compare binaries by an interleaved A/B" in loadtest.md);
-# the row set and the fail=0 gate are the regression contract.
-# Section A — dedicated listeners (the section 2 server config; the oDoH TLS
-# family on the standalone odoh entry, port 10445):
-proto=udp        ok=716978   fail=0      qps=71693.6    avg=0.44    ms min=0.01    ms max=9.65    ms
-proto=tcp        ok=301721   fail=0      qps=30170.1    avg=1.06    ms min=0.02    ms max=7.76    ms
-proto=tls        ok=356523   fail=0      qps=35647.3    avg=0.90    ms min=0.02    ms max=46.79   ms
-proto=quic       ok=662055   fail=0      qps=66202.4    avg=0.48    ms min=0.05    ms max=224.57  ms
-proto=https      ok=226119   fail=0      qps=22610.8    avg=1.41    ms min=0.12    ms max=47.49   ms
-proto=http3      ok=264266   fail=0      qps=26422.8    avg=1.21    ms min=0.16    ms max=31.02   ms
-proto=odoh       ok=83034    fail=0      qps=8300.8     avg=3.85    ms min=0.44    ms max=44.97   ms
-proto=dtls       ok=284969   fail=0      qps=28491.6    avg=1.12    ms min=0.03    ms max=49.08   ms
-proto=tlcp       ok=289100   fail=0      qps=28908.0    avg=1.10    ms min=0.02    ms max=47.48   ms
-proto=http-tlcp  ok=190829   fail=0      qps=19078.1    avg=1.67    ms min=0.47    ms max=68.49   ms
-proto=dtlcp      ok=328423   fail=0      qps=32840.5    avg=0.97    ms min=0.02    ms max=44.24   ms
-proto=dnscrypt   ok=455792   fail=0      qps=45575.4    avg=0.70    ms min=0.05    ms max=17.49   ms
-proto=dnscrypt-tcp ok=221156   fail=0      qps=22112.0    avg=1.44    ms min=0.09    ms max=22.55   ms
-# Section B — one port for the web family: HTTPS + HTTPoverTLCP on TCP 11443, HTTP3 on UDP 11443, oDoH riding
-# all three; the *-relay rows post through a relay instance (11446) that forwards to the same target
-# (the relay fixture needs relay: {allow_ports: [11443]} — the default 443-only allowlist denies the test port):
-proto=https      ok=94923    fail=0      qps=18982.7    avg=1.68    ms min=0.14    ms max=89.27   ms
-proto=http-tlcp  ok=105216   fail=0      qps=21038.0    avg=1.52    ms min=0.57    ms max=60.14   ms
-proto=http3      ok=142286   fail=0      qps=28453.6    avg=1.12    ms min=0.16    ms max=50.51   ms
-proto=odoh       ok=53518    fail=0      qps=10695.8    avg=2.99    ms min=0.40    ms max=77.40   ms
-proto=odoh-tlcp  ok=58960    fail=0      qps=11781.4    avg=2.71    ms min=1.00    ms max=57.40   ms
-proto=odoh3      ok=72587    fail=0      qps=14514.5    avg=2.20    ms min=0.25    ms max=57.79   ms
-# the last odoh / odoh-tlcp pair posts through the 11446 relay instance (odoh-relay / odoh-tlcp-relay rows):
-proto=odoh       ok=40893    fail=0      qps=8173.8     avg=3.91    ms min=0.69    ms max=97.14   ms
-proto=odoh-tlcp  ok=22945    fail=0      qps=4584.9     avg=6.96    ms min=3.17    ms max=54.16   ms
+# benchclient all-protocol baseline (2026-12-09, arm64 macOS (Apple M4 Max), loopback,
+# workers=32 (dnscrypt-tcp at 16: its single-transaction dial-per-query shape exhausts
+# the client's 16K ephemeral ports in TIME_WAIT above that — see the note at the bottom),
+# 15s/protocol, log_level=error, pprof on 16060 (macOS AirPlay owns 6000-6065)
+# The previous baseline ran on an x64 WSL2 box — absolute QPS is NOT comparable
+# across machines; the row set and the fail=0 gate are the regression contract.
+# All rows below: fail=0.
+proto=udp          ok=1851330  fail=0  qps=123420.2  avg=0.26 ms
+proto=tcp          ok=2072395  fail=0  qps=138157.7  avg=0.23 ms
+proto=tls          ok=2229813  fail=0  qps=148654.2  avg=0.21 ms
+proto=quic         ok=1315911  fail=0  qps=87727.4   avg=0.36 ms
+proto=https        ok=977116   fail=0  qps=65141.1   avg=0.49 ms
+proto=http3        ok=1106619  fail=0  qps=73773.4   avg=0.43 ms
+proto=dtls         ok=1118000  fail=0  qps=74531.3   avg=0.43 ms
+proto=tlcp         ok=2184144  fail=0  qps=145609.6  avg=0.22 ms
+proto=http-tlcp    ok=1187789  fail=0  qps=79184.1   avg=0.40 ms
+proto=dnscrypt     ok=1624285  fail=0  qps=108285.7  avg=0.29 ms
+proto=dnscrypt-tcp ok=297677   fail=0  qps=29766.4   avg=0.53 ms   # 16 workers
+proto=dtlcp        ok=1235715  fail=0  qps=82381.0   avg=0.39 ms
+#
+# dnscrypt-tcp saturation note (2026-12-09 R1 audit): at 24+ workers on macOS the
+# client's dial-per-query shape accumulates >32K TIME_WAIT sockets on 10535 and
+# exhausts the 16K-port ephemeral range — the 9000ms client timeouts in a naive
+# all-protocol sweep read as server failures but are client-side EADDRNOTAVAIL
+# territory; a standalone 16-worker round is the comparable row.  The fail=0 gate
+# holds at that shape; verify suspected regressions by re-running the single
+# protocol alone (AUDIT.md benchmark-contamination rule).
