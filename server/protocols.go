@@ -329,6 +329,7 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 	}
 
 	s.plain = serverplain.New(cfg)
+	s.listeners = s.buildListeners(cfg)
 	return nil
 }
 

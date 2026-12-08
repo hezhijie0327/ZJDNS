@@ -9,7 +9,6 @@ import (
 	"time"
 	"zjdns/cache"
 	"zjdns/config"
-	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 )
@@ -205,64 +204,22 @@ func (s *Server) shutdownServer() {
 		s.cancel(errors.New("server shutdown"))
 	}
 
-	// Cache is intentionally closed AFTER background tasks and cache-refresh
-	// goroutines finish, so that inflight cache writes during shutdown are
-	// completed rather than silently dropped.
-
+	// The Supervisor walks the listeners down in the explicit priority
+	// table (shared before tls — the Mux close unblocks the QUIC wrapper
+	// reads; running it after the TLS shutdown deadlocked the whole server
+	// whenever DNSCrypt shared a UDP port with DoH3).
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
 	defer shutdownCancel()
-	s.plain.Shutdown(shutdownCtx)
+	// Cache is intentionally closed AFTER background tasks and cache-refresh
+	// goroutines finish, so that inflight cache writes during shutdown are
+	// completed rather than silently dropped (comment kept from the
+	// pre-supervisor flow — the ordering note lives with the cache close).
 
-	// The shared-port manager MUST close before the TLS/TLCP servers: on a
-	// shared UDP port the DoQ/DoH3 quic-go transports read from the Mux's
-	// quicPacketConn wrappers, and Transport.Close waits for those read
-	// loops.  Mux.Shutdown is what closes the wrappers (unblocking the
-	// reads with net.ErrClosed) and the shared sockets (unblocking the
-	// dispatch loop) — running it after the TLS shutdown deadlocked the
-	// whole server whenever DNSCrypt shared a UDP port with DoH3 (the Mux
-	// close never ran because this function never got past the TLS step).
-	if s.sharedManager != nil {
-		s.sharedManager.Shutdown()
-	}
-
-	if s.tls != nil {
-		if err := s.tls.Shutdown(); err != nil {
-			log.Errorf("TLS: server shutdown failed: %v", err)
+	if s.supervisor != nil {
+		if err := s.supervisor.Shutdown(shutdownCtx); err != nil {
+			log.Errorf("SERVER: listener shutdown failed: %v", err)
 		}
 	}
-
-	if s.dnscryptServer != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
-		defer cancel()
-		if err := s.dnscryptServer.Shutdown(ctx); err != nil {
-			// ErrServerNotStarted is benign: a signal can arrive between
-			// New() and listener start.
-			if errors.Is(err, dnscryptcrypto.ErrServerNotStarted) {
-				log.Debugf("DNSCRYPT: server not started, skipping shutdown")
-			} else {
-				log.Errorf("DNSCRYPT: shutdown failed: %v", err)
-			}
-		} else {
-			log.Infof("DNSCRYPT: server shut down successfully")
-		}
-	}
-
-	for _, p := range s.pprofServers {
-		ctx, cancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
-		if err := p.Shutdown(ctx); err != nil {
-			log.Errorf("PPROF: pprof server shutdown failed: %v", err)
-		}
-		cancel()
-	}
-
-	if s.tlcpServer != nil {
-		if err := s.tlcpServer.Shutdown(); err != nil {
-			log.Errorf("TLCP: shutdown failed: %v", err)
-		} else {
-			log.Infof("TLCP: server shut down successfully")
-		}
-	}
-
 	// Wait for background and cache-refresh goroutines BEFORE closing the
 	// query client — inflight refresh/resolve goroutines need outbound
 	// connections to complete.

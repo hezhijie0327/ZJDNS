@@ -41,7 +41,8 @@ type Supervisor struct {
 	// absent from the list shut down last in registration order.
 	shutdownOrder []string
 
-	started bool
+	started  bool
+	shutDown bool
 }
 
 // NewSupervisor assembles the lifecycle: listeners in start order, names in
@@ -89,6 +90,13 @@ func (s *Supervisor) Start(ctx context.Context) error {
 // Shutdown drains listeners in shutdown precedence: named listeners first,
 // the rest in registration order.
 func (s *Supervisor) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	if s.shutDown {
+		s.mu.Unlock()
+		return nil
+	}
+	s.shutDown = true
+	s.mu.Unlock()
 	for _, name := range s.order() {
 		for _, l := range s.listeners {
 			if l.Name() != name {

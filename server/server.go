@@ -19,12 +19,14 @@ import (
 	"zjdns/internal/log"
 	"zjdns/internal/statestore"
 	"zjdns/server/handler"
-	odohsvc "zjdns/server/protocol/odoh"
+	"zjdns/server/protocol"
 	"zjdns/server/protocol/shared"
 	"zjdns/server/protocol/tls"
 	"zjdns/server/resolver"
-	transport "zjdns/server/transport"
 	"zjdns/zone"
+
+	odohsvc "zjdns/server/protocol/odoh"
+	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnshttp"
@@ -73,6 +75,8 @@ type Server struct {
 	pprofServers    []*http.Server
 	shutdown        chan struct{}
 	shutdownOnce    sync.Once // guards close(shutdown) — a second shutdownServer call would double-close
+	listeners       []protocol.Listener
+	supervisor      *protocol.Supervisor
 	ctx             context.Context
 	cancel          context.CancelCauseFunc
 	backgroundGroup *errgroup.Group
@@ -179,162 +183,26 @@ func (s *Server) Start() error {
 	// servers start — it is a global, so it must be set exactly once.
 	dnshttp.MsgAcceptFunc = zdnsutil.ServerDOHMsgAccept
 
-	errChan := make(chan error, 1)
 	serverCtx, serverCancel := context.WithCancelCause(s.ctx)
 	defer serverCancel(errors.New("server startup completed"))
-
+	// The Supervisor owns the listener lifecycle: start in registration
+	// order, first fatal error tears everything down, shutdown walks the
 	s.displayInfo()
-
-	g, ctx := errgroup.WithContext(serverCtx)
-
-	if err := s.plain.Start(g, ctx,
-		dns.HandlerFunc(func(_ context.Context, w dns.ResponseWriter, r *dns.Msg) { s.handleDNSRequest(w, r) }),
-		s.handler,
-	); err != nil {
-		// A partial plain start may have launched goroutines on g — they exit
-		// via the context cancel shutdownServer performs.  Returning without
-		// it would leave the background groups and pooled connections open.
+	// explicit priority table (shared before tls — see protocol_adapters).
+	s.supervisor = protocol.NewSupervisor(s.listeners, shutdownPriority)
+	if err := s.supervisor.Start(serverCtx); err != nil {
+		// A runtime listener error takes the same cleanup path as the
+		// signal handler — skipping it loses the cache flush and leaves
+		// listeners and background groups running while main exits.
 		s.shutdownServer()
 		return err
-	}
-
-	if s.tls != nil {
-		g.Go(func() error {
-			defer zdnsutil.HandlePanic("Secure DNS server")
-			err := s.tls.Start()
-			if err != nil {
-				return fmt.Errorf("secure DNS startup: %w", err)
-			}
-			<-ctx.Done()
-			return nil
-		})
-	}
-
-	if s.dnscryptServer != nil {
-		proto := legacyProtocolOf(s.config)
-		sharedDNSCrypt := (proto.DNSCrypt != "" && proto.DNSCrypt == proto.HTTPS.Port) ||
-			(proto.DNSCrypt != "" && (proto.DNSCrypt == proto.QUIC ||
-				proto.DNSCrypt == proto.HTTP3.Port ||
-				proto.DNSCrypt == proto.DTLS ||
-				proto.DNSCrypt == proto.DTLCP))
-		// UDP-shared but not TCP-shared: the shared Manager serves the UDP
-		// side, but the certificate fetch falls back from UDP to TCP on the
-		// dnscrypt port — bind a TCP-only listener there (the HTTPS-anchored
-		// shared TCP group owns the port only when dnscrypt sits on the
-		// HTTPS port).
-		udpSharedOnly := proto.DNSCrypt != "" && proto.DNSCrypt != proto.HTTPS.Port &&
-			(proto.DNSCrypt == proto.QUIC ||
-				proto.DNSCrypt == proto.HTTP3.Port ||
-				proto.DNSCrypt == proto.DTLS ||
-				proto.DNSCrypt == proto.DTLCP)
-		switch {
-		case udpSharedOnly:
-			// UDP-shared without the HTTPS TCP group: the Manager serves
-			// the UDP side, but the certificate fetch falls back from UDP
-			// to TCP on the dnscrypt port — bind a TCP-only listener.
-			s.dnscryptServer.SetHandler(s)
-			s.dnscryptServer.StartBackground()
-			g.Go(func() error {
-				defer zdnsutil.HandlePanic("DNSCrypt TCP server")
-				if err := s.dnscryptServer.StartTCPOnly(s); err != nil {
-					return fmt.Errorf("DNSCrypt TCP startup: %w", err)
-				}
-				<-ctx.Done()
-				return nil
-			})
-		case sharedDNSCrypt:
-			// Shared-port mode: the shared Manager routes UDP packets to
-			// the DNSCrypt server; only start the key renewal loop.
-			s.dnscryptServer.SetHandler(s)
-			s.dnscryptServer.StartBackground()
-		default:
-			g.Go(func() error {
-				defer zdnsutil.HandlePanic("DNSCrypt server")
-				if err := s.dnscryptServer.Start(s); err != nil {
-					return fmt.Errorf("DNSCrypt startup: %w", err)
-				}
-				<-ctx.Done()
-				return nil
-			})
-		}
-	}
-
-	if s.sharedManager != nil {
-		if err := s.sharedManager.Start(); err != nil {
-			// plain is already listening at this point — returning without
-			// the cleanup path would leave its listeners, the background
-			// groups and the shared-port state running while main exits.
-			s.shutdownServer()
-			return fmt.Errorf("shared port startup: %w", err)
-		}
-	}
-
-	if s.tlcpServer != nil {
-		g.Go(func() error {
-			defer zdnsutil.HandlePanic("TLCP server")
-			if err := s.tlcpServer.Start(s); err != nil {
-				return fmt.Errorf("TLCP startup: %w", err)
-			}
-			<-ctx.Done()
-			return nil
-		})
-	}
-
-	// Pprof must be registered AFTER all error-returning init calls above.
-	// If plain.Start() or other inits fail, Start() returns before the
-	// coordinator goroutine calls g.Wait(), and the pprof goroutine would
-	// be orphaned in the errgroup.
-	if len(s.pprofServers) > 0 {
-		// Aggregated one-line startup log, matching the protocol listeners
-		// (PLAIN/DNSCRYPT print all bound addresses in a single line).
-		addrs := make([]string, 0, len(s.pprofServers))
-		for _, p := range s.pprofServers {
-			addrs = append(addrs, p.Addr)
-		}
-		log.Infof("PPROF: pprof server started on %s", strings.Join(addrs, " "))
-		for _, p := range s.pprofServers {
-			g.Go(func() error {
-				defer zdnsutil.HandlePanic("pprof server")
-				err := p.ListenAndServe()
-
-				if err != nil && err != http.ErrServerClosed {
-					// Optional diagnostics listener: a bind failure (port in
-					// use) must not take the DNS server down — log and keep
-					// serving.
-					log.Warnf("PPROF: pprof listener on %s failed: %v", p.Addr, err)
-				}
-				<-ctx.Done()
-				return nil
-			})
-		}
-	}
-
-	go func() {
-		defer zdnsutil.HandlePanic("Server coordinator")
-		if err := g.Wait(); err != nil {
-			select {
-			case errChan <- err:
-			default:
-			}
-		}
-		close(errChan)
-	}()
-
-	for err := range errChan {
-		if err != nil {
-			// A runtime protocol error must take the same cleanup path as
-			// the signal handler — skipping it loses the cache flush and
-			// leaves listeners and background groups running while main
-			// exits.
-			s.shutdownServer()
-			return err
-		}
 	}
 
 	<-s.shutdown
 	return nil
 }
 
+// displayInfo logs the configured upstreams at startup.
 func (s *Server) displayInfo() {
 	up := s.dnsResolver.UpstreamServers()
 
@@ -364,11 +232,11 @@ func (s *Server) logServer(role string, server *config.UpstreamServer) {
 		log.Infof("%s: %s", role, info)
 		return
 	}
-	protocol := strings.ToUpper(server.Protocol)
-	if protocol == "" {
-		protocol = "UDP"
+	protoName := strings.ToUpper(server.Protocol)
+	if protoName == "" {
+		protoName = "UDP"
 	}
-	info := fmt.Sprintf("%s (%s)", server.Address, protocol)
+	info := fmt.Sprintf("%s (%s)", server.Address, protoName)
 	if server.SkipTLSVerify && config.IsSecureProtocol(strings.ToLower(server.Protocol)) &&
 		server.Protocol != config.ProtoDNSCrypt && server.Protocol != config.ProtoDNSCryptTCP {
 		info += " [Skip TLS verification]"
