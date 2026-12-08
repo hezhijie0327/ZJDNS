@@ -1,15 +1,24 @@
 {
   "server": {
-    "log_level": "debug",
-    "protocol": { "udp": "12958", "tcp": "12958" }
+    "listeners": [
+      {
+        "port": "12958",
+        "proto": "udp"
+      },
+      {
+        "port": "12958",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug"
   },
   "upstream": [
     {
       "address": "https://127.0.0.1:20443/dns-query",
-      "protocol": "odoh-tlcp",
+      "proto": "odoh-tlcp",
+      "relay": "https://127.0.0.1:10446/proxy{?targethost,targetpath}",
       "server_name": "zjdns-test.local",
-      "skip_tls_verify": true,
-      "relay": "https://127.0.0.1:10446/proxy{?targethost,targetpath}"
+      "skip_tls_verify": true
     }
   ]
 }

@@ -1,15 +1,23 @@
 {
   "server": {
-    "log_level": "debug:RECURSION,SECURITY,UPSTREAM,RESULT",
-    "protocol": {
-      "udp": "10533",
-      "tcp": "10533"
-    }
+    "listeners": [
+      {
+        "port": "10533",
+        "proto": "udp"
+      },
+      {
+        "port": "10533",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug:RECURSION,SECURITY,UPSTREAM,RESULT"
   },
   "upstream": [
     {
-      "protocol": "recursive",
-      "poisonguard": true
+      "defense": [
+        "poisonguard"
+      ],
+      "proto": "recursive"
     }
   ]
 }

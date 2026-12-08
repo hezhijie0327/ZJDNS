@@ -1,17 +1,25 @@
 {
   "server": {
-    "log_level": "debug:UPSTREAM,RESULT",
-    "protocol": {
-      "udp": "10533",
-      "tcp": "10533"
-    }
+    "listeners": [
+      {
+        "port": "10533",
+        "proto": "udp"
+      },
+      {
+        "port": "10533",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug:UPSTREAM,RESULT"
   },
   "upstream": [
     {
       "address": "8.8.8.8:53",
-      "protocol": "udp",
-      "hopguard": true,
-      "spoofguard": true,
+      "defense": [
+        "hopguard",
+        "spoofguard"
+      ],
+      "proto": "udp",
       "skip_cache": true
     }
   ]

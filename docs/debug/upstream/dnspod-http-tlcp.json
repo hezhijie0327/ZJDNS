@@ -1,12 +1,21 @@
 {
   "server": {
-    "log_level": "debug",
-    "protocol": { "udp": "15553", "tcp": "15553" }
+    "listeners": [
+      {
+        "port": "15553",
+        "proto": "udp"
+      },
+      {
+        "port": "15553",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug"
   },
   "upstream": [
     {
       "address": "https://106.55.91.174:443/dns-query",
-      "protocol": "http-tlcp",
+      "proto": "http-tlcp",
       "server_name": "sm2.doh.pub",
       "skip_tls_verify": true
     }

@@ -1,58 +1,86 @@
 {
   "server": {
-    "log_level": "debug",
-    "protocol": {
-      "udp": "10533",
-      "tcp": "10533",
-      "tls": "10853",
-      "quic": "10784",
-      "https": {
-        "port": "10443",
-        "endpoint": "/dns-query"
-      },
-      "http3": {
-        "port": "10444",
-        "endpoint": "/dns-query"
-      },
-      "odoh": {
-        "port": "10445",
-        "target_path": "/dns-query",
-        "mode": "dual"
-      },
-      "dtls": "10434",
-      "dnscrypt": "12443",
-      "tlcp": "10850",
-      "http_tlcp": {
-        "port": "10440",
-        "endpoint": "/dns-query"
-      },
-      "dtlcp": "8542"
-    },
     "certificate": {
-      "domain": "zjdns-test.local",
-      "tls": {
-        "self_signed": true
-      },
-      "tlcp": {
-        "self_signed": true
-      },
       "dnscrypt": {
         "private_key": "BC1F1237E602BAF1F302329495008EC8A662AC33444A191E3CC4A8B44583D3BE1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53",
         "public_key": "1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53"
+      },
+      "domain": "zjdns-test.local",
+      "tlcp": {
+        "self_signed": true
+      },
+      "tls": {
+        "self_signed": true
       }
     },
     "features": {
       "cache": {}
-    }
+    },
+    "listeners": [
+      {
+        "port": "10533",
+        "proto": "udp"
+      },
+      {
+        "port": "10533",
+        "proto": "tcp"
+      },
+      {
+        "port": "10853",
+        "proto": "tls"
+      },
+      {
+        "port": "10784",
+        "proto": "quic"
+      },
+      {
+        "port": "10434",
+        "proto": "dtls"
+      },
+      {
+        "port": "10850",
+        "proto": "tlcp"
+      },
+      {
+        "port": "8542",
+        "proto": "dtlcp"
+      },
+      {
+        "port": "12443",
+        "proto": "dnscrypt"
+      },
+      {
+        "path": "/dns-query",
+        "port": "10443",
+        "proto": "https"
+      },
+      {
+        "path": "/dns-query",
+        "port": "10444",
+        "proto": "http3"
+      },
+      {
+        "path": "/dns-query",
+        "port": "10440",
+        "proto": "http-tlcp"
+      },
+      {
+        "mode": "dual",
+        "port": "10445",
+        "proto": "odoh",
+        "target_path": "/dns-query"
+      }
+    ],
+    "log_level": "debug"
   },
   "upstream": [
     {
       "address": "223.5.5.5:53",
-      "protocol": "udp"
+      "proto": "udp"
     },
     {
       "address": "223.6.6.6:53",
-      "protocol": "udp"
+      "proto": "udp"
     }
   ]
 }

@@ -1,12 +1,21 @@
 {
   "server": {
-    "log_level": "debug",
-    "protocol": { "udp": "21653", "tcp": "21653" }
+    "listeners": [
+      {
+        "port": "21653",
+        "proto": "udp"
+      },
+      {
+        "port": "21653",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug"
   },
   "upstream": [
     {
       "address": "127.0.0.1:20853",
-      "protocol": "dtlcp",
+      "proto": "dtlcp",
       "server_name": "dtlcp.local",
       "skip_tls_verify": true
     }

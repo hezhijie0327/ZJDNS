@@ -1,12 +1,21 @@
 {
   "server": {
-    "log_level": "debug",
-    "protocol": { "udp": "21954", "tcp": "21954" }
+    "listeners": [
+      {
+        "port": "21954",
+        "proto": "udp"
+      },
+      {
+        "port": "21954",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug"
   },
   "upstream": [
     {
       "address": "127.0.0.1:20853",
-      "protocol": "dtls",
+      "proto": "dtls",
       "server_name": "zjdns-test.local",
       "skip_tls_verify": true
     }

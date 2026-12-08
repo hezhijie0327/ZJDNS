@@ -1,14 +1,24 @@
 {
   "server": {
-    "log_level": "debug",
-    "protocol": {
-      "udp": "12733",
-      "tcp": "12733"
-    },
     "features": {
-      "dnssec_enforce": true,
-      "cache": {}
-    }
+      "cache": {},
+      "dnssec_enforce": true
+    },
+    "listeners": [
+      {
+        "port": "12733",
+        "proto": "udp"
+      },
+      {
+        "port": "12733",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug"
   },
-  "upstream": [{ "protocol": "recursive", "poisonguard": false }]
+  "upstream": [
+    {
+      "proto": "recursive"
+    }
+  ]
 }

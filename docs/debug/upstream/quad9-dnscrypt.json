@@ -1,21 +1,32 @@
 {
   "server": {
-    "log_level": "debug",
-    "protocol": { "udp": "11853", "tcp": "11853" },
-    "features": { "cache": {} }
+    "features": {
+      "cache": {}
+    },
+    "listeners": [
+      {
+        "port": "11853",
+        "proto": "udp"
+      },
+      {
+        "port": "11853",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug"
   },
   "upstream": [
     {
       "address": "sdns://AQMAAAAAAAAADDkuOS45Ljk6ODQ0MyBnyEe4yHWM0SAkVUO-dWdG3zTfHYTAC4xHA2jfgh2GPhkyLmRuc2NyeXB0LWNlcnQucXVhZDkubmV0",
-      "protocol": "dnscrypt"
+      "proto": "dnscrypt"
     },
     {
       "address": "sdns://AQMAAAAAAAAAEjE0OS4xMTIuMTEyLjk6ODQ0MyBnyEe4yHWM0SAkVUO-dWdG3zTfHYTAC4xHA2jfgh2GPhkyLmRuc2NyeXB0LWNlcnQucXVhZDkubmV0",
-      "protocol": "dnscrypt"
+      "proto": "dnscrypt"
     },
     {
       "address": "sdns://AQMAAAAAAAAAFDE0OS4xMTIuMTEyLjExMjo4NDQzIGfIR7jIdYzRICRVQ751Z0bfNN8dhMALjEcDaN-CHYY-GTIuZG5zY3J5cHQtY2VydC5xdWFkOS5uZXQ",
-      "protocol": "dnscrypt"
+      "proto": "dnscrypt"
     }
   ]
 }

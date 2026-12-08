@@ -1,13 +1,24 @@
 {
   "server": {
-    "log_level": "debug",
-    "protocol": { "udp": "11753", "tcp": "11753" },
-    "features": { "cache": {} }
+    "features": {
+      "cache": {}
+    },
+    "listeners": [
+      {
+        "port": "11753",
+        "proto": "udp"
+      },
+      {
+        "port": "11753",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug"
   },
   "upstream": [
     {
       "address": "223.5.5.5:853",
-      "protocol": "quic",
+      "proto": "quic",
       "server_name": "dns.alidns.com"
     }
   ]

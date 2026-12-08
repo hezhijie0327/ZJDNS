@@ -1,12 +1,21 @@
 {
   "server": {
-    "log_level": "debug",
-    "protocol": { "udp": "13553", "tcp": "13553" }
+    "listeners": [
+      {
+        "port": "13553",
+        "proto": "udp"
+      },
+      {
+        "port": "13553",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug"
   },
   "upstream": [
     {
       "address": "https://127.0.0.1:10440/dns-query",
-      "protocol": "http-tlcp",
+      "proto": "http-tlcp",
       "server_name": "ZJDNS TLCP",
       "skip_tls_verify": true
     }

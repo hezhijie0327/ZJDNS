@@ -1,50 +1,56 @@
 {
   "server": {
-    "log_level": "debug",
-    "protocol": {
-      "https": {
-        "port": "10446",
-        "endpoint": "/dns-query"
-      },
-      "http_tlcp": {
-        "port": "10446",
-        "endpoint": "/dns-query"
-      },
-      "odoh": {
-        "port": "10446",
-        "mode": "relay",
-        "relay_allow_private": true,
-        "relay_skip_tls_verify": true,
-        "relay_allow_ports": [
-          10445,
-          20443
-        ]
-      },
-      "odoh_tlcp": {
-        "port": "10446",
-        "mode": "relay",
-        "relay_allow_private": true,
-        "relay_skip_tls_verify": true,
-        "relay_allow_ports": [
-          10445,
-          20443
-        ]
-      }
-    },
     "certificate": {
       "domain": "zjdns-relay.local",
-      "tls": {
-        "self_signed": true
-      },
       "tlcp": {
         "self_signed": true
+      },
+      "tls": {
+        "self_signed": true
       }
-    }
+    },
+    "listeners": [
+      {
+        "path": "/dns-query",
+        "port": "10446",
+        "proto": "https",
+        "riders": [
+          {
+            "mode": "relay",
+            "name": "odoh",
+            "relay_allow_ports": [
+              10445,
+              20443
+            ],
+            "relay_allow_private": true,
+            "relay_skip_tls_verify": true
+          }
+        ]
+      },
+      {
+        "path": "/dns-query",
+        "port": "10446",
+        "proto": "http-tlcp",
+        "riders": [
+          {
+            "mode": "relay",
+            "name": "odoh",
+            "relay_allow_ports": [
+              10445,
+              20443
+            ],
+            "relay_allow_private": true,
+            "relay_skip_tls_verify": true
+          }
+        ]
+      }
+    ],
+    "log_level": "debug"
   },
   "upstream": [
     {
       "address": "223.5.5.5:53",
-      "protocol": "udp"
+      "proto": "udp"
     }
   ]
 }

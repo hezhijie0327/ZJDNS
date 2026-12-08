@@ -1,19 +1,27 @@
 {
   "server": {
-    "log_level": "debug:RECURSION,SECURITY,UPSTREAM,RESULT",
-    "protocol": {
-      "udp": "10533",
-      "tcp": "10533"
-    }
+    "listeners": [
+      {
+        "port": "10533",
+        "proto": "udp"
+      },
+      {
+        "port": "10533",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug:RECURSION,SECURITY,UPSTREAM,RESULT"
   },
   "upstream": [
     {
-      "protocol": "recursive",
-      "poisonguard": true,
-      "spoofguard": true,
-      "splitguard": true,
-      "hopguard": true,
-      "capsguard": true
+      "defense": [
+        "poisonguard",
+        "spoofguard",
+        "splitguard",
+        "hopguard",
+        "capsguard"
+      ],
+      "proto": "recursive"
     }
   ]
 }

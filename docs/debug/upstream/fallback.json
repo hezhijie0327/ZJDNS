@@ -1,12 +1,29 @@
 {
   "server": {
+    "features": {
+      "cache": {}
+    },
+    "listeners": [
+      {
+        "port": "11533",
+        "proto": "udp"
+      },
+      {
+        "port": "11533",
+        "proto": "tcp"
+      }
+    ],
     "log_level": "debug:UPSTREAM,RESULT",
-    "protocol": { "udp": "11533", "tcp": "11533" },
-    "pprof": "16060",
-    "features": { "cache": {} }
+    "pprof": "16060"
   },
   "upstream": [
-    { "protocol": "recursive" },
-    { "address": "8.8.8.8:53", "protocol": "udp", "fallback": true }
+    {
+      "proto": "recursive"
+    },
+    {
+      "address": "8.8.8.8:53",
+      "fallback": true,
+      "proto": "udp"
+    }
   ]
 }

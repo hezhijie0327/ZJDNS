@@ -1,8 +1,27 @@
 {
   "server": {
-    "log_level": "debug",
-    "protocol": { "udp": "13733", "tcp": "13733" },
-    "features": { "cache": {} }
+    "features": {
+      "cache": {}
+    },
+    "listeners": [
+      {
+        "port": "13733",
+        "proto": "udp"
+      },
+      {
+        "port": "13733",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug"
   },
-  "upstream": [{ "protocol": "recursive", "mqtype": [1, 28] }]
+  "upstream": [
+    {
+      "mqtype": [
+        1,
+        28
+      ],
+      "proto": "recursive"
+    }
+  ]
 }

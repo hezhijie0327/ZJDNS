@@ -1,12 +1,21 @@
 {
   "server": {
-    "log_level": "debug",
-    "protocol": { "udp": "21444", "tcp": "21444" }
+    "listeners": [
+      {
+        "port": "21444",
+        "proto": "udp"
+      },
+      {
+        "port": "21444",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug"
   },
   "upstream": [
     {
       "address": "https://127.0.0.1:20443/dns-query",
-      "protocol": "http3",
+      "proto": "http3",
       "server_name": "zjdns-test.local",
       "skip_tls_verify": true
     }

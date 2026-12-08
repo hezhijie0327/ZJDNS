@@ -1,7 +1,21 @@
 {
   "server": {
-    "log_level": "debug",
-    "protocol": { "udp": "10553", "tcp": "10553" }
+    "listeners": [
+      {
+        "port": "10553",
+        "proto": "udp"
+      },
+      {
+        "port": "10553",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug"
   },
-  "upstream": [{ "address": "127.0.0.1:10533", "protocol": "udp" }]
+  "upstream": [
+    {
+      "address": "127.0.0.1:10533",
+      "proto": "udp"
+    }
+  ]
 }

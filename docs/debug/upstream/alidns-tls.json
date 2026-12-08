@@ -1,13 +1,24 @@
 {
   "server": {
-    "log_level": "debug",
-    "protocol": { "udp": "11553", "tcp": "11553" },
-    "features": { "cache": {} }
+    "features": {
+      "cache": {}
+    },
+    "listeners": [
+      {
+        "port": "11553",
+        "proto": "udp"
+      },
+      {
+        "port": "11553",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug"
   },
   "upstream": [
     {
       "address": "223.5.5.5:853",
-      "protocol": "tls",
+      "proto": "tls",
       "server_name": "dns.alidns.com"
     }
   ]

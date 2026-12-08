@@ -1,12 +1,21 @@
 {
   "server": {
-    "log_level": "debug",
-    "protocol": { "udp": "13653", "tcp": "13653" }
+    "listeners": [
+      {
+        "port": "13653",
+        "proto": "udp"
+      },
+      {
+        "port": "13653",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug"
   },
   "upstream": [
     {
       "address": "https://223.5.5.5:443/dns-query",
-      "protocol": "http3",
+      "proto": "http3",
       "server_name": "dns.alidns.com"
     }
   ]

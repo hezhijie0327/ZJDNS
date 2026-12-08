@@ -1,12 +1,21 @@
 {
   "server": {
-    "log_level": "debug",
-    "protocol": { "udp": "22444", "tcp": "22444" }
+    "listeners": [
+      {
+        "port": "22444",
+        "proto": "udp"
+      },
+      {
+        "port": "22444",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug"
   },
   "upstream": [
     {
       "address": "sdns://AQAAAAAAAAAADzEyNy4wLjAuMToyMDQ0MyBU_6jM_HymrJTrMP6Xrhpkf_8U5-zTYMpa5lwRHywjeyAyLmRuc2NyeXB0LWNlcnQuempkbnMtdGVzdC5sb2NhbA",
-      "protocol": "dnscrypt"
+      "proto": "dnscrypt"
     }
   ]
 }
