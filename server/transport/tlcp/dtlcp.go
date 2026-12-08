@@ -183,7 +183,13 @@ func (c *Client) dialDTLCPConn(ctx context.Context, addr string, server *config.
 			return nil, fmt.Errorf("resolve %s: %w", serverAddr, rErr)
 		}
 		conn := dtlcp.Client(pconn, remoteAddr, dtlcpConfig)
-		if hErr := conn.HandshakeContext(ctx); hErr != nil {
+		// Same short handshake budget as the direct path: the gotlcp server
+		// serves one connection at a time — concurrent handshakes queue on
+		// the peer, and a queued one must fail fast instead of burning the
+		// full query budget (the DTLS proxy path sets the same bound).
+		hsCtx, hsCancel := context.WithTimeout(ctx, config.DefaultDTLSHandshakeTimeout)
+		defer hsCancel()
+		if hErr := conn.HandshakeContext(hsCtx); hErr != nil {
 			_ = pconn.Close()
 			return nil, fmt.Errorf("handshake %s: %w", serverAddr, hErr)
 		}

@@ -235,6 +235,11 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						sg.last.ID = originalID // tracking ID must not escape
 						return sg.last, winnerVerified(sg.lastTTL), nil
 					}
+					// Fail-closed exit: the unverified candidate is dropped
+					// — back to the pool, or a pooled message is lost.
+					if sg.last != nil {
+						zpool.DefaultMessage.Put(sg.last)
+					}
 					return nil, false, ErrCollectClosed
 				}
 				// Gate on 12 bytes first — processPacket reads raw[8..11] (the
@@ -318,6 +323,17 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					// in BOTH rounds; comparing picks would just compare
 					// two coin flips.
 					if sg.divergentEDNS && !sg.confirmed {
+						// takeCandidates absorbed prev+last into the signature
+						// set; the round's nonEDNS fallback never joins it (an
+						// EDNS-divergent round by definition saw EDNS
+						// candidates).  Drop it here — every exit below either
+						// serves, rebuilds the state next round, or returns
+						// fail-closed, and a stale nonEDNS would leak the
+						// pooled message into the fresh spoofguardState.
+						if sg.nonEDNS != nil {
+							zpool.DefaultMessage.Put(sg.nonEDNS)
+							sg.nonEDNS = nil
+						}
 						roundsLeft := round+1 < config.DefaultSpoofguardConfirmRounds && !now.After(maxDeadline)
 						sigs := sg.takeCandidates()
 						putAll := func(keep map[string]candidateSig, exclude *dns.Msg) {
@@ -386,12 +402,17 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						break collect // re-query in the next round
 					}
 					// Single / repeat-confirmed EDNS candidate — safe,
-					// return directly.  Feed the baseline when armed, when
-					// the window saw a single datagram, or when this is the
-					// sole EDNS candidate (earlier packets were rejected
-					// bare non-EDNS fakes); divergent picks never reach here.
+					// return directly.  Feed the baseline only from
+					// corroborated samples (AUDIT recovery-path rule): armed
+					// traffic passed the Validate gate, and an identical
+					// repeat confirmed the answer.  A sole candidate is NOT
+					// corroboration — under active injection the first EDNS
+					// packet is the forger's (it races the delayed real
+					// answer), and learning its TTL would trust the forgery
+					// for the baseline's lifetime; divergent picks never
+					// reach here.
 					resp, respTTL := sg.pickBest()
-					if hg != nil && (hg.Confident(server.Address) || sg.candidates == 1 || sg.packets == 1) {
+					if hg != nil && (hg.Confident(server.Address) || sg.confirmed) {
 						hg.Feed(server.Address, respTTL)
 					}
 					if previous != nil {
@@ -409,9 +430,9 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						// re-query latency), but the CNAME shape is forgeable
 						// too: the baseline only learns from corroborated
 						// samples (armed baseline = continued calibration, or
-						// a single datagram corroborated by silence), matching
-						// the pickBest feed gate above.
-						if hg != nil && (hg.Confident(server.Address) || sg.packets == 1) {
+						// an identical repeat), matching the pickBest feed
+						// gate above — a lone datagram is not corroboration.
+						if hg != nil && (hg.Confident(server.Address) || sg.confirmed) {
 							hg.Feed(server.Address, respTTL)
 						}
 						if previous != nil {
@@ -455,23 +476,29 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					// a late duplicate still matches this round's registration.
 					roundRetransmits++
 					roundStart = now
-					if rtBuf := zpool.AcquirePackBuf(); true {
-						msg.ID = trackingID
-						msg.Data = rtBuf
-						rtErr := msg.Pack()
-						if rtErr == nil && uc.WriteQuery(msg.Data) != nil {
-							rtErr = ErrCollectClosed
+					rtBuf := zpool.AcquirePackBuf()
+					msg.ID = trackingID
+					msg.Data = rtBuf
+					rtErr := msg.Pack()
+					if rtErr == nil && uc.WriteQuery(msg.Data) != nil {
+						rtErr = ErrCollectClosed
+					}
+					zpool.ReleasePackBuf(rtBuf) // class-capacity check inside
+					msg.Data = nil
+					msg.ID = originalID
+					if rtErr != nil {
+						if previous != nil {
+							zpool.DefaultMessage.Put(previous)
 						}
-						zpool.ReleasePackBuf(rtBuf) // class-capacity check inside
-						msg.Data = nil
-						msg.ID = originalID
-						if rtErr != nil {
-							if previous != nil {
-								zpool.DefaultMessage.Put(previous)
-							}
-							uc.ReleaseCollect(matchKey)
-							return nil, false, rtErr
+						// needFakeRetransmit implies a held nonEDNS fallback:
+						// the re-query that was supposed to replace it is
+						// gone, so the pooled message leaves with this exit.
+						if sg.nonEDNS != nil {
+							zpool.DefaultMessage.Put(sg.nonEDNS)
+							sg.nonEDNS = nil
 						}
+						uc.ReleaseCollect(matchKey)
+						return nil, false, rtErr
 					}
 				}
 				if now.After(maxDeadline) {
@@ -491,7 +518,10 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						return nil, false, errNoResponse
 					}
 					if safe {
-						if hg != nil && (hg.Confident(server.Address) || sg.packets == 1) {
+						// Same corroboration rule as the pickBest path: armed
+						// traffic passed Validate, confirmed answers repeat —
+						// a lone datagram is never baseline evidence.
+						if hg != nil && (hg.Confident(server.Address) || sg.confirmed) {
 							hg.Feed(server.Address, respTTL)
 						}
 						if previous != nil {
