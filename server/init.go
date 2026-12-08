@@ -26,6 +26,7 @@ import (
 	"zjdns/server/resolver/dnssec"
 	"zjdns/server/resolver/probe"
 	transport "zjdns/server/transport"
+	dnsmw "zjdns/server/transport/middleware"
 	"zjdns/zone"
 
 	"codeberg.org/miekg/dns"
@@ -66,6 +67,7 @@ func (s *Server) initZoneAndRulesets(cfg *config.ServerConfig, cacheStore cache.
 // and optional KTLS offload.
 func (s *Server) initQueryClient(cfg *config.ServerConfig) *transport.Stack {
 	client := transport.NewStack()
+	dnsmw.ComposeStack(client)
 	if cfg.Server.Features.KTLS != nil {
 		client.SetKTLS(cfg.Server.Features.KTLS.KernelTX, cfg.Server.Features.KTLS.KernelRX)
 	}

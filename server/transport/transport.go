@@ -111,6 +111,15 @@ type Deps struct {
 // transports behind them, built once by the factories.
 type Middleware func(Transport) Transport
 
+// TransportFunc adapts a plain function to the Transport interface — the
+// test stubs and one-line middleware wrappers.
+type TransportFunc func(ctx context.Context, q *Query) (*Response, error)
+
+// Exchange implements Transport.
+func (f TransportFunc) Exchange(ctx context.Context, q *Query) (*Response, error) {
+	return f(ctx, q)
+}
+
 // Chain composes middlewares outermost-first: the first argument wraps
 // everything that follows.
 func Chain(outermost ...Middleware) Middleware {

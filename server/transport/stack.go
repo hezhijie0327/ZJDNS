@@ -10,13 +10,10 @@ import (
 	"context"
 	"errors"
 	"sync"
-	"sync/atomic"
 	"time"
 	"zjdns/config"
 	"zjdns/internal/log"
 	"zjdns/internal/lrumap"
-	zpool "zjdns/internal/pool"
-	"zjdns/server/defense"
 	"zjdns/server/proxy"
 	"zjdns/server/transport/pool"
 
@@ -58,18 +55,6 @@ type Stack struct {
 
 	skipVerifyWarned sync.Map // serverName → struct{}{}, dedup SkipTLSVerify warning
 
-	// capsGuardMismatches counts CapsGuard (0x20) echo mismatches for
-	// warn-log sampling (config.DefaultCapsGuardWarnEvery) — the mismatch
-	// path is attacker-triggerable, so Warn must not fire per query.
-	capsGuardMismatches atomic.Uint64
-
-	// capsDowngrades tracks per-address 0x20 mismatch counts: once an
-	// address exceeds DefaultCapsGuardDowngradeAfter mismatches,
-	// randomisation is skipped for it outright for DefaultCapsGuardRetryAfter
-	// — an on-path echo-forger otherwise doubles our outbound queries per
-	// attempt (randomised query + unrandomised retry, every query).
-	capsDowngrades *lrumap.Map[string, *capsDowngradeStat]
-
 	warmWg sync.WaitGroup // tracks in-flight WarmUpConnections goroutines
 }
 
@@ -109,7 +94,6 @@ func NewStack() *Stack {
 		proxyDialers: lrumap.New[string, proxy.Dialer](config.DefaultTransportMax * 2),
 		// Pointer values + per-stat mutex: lrumap.Get returns a copy, so a
 		// value-typed read-modify-write would lose concurrent increments.
-		capsDowngrades: lrumap.New[string, *capsDowngradeStat](config.DefaultCapsGuardDowngradeMapCapacity),
 	}
 
 	// OnEvict runs with the map mutex held (lrumap contract) — Dialer.Close
@@ -145,6 +129,7 @@ func NewStack() *Stack {
 		}
 		s.lines[name] = line
 	}
+
 	s.capabilities = deps.Capabilities()
 
 	return s
@@ -199,7 +184,7 @@ func (s *Stack) Close() {
 		}
 	}
 
-	// The dialer map is intentionally NOT nil'd here: in-flight proxied
+	// The dialer map is intentionally NOT nil-ed here: in-flight proxied
 	// queries read s.proxyDialers from proxyDialer (warmup.go) and a nil
 	// write would race those reads (same pattern as tls.Client.Close —
 	// server/transport/tls/client.go). The map dies with the Stack.
@@ -212,16 +197,6 @@ func (s *Stack) Close() {
 	}
 }
 
-// needsTCPFallback checks whether a UDP result should be retried over TCP.
-// Caller-side cancellation (resolver first-wins fan-out) is not a transport
-// failure — falling back on it wastes a TCP attempt that fails immediately.
-func needsTCPFallback(result *Result, protocol string) bool {
-	if protocol == config.ProtoTCP || errors.Is(result.Error, context.Canceled) {
-		return false
-	}
-	return result.Error != nil || (result.Response != nil && result.Response.Truncated)
-}
-
 func (s *Stack) ExecuteQuery(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) *Result {
 	if msg == nil {
 		return &Result{Error: errors.New("nil query message")}
@@ -232,51 +207,9 @@ func (s *Stack) ExecuteQuery(ctx context.Context, msg *dns.Msg, server *config.U
 
 	start := time.Now()
 
-	original := ""
-	if len(msg.Question) > 0 {
-		original = msg.Question[0].Header().Name
-	}
-
-	// CapsGuard randomization: flip the case bit of every ASCII letter in
-	// the question name.  The randomized bytes never outlive this message —
-	// the caller packs and sends it, and cached responses are rebuilt from
-	// the canonical qname — so no random case can leak into the cache or
-	// later responses (draft §5.4).
-	//
-	// The question RR is copied before mutating its header: the fan-out
-	// callers (forward.go / nameserver.go) append the SAME RR interface to
-	// every worker's message, so all upstreams share one *Header — mutating
-	// it in place would let concurrent queries overwrite each other's
-	// randomized (or original) name.
-	randomized := false
-	var randName string
-	qtype := uint16(0)
-	if server.HasDefense(config.DefenseCapsguard) && original != "" && !s.capsDisabled(server.Address) {
-		qtype = dns.RRToType(msg.Question[0])
-		randName = defense.RandomizeCase(original)
-		if randName != original {
-			qd := msg.Question[0]
-			if newFn, ok := dns.TypeToRR[qtype]; ok {
-				rr := newFn()
-				rr.Header().Name = randName
-				rr.Header().Class = qd.Header().Class
-				msg.Question[0] = rr
-				randomized = true
-			}
-		}
-	}
-
-	if randomized {
-		defer func() {
-			// The caller may re-send msg (MQTYPE optionless retry, the next
-			// raced upstream): the randomized name must not outlive this
-			// call, or the next ExecuteQuery captures it as the original.
-			msg.Question[0].Header().Name = original
-		}()
-	}
-
-	// Log the name actually sent — after CapsGuard randomization, so the
-	// 0x20 case pattern is visible in the debug log.
+	// Log the name actually sent.  (The 0x20 randomization now lives in the
+	// caps middleware around every line — its mismatch Debug lines carry
+	// the per-address case story.)
 	if len(msg.Question) > 0 {
 		if log.IsDebug() {
 			log.Debugf("UPSTREAM: querying %s (%s) for %s", server.Address, server.Protocol, msg.Question[0].Header().Name)
@@ -285,60 +218,44 @@ func (s *Stack) ExecuteQuery(ctx context.Context, msg *dns.Msg, server *config.U
 
 	result := s.execute(ctx, msg, server)
 
-	// Draft §6.4 semantics: only CONSECUTIVE mismatches count — a
-	// successful echo resets the per-address counter, so an intermittent
-	// case-rewriting middlebox (1 mismatch per N queries) cannot accumulate
-	// mismatches into a downgrade.
-	if randomized && result.Error == nil && result.Response != nil &&
-		len(result.Response.Question) > 0 &&
-		result.Response.Question[0].Header().Name == randName {
-		s.noteCapsSuccess(server.Address)
-	}
-
-	// Echo verification (§5.5): when the QID/type/class all match but the
-	// echoed question differs from the randomized name, the response is not
-	// ours — discard it and retry once with the original case (§6.4).
-	// PTR (reverse) queries are exempt from the check: some middleboxes
-	// (Cisco DNS guard) rewrite the case of reverse-lookup qnames, which
-	// would trigger a spurious mismatch on every reverse query (mirrors
-	// unbound's PTR exemption in serviced_query_callback).
-	if randomized && qtype != dns.TypePTR && result.Error == nil && result.Response != nil &&
-		len(result.Response.Question) > 0 &&
-		result.Response.Question[0].Header().Name != randName {
-		if log.IsDebug() {
-			log.Debugf("UPSTREAM: %s did not echo the 0x20-cased question for %s — retrying with the original case", server.Address, original)
-		}
-		// The mismatch path is attacker-triggerable — Debug only: a loaded
-		// recursive walk against non-0x20-compliant authorities would
-		// otherwise log Warn per upstream (mismatch counts stay observable
-		// at Debug for operations, draft-vixie-dnsext-dns0x20-00 §5.3).
-		if n := s.capsGuardMismatches.Add(1); n%config.DefaultCapsGuardWarnEvery == 1 {
-			if log.IsDebug() {
-				log.Debugf("SECURITY: upstream %s does not echo 0x20-cased questions (mismatch #%d, e.g. %s) — unrandomized retries serve as fallback", server.Address, n, original)
-			}
-		}
-		if s.noteCapsMismatch(server.Address) {
-			if log.IsDebug() {
-				log.Debugf("SECURITY: upstream %s exceeded %d 0x20 mismatches — skipping randomisation for %s (no per-query retry doubling)", server.Address, config.DefaultCapsGuardDowngradeAfter, config.DefaultCapsGuardRetryAfter)
-			}
-		}
-		zpool.DefaultMessage.Put(result.Response)
-		// msg.Question[0] is this call's private copy — safe to restore.
-		msg.Question[0].Header().Name = original
-		result = s.execute(ctx, msg, server)
-	}
-
 	result.Duration = time.Since(start)
 
 	if result.Error != nil {
 		if log.IsDebug() {
-			log.Debugf("UPSTREAM: query failed for %s via %s (%s) in %v: %v", original, server.Address, result.Protocol, result.Duration, result.Error)
+			log.Debugf("UPSTREAM: query failed for %s via %s (%s) in %v: %v", server.Address, server.Address, result.Protocol, result.Duration, result.Error)
 		}
 	} else if result.Response != nil {
 		if log.IsDebug() {
-			log.Debugf("UPSTREAM: success for %s via %s (%s) in %v, rcode=%s, answer=%d", original, server.Address, result.Protocol, result.Duration, dns.RcodeToString[result.Response.Rcode], len(result.Response.Answer))
+			log.Debugf("UPSTREAM: success for %s via %s (%s) in %v, rcode=%s, answer=%d", server.Address, server.Address, result.Protocol, result.Duration, dns.RcodeToString[result.Response.Rcode], len(result.Response.Answer))
 		}
 	}
 
 	return result
+}
+
+// Line returns the composed transport for a line name (composition hook
+// for the middleware package — the root cannot import it, the cycle runs
+// the other way).
+func (s *Stack) Line(name string) Transport {
+	return s.lines[name]
+}
+
+// WrapLine replaces a line with a wrapped version (same hook, write side).
+func (s *Stack) WrapLine(name string, wrap func(Transport) Transport) {
+	s.lines[name] = wrap(s.lines[name])
+}
+
+// LineNames returns every registered line name (composition iteration).
+func (s *Stack) LineNames() []string {
+	out := make([]string, 0, len(s.lines))
+	for name := range s.lines {
+		out = append(out, name)
+	}
+	return out
+}
+
+// Timeout returns the Stack per-exchange budget (fallback policies reuse
+// it for their own attempt).
+func (s *Stack) Timeout() time.Duration {
+	return s.timeout
 }
