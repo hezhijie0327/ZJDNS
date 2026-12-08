@@ -68,32 +68,38 @@ PROBES=(
 write_client() { # <name> <port> <protocol>
   local name=$1 cport=$2 proto=$3 upstream
   if [ "$proto" = dnscrypt ]; then
-    upstream="{\"address\":\"127.0.0.1:$PORT\",\"protocol\":\"dnscrypt\",\"server_name\":\"2.dnscrypt-cert.$DOMAIN\",\"public_key\":\"$DNSCRYPT_PUBLIC\"}"
+    upstream="{\"address\":\"127.0.0.1:$PORT\",\"proto\":\"dnscrypt\",\"server_name\":\"2.dnscrypt-cert.$DOMAIN\",\"public_key\":\"$DNSCRYPT_PUBLIC\"}"
   else
-    upstream="{\"address\":\"https://127.0.0.1:$PORT/dns-query\",\"protocol\":\"$proto\",\"server_name\":\"$DOMAIN\",\"skip_tls_verify\":true}"
+    upstream="{\"address\":\"https://127.0.0.1:$PORT/dns-query\",\"proto\":\"$proto\",\"server_name\":\"$DOMAIN\",\"skip_tls_verify\":true}"
   fi
-  printf '{"server":{"log_level":"warn","protocol":{"udp":"%s","tcp":"%s"}},"upstream":[%s]}\n' \
+  printf '{"server":{"log_level":"warn","listeners":[{"proto":"udp","port":"%s"},{"proto":"tcp","port":"%s"}]},"upstream":[%s]}\n' \
     "$cport" "$cport" "$upstream" > "$WORK/c-$name.json"
   chmod 600 "$WORK/c-$name.json"
 }
 
 write_server() { # <H> <T> <D> <O> <h3>
-  local H=$1 T=$2 D=$3 O=$4 H3=$5 proto="" cert
-  [ "$H" = 1 ]  && proto="$proto\"https\":{\"port\":\"$PORT\",\"endpoint\":\"/dns-query\"},"
-  [ "$T" = 1 ]  && proto="$proto\"http_tlcp\":{\"port\":\"$PORT\",\"endpoint\":\"/dns-query\"},"
-  [ "$H3" = 1 ] && proto="$proto\"http3\":{\"port\":\"$PORT\",\"endpoint\":\"/dns-query\"},"
-  # odoh 块总是随 O 写入（H=0 时绑独立 TLS 监听）；odoh3 / odoh_tlcp 没有自己的
-  # socket，端口必须等于所骑监听 —— 只在对应监听存在时写入。
-  [ "$O" = 1 ] && proto="$proto\"odoh\":{\"port\":\"$PORT\",\"mode\":\"dual\"},"
-  [ "$O" = 1 ] && [ "$H3" = 1 ] && proto="$proto\"odoh3\":{\"port\":\"$PORT\",\"mode\":\"dual\"},"
-  [ "$O" = 1 ] && [ "$T" = 1 ] && proto="$proto\"odoh_tlcp\":{\"port\":\"$PORT\",\"mode\":\"dual\"},"
-  [ "$D" = 1 ]  && proto="$proto\"dnscrypt\":\"$PORT\","
+  local H=$1 T=$2 D=$3 O=$4 H3=$5 cert listeners=""
+  # oDoH 搭车在新 schema 里显式化为 rider：H/T/H3 任一监听存在时 odoh 以
+  # rider 挂载（各族一份），全都不存在时 odoh 绑独立 TLS 监听 —— 与旧
+  # 端口相等语义一一对应。每个监听只构造一次（rider 是监听条目的字段）。
+  if [ "$O" = 1 ]; then
+    [ "$H" = 1 ]  && listeners="$listeners{\"proto\":\"https\",\"port\":\"$PORT\",\"riders\":[{\"name\":\"odoh\",\"mode\":\"dual\"}]},"
+    [ "$H" = 0 ]  && listeners="$listeners{\"proto\":\"odoh\",\"port\":\"$PORT\",\"mode\":\"dual\"},"
+    [ "$T" = 1 ]  && listeners="$listeners{\"proto\":\"http-tlcp\",\"port\":\"$PORT\",\"riders\":[{\"name\":\"odoh\",\"mode\":\"dual\"}]},"
+    [ "$H3" = 1 ] && listeners="$listeners{\"proto\":\"http3\",\"port\":\"$PORT\",\"riders\":[{\"name\":\"odoh\",\"mode\":\"dual\"}]},"
+  else
+    [ "$H" = 1 ]  && listeners="$listeners{\"proto\":\"https\",\"port\":\"$PORT\"},"
+    [ "$T" = 1 ]  && listeners="$listeners{\"proto\":\"http-tlcp\",\"port\":\"$PORT\"},"
+    [ "$H3" = 1 ] && listeners="$listeners{\"proto\":\"http3\",\"port\":\"$PORT\"},"
+  fi
+  [ "$D" = 1 ] && listeners="$listeners{\"proto\":\"dnscrypt\",\"port\":\"$PORT\"},"
+  listeners="${listeners%,}"
   cert="\"tls\":{\"self_signed\":true}"
   [ "$T" = 1 ]  && cert="$cert,\"tlcp\":{\"self_signed\":true}"
   [ "$O" = 1 ]  && cert="$cert,\"odoh\":{\"key_seed\":\"$SEED\"}"
   [ "$D" = 1 ]  && cert="$cert,\"dnscrypt\":{\"private_key\":\"$DNSCRYPT_PRIVATE\",\"public_key\":\"$DNSCRYPT_PUBLIC\"}"
-  printf '{"server":{"log_level":"info","protocol":{%s},"certificate":{"domain":"%s",%s}},"upstream":[{"address":"%s","protocol":"udp"}]}\n' \
-    "${proto%,}" "$DOMAIN" "$cert" "$UPSTREAM" > "$WORK/server.json"
+  printf '{"server":{"log_level":"info","listeners":[%s],"certificate":{"domain":"%s",%s}},"upstream":[{"address":"%s","proto":"udp"}]}\n' \
+    "$listeners" "$DOMAIN" "$cert" "$UPSTREAM" > "$WORK/server.json"
   chmod 600 "$WORK/server.json"
 }
 
@@ -162,13 +168,13 @@ for mask in $(seq 1 15); do
     printf ' %s %s %s %s %s  |' "$H" "$T" "$D" "$O" "$H3"
 
     if [ "$CONFLICT" = 1 ]; then
-      if [ "$START" = 1 ] && grep -q 'port conflict' "$WORK/server.log"; then
+      if [ "$START" = 1 ] && grep -qE 'port conflict|cannot share' "$WORK/server.log"; then
         printf ' \033[33mrejected\033[0m  |%42s| PASS\n' ''
       else
         printf ' %-9s |%42s| \033[31mFAIL\033[0m（预期校验报 port conflict）\n' "start=$START" ''
         FAILED=$((FAILED+1))
       fi
-      sed 's/\x1b\[[0-9;]*m//g' "$WORK/server.log" | grep -E 'port conflict|Config load failed|startup failed' | sed 's/^\[[^]]*\] *//' | sed 's/^/      /' | cut -c1-170
+      sed 's/\x1b\[[0-9;]*m//g' "$WORK/server.log" | grep -E 'port conflict|cannot share|Config load failed|startup failed' | sed 's/^\[[^]]*\] *//' | sed 's/^/      /' | cut -c1-170
       continue
     fi
 
