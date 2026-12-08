@@ -19,6 +19,12 @@ var fallbackSpecs = map[string]*FallbackSpec{
 	config.ProtoDNSCrypt: {
 		To: config.ProtoDNSCryptTCP, When: FallbackWhenError,
 		RewriteProto: true, KeepToOnFailure: true,
+		// FreshCtx: the UDP attempt may exhaust the caller deadline on a
+		// silent port (no dnscrypt UDP bound on a shared-TCP deployment) —
+		// the legacy branch COMMENT stated fresh-context intent even though
+		// its code inherited the parent; the middleware implements the
+		// intent.
+		FreshCtx: true,
 	},
 	config.ProtoDTLS: {
 		To: config.ProtoTLS, When: FallbackWhenError,
