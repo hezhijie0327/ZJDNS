@@ -35,6 +35,20 @@ threat models (`-fake-case blind`, `-fake-edns`).
 
 All programs clear the terminal and render color output. Run with `-h` for usage.
 
+### Runtime verification (2026-12-08, WSL2 linux/amd64, loopback)
+
+All five visualization POCs run clean on Linux, and the interception rig
+pins the guard stack end to end through a real ZJDNS forwarder (the
+declarative-schema `defense: ["spoofguard","hopguard","capsguard"]`
+pipeline, unique qnames under `.zz` — the special-use TLDs are answered
+locally before any upstream is consulted, which would fake a 100%
+intercept):
+
+```
+baseline (no guards):   real=0  leaked=30 other=0   (30/30 leak — first fake wins)
+spoof+hop+caps guards:  real=60 leaked=0  other=0   (60/60 intercepted)
+```
+
 ## Real-Network Mode
 
 Every POC also supports `-real` to query a live upstream and observe the
