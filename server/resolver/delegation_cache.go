@@ -291,11 +291,35 @@ func (r *Recursive) applyDelegationStart(nameservers *[]string, currentDomain *s
 	*chain = dnssecChain{childDS: record.ds}
 
 	// A single-label zone is a TLD — save its servers for the hijack probe.
-	if dnsutil.Labels(dnsutil.Fqdn(record.zone)) == 1 {
+	// For deeper cached delegations (e.g. google.com.), resolve the ancestor
+	// TLD from the delegation cache so the overlapped TLD hijack probe still
+	// runs when the walk jumps straight to the authoritative level.
+	fqZone := dnsutil.Fqdn(record.zone)
+	if dnsutil.Labels(fqZone) == 1 {
 		*tldServers = addrs
 	} else {
-		*tldServers = nil
+		*tldServers = r.lookupTLDServers(fqZone)
 	}
 
 	return nil
+}
+
+// lookupTLDServers returns the cached TLD nameserver addresses for the TLD
+// ancestor of fqZone (e.g. "google.com." → "com."), or nil when poisonguard
+// is disabled or the TLD delegation is not cached.
+func (r *Recursive) lookupTLDServers(fqZone string) []string {
+	if !r.poisonguard {
+		return nil
+	}
+	trimmed := strings.TrimSuffix(fqZone, ".")
+	idx := strings.LastIndexByte(trimmed, '.')
+	if idx < 0 {
+		return nil
+	}
+	tld := trimmed[idx+1:] + "."
+	rec, ok := r.lookupDelegation(tld, dns.TypeA)
+	if !ok {
+		return nil
+	}
+	return r.resolveDelegationAddrs(rec)
 }

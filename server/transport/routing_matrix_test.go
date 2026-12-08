@@ -207,6 +207,42 @@ func TestRoutingMatrix(t *testing.T) {
 			t.Errorf("udp line hit %d times, want 2 (randomized + unrandomized retry)", hits.Load())
 		}
 	})
+
+	// ComposeStack must snapshot raw lines before wrapping with CapsGuard:
+	// regardless of map iteration order, a UDP→TCP fallback with capsguard
+	// enabled must NOT pass through a second inner CapsGuard (which would
+	// re-randomize and retry against the already-randomized name).
+	t.Run(config.ProtoUDP+"/fallback-single-caps-wrap", func(t *testing.T) {
+		for range 20 {
+			s := transport.NewStack()
+			tcpHits := &atomic.Int32{}
+			s.WrapLine(config.ProtoUDP, func(transport.Transport) transport.Transport {
+				return transport.TransportFunc(func(_ context.Context, _ *transport.Query) (*transport.Response, error) {
+					return &transport.Response{Protocol: config.ProtoUDP, Error: errMatrixPrimary}, errMatrixPrimary
+				})
+			})
+			s.WrapLine(config.ProtoTCP, func(transport.Transport) transport.Transport {
+				return transport.TransportFunc(func(_ context.Context, q *transport.Query) (*transport.Response, error) {
+					tcpHits.Add(1)
+					return &transport.Response{Protocol: config.ProtoTCP, Msg: lowercasedEcho(q.Msg)}, nil
+				})
+			})
+			middleware.ComposeStack(s)
+
+			srv := &config.UpstreamServer{Address: "matrix.example.com:53", Protocol: config.ProtoUDP, Defense: []string{config.DefenseCapsguard}}
+			res := s.ExecuteQuery(t.Context(), matrixQuery(), srv)
+			s.Close()
+			if res.Error != nil {
+				t.Fatalf("fallback + caps retry failed: %v", res.Error)
+			}
+			// Exactly 2 TCP hits: 1st randomized fallback (lowercased mismatch) +
+			// 2nd unrandomized outer CapsGuard retry.  A double-wrapped TCP line
+			// would hit 3 or 4 times.
+			if got := tcpHits.Load(); got != 2 {
+				t.Fatalf("tcp fallback hit %d times, want exactly 2 (double CapsGuard wrap detected)", got)
+			}
+		}
+	})
 }
 
 // containsErr reports whether err's chain carries the root cause (the

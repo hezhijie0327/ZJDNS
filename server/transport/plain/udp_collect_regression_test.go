@@ -101,9 +101,31 @@ func (s *collectTestServer) serve() {
 				continue
 			}
 			s.reply(peer, req, netip.MustParseAddr("192.0.2.53"), 1)
+		case "single-bare-nonce":
+			// One bare non-EDNS A packet with a fresh IP per query —
+			// models single-packet GFW injection.
+			s.replyBare(peer, req, s.nonceIP())
+		case "single-bare-fixed":
+			// One bare non-EDNS A packet with a deterministic IP —
+			// models a legitimate authority that does not echo EDNS.
+			s.replyBare(peer, req, netip.MustParseAddr("192.0.2.99"))
 		case "silent":
 		}
 	}
+}
+
+// replyBare sends one non-EDNS single-A answer (no OPT record).
+func (s *collectTestServer) replyBare(peer net.Addr, req *dns.Msg, ip netip.Addr) {
+	resp := new(dns.Msg)
+	zdnsutil.SetReply(resp, req)
+	resp.Answer = []dns.RR{&dns.A{
+		Hdr:  dns.Header{Name: req.Question[0].Header().Name, Class: dns.ClassINET, TTL: 60},
+		Addr: ip,
+	}}
+	if err := resp.Pack(); err != nil {
+		return
+	}
+	_, _ = s.pc.WriteTo(resp.Data[dns.MsgPrefixSize:], peer)
 }
 
 // nonceIP builds a fresh unique answer address — answers never repeat, so
@@ -274,5 +296,43 @@ func TestExecuteUDPCollect_SilentRoundRetransmits(t *testing.T) {
 	}
 	if len(resp.Answer) == 0 {
 		t.Fatal("retransmitted query returned no answer")
+	}
+}
+
+// TestExecuteUDPCollect_SingleBareNonEDNS_NeverServedUnconfirmed pins the
+// single-packet injection regression: a lone bare non-EDNS A packet whose IP
+// varies per round must fail closed (ErrAmbiguousNoConfirm / ErrAmbiguous →
+// TCP upgrade) instead of being accepted unconfirmed.
+func TestExecuteUDPCollect_SingleBareNonEDNS_NeverServedUnconfirmed(t *testing.T) {
+	srv := newCollectTestServer(t)
+	c := newMaxPipeOneClient(3500 * time.Millisecond)
+	server := &config.UpstreamServer{Address: srv.addr(), Protocol: config.ProtoUDP, Defense: []string{config.DefenseSpoofguard}}
+
+	srv.setMode("single-bare-nonce")
+	ctx, cancel := context.WithTimeout(t.Context(), 3500*time.Millisecond)
+	defer cancel()
+	respMsg, err := collectGuard(c, 3500*time.Millisecond).Exchange(ctx, &transport.Query{Msg: collectQueryMsg("poison.example.com."), Server: server})
+	if err == nil && respMsg != nil && respMsg.Msg != nil {
+		t.Fatalf("single unconfirmed bare non-EDNS fake must not be served (got %v)", respMsg.Msg.Answer)
+	}
+	if !errors.Is(err, middleware.ErrAmbiguousNoConfirm) && !errors.Is(err, middleware.ErrAmbiguous) {
+		t.Fatalf("err = %v, want ErrAmbiguousNoConfirm or ErrAmbiguous", err)
+	}
+}
+
+// TestExecuteUDPCollect_SingleBareNonEDNS_ConfirmedOnRepeat verifies that a
+// legitimate non-EDNS authority returning a deterministic single A record is
+// confirmed via re-query and served cleanly over UDP.
+func TestExecuteUDPCollect_SingleBareNonEDNS_ConfirmedOnRepeat(t *testing.T) {
+	srv := newCollectTestServer(t)
+	c := newMaxPipeOneClient(3500 * time.Millisecond)
+	server := &config.UpstreamServer{Address: srv.addr(), Protocol: config.ProtoUDP, Defense: []string{config.DefenseSpoofguard}}
+
+	srv.setMode("single-bare-fixed")
+	ctx, cancel := context.WithTimeout(t.Context(), 3500*time.Millisecond)
+	defer cancel()
+	respMsg, err := collectGuard(c, 3500*time.Millisecond).Exchange(ctx, &transport.Query{Msg: collectQueryMsg("nsone.example.com."), Server: server})
+	if err != nil || respMsg == nil || respMsg.Msg == nil || len(respMsg.Msg.Answer) != 1 {
+		t.Fatalf("deterministic bare non-EDNS authority must confirm on round 2: resp=%v err=%v", respMsg, err)
 	}
 }

@@ -238,11 +238,21 @@ func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *con
 	// Per-datagram hopguard verification for every qtype: the socket's TTL
 	// capture gates this exact datagram against the armed fingerprint.  TTL
 	// 0 (capture unavailable) is never a positive verification.
+	// Non-A/AAAA queries (DNSKEY, NS, DS, HTTPS, TXT, …) are not injection
+	// targets, so a Validate-passing TTL also teaches the baseline when
+	// hopguard is enabled — preventing learning starvation while A/AAAA
+	// queries take the fast-return path.
 	var hg *defense.HopGuard
 	if server.HasDefense(config.DefenseHopguard) {
 		hg = c.hopGuard
 	}
-	verified := hg != nil && hg.Confident(server.Address) && respTTL != 0 && hg.Validate(server.Address, respTTL)
+	isAQtype := len(msg.Question) > 0 &&
+		(dns.RRToType(msg.Question[0]) == dns.TypeA || dns.RRToType(msg.Question[0]) == dns.TypeAAAA)
+	ttlOK := hg != nil && respTTL != 0 && hg.Validate(server.Address, respTTL)
+	if ttlOK && !isAQtype {
+		hg.Feed(server.Address, respTTL)
+	}
+	verified := ttlOK && hg.Confident(server.Address)
 	return response, verified, nil
 }
 

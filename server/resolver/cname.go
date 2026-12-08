@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"zjdns/config"
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
@@ -274,9 +275,29 @@ func (r *Recursive) probeTLDForPoison(ctx context.Context, tldServers []string, 
 	// A single poisoned verdict is conclusive: return immediately, letting
 	// the deferred probeCancel abort the remaining probes instead of
 	// waiting out their timeouts alongside the concurrent data query.
+	// Once a first clean TLD reply arrives, bound the remaining wait by a
+	// short grace window: GFW injection arrives within tens of ms (always
+	// closer than overseas TLDs), so a single blackholed/packet-lossy TLD
+	// server must not pin clean queries to the full DefaultPoisonProbeTimeout.
+	var graceCh <-chan time.Time
+	var graceTimer *time.Timer
+	defer func() {
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+	}()
 	for range n {
-		if <-verdicts {
-			return true
+		select {
+		case poisoned := <-verdicts:
+			if poisoned {
+				return true
+			}
+			if graceTimer == nil {
+				graceTimer = time.NewTimer(config.DefaultPoisonProbeGrace)
+				graceCh = graceTimer.C
+			}
+		case <-graceCh:
+			return false
 		}
 	}
 	return false

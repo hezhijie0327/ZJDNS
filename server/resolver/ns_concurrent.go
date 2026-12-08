@@ -105,7 +105,11 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 		if r.spoofguard && protocol == config.ProtoUDP {
 			server.Defense = append(server.Defense, config.DefenseSpoofguard)
 		}
-		if r.splitguard && protocol == config.ProtoTCP {
+		if r.splitguard {
+			// Attached on UDP queries too: when the UDP line's fallback
+			// middleware upgrades to TCP (TC, timeout, or ambiguous
+			// collect), it clones Server with Protocol=tcp and must
+			// inherit splitguard.
 			server.Defense = append(server.Defense, config.DefenseSplitguard)
 		}
 		if r.hopguard && protocol == config.ProtoUDP {

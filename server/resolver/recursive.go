@@ -284,18 +284,32 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		// TCP — the probe hits the same servers as the data query,
 		// so an injection that corrupts the answer also corrupts the
 		// probe and is detected.
+		levelCtx := ctx
+		var levelCancel context.CancelFunc
 		if !forceTCP && qnameMinimise && !poisonProbed &&
 			strings.EqualFold(queryQuestion.Name, qname) &&
 			len(tldServers) > 0 {
 			poisonProbed = true
+			levelCtx, levelCancel = context.WithCancel(ctx)
 			probeDone = make(chan bool, 1)
 			go func() {
 				defer zdnsutil.HandlePanic("TLD poison probe")
-				probeDone <- r.probeTLDForPoison(ctx, tldServers, qname)
+				poisoned := r.probeTLDForPoison(ctx, tldServers, qname)
+				if poisoned {
+					// Abort the in-flight UDP authority race as soon as
+					// the TLD probe sees injection — waiting out a 500ms
+					// spoofguard collect window for a UDP answer we are
+					// about to discard adds pure latency.
+					levelCancel()
+				}
+				probeDone <- poisoned
 			}()
 		}
 
-		response, verdict, err := r.queryNameserversConcurrent(ctx, nameservers, queryQuestion, ecs, forceTCP, currentDomain, r.resolver.validator.Poisonguard, infra)
+		response, verdict, err := r.queryNameserversConcurrent(levelCtx, nameservers, queryQuestion, ecs, forceTCP, currentDomain, r.resolver.validator.Poisonguard, infra)
+		if levelCancel != nil {
+			levelCancel()
+		}
 		// The verify memo deduplicates verifications of ONE response — clear
 		// it as each new response arrives: a Put-and-continue at a later
 		// level recycles the pointer, and a pool Get may hand it back with

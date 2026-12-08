@@ -173,14 +173,15 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 			return nil, false, err
 		}
 
-		var sg spoofguardState
-		// Round-local retransmit state: a fully silent round (no candidate,
-		// no fallback slot — at most hopguard-rejected junk) re-sends the
-		// query after DefaultUDPRetransmitInterval, mirroring the
-		// single-read Exchange path; without it one lost datagram burns the
-		// whole budget and falls to TCP.
 		roundStart := time.Now()
+		sg := spoofguardState{roundStart: roundStart}
+		// Round-local retransmit state: a silent round or one that only
+		// saw untrusted bare non-EDNS fakes / HopGuard-rejected packets
+		// re-sends the query with the same tracking ID so a dropped
+		// overseas reply recovers inside round 1 instead of burning the
+		// full collect window or 1s retransmit.
 		roundRetransmits := 0
+		hopRejected := 0
 		// winnerVerified carves out the TTL-less winner: under an armed
 		// baseline a datagram without captured TTL passed no fingerprint
 		// check, so serving it is not a positive per-query verification.
@@ -251,6 +252,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 				// HopGuard: validate gates packet acceptance; Feed happens
 				// only after spoofguard accepts the response (below).
 				if hg != nil && !hg.Validate(server.Address, pkt.TTL) {
+					hopRejected++
 					if hg.ShouldSampleRejected(server.Address) {
 						hg.FeedRejected(server.Address, pkt.TTL)
 					}
@@ -299,6 +301,11 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 				if sg.last != nil || sg.nonEDNS != nil {
 					if remaining := sg.collectWindow() - now.Sub(sg.lastRecv); remaining > 0 && remaining < next {
 						next = remaining
+					}
+				}
+				if sg.last == nil && roundRetransmits == 0 && (hopRejected > 0 || (sg.nonEDNS != nil && !sg.nonEDNSSafe)) {
+					if rem := config.DefaultSpoofguardFastRetransmit - now.Sub(roundStart); rem > 0 && rem < next {
+						next = rem
 					}
 				}
 				pollTimer.Reset(next)
@@ -379,11 +386,12 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						break collect // re-query in the next round
 					}
 					// Single / repeat-confirmed EDNS candidate — safe,
-					// return directly.  Feed the baseline only when armed
-					// or when the window saw a single datagram (corroborated
-					// by silence); divergent picks never reach here.
+					// return directly.  Feed the baseline when armed, when
+					// the window saw a single datagram, or when this is the
+					// sole EDNS candidate (earlier packets were rejected
+					// bare non-EDNS fakes); divergent picks never reach here.
 					resp, respTTL := sg.pickBest()
-					if hg != nil && (hg.Confident(server.Address) || sg.packets == 1) {
+					if hg != nil && (hg.Confident(server.Address) || sg.candidates == 1 || sg.packets == 1) {
 						hg.Feed(server.Address, respTTL)
 					}
 					if previous != nil {
@@ -396,16 +404,13 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 				if sg.last == nil && sg.nonEDNS != nil && now.Sub(sg.lastRecv) > sg.collectWindow() {
 					resp, respTTL := sg.pickBest()
 					uc.ReleaseCollect(matchKey)
-					if sg.nonEDNSSafe || sg.rejected <= 1 {
+					if sg.nonEDNSSafe {
 						// CNAME-bearing — served directly (no confirmation
 						// re-query latency), but the CNAME shape is forgeable
 						// too: the baseline only learns from corroborated
 						// samples (armed baseline = continued calibration, or
 						// a single datagram corroborated by silence), matching
-						// the pickBest feed gate above.  Or a single clean
-						// response: the empirical GFW pattern injects TWO bare
-						// fakes per query, so a lone response carries no
-						// injection signal.
+						// the pickBest feed gate above.
 						if hg != nil && (hg.Confident(server.Address) || sg.packets == 1) {
 							hg.Feed(server.Address, respTTL)
 						}
@@ -415,8 +420,10 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						resp.ID = originalID
 						return resp, winnerVerified(respTTL), nil
 					}
-					// Ambiguous bare single-answer non-EDNS: confirm with a
-					// matching re-query before serving (pure UDP).
+					// Ambiguous bare single-answer non-EDNS (even a lone
+					// packet — injectors do not always emit two copies per
+					// 5-tuple): confirm with a matching re-query before
+					// serving (pure UDP), or fail closed to TCP fallback.
 					if previous != nil && sameUDPAnswer(previous, resp) {
 						if hg != nil {
 							hg.Feed(server.Address, respTTL)
@@ -435,13 +442,17 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					}
 					break collect // re-query in the next round
 				}
-				if sg.last == nil && sg.nonEDNS == nil && sg.prev == nil &&
+				needSilentRetransmit := sg.last == nil && sg.nonEDNS == nil && sg.prev == nil &&
 					roundRetransmits < config.DefaultUDPRetransmitCount &&
-					now.Sub(roundStart) > config.DefaultUDPRetransmitInterval {
-					// Fully silent round — the response datagram was likely
-					// lost (or a drifting hopguard baseline rejected it).
-					// Re-send the same tracking ID so a late duplicate still
-					// matches this round's registration.
+					((hopRejected > 0 && roundRetransmits == 0 && now.Sub(roundStart) >= config.DefaultSpoofguardFastRetransmit) ||
+						now.Sub(roundStart) > config.DefaultUDPRetransmitInterval)
+				needFakeRetransmit := sg.last == nil && sg.nonEDNS != nil && !sg.nonEDNSSafe &&
+					roundRetransmits == 0 && now.Sub(roundStart) >= config.DefaultSpoofguardFastRetransmit
+				if needSilentRetransmit || needFakeRetransmit {
+					// Silent round or only untrusted fakes/HopGuard-rejected
+					// packets seen — the real response was likely dropped on
+					// an overseas link.  Re-send with the same tracking ID so
+					// a late duplicate still matches this round's registration.
 					roundRetransmits++
 					roundStart = now
 					if rtBuf := zpool.AcquirePackBuf(); true {
@@ -470,7 +481,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					// keeps every window alive, so the deadline is exactly
 					// where the last-injected packet would win pickBest's
 					// coin flip.
-					safe := (sg.last != nil || sg.nonEDNSSafe || sg.rejected <= 1) && (!sg.divergentEDNS || sg.confirmed)
+					safe := (sg.last != nil || sg.nonEDNSSafe) && (!sg.divergentEDNS || sg.confirmed)
 					resp, respTTL := sg.pickBest()
 					if resp == nil {
 						if previous != nil {

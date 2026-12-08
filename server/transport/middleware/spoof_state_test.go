@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/netip"
 	"testing"
+	"time"
 	"zjdns/config"
 
 	"codeberg.org/miekg/dns"
@@ -220,9 +221,10 @@ func TestSpoofguard_MismatchedRepeat_KeepsCollecting(t *testing.T) {
 }
 
 // TestSpoofguard_CollectWindow_Adaptive verifies the window adapts to the
-// packet count: a single datagram (nothing to compare) waits only the short
-// window; a second datagram (possible injected peer) keeps the full collect
-// window for comparison.
+// candidate state: a single clean EDNS candidate waits only the short window
+// (even after earlier bare non-EDNS fakes), an ambiguous bare non-EDNS
+// fallback waits the full collect window so a slower overseas EDNS answer can
+// arrive in round 1, and multiple EDNS candidates keep the full collect window.
 func TestSpoofguard_CollectWindow_Adaptive(t *testing.T) {
 	s := &spoofguardState{}
 	if w := s.collectWindow(); w != config.DefaultSpoofguardSingleWindow {
@@ -231,6 +233,51 @@ func TestSpoofguard_CollectWindow_Adaptive(t *testing.T) {
 	s.packets = 2
 	if w := s.collectWindow(); w != config.DefaultSpoofguardCollectWindow {
 		t.Errorf("multi-packet window = %v, want %v", w, config.DefaultSpoofguardCollectWindow)
+	}
+
+	// Bare single-answer non-EDNS fallback must use the full collect window.
+	sBare := &spoofguardState{packets: 1, nonEDNS: &dns.Msg{}, nonEDNSSafe: false}
+	if w := sBare.collectWindow(); w != config.DefaultSpoofguardCollectWindow {
+		t.Errorf("bare non-EDNS window = %v, want %v", w, config.DefaultSpoofguardCollectWindow)
+	}
+
+	// Sole EDNS candidate after 2 rejected bare non-EDNS fakes uses the short window.
+	sSoleEDNS := &spoofguardState{packets: 3, candidates: 1, last: &dns.Msg{}}
+	if w := sSoleEDNS.collectWindow(); w != config.DefaultSpoofguardSingleWindow {
+		t.Errorf("sole-EDNS window = %v, want %v", w, config.DefaultSpoofguardSingleWindow)
+	}
+
+	// Two EDNS candidates keep the full collect window for comparison.
+	sTwoEDNS := &spoofguardState{packets: 2, candidates: 2, last: &dns.Msg{}}
+	if w := sTwoEDNS.collectWindow(); w != config.DefaultSpoofguardCollectWindow {
+		t.Errorf("multi-EDNS window = %v, want %v", w, config.DefaultSpoofguardCollectWindow)
+	}
+
+	// Post-fake remote EDNS (arrived >= RemoteGap after bare non-EDNS fake)
+	// shrinks to PostFakeWindow; back-to-back decoy+fake (< RemoteGap) stays on SingleWindow.
+	t0 := time.Now()
+	sPostFake := &spoofguardState{
+		packets: 3, candidates: 1, rejected: 2, last: &dns.Msg{},
+		roundStart: t0, firstNonEDNSRecv: t0.Add(10 * time.Millisecond), lastRecv: t0.Add(165 * time.Millisecond),
+	}
+	if w := sPostFake.collectWindow(); w != config.DefaultSpoofguardPostFakeWindow {
+		t.Errorf("post-fake remote EDNS window = %v, want %v", w, config.DefaultSpoofguardPostFakeWindow)
+	}
+	sDecoyPair := &spoofguardState{
+		packets: 2, candidates: 1, rejected: 1, last: &dns.Msg{},
+		roundStart: t0, firstNonEDNSRecv: t0.Add(10 * time.Millisecond), lastRecv: t0.Add(12 * time.Millisecond),
+	}
+	if w := sDecoyPair.collectWindow(); w != config.DefaultSpoofguardSingleWindow {
+		t.Errorf("back-to-back decoy+fake window = %v, want %v", w, config.DefaultSpoofguardSingleWindow)
+	}
+
+	// Clean remote EDNS (no fake, arrived >= RemoteRTT) uses RemoteSingleWindow.
+	sRemoteClean := &spoofguardState{
+		packets: 1, candidates: 1, last: &dns.Msg{},
+		roundStart: t0, lastRecv: t0.Add(160 * time.Millisecond),
+	}
+	if w := sRemoteClean.collectWindow(); w != config.DefaultSpoofguardRemoteSingleWindow {
+		t.Errorf("clean remote EDNS window = %v, want %v", w, config.DefaultSpoofguardRemoteSingleWindow)
 	}
 }
 
@@ -312,10 +359,21 @@ func TestSpoofguard_HopGuardOnly_LearningUsesCollectDiscipline(t *testing.T) {
 		t.Fatal("the datagram must be collected as a candidate")
 	}
 
-	// Armed (ttlConfident=true): direct return, no content heuristics.
+	// Armed (ttlConfident=true): EDNS response fast-returns immediately.
 	s = &spoofguardState{}
 	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", true, 64, false); resp == nil {
-		t.Fatal("armed hopguard-only must return the validated datagram directly")
+		t.Fatal("armed hopguard-only must fast-return a validated EDNS datagram")
+	}
+
+	// Armed (ttlConfident=true) bare non-EDNS single-A: must NOT fast-return
+	// (closes random TTL-collision bypass by bare non-EDNS injectors).
+	bareFake := spoofguardResponse(t, []dns.RR{aRR("93.46.8.89")}, nil, nil, dns.RcodeSuccess)
+	s = &spoofguardState{}
+	if resp := s.processPacket(bareFake, len(bareFake), spoofguardQuery(), "1.2.3.4:53", true, 64, false); resp != nil {
+		t.Fatal("armed hopguard-only must not fast-return a bare non-EDNS single-A datagram")
+	}
+	if s.nonEDNS == nil {
+		t.Fatal("bare non-EDNS datagram must land in the non-EDNS fallback slot")
 	}
 }
 

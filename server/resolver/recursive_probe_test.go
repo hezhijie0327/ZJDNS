@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 	"time"
+	"zjdns/config"
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
 	transport "zjdns/server/transport"
@@ -11,6 +12,11 @@ import (
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
 )
+
+type protoAwareFakeClient struct {
+	base  *fakeNSClient
+	onTCP func(context.Context, *dns.Msg) *transport.Result
+}
 
 // TestResolve_PoisonProbeOverlapsDataQuery covers the overlapped TLD hijack
 // probe.  The probe and the full-QNAME data query hit the same servers, so
@@ -145,4 +151,85 @@ func TestResolve_PoisonProbeOverlapsDataQuery(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestResolve_DelegationCacheHit_RunsTLDPoisonProbe pins the delegation-cache
+// regression: when a walk jumps straight to a cached authoritative zone
+// (child.test.), applyDelegationStart must recover the ancestor TLD servers
+// (test.) from the delegation cache so probeTLDForPoison still runs, aborts
+// the slow UDP authority query early on injection, and restarts over TCP.
+func TestResolve_DelegationCacheHit_RunsTLDPoisonProbe(t *testing.T) {
+	qname := "example.child.test."
+
+	var childTCPHits int
+	tldHandler := func(_ context.Context, msg *dns.Msg) *transport.Result {
+		// Bare probe query → simulate GFW A injection at the TLD level.
+		resp := zdnsutil.SetReply(new(dns.Msg), msg)
+		resp.Answer = append(resp.Answer, aRec(qname, "93.46.8.89"))
+		return &transport.Result{Response: resp}
+	}
+	childHandler := func(ctx context.Context, msg *dns.Msg) *transport.Result {
+		// Wait on UDP so early-cancellation by probeDone is observable;
+		// answer immediately once the walk restarts over TCP.
+		select {
+		case <-time.After(600 * time.Millisecond):
+			resp := zdnsutil.SetReply(new(dns.Msg), msg)
+			resp.Answer = append(resp.Answer, aRec(qname, "198.51.100.99"))
+			return &transport.Result{Response: resp}
+		case <-ctx.Done():
+			return &transport.Result{Error: ctx.Err()}
+		}
+	}
+
+	// Track whether the child query arrived over TCP vs UDP.
+	base := &fakeNSClient{handlers: map[string]nsScriptHandler{
+		"10.9.1.2:53": tldHandler,
+		"10.9.1.4:53": childHandler,
+	}}
+	client := &protoAwareFakeClient{
+		base: base,
+		onTCP: func(_ context.Context, msg *dns.Msg) *transport.Result {
+			childTCPHits++
+			resp := zdnsutil.SetReply(new(dns.Msg), msg)
+			resp.Answer = append(resp.Answer, aRec(qname, "192.0.2.42"))
+			return &transport.Result{Response: resp}
+		},
+	}
+
+	r := newPrefetchTestRecursive(client)
+	r.poisonguard = true
+	// Seed both the TLD (test.) and child zone (child.test.) delegations.
+	chain := &dnssecChain{}
+	r.storeDelegation("test.", ".", []*dns.NS{{Hdr: dns.Header{Name: "test.", Class: dns.ClassINET, TTL: 300}, Ns: "ns1.test."}}, []string{"10.9.1.2:53"}, chain, 0)
+	r.storeDelegation("child.test.", "test.", []*dns.NS{{Hdr: dns.Header{Name: "child.test.", Class: dns.ClassINET, TTL: 300}, Ns: "ns1.child.test."}}, []string{"10.9.1.4:53"}, chain, 0)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	qr := r.resolve(ctx, Question{Name: qname, Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil, 0, false, false)
+	elapsed := time.Since(start)
+
+	if qr.Err != nil {
+		t.Fatalf("resolve failed: %v", qr.Err)
+	}
+	if !qr.Poisoned {
+		t.Fatal("expected Poisoned=true via ancestor TLD probe on delegation cache hit")
+	}
+	if childTCPHits == 0 {
+		t.Fatal("expected TCP restart after TLD poison probe triggered")
+	}
+	if len(qr.Answer) != 1 || qr.Answer[0].(*dns.A).Addr.String() != "192.0.2.42" {
+		t.Fatalf("answer = %v, want 192.0.2.42 (TCP answer)", qr.Answer)
+	}
+	// Early cancel must abort the 600ms UDP wait as soon as the TLD probe fires.
+	if elapsed >= 500*time.Millisecond {
+		t.Fatalf("resolve took %v — TLD probe did not cancel the in-flight UDP query early", elapsed)
+	}
+}
+
+func (p *protoAwareFakeClient) ExecuteQuery(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) *transport.Result {
+	if server.Protocol == config.ProtoTCP {
+		return p.onTCP(ctx, msg)
+	}
+	return p.base.ExecuteQuery(ctx, msg, server)
 }

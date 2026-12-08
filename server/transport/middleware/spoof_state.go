@@ -29,6 +29,8 @@ type spoofguardState struct {
 	prevAns, lastAns     int
 	rejected, candidates int
 	packets              int // datagrams received this query (window adaptation)
+	roundStart           time.Time
+	firstNonEDNSRecv     time.Time
 	lastRecv             time.Time
 
 	// nonEDNS holds a non-EDNS fallback candidate.  It is only populated
@@ -150,12 +152,33 @@ func sameRRData(x, y dns.RR) bool {
 }
 
 // collectWindow returns the silence window before returning the best
-// candidate: the full window when a second packet could still arrive for
-// comparison, the short single-candidate window when only one datagram was
-// received (nothing to compare — authorities answer a query once).  Injected
-// domains are gated upstream by the TLD poison probe and the poisonguard
-// verdict, so the short single-candidate wait keeps that defense intact.
+// candidate:
+//   - With a sole EDNS/non-NOERROR candidate (candidates < 2, not divergent):
+//     if an earlier bare non-EDNS fake arrived at least RemoteGap before this
+//     EDNS reply (near-path injection already observed, remote authority
+//     answered later), use PostFakeWindow (30ms); if the reply arrived past
+//     RemoteRTT with no local spoof, use RemoteSingleWindow (50ms); otherwise
+//     use SingleWindow (150ms) so a slower real reply can catch a fast fake.
+//   - With only an ambiguous bare non-EDNS fallback (no EDNS yet), the full
+//     window gives a slower real EDNS answer from an overseas authority time
+//     to arrive and outrank it in round 1.
+//   - Multiple EDNS candidates or multi-packet states use the full collect window.
 func (s *spoofguardState) collectWindow() time.Duration {
+	if s.last != nil {
+		if s.candidates < 2 && !s.divergentEDNS {
+			if s.rejected > 0 && !s.firstNonEDNSRecv.IsZero() && s.lastRecv.Sub(s.firstNonEDNSRecv) >= config.DefaultSpoofguardRemoteGap {
+				return config.DefaultSpoofguardPostFakeWindow
+			}
+			if !s.roundStart.IsZero() && s.lastRecv.Sub(s.roundStart) >= config.DefaultSpoofguardRemoteRTT {
+				return config.DefaultSpoofguardRemoteSingleWindow
+			}
+			return config.DefaultSpoofguardSingleWindow
+		}
+		return config.DefaultSpoofguardCollectWindow
+	}
+	if s.nonEDNS != nil && !s.nonEDNSSafe {
+		return config.DefaultSpoofguardCollectWindow
+	}
 	if s.packets < 2 {
 		return config.DefaultSpoofguardSingleWindow
 	}
@@ -212,7 +235,7 @@ func (s *spoofguardState) unpackMatching(raw []byte, n int, query *dns.Msg) *dns
 
 // processPacket applies EDNS-gate and fast-return checks to a single raw packet.
 // Returns a response to return immediately, or nil to continue the loop.
-func (s *spoofguardState) processPacket(raw []byte, n int, query *dns.Msg, addr string, ttlConfident bool, ttl uint8, spoofguardEnabled bool) *dns.Msg {
+func (s *spoofguardState) processPacket(raw []byte, n int, query *dns.Msg, addr string, ttlConfident bool, ttl uint8, _ bool) *dns.Msg {
 	s.packets++
 	s.lastRecv = time.Now()
 
@@ -257,47 +280,14 @@ func (s *spoofguardState) processPacket(raw []byte, n int, query *dns.Msg, addr 
 		}
 	}
 
-	// HopGuard-only mode with an ARMED baseline: the TTL fingerprint has
-	// already gated this packet (Validate ran before processPacket), so the
-	// content heuristics are off — return the first matching datagram
-	// directly.  While the baseline is still LEARNING, hopguard-only falls
-	// through to the full spoofguard discipline below instead: an honest
-	// baseline needs corroborated samples, and a first-datagram return under
-	// injection would feed the injector's TTL into the histogram 1:1.
-	if !spoofguardEnabled && ttlConfident {
-		resp := s.unpackMatching(raw, n, query)
-		if resp == nil {
-			return nil
-		}
-		// Release prior candidates: the baseline can arm mid-round (a
-		// concurrent query's Feed flips Confident between this round's
-		// packets), so earlier-collected candidates may be orphaned here.
-		if s.prev != nil {
-			zpool.DefaultMessage.Put(s.prev)
-			s.prev = nil
-		}
-		if s.last != nil {
-			zpool.DefaultMessage.Put(s.last)
-			s.last = nil
-		}
-		if s.nonEDNS != nil {
-			zpool.DefaultMessage.Put(s.nonEDNS)
-			s.nonEDNS = nil
-		}
-		s.last = resp
-		s.lastTTL = ttl
-		return resp
-	}
-
 	resp := s.unpackMatching(raw, n, query)
 	if resp == nil {
 		return nil
 	}
 
 	// Non-NOERROR responses are server verdicts, not injected answers —
-	// route them straight into the EDNS-candidate handling (serve after the
-	// silence window).  The empirical injection shapes are NOERROR answers;
-	// bare no-EDNS NOERROR shapes get the ambiguity treatment below.
+	// route them straight into the EDNS-candidate handling (fast-accept on
+	// TTL confidence, otherwise serve after the silence window).
 	if rcode != dns.RcodeSuccess {
 		return s.collectEDNSCandidate(resp, ttlConfident, ttl, addr)
 	}
@@ -306,6 +296,13 @@ func (s *spoofguardState) processPacket(raw []byte, n int, query *dns.Msg, addr 
 	// (which counts ALL additional records): this fork's Unpack removes
 	// the OPT RR from Extra, folds its options into Pseudo, and sets
 	// Msg.UDPSize only when an OPT was present.
+	//
+	// Note: even in hopguard-only mode with an armed baseline, bare non-EDNS
+	// single-A replies do NOT fast-return here — a GFW injector randomizing
+	// IP TTL across ~40..120 has a ~6% per-packet chance of colliding with the
+	// ±2 trusted window, so gating fast-accept on EDNS (collectEDNSCandidate)
+	// closes the TTL-collision bypass while keeping 0ms fast-accept for every
+	// real EDNS server.
 	hasEDNS := resp.UDPSize > 0
 	if hasEDNS {
 		// An EDNS response is a legitimate candidate, NOT a spoofguard
@@ -332,6 +329,9 @@ func (s *spoofguardState) processPacket(raw []byte, n int, query *dns.Msg, addr 
 		}
 	}
 	s.nonEDNSSafe = hasCNAME
+	if !hasCNAME && s.firstNonEDNSRecv.IsZero() {
+		s.firstNonEDNSRecv = s.lastRecv
+	}
 	s.rejected++
 	if s.nonEDNS != nil {
 		zpool.DefaultMessage.Put(s.nonEDNS)

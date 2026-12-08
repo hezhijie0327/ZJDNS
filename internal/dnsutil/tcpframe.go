@@ -107,15 +107,23 @@ func PackStreamFrame(dst []byte, resp *dns.Msg) (frame []byte, aliased, ok bool)
 // When segSize is 0 or >= the payload length, the entire frame is written in
 // a single Write call.
 //
-// When segSize > 0, each segment's payload size is randomly chosen from
-// [1, segSize] to avoid fingerprinting (a fixed size like 1B is a DPI
-// signature).
+// For DNS frames carrying a QNAME (len > 14), splitguard emits at most 3
+// segments with the first segment keeping the 2-byte length prefix and 12-byte
+// DNS header intact and the cut points placed inside the QNAME/SLD:
+// Verisign's .com/.net Atlas authorities RST connections carrying ≥4 tiny
+// segments, while 2–3 segments cutting across the SLD both satisfy strict
+// authorities and defeat DPI inspection regardless of subdomain length.
+// Non-DNS short test frames fall back to random [1, segSize] chunks.
 func WriteTCPMsgSegmented(conn net.Conn, msg []byte, segSize int) (int, error) {
 	if conn == nil {
 		return 0, errors.New("dns: nil connection")
 	}
 	if segSize <= 0 || segSize >= len(msg)-dns.MsgPrefixSize {
 		return conn.Write(msg)
+	}
+
+	if cuts, ok := dnsSLDSplitOffsets(msg); ok {
+		return writeAtOffsets(conn, msg, cuts)
 	}
 
 	totalWritten := 0
@@ -142,9 +150,106 @@ func WriteTCPMsgSegmented(conn net.Conn, msg []byte, segSize int) (int, error) {
 		if err != nil {
 			return totalWritten, err
 		}
-
 	}
 	return totalWritten, nil
+}
+
+// writeAtOffsets writes msg to conn split at the strictly increasing byte
+// offsets in cuts.
+func writeAtOffsets(conn net.Conn, msg []byte, cuts []int) (int, error) {
+	totalWritten := 0
+	pos := 0
+	for i := 0; i <= len(cuts); i++ {
+		end := len(msg)
+		if i < len(cuts) {
+			end = cuts[i]
+		}
+		if end <= pos {
+			continue
+		}
+		written, err := conn.Write(msg[pos:end])
+		if written == 0 && err == nil {
+			return totalWritten, errors.New("dns: zero-byte write without error — possible infinite loop")
+		}
+		totalWritten += written
+		if err != nil {
+			return totalWritten, err
+		}
+		pos = end
+	}
+	return totalWritten, nil
+}
+
+// dnsSLDSplitOffsets computes 1–2 byte offsets (yielding 2–3 TCP segments)
+// that split a DNS query's QNAME across its registrable SLD while keeping the
+// 2-byte TCP length prefix and 12-byte DNS header intact in segment 0.
+// Returns (nil, false) when msg does not carry a parseable QNAME after the
+// 14-byte TCP+DNS header.
+func dnsSLDSplitOffsets(msg []byte) ([]int, bool) {
+	const qnameStart = dns.MsgPrefixSize + 12
+	if len(msg) <= qnameStart+2 {
+		return nil, false
+	}
+	type labelSpan struct{ start, end int }
+	var buf [8]labelSpan
+	labels := buf[:0]
+	pos := qnameStart
+	for pos < len(msg) {
+		l := int(msg[pos])
+		if l == 0 {
+			break
+		}
+		if l&0xC0 != 0 || pos+1+l >= len(msg) {
+			return nil, false
+		}
+		span := labelSpan{start: pos, end: pos + 1 + l}
+		if len(labels) < cap(labels) {
+			labels = append(labels, span)
+		} else {
+			// Keep the last 2 labels (SLD + TLD) accurately even for deep QNAMEs.
+			labels[len(labels)-2] = labels[len(labels)-1]
+			labels[len(labels)-1] = span
+		}
+		pos += 1 + l
+	}
+	if len(labels) == 0 {
+		return nil, false
+	}
+
+	// Target the SLD (second-to-last label when ≥2 labels, else the sole label).
+	sld := labels[len(labels)-1]
+	if len(labels) >= 2 {
+		sld = labels[len(labels)-2]
+	}
+	sldLen := sld.end - (sld.start + 1)
+
+	var cut2 int
+	if sldLen >= 2 {
+		mid := sld.start + 1 + max(1, sldLen/2)
+		jitter := 0
+		if sldLen >= 4 {
+			jitter = rand.IntN(3) - 1 //nolint:gosec // G404: TCP segmentation jitter — not cryptographic
+		}
+		cut2 = max(sld.start+2, min(sld.end-1, mid+jitter))
+	} else {
+		// 1-char SLD (e.g. x.com): split inside the TLD label.
+		tld := labels[len(labels)-1]
+		cut2 = min(tld.end-1, tld.start+2)
+	}
+
+	var cut1 int
+	if len(labels) >= 3 {
+		cut1 = max(qnameStart+1, (qnameStart+cut2)/2)
+	} else {
+		cut1 = max(qnameStart+1, min(cut2-1, sld.start+1+max(1, sldLen/4)))
+	}
+	if cut1 >= cut2 {
+		if cut2 <= qnameStart || cut2 >= len(msg) {
+			return nil, false
+		}
+		return []int{cut2}, true
+	}
+	return []int{cut1, cut2}, true
 }
 
 // WriteTCPMsg writes a DNS message to conn with a 2-byte big-endian length

@@ -162,6 +162,12 @@ const (
 	// single-server drops.
 	DefaultPoisonProbeTimeout = 1 * time.Second
 
+	// DefaultPoisonProbeGrace bounds how long probeTLDForPoison waits for
+	// straggling TLD probes after the first clean TLD reply arrives.  On-path
+	// injection arrives within tens of ms; without a grace cap, one dropped
+	// TLD server pins clean queries to the full DefaultPoisonProbeTimeout.
+	DefaultPoisonProbeGrace = 150 * time.Millisecond
+
 	// DefaultPoisonProbeServers is how many TLD servers the hijack probe
 	// queries concurrently so one slow server does not set the probe latency.
 	DefaultPoisonProbeServers = 3
@@ -280,7 +286,26 @@ const (
 	// the full window for comparison; injected domains are gated upstream
 	// by the TLD poison probe + poisonguard verdict.
 	DefaultSpoofguardSingleWindow = 150 * time.Millisecond
-	DefaultSpoofguardPollInterval = 100 * time.Millisecond // per-read poll interval
+	// DefaultSpoofguardPostFakeWindow is the shortened silence window once a
+	// sole EDNS candidate arrives at least DefaultSpoofguardRemoteGap after an
+	// earlier bare non-EDNS fake (near-path injector already fired; the later
+	// EDNS reply is the real remote authority).  Back-to-back decoy+fake
+	// pairs (< RemoteGap) still pay the full DefaultSpoofguardSingleWindow.
+	DefaultSpoofguardPostFakeWindow = 30 * time.Millisecond
+	// DefaultSpoofguardRemoteSingleWindow is the shortened silence window for
+	// a sole clean EDNS response arriving past DefaultSpoofguardRemoteRTT
+	// (no near-path injection arrived during the opening RTT window).
+	DefaultSpoofguardRemoteSingleWindow = 50 * time.Millisecond
+	// DefaultSpoofguardRemoteGap / DefaultSpoofguardRemoteRTT distinguish
+	// near-path on-path injections (tens of ms) from remote authorities.
+	DefaultSpoofguardRemoteGap = 50 * time.Millisecond
+	DefaultSpoofguardRemoteRTT = 80 * time.Millisecond
+	// DefaultSpoofguardFastRetransmit triggers one early same-ID retransmit
+	// inside a collect round when only untrusted bare non-EDNS fakes or
+	// HopGuard-rejected packets have arrived — recovering a dropped overseas
+	// real reply in ~420ms instead of burning the 500ms window or 1s retransmit.
+	DefaultSpoofguardFastRetransmit = 250 * time.Millisecond
+	DefaultSpoofguardPollInterval   = 100 * time.Millisecond // per-read poll interval
 	// DefaultSpoofguardConfirmRounds bounds the pure-UDP re-query
 	// confirmation for an ambiguous single-answer non-EDNS response: a
 	// matching repeat (same answer records) confirms it as the real server's

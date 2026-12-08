@@ -64,9 +64,14 @@ func (r *Recursive) resolveNSAddrFlight(ctx context.Context, nsName string, qtyp
 }
 
 // nsAddrWalk runs the actual walk for one NS name/qtype pair and reduces the
-// response to addresses + answer records.
-func (r *Recursive) nsAddrWalk(ctx context.Context, nsName string, qtype uint16, depth int, forceTCP bool) nsAddrFlightResult {
-	qr := r.resolve(ctx, Question{Name: nsName, Qtype: qtype, Qclass: dns.ClassINET}, nil, depth, forceTCP, true)
+// response to addresses + answer records.  It starts on UDP regardless of
+// whether the parent walk switched to TCP: an out-of-bailiwick NS hostname
+// (e.g. googles/aws/twtrdns infrastructure) is an unrelated zone whose 3-hop
+// TCP+splitguard walk otherwise exceeds the 1s DefaultNSAddrFlightTimeout.
+// If the NS hostname itself is poisoned, depth>0 disables QNAME minimisation
+// so poisonguard's root/TLD detector catches it and upgrades this walk to TCP.
+func (r *Recursive) nsAddrWalk(ctx context.Context, nsName string, qtype uint16, depth int, _ bool) nsAddrFlightResult {
+	qr := r.resolve(ctx, Question{Name: nsName, Qtype: qtype, Qclass: dns.ClassINET}, nil, depth, false, true)
 	if qr.Err != nil {
 		return nsAddrFlightResult{}
 	}

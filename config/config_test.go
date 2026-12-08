@@ -189,6 +189,29 @@ func TestUpstreamServer_DefenseFlagsParsed(t *testing.T) {
 	}
 }
 
+func TestValidateUpstreamServers_InvalidDefense(t *testing.T) {
+	cases := []struct {
+		name string
+		json string
+	}{
+		{"unknown defense name", `[{"proto":"recursive","defense":["poisonguard","typo_guard"]}]`},
+		{"duplicate defense name", `[{"proto":"recursive","defense":["spoofguard","spoofguard"]}]`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			path := filepath.Join(tmpDir, "config.json")
+			cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"}]},"upstream":` + tc.json + `}`
+			if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadConfig(path); err == nil {
+				t.Errorf("expected validation error for %s", tc.name)
+			}
+		})
+	}
+}
+
 func TestValidateUpstreamServers_InvalidProtocol(t *testing.T) {
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "config.json")

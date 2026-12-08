@@ -150,6 +150,10 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 			}
 		}
 
+		if err := validateDefense(server); err != nil {
+			return fmt.Errorf("upstream server %d: %w", i, err)
+		}
+
 		if err := validateMQType(server); err != nil {
 			return fmt.Errorf("upstream server %d: %w", i, err)
 		}
@@ -226,6 +230,29 @@ func validateAnonymizedRelay(relay string) error {
 	}
 	if p, pErr := strconv.ParseUint(port, 10, 16); pErr != nil || p == 0 {
 		return errors.New("port out of range")
+	}
+	return nil
+}
+
+// validateDefense validates an upstream's ordered defense pipeline: every
+// name must be a known Defense* constant and must not repeat.
+func validateDefense(server *UpstreamServer) error {
+	known := map[string]bool{
+		DefensePoisonguard: true,
+		DefenseSpoofguard:  true,
+		DefenseSplitguard:  true,
+		DefenseHopguard:    true,
+		DefenseCapsguard:   true,
+	}
+	seen := make(map[string]bool, len(server.Defense))
+	for _, name := range server.Defense {
+		if !known[name] {
+			return fmt.Errorf("defense: unknown name %q", name)
+		}
+		if seen[name] {
+			return fmt.Errorf("defense: duplicate name %q", name)
+		}
+		seen[name] = true
 	}
 	return nil
 }

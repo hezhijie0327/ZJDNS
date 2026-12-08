@@ -177,17 +177,22 @@ func (t *fallbackTransport) Exchange(ctx context.Context, q *transport.Query) (*
 }
 
 // ComposeStack wraps every Stack line in the defense pipeline: the
-// cross-line fallback middleware inside (it retries the raw line), the
-// 0x20 caps middleware outside (the mismatch retry re-runs the whole
-// fallback path, exactly like the legacy dispatcher did).  Called once by
-// ComposeStack wraps every Stack line in the defense pipeline: the
-// cross-line fallback middleware inside (it retries the raw line), the
-// 0x20 caps middleware outside (the mismatch retry re-runs the whole
-// fallback path, exactly like the legacy dispatcher did).  Called once by
-// the wiring, right after transport.NewStack.
+// datagram collect defense inside the cross-line fallback (ambiguous verdicts
+// trigger the TCP upgrade), the cross-line fallback middleware inside (it
+// retries the raw sibling line), and the 0x20 caps middleware outside (the
+// mismatch retry re-runs the whole fallback path, exactly like the legacy
+// dispatcher did).  Called once by the wiring, right after transport.NewStack.
 func ComposeStack(s *transport.Stack) {
-	for _, name := range s.LineNames() {
-		composed := s.Line(name)
+	// Snapshot raw lines first: LineNames iterates a map in arbitrary order,
+	// so reading s.Line(spec.To) during wrapping could capture an already
+	// CapsGuard-wrapped sibling and double-randomize fallback queries.
+	names := s.LineNames()
+	raw := make(map[string]transport.Transport, len(names))
+	for _, name := range names {
+		raw[name] = s.Line(name)
+	}
+	for _, name := range names {
+		composed := raw[name]
 		// The datagram collect defenses (spoof/hop, plus capsguard's
 		// collect ride) sit INSIDE the fallback: their ambiguous verdicts
 		// are exactly the TCP upgrade trigger, and their pool failures
@@ -197,9 +202,10 @@ func ComposeStack(s *transport.Stack) {
 			composed = NewCollectGuard(composed, dc, s.Timeout())
 		}
 		if spec, ok := fallbackSpecs[name]; ok {
-			spec.Timeout = s.Timeout()
-			if fb := s.Line(spec.To); fb != nil {
-				composed = Fallback(spec, fb)(composed)
+			specCopy := *spec
+			specCopy.Timeout = s.Timeout()
+			if fb := raw[specCopy.To]; fb != nil {
+				composed = Fallback(&specCopy, fb)(composed)
 			}
 		}
 		s.WrapLine(name, func(transport.Transport) transport.Transport {

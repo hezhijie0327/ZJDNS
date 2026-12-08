@@ -46,50 +46,69 @@ func testGoogleQuery(t *testing.T) []byte {
 }
 
 // TestWriteTCPMsgSegmented_ReassemblyAndBounds verifies the splitguard
-// invariants across random segment sizing: segments reassemble to the
-// original message, the first write carries the 2-byte length prefix plus
-// [1,segSize] payload bytes, and every later write is [1,segSize] bytes.
+// invariants for DNS frames: segments reassemble to the original message,
+// at most 3 segments are emitted (Verisign .com/.net Atlas authorities RST
+// ≥4 tiny segments), segment 0 keeps the 2-byte length prefix + 12-byte DNS
+// header intact, and the SLD label is split even under long subdomains.
 func TestWriteTCPMsgSegmented_ReassemblyAndBounds(t *testing.T) {
-	msg := testGoogleQuery(t)
+	names := []struct {
+		qname string
+		sld   string
+	}{
+		{"www.google.com.", "google"},
+		{"very-long-subdomain-prefix-1234567890.google.com.", "google"},
+		{"twitter.com.", "twitter"},
+		{"x.com.", "com"},
+	}
 	const segSize = 4
 
-	for range 20 {
-		conn := &recordingConn{}
-		n, err := WriteTCPMsgSegmented(conn, msg, segSize)
-		if err != nil {
-			t.Fatalf("write: %v", err)
-		}
-		if n != len(msg) {
-			t.Fatalf("total written = %d, want %d", n, len(msg))
-		}
-		if len(conn.writes) < 2 {
-			t.Fatalf("expected multiple segments for segSize=%d, got %d write(s)", segSize, len(conn.writes))
-		}
+	for _, tc := range names {
+		t.Run(tc.qname, func(t *testing.T) {
+			m := &dns.Msg{}
+			mdnsutil.SetQuestion(m, tc.qname, dns.TypeA)
+			if err := m.Pack(); err != nil {
+				t.Fatalf("pack: %v", err)
+			}
+			msg := m.Data
 
-		// Reassembly invariant: concatenation equals the original message.
-		var reassembled []byte
-		for _, w := range conn.writes {
-			reassembled = append(reassembled, w...)
-		}
-		if !bytes.Equal(reassembled, msg) {
-			t.Fatal("segments must reassemble to the original message")
-		}
-
-		// Per-write size bounds and length-prefix placement.
-		for i, w := range conn.writes {
-			if i == 0 {
-				if len(w) < 3 || len(w) > 2+segSize {
-					t.Fatalf("first segment len=%d, want [3, %d]", len(w), 2+segSize)
+			for range 20 {
+				conn := &recordingConn{}
+				n, err := WriteTCPMsgSegmented(conn, msg, segSize)
+				if err != nil {
+					t.Fatalf("write: %v", err)
 				}
-				if !bytes.Equal(w[:2], msg[:2]) {
+				if n != len(msg) {
+					t.Fatalf("total written = %d, want %d", n, len(msg))
+				}
+				if len(conn.writes) < 2 || len(conn.writes) > 3 {
+					t.Fatalf("segments = %d, want [2, 3]", len(conn.writes))
+				}
+
+				// Reassembly invariant: concatenation equals the original message.
+				var reassembled []byte
+				for _, w := range conn.writes {
+					reassembled = append(reassembled, w...)
+				}
+				if !bytes.Equal(reassembled, msg) {
+					t.Fatal("segments must reassemble to the original message")
+				}
+
+				// Segment 0 carries the intact 2-byte prefix + 12-byte DNS header.
+				if len(conn.writes[0]) < dns.MsgPrefixSize+12+1 {
+					t.Fatalf("first segment len=%d, want ≥%d", len(conn.writes[0]), dns.MsgPrefixSize+12+1)
+				}
+				if !bytes.Equal(conn.writes[0][:2], msg[:2]) {
 					t.Fatal("first segment must start with the 2-byte length prefix")
 				}
-				continue
+
+				// Target label must never appear intact inside a single segment.
+				for i, w := range conn.writes {
+					if bytes.Contains(w, []byte(tc.sld)) {
+						t.Fatalf("segment %d contains intact %q: %v", i, tc.sld, w)
+					}
+				}
 			}
-			if len(w) < 1 || len(w) > segSize {
-				t.Fatalf("segment %d len=%d, want [1, %d]", i, len(w), segSize)
-			}
-		}
+		})
 	}
 }
 
