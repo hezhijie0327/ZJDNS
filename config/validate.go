@@ -228,7 +228,22 @@ func validateListeners(cfg *ServerConfig) error {
 	}
 	// The HTTP-family path defaults need DefaultQueryPath; riders are only
 	// meaningful on HTTP families, but validation must not assume any.
-	return validateODoHIdentity(&cfg.Server.Certificate.ODOH)
+	if err := validateODoHIdentity(&cfg.Server.Certificate.ODOH); err != nil {
+		return err
+	}
+	// RFC 9018 §4.4: the optional shared cookie secret is exactly 16 bytes
+	// of hex — fail loudly here instead of silently falling back to a
+	// random per-instance secret.
+	if sec := cfg.Server.Certificate.CookieSecret; sec != "" {
+		raw, err := hex.DecodeString(sec)
+		if err != nil {
+			return fmt.Errorf("certificate.cookie_secret: %w", err)
+		}
+		if len(raw) != 16 {
+			return fmt.Errorf("certificate.cookie_secret: must decode to 16 bytes (32 hex chars), got %d", len(raw))
+		}
+	}
+	return nil
 }
 
 // validateRelayPolicy checks the shared relay forwarding policy: the

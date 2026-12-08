@@ -6,6 +6,7 @@ package server
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	_ "expvar" // /debug/vars: runtime MemStats for RSS diagnosis (served only when pprof is enabled)
 	"fmt"
@@ -151,6 +152,21 @@ func (s *Server) initHandler(cfg *config.ServerConfig, cacheStore cache.Store, e
 			backgroundCtx,
 			cfg.Server.Features.LatencyProbe,
 		)
+	}
+
+	// RFC 9018 §4.4: a configured cookie secret seeds the generator so
+	// anycast peers return consistent server cookies (validated as 16
+	// bytes of hex at config load; empty keeps the random per-instance
+	// secret).
+	if sec := cfg.Server.Certificate.CookieSecret; sec != "" {
+		raw, err := hex.DecodeString(sec)
+		if err != nil || len(raw) != 16 {
+			return nil, errors.New("certificate.cookie_secret: must be 32 hex chars (16 bytes)")
+		}
+		if err := ednsH.CookieGenerator.SetCookieSecret(raw); err != nil {
+			return nil, fmt.Errorf("certificate.cookie_secret: %w", err)
+		}
+		log.Debugf("CONFIG: cookie secret seeded from configuration (RFC 9018 §4.4)")
 	}
 
 	prefetchCooldown := handler.NewPrefetchCooldown()

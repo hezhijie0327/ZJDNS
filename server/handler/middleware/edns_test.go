@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"zjdns/config"
 	"zjdns/edns"
@@ -299,4 +300,50 @@ func TestEDNSMiddleware_DefaultECSNotEchoed(t *testing.T) {
 			t.Error("client-sent ECS must be echoed (RFC 7871 §7.3)")
 		}
 	})
+}
+
+// TestEDNSCookieLengthGate pins the R1 P2 fix: the legal COOKIE RDATA set is
+// 8 (client-only) and 16-48 (server cookie 8-40, RFC 7873 §5.2.2 as amended
+// by RFC 9018 §4.2).  The old gate FORMERR'd totals >40, rejecting the
+// 40-byte server cookies RFC 9018 allows.
+func TestEDNSCookieLengthGate(t *testing.T) {
+	for _, tc := range []struct {
+		serverLen int
+		wantLegal bool
+	}{
+		{1, false},  // total 9 → malformed
+		{7, false},  // total 15 → malformed
+		{8, true},   // legal 8-byte server cookie → BADCOOKIE path (unknown value)
+		{16, true},  // full cookie → crypto path
+		{40, true},  // RFC 9018 §4.2 max → must NOT be FORMERR
+		{41, false}, // total 49 → malformed
+	} {
+		req := dnsutil.SetQuestion(new(dns.Msg), "cookie.example.com.", dns.TypeA)
+		cookieHex := strings.Repeat("ab", 8+tc.serverLen)
+		req.Pseudo = append(req.Pseudo, &dns.COOKIE{Cookie: cookieHex})
+
+		ednsH, err := edns.NewHandler(config.ECSConfig{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := &EDNS{edns: ednsH}
+		h := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
+			return nil
+		}))
+		qctx := &handler.QueryContext{
+			Req:      req,
+			Qname:    "cookie.example.com.",
+			Qtype:    dns.TypeA,
+			ClientIP: net.ParseIP("192.0.2.1"),
+			Protocol: "udp",
+		}
+		_ = h.ServeDNS(context.Background(), qctx)
+		if tc.wantLegal {
+			if qctx.Res != nil && qctx.Res.Rcode == dns.RcodeFormatError {
+				t.Fatalf("serverLen=%d: FORMERR but the length is legal (RFC 9018 §4.2)", tc.serverLen)
+			}
+		} else if qctx.Res == nil || qctx.Res.Rcode != dns.RcodeFormatError {
+			t.Fatalf("serverLen=%d: rcode=%v, want FORMERR", tc.serverLen, qctx.Res)
+		}
+	}
 }

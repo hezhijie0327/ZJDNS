@@ -50,7 +50,7 @@ const (
 const (
 	DefaultCookieClientLen       = 8
 	DefaultCookieServerLen       = 16
-	MaxCookieLen                 = 40 // RFC 7873 §5.2.2: longest valid COOKIE option (client + server)
+	MaxCookieLen                 = 48 // RFC 7873 §5.2.2 / RFC 9018 §4.2: longest valid COOKIE option (client 8 + server ≤40)
 	cookieVersion          uint8 = 1
 	cookieSigOffset              = 8 // siphash starts at byte 8 of the server cookie
 	cookieSecretSize             = 16
@@ -77,6 +77,21 @@ func NewCookieGenerator() (*CookieGenerator, error) {
 	cg := &CookieGenerator{}
 	cg.secrets.Store(&secretPair{current: secret})
 	return cg, nil
+}
+
+// SetCookieSecret seeds the signing secret from configuration (RFC 9018
+// §4.4: "The Server Secret MUST be configurable to make sure that servers
+// in an anycast network return consistent results").  The current secret is
+// replaced wholesale; the scheduled rotation afterwards proceeds as usual.
+// Returns an error when the secret is not exactly 16 bytes.
+func (c *CookieGenerator) SetCookieSecret(secret []byte) error {
+	if len(secret) != cookieSecretSize {
+		return fmt.Errorf("cookie secret must be %d bytes, got %d", cookieSecretSize, len(secret))
+	}
+	seeded := make([]byte, cookieSecretSize)
+	copy(seeded, secret)
+	c.secrets.Store(&secretPair{current: seeded})
+	return nil
 }
 
 // RotateSecret rotates the cookie signing secret, keeping the previous one for

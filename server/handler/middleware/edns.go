@@ -121,10 +121,12 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 
 		cookieOpt := qctx.CookieOpt
 
-		// RFC 7873 §5.2.2: valid COOKIE option lengths are 8 and 16-40.
-		// Lengths 9-15 and >40 are malformed → FORMERR. Within 16-40, a
-		// server cookie ≠ 16 bytes is an invalid server cookie → BADCOOKIE
-		// (§5.2.4).
+		// RFC 7873 §5.2.2 (as amended by RFC 9018 §4.2): a COOKIE option
+		// carrying a server part is legal for RDATA lengths 16-48 — the
+		// server cookie runs 8-40 bytes.  RDATA 9-15 (server part 1-7) and
+		// >48 (server part >40) are malformed → FORMERR.  A server cookie
+		// ≠ 16 bytes within the legal range is an invalid server cookie →
+		// BADCOOKIE (§5.2.4).
 		if cookieOpt != nil && len(cookieOpt.ServerCookie) > 0 {
 			total := edns.DefaultCookieClientLen + len(cookieOpt.ServerCookie)
 			if total < edns.DefaultCookieServerLen || total > edns.MaxCookieLen {

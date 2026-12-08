@@ -167,10 +167,15 @@ type RelayPolicy struct {
 // hostname), used for self-signed cert generation and DNSCrypt provider name
 // derivation.
 type CertificateSettings struct {
-	Domain   string              `json:"domain"`
-	TLS      TLSCertificate      `json:"tls,omitzero"`
-	TLCP     TLCPCertificate     `json:"tlcp,omitzero"`
-	DNSCrypt DNSCryptCertificate `json:"dnscrypt,omitzero"`
+	Domain string `json:"domain"`
+	// CookieSecret seeds the DNS Cookie signing secret as 32 hex chars
+	// (16 bytes, RFC 9018 §4.4): anycast peers sharing one secret return
+	// consistent server cookies.  Empty (default) draws a random secret
+	// per instance with the usual rotation cadence.
+	CookieSecret string              `json:"cookie_secret,omitzero"`
+	TLS          TLSCertificate      `json:"tls,omitzero"`
+	TLCP         TLCPCertificate     `json:"tlcp,omitzero"`
+	DNSCrypt     DNSCryptCertificate `json:"dnscrypt,omitzero"`
 	// ODoH holds the oDoH (RFC 9230) HPKE key identity.  All three oDoH
 	// transport families (protocol.odoh / odoh3 / odoh_tlcp) publish and
 	// decrypt with this one key — one logical target, one
