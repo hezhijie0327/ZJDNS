@@ -150,8 +150,9 @@ func StoreIfCacheable(store cache.Store, qname string, qtype, qclass uint16, ecs
 	}
 	// RFC 8198: a validated denial's signature-verified NSEC/NSEC3 records
 	// feed the aggressive-negative index (memory-only, no spill).  DenialProof
-	// is only populated on the recursive path, where validation is
-	// cryptographic — an AD-flagged forwarding answer never qualifies.
+	// comes only from cryptographic validation — recursive and (since the
+	// forward crypto gate) forward paths alike; the old AD-heuristic
+	// forwarding path that never qualified is gone.
 	if qr.DenialProof != nil {
 		store.IndexNegative(qname, qclass, qr.DenialProof, qr.Authority)
 	}

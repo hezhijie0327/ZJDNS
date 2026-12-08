@@ -22,8 +22,7 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// nsResponse is one response adopted by the NS fan-out with its
-// defense-provenance flag.
+// nsResponse is one response adopted by the NS fan-out.
 type nsResponse struct {
 	msg *dns.Msg
 }
@@ -455,8 +454,9 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 	// as an optional knob for misconfigured/stale authorities that answer
 	// NXDOMAIN before healthy peers return the real NOERROR: raising
 	// DefaultNXDOMAINDeferralWindow re-arms that race at the cost of a fixed
-	// delay per all-NXDOMAIN level.  The default 0 serves the first NXDOMAIN
-	// immediately — the level does not wait for the SLOWEST nameserver to
+	// delay per all-NXDOMAIN level.  The default (DefaultNXDOMAINDeferralWindow,
+	// 150ms) serves the first NXDOMAIN once that window elapses — the level
+	// does not wait for the SLOWEST nameserver to
 	// complete (a rate-limited or packet-lossy server would otherwise stretch
 	// every all-NXDOMAIN level to its full tail — measured 41ms→382ms on a
 	// 15-server batch).  The poisonguard verdict + TCP fallback still gate

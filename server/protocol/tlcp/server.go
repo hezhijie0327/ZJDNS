@@ -337,7 +337,7 @@ func (s *Server) Shutdown() error {
 		}
 	}
 	if err := s.serverGroup.Wait(); err != nil {
-		log.Errorf("TLCP: server goroutines finished with error: %v", err)
+		log.Errorf("TLCP: server goroutine group failed: %v", err)
 	}
 	log.Infof("TLCP: server shut down")
 	return nil

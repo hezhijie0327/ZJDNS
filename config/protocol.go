@@ -288,7 +288,6 @@ func TransportProtocols() []*ProtocolDescriptor {
 
 // IsSecureProtocol reports whether name is an encrypted upstream transport.
 // The former per-callsite switch tables (internal/dnsutil, validate
-// validProtocols) read this instead of keeping private copies.
 // validProtocols) read this instead of keeping private copies.  Unknown
 // names are not secure — callers reject them separately.
 func IsSecureProtocol(name string) bool {

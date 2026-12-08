@@ -236,7 +236,6 @@ type DNSCryptCertificate struct {
 	KeyRotationPeriod string `json:"key_rotation_period,omitzero"`
 }
 
-// Anonymized configures the Anonymized DNSCrypt relay target: clients
 // FeatureFlags enables optional features: KTLS, DDR, ECS,
 // cache, latency probes, and stats.
 type FeatureFlags struct {

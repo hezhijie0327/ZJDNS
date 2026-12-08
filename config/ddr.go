@@ -9,9 +9,7 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
-// merged into a single SVCB record with all ALPNs.
-
-// aggRecord accumulates ALPNs per port during DDR SVCB aggregation.
+// aggRecord accumulates ALPNs per port during DDR SVCB aggregation:
 type aggRecord struct {
 	port    string
 	alpns   map[string]bool

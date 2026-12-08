@@ -122,8 +122,6 @@ func (s *Store) Close(ctx context.Context) error {
 	return s.inner.Close()
 }
 
-// Len returns the number of live records across all namespaces.  A full-key
-// scan — startup and monitoring only, not a hot-path counter.
 // Get returns the record for key (see spillfile.Store.Get).  The returned
 // wire is owned by the caller.
 func (n *Namespace) Get(key string) (ts int64, ttl int, validated bool, wire []byte, ok bool) {
@@ -141,8 +139,8 @@ func (n *Namespace) Delete(key string) {
 	n.store.inner.Delete(n.prefix + key)
 }
 
-// Clear removes every record in the namespace.  Unlike spillfile.Store.Clear
-// the file is not truncated (other namespaces share it) — records become
+// Clear removes every record in the namespace.  The file is not truncated
+// (other namespaces share it) — records become
 // tombstones that the next Compact reclaims.  A record Put concurrently with
 // Clear may survive (the snapshot it raced against predates the Put).
 func (n *Namespace) Clear() error {

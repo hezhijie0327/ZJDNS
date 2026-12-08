@@ -240,7 +240,7 @@ func (s *Server) shutdownServer() {
 	select {
 	case err := <-bgDone:
 		if err != nil {
-			log.Warnf("SERVER: background goroutines finished with error: %v", err)
+			log.Warnf("SERVER: background goroutines failed: %v", err)
 		}
 		log.Infof("SERVER: all background tasks shut down")
 	case <-bgTimer.C:
@@ -258,7 +258,7 @@ func (s *Server) shutdownServer() {
 	select {
 	case err := <-refreshDone:
 		if err != nil {
-			log.Warnf("SERVER: cache refresh goroutines finished with error: %v", err)
+			log.Warnf("SERVER: cache refresh group failed: %v", err)
 		}
 		log.Infof("SERVER: all cache refresh tasks shut down")
 	case <-refreshTimer.C:

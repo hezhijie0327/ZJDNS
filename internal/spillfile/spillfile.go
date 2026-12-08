@@ -474,7 +474,3 @@ func (s *Store) sortedRecordCount() int {
 	}
 	return n
 }
-
-// EntryCount returns the number of indexed records, excluding tombstoned
-// keys (a full-key scan — called only at startup and in tests).  Metadata
-// is snapshotted under mu; the block reads run outside it.

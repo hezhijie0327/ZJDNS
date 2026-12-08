@@ -542,8 +542,9 @@ func normalizeLatencyProbePort(port *int, defaultPort int) {
 	}
 }
 
-// validateProbePort validates that a latency probe port is in range [1, MaxPortNumber].
-// Does not mutate *port — normalization is handled by normalizeLatencyProbePort.
+// validateProbePort validates that a latency probe port is ≤ MaxPortNumber;
+// the lower bound is guaranteed by normalizeLatencyProbePort (≤0 → default),
+// which must run first.
 func validateProbePort(index int, protocol string, port int) error {
 	if port > MaxPortNumber {
 		return fmt.Errorf("latency_probe step %d: %s port must be between 1 and %d", index, protocol, MaxPortNumber)

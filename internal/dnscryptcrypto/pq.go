@@ -226,8 +226,9 @@ func PQSealTicket(key [XchachaKeySize]byte, keyID [TicketKeyIDSize]byte, nonce [
 }
 
 // PQOpenTicket decrypts and authenticates a ticket.  The ticket key is
-// server-wide and derived from the provider signing key — it never rotates
-// (matching the reference encrypted-dns-server), so a single key suffices.
+// server-wide and derived from the provider signing key; the caller holds
+// a two-generation ring (current + previous) and tries both on resume —
+// TK rotates on the certificate-renewal cadence.
 func PQOpenTicket(key *[XchachaKeySize]byte, keyID *[TicketKeyIDSize]byte, ciphertext []byte) ([]byte, error) {
 	if len(ciphertext) < TicketKeyIDSize+XchachaNonceSize+TagSize {
 		return nil, ErrPQInvalidTicket

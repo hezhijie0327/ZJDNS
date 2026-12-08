@@ -502,7 +502,7 @@ func (s *Server) Shutdown() error {
 		"DoT": s.groups.dot, "DoQ": s.groups.quic, "DoH3": s.groups.h3, "DoH": s.groups.doh, "DTLS": s.groups.dtls,
 	} {
 		if err := g.Wait(); err != nil {
-			log.Errorf("TLS: server goroutines finished with error: %v (%s)", err, name)
+			log.Errorf("TLS: server goroutine group (%s) failed: %v", name, err)
 		}
 	}
 

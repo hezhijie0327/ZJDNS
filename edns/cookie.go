@@ -231,7 +231,7 @@ func (c *CookieGenerator) IsServerCookieValid(clientIP net.IP, clientCookie, ser
 // IPv6 use the full 16 bytes.  Distinct lengths prevent
 // cross-address-family substitution attacks.
 func rfc9018MAC(key *[16]byte, clientCookie []byte, reserved [3]byte, timestamp uint32, clientIP net.IP) [8]byte {
-	var buf [36]byte // buf is at most 8+1+3+4+16 = 32 bytes
+	var buf [36]byte // 8+1+3+4+16 = 32 bytes used; 36 covers the v6 copy in one place
 	n := copy(buf[:], clientCookie[:8])
 	buf[n] = cookieVersion
 	n++

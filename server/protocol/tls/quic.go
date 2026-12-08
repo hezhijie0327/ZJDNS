@@ -237,7 +237,7 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 	if err != nil {
 		if errors.Is(err, io.ErrUnexpectedEOF) {
 			if log.IsDebug() {
-				log.Debugf("SERVER: DoQ protocol error: truncated STREAM FIN from %s", conn.RemoteAddr())
+				log.Debugf("TLS: DoQ stream failed: truncated STREAM FIN from %s", conn.RemoteAddr())
 			}
 		}
 		return
@@ -397,7 +397,7 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 	var probe [1]byte
 	if n, err := stream.Read(probe[:]); err == nil && n > 0 {
 		if log.IsDebug() {
-			log.Debugf("TLS: DoQ protocol error: multiple queries on one stream from %s", conn.RemoteAddr())
+			log.Debugf("TLS: DoQ stream failed: multiple queries on one stream from %s", conn.RemoteAddr())
 		}
 		_ = conn.CloseWithError(doq.QUICCodeProtocolError, "multiple queries on one stream")
 	}

@@ -123,7 +123,7 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 - `config.MaxDNSMessageSize = 65535`（TCP 最大消息）
 - `config.MaxDomainLength = 253`
-- TCP 管线化：`server/upstream/pool/tcp.go` + `tcp_conn.go`（RFC 7766 增强）
+- TCP 管线化：`server/transport/pool/tcp_conn.go` + `tcp_conn.go`（RFC 7766 增强）
 
 ---
 
@@ -952,7 +952,7 @@ Client ← [2字节长度][DNS响应] ← Server  (按序)
 
 ### 我们的实现
 
-- ConnPool 管线化连接池：`server/upstream/pool/tcp.go`（单连接交换路径在 `tcp_conn.go`）
+- ConnPool 管线化连接池：`server/transport/pool/tcp_conn.go`（单连接交换路径在 `tcp_conn.go`）
 - `DefaultTCPPoolIdleTimeout = 60s`（客户端侧，减少重连）
 
 ---
@@ -970,7 +970,7 @@ Client ← [2字节长度][DNS响应] ← Server  (按序)
 
 - 服务端协商：查询带 TCPKEEPALIVE 选项且传输为流式（tcp/tls/tlcp）时，响应回告真实会话空闲超时（100ms 单位）——plain TCP 1200（`DefaultTCPIdleTimeout` 120s）、DoT/TLCP-DoT 600（`DefaultTCPPoolIdleTimeout` 60s），与监听器的逐消息 read deadline 一致（`edns.QueryTCPKeepalive` + `edns.TCPKeepaliveTimeout`，经 Response/EDNS 中间件接入 `ApplyToMessage`；回归 `TestResponseMiddleware_TCPKeepalive`）
 - 非 TCP 传输（UDP/DoQ/DNSCrypt/DTLS/DTLCP）与 DoH：选项被忽略不回告（§3.3.1 MUST ignore；DoH 接受函数自 2026-09 起忽略而非 FORMERR）
-- 客户端侧（§3.2.1/§3.2.2）：池化流式出站查询（tcp/tls/tlcp）经 `pool.Conn.Exchange` 附加空 keepalive 选项（§3.2.1 客户端 MUST 省略 TIMEOUT 值，`edns.AttachTCPKeepalive` 幂等）；响应回告经 `edns.AdvertisedKeepalive` 解析——正值只约束**无 inflight 的空闲期**（readLoop 逐轮 arm + `afterExchange` 空闲时立即 re-arm，绝不掐断慢响应的等待），TIMEOUT=0 时该连接被池拒绝新查询（`IsFull`）且在全部 outstanding 交换排空后关闭（`closeWhenDrained`，§3.2.2），无回告保持 RFC 7766 默认（60s 池 idle）；回归 `server/upstream/pool/keepalive_test.go`
+- 客户端侧（§3.2.1/§3.2.2）：池化流式出站查询（tcp/tls/tlcp）经 `pool.Conn.Exchange` 附加空 keepalive 选项（§3.2.1 客户端 MUST 省略 TIMEOUT 值，`edns.AttachTCPKeepalive` 幂等）；响应回告经 `edns.AdvertisedKeepalive` 解析——正值只约束**无 inflight 的空闲期**（readLoop 逐轮 arm + `afterExchange` 空闲时立即 re-arm，绝不掐断慢响应的等待），TIMEOUT=0 时该连接被池拒绝新查询（`IsFull`）且在全部 outstanding 交换排空后关闭（`closeWhenDrained`，§3.2.2），无回告保持 RFC 7766 默认（60s 池 idle）；回归 `server/transport/pool/keepalive_test.go`
 - 历史：4cefad6 曾完整实现，b8682dc 中间件化重构时调用点硬编码 0 造成静默回归，c6aa391 误信"仍在工作"的注释删掉了残存助手——2026-09 重接
 - 探测：`./zjdns --probe --keepalive tcp://host:port`（协商查询 + 无选项对照，显示回告超时）
 
@@ -998,7 +998,7 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 
 - `DefaultTLSPort = "853"`
 - 服务端：`server/protocol/tls/tls.go`
-- 客户端：`server/upstream/tls/tls.go`（管线化连接池）
+- 客户端：`server/transport/tls/tls.go`（管线化连接池）
 
 ---
 
@@ -1161,7 +1161,7 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 - 范围覆盖/通配符证明已在 `dnssec/nsec.go`/`nsec3.go` 实现并用于响应验证（含 RFC 4035 §5.4 通配符不存在证明，2026-09 补齐 NSEC 侧）
 - **缓存侧合成**（`cache/nsec.go`）：递归验证过的应答把 RRSIG 验证过的 NSEC/NSEC3 记录喂入 per-zone 区间索引（copy-on-write 排序表，RLock 读）——否定应答走 `QueryResult.DenialProof`（经 CNAME 链 `cname.go` 透传），正向应答（通配符展开所附带的 covering 证明）由 `harvestDenialProof` 收割；CacheLookup miss 命中区间直接合成 NXDOMAIN/NODATA（authority = SOA + 证明 RRset），并写入普通负缓存使后续同查询走快路径
 - **通配符合成**（§5.3，2026-09 补齐）：验证器按 RFC 4035 §5.3.4（owner 标签数 > RRSIG Labels）从验证过的正向应答中收割通配符展开，缓存到 per-apex 通配符表；后续查询被区间证明不存在且 `*.closest-encloser` 命中通配符表时，正向应答（owner 改写至查询名，RRSIG Labels 不变——RFC 4035 §5.3.2）或通配符 NODATA（NSEC bitmap / RFC 5155 §8.7 `H(*.CE)` exact）直接本地合成；NSEC3 按 §8.8 要求 next-closer 覆盖非 Opt-Out
-- **安全门控**：仅递归路径的加密验证结果参与（转发的 AD 启发式不算，§9）；NSEC3 Opt-Out 区间一律不合成（§5.2）；NSEC 按附录 B 判定 NXDOMAIN vs ENT（parent-zone NS-bit 丢弃）；NXDOMAIN 需通配符不存在证明（`*.closest-encloser` 被覆盖）；CD 位查询不合成（附录 A）；RFC 9824 NXNAME 压缩形式（exact-match NSEC 带 TYPE128）合成 NXDOMAIN
+- **安全门控**：递归与 forward 密码学验证路径的验证结果参与（原 AD 启发式已随 forward 密码学验证废除，§9）；NSEC3 Opt-Out 区间一律不合成（§5.2）；NSEC 按附录 B 判定 NXDOMAIN vs ENT（parent-zone NS-bit 丢弃）；NXDOMAIN 需通配符不存在证明（`*.closest-encloser` 被覆盖）；CD 位查询不合成（附录 A）；RFC 9824 NXNAME 压缩形式（exact-match NSEC 带 TYPE128）合成 NXDOMAIN
 - **TTL**（§5.4）：合成/索引 TTL = min(SOA TTL, MINIMUM, 10800, 配对 RRSIG 剩余有效期)，响应 TTL 随时间扣减
 - **RFC 6840 §4.1 守卫**：NS 位无 SOA 的委派点记录不参与除 DS 外的 exact-match NODATA 合成——委派名下的类型由子域声明；DS 是父侧例外：无 DS 位的委派 NSEC/NSEC3 即认证的 no-DS NODATA 证明（RFC 4035 §5.2 / RFC 5155 §8.6，2026-09 补齐，DS 查询同样可合成）
 - **已知限制**：索引仅内存不持久化，重启后随查询重建
@@ -1328,7 +1328,7 @@ Body: [DNS 线格式消息]
 - 回归：`TestDOHCacheControl`（8 例含零 TTL 混合与 SOA MINIMUM）、`TestExecuteDoHRequestAgeTTL`（300−60=240 + DO 位存活）
 - `DefaultDOHMaxRequestSize = 65535`
 - 服务端：`server/protocol/tls/https.go`（HTTP/2+HTTP/3）
-- 客户端：`server/upstream/tls/https.go`（连接池 + 会话复用）
+- 客户端：`server/transport/tls/https.go`（连接池 + 会话复用）
 
 ---
 
@@ -1464,7 +1464,7 @@ Body: [DNS 线格式消息]
 ### 我们的实现
 
 - eTLS（go-extension/tls）已实现 SM4 套件 + CurveSM2（含 CurveSM2MLKEM768 混合），但按其"扩展算法"策略默认关闭
-- 默认开启：所有 `eTLS.Config` 构造点设置 `Defaults{AllSecureCipherSuites, AllSecureCurves, AllSupportedExtensions}`——服务端 DoT/DoH（`server/protocol/tls` baseConfig，含共享端口 demux 克隆）、上游 DoT/DoH 客户端（`server/upstream/tls` eTLSClientConfig）、`--probe` 探测。`AllSupportedExtensions` 与本 RFC 无关，是为 ECH/证书压缩/委托凭证等扩展特性预解锁（eTLS 仅在对应功能配置后才真正发送）
+- 默认开启：所有 `eTLS.Config` 构造点设置 `Defaults{AllSecureCipherSuites, AllSecureCurves, AllSupportedExtensions}`——服务端 DoT/DoH（`server/protocol/tls` baseConfig，含共享端口 demux 克隆）、上游 DoT/DoH 客户端（`server/transport/tls` eTLSClientConfig）、`--probe` 探测。`AllSupportedExtensions` 与本 RFC 无关，是为 ECH/证书压缩/委托凭证等扩展特性预解锁（eTLS 仅在对应功能配置后才真正发送）
 - 非 SM 对端不受影响：eTLS 偏好序中 SM 套件/曲线排最后，标准客户端照常协商 AES/ChaCha（`TestServerStandardClientUnchangedByRFC8998`）
 - ⚠️ 已知差距：eTLS 未实现 sm2sig_sm3（0x0708）签名方案 —— SM 套件可与 ECDSA/RSA 证书协商（记录层全 SM4/SM3），但不能以 SM2 签名完成证书认证；QUIC 路径（DoQ/DoH3 走 stdlib crypto/tls）不适用本 RFC
 - 握手回归：`rfc8998_test.go` 双向（服务端/上游客户端对 SM-only 对端各验 GCM/CCM 两套件 + CurveSM2）
@@ -1598,7 +1598,7 @@ Target --OpenQuery→ServeDNS→SealResponse(aad=0x02||len||resp_nonce)--> Relay
 
 ### 我们的实现
 
-- `internal/odoh/`（wire + HPKE）、`server/protocol/odoh/`（服务端 Service：三家族 + target/relay，注入 TLS 与 HTTP-over-TLCP 两个传输）、`server/upstream/tls/odoh.go`（客户端，协议名 `odoh`/`odoh-tlcp`/`odoh3`）
+- `internal/odoh/`（wire + HPKE）、`server/protocol/odoh/`（服务端 Service：三家族 + target/relay，注入 TLS 与 HTTP-over-TLCP 两个传输）、`server/transport/odoh/`（客户端，协议名 `odoh`/`odoh-tlcp`/`odoh3`）
 - 全部 MUST 合规（2026-12 首轮逐条审计）: 套件钉死 §9、key_id/AAD/nonce 派生逐字节对齐 odoh-go/odoh-rs、§4.1 relay 无客户端头转发、§4.3 状态码路径、§6.1 padding 全零校验 ✓
 - `TestODOHGoInterop` + `TestCrossImplementationVectors`（odoh-go 与 odoh-rs 字节级相同向量）钉死全链路；`TestRefSealsQueryZJDNSOpens` 用 stdlib 独立重写 RFC 9180 双向钉住 ✓
 - **查询填充**（§11 SHOULD→RFC 8467）: 客户端将查询明文 pad 至 128B 倍数（padding 字段全零）；响应不做明文层填充（EDNS 层 128/468 块负责）✓
@@ -1638,7 +1638,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 ### 我们的实现
 
 - `DefaultQUICPort = "853"`，ALPN `"doq"` ✓
-- 客户端：`server/upstream/tls/quic.go` — 正确设置 `msg.ID = 0`
+- 客户端：`server/transport/tls/quic.go` — 正确设置 `msg.ID = 0`
 - ✓ 服务端验证 Message ID = 0（非零 → `DOQ_PROTOCOL_ERROR`）
 - ✓ 全部 7 个 DoQ 错误码已定义（`QUICCode*`）
 
@@ -1958,7 +1958,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- 出站：`server/defense/capsguard.go` `RandomizeCase` + `server/upstream/client.go` `ExecuteQuery` 随机化/回显校验/一次无 0x20 重试（按上游 `capsguard` 开关，全协议，转发+递归）✓
+- 出站：`server/defense/capsguard.go` `RandomizeCase` + `server/transport/execute.go` `ExecuteQuery` 随机化/回显校验/一次无 0x20 重试（按上游 `capsguard` 开关，全协议，转发+递归）✓
 - 入站：缓存命中响应 patch question 段回显客户端原始大小写（`server/handler/response.go` `patchQuestionCase`）✓
 - 实测（2026-08-21，递归 + 转发双路径）：root / .com TLD / 百度权威（110.242.68.x）/ bilibili 权威（1.12.14.x）/ 腾讯私有 DNS 设备（162.14.44.44, dnse2.com）**全部逐字节回显任意 case 变体**，含 CNAME 链权威——0 mismatch、0 重试；`internal/dnsutil.FoldCase` 在 `resolver.Query` 出口折叠上游回显的记录大小写（防 §5.4 压缩指针污染，覆盖实时 miss 路径与缓存）✓
 
@@ -2137,7 +2137,7 @@ Client ⇄ 数据透传 ⇄ Target
 
 ### 我们的实现
 
-- `server/upstream/socks5/`: TCP + UDP ASSOCIATE + 认证 ✓
+- `server/proxy/socks5/`: TCP + UDP ASSOCIATE + 认证 ✓
 - **全协议池化**：12 种协议的代理路径共用池机制（key = `addr|proxy`，
   dialFunc 建立 SOCKS5 中继）—— ASSOCIATE/TCP 握手每 socket 一次而非
   每查询；证书获取同样走代理池化；裸拨号仅保留为池不可用回退
@@ -2189,7 +2189,7 @@ Client ⇄ 数据透传 ⇄ Target
 ### 我们的实现
 
 - `server/protocol/tlcp/`：DoT + DoH + DTLCP 服务端
-- `server/upstream/tlcp/`：DoT + DoH + DTLCP 客户端
+- `server/transport/tlcp/`：DoT + DoH + DTLCP 客户端
 - `gotlcp` 库提供 SM2/SM3/SM4 密码学基础
 
 ---
