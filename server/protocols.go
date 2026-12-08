@@ -8,6 +8,8 @@ import (
 	_ "net/http/pprof" //nolint:gosec // G108: pprof is off unless configured
 	"slices"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 	"zjdns/config"
 	"zjdns/internal/log"
@@ -280,13 +282,21 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 		// riderless listener is a pure target).  The unified state file
 		// keeps the identity + cert windows in its dnscrypt namespace (nil
 		// namespace = identity re-minted per run).
-		var relayPolicy *config.RelayPolicy
+		relayPolicy := (*config.RelayPolicy)(nil)
 		relayMode := ""
 		if m := dnscryptL.Rider(config.RiderAnonymized); m != nil {
+			// Mounting the rider IS the enable switch: an omitted relay{}
+			// block compiles the default policy (443-only targets, public
+			// only) — same as the odoh rider.
 			relayPolicy = m.Relay
+			if relayPolicy == nil {
+				relayPolicy = &config.RelayPolicy{}
+			}
 			relayMode = m.Mode
-			if st := m.Mode; st == "relay" {
+			if m.Mode == "relay" {
 				log.Infof("DNSCRYPT: anonymized relay on port %s (pure relay mode — regular queries refused)", cfg.ListenerPort(config.ProtoDNSCrypt))
+			} else {
+				log.Infof("DNSCRYPT: anonymized relay on port %s (mode dual — target ports %s)", cfg.ListenerPort(config.ProtoDNSCrypt), relayPortSummary(relayPolicy))
 			}
 		}
 		dnscryptSrv, err := serverdnscrypt.New(&cfg.Server.Certificate.DNSCrypt, relayPolicy, relayMode, cfg.ListenerPort(config.ProtoDNSCrypt), providerName, s.stateNS.dnscrypt)
@@ -436,6 +446,19 @@ func odohRotationPeriod(v string) time.Duration {
 	}
 	d, _ := time.ParseDuration(v)
 	return d
+}
+
+// relayPortSummary renders the relay target-port allowlist for the
+// startup log: the explicit entries, or the 443 default.
+func relayPortSummary(p *config.RelayPolicy) string {
+	if p == nil || len(p.AllowPorts) == 0 {
+		return "443 (default)"
+	}
+	parts := make([]string, 0, len(p.AllowPorts))
+	for _, port := range p.AllowPorts {
+		parts = append(parts, strconv.Itoa(port))
+	}
+	return strings.Join(parts, ",")
 }
 
 // listenerEndpoint returns the HTTP query path of an HTTP-family listener

@@ -172,9 +172,16 @@ func newRelayConfig(cfg *config.RelayPolicy, port string) (*relayConfig, error) 
 	if err != nil {
 		return nil, fmt.Errorf("parsing dnscrypt port for the anonymized rider: %w", err)
 	}
+	ports := cfg.AllowPorts
+	if len(ports) == 0 {
+		// The shared RelayPolicy default: an empty allow_ports list means
+		// 443 only — the oDoH relay's default, mirrored here so both relay
+		// roles behave identically without configuration.
+		ports = config.DefaultRelayAllowPorts
+	}
 	r := &relayConfig{
 		allowNonReservedPorts: cfg.AllowNonReservedPorts,
-		allowedPorts:          make(map[uint16]struct{}, len(cfg.AllowPorts)),
+		allowedPorts:          make(map[uint16]struct{}, len(ports)),
 		ownPort:               uint16(ownPort), //nolint:gosec // G115: ParseUint(_, 10, 16) bounds the value
 		certCache:             lrumap.New[string, certCacheEntry](config.DefaultDNSCryptRelayCertCacheSize),
 		sockets:               newRelaySockets(config.DefaultDNSCryptRelaySocketPoolIdle),
@@ -189,7 +196,7 @@ func newRelayConfig(cfg *config.RelayPolicy, port string) (*relayConfig, error) 
 		// ranges are unroutable, not merely private.
 		r.isGlobal = isRelayableTarget
 	}
-	for _, p := range cfg.AllowPorts {
+	for _, p := range ports {
 		r.allowedPorts[uint16(p)] = struct{}{} //nolint:gosec // G115: validated port range at config load
 	}
 	for _, raw := range cfg.BlacklistedIPs {
@@ -613,8 +620,9 @@ func (r *relayConfig) blacklisted(ip netip.Addr) bool {
 
 // portAllowed applies the target-port policy: any non-reserved port when
 // allow_non_reserved_ports is set, else the explicit allowed_ports list
-// (ref: the same two-term expression).  With neither configured, no target
-// port qualifies — the relay then rejects everything at the port gate.
+// (ref: the same two-term expression).  An empty list compiled in the
+// shared 443 default (config.DefaultRelayAllowPorts) — a relay without
+// explicit ports forwards 443 targets, identical to the oDoH relay.
 func (r *relayConfig) portAllowed(port uint16) bool {
 	if _, ok := r.allowedPorts[port]; ok {
 		return true

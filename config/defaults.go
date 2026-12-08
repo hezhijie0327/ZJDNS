@@ -337,6 +337,14 @@ var (
 	DefaultVersion = "dev"
 )
 
-// DefaultODoHRelayAllowPorts is the fail-closed default target-port policy
-// of the oDoH relay (RFC 9230 targets are HTTPS endpoints).
-var DefaultODoHRelayAllowPorts = []int{443}
+// DefaultRelayAllowPorts is the fail-closed default target-port policy of
+// EVERY relay role — the oDoH relay and the Anonymized DNSCrypt relay
+// alike: an empty allow_ports list means 443 only.  One vocabulary, one
+// default: a relay without explicit ports forwards HTTPS/DNSCrypt-443
+// targets and is not a public port prober.
+var DefaultRelayAllowPorts = []int{443}
+
+// DefaultODoHRelayAllowPorts is the oDoH-facing name of the shared default
+// (RFC 9230 targets are HTTPS endpoints; the anonymized DNSCrypt relay
+// applies the same list).
+var DefaultODoHRelayAllowPorts = DefaultRelayAllowPorts
