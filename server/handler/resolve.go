@@ -113,6 +113,13 @@ func StoreIfCacheable(store cache.Store, qname string, qtype, qclass uint16, ecs
 	if !qr.Cacheable || qr.Truncated || edns.IsZJDNSNoCacheEDE(qr.UpstreamEDE) || !resolver.DNSSECCacheable(qr.Validated, qr.DNSSECEDE) {
 		return false
 	}
+	// RFC 2308 §3: cacheable negative answers are NXDOMAIN and NODATA
+	// (NOERROR + SOA) only — a SERVFAIL/REFUSED verdict is transient
+	// upstream state, and the negative-TTL cache would pin it for the SOA
+	// TTL (the dedicated short-TTL failure cache owns failure tracking).
+	if qr.Rcode != dns.RcodeSuccess && qr.Rcode != dns.RcodeNameError {
+		return false
+	}
 	if !edns.VerifyECSResponse(edns.OutboundECS(ecsOpt), qr.ECS) {
 		// Security-relevant event (spoofed or misrouted response) — sampled
 		// Warn: an upstream that consistently rewrites ECS (or a spoofer)

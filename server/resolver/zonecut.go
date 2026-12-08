@@ -308,7 +308,15 @@ func (r *Recursive) resolveZoneCut(ctx context.Context, response *dns.Msg, names
 
 	crypto.CacheZoneKeys(childZone, dnskeyRecords, dnskeyRRSIGs)
 
-	validated, _, _, valErr := crypto.IsResponseValid(response, childZone, dnskeyRecords) // trust decision: AD suppression is irrelevant here
+	// RFC 5155 §9.2: an Opt-Out covering proof must NOT set AD — fold
+	// adSuppressed into validated=false like every other IsResponseValid
+	// call site.  The delegation still resolves (the walk's caller treats
+	// the insecure cut as resolvable), but a suppressed proof must not
+	// surface as a validated one.
+	validated, adSuppressed, _, valErr := crypto.IsResponseValid(response, childZone, dnskeyRecords)
+	if adSuppressed {
+		validated = false
+	}
 	if valErr != nil {
 		if log.IsDebug() {
 			log.Debugf("SECURITY: zone cut — answer RRSIG verification failed for %s: %v", question.Name, valErr)

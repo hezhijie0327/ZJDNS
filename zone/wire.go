@@ -90,10 +90,15 @@ func buildRecord(domain string, record *config.ZoneRecord) dns.RR {
 	// content (a typo'd address, a malformed rdata chunk) must be dropped
 	// here — the old blanket fallback silently accepted it and failed to
 	// pack on EVERY serve of the rule.
-	data, ok := rfc3597Rdata(record.Content)
+	data, bare, ok := rfc3597Rdata(record.Content)
 	if !ok {
 		log.Warnf("ZONE: dropping unparseable record for %s type %s: content %q is neither valid rdata nor RFC 3597 hex", domain, typeStr, record.Content)
 		return nil
+	}
+	if bare {
+		// A bare hex blob becomes raw rdata of the declared type — visible
+		// only here, so a typo'd record must announce itself at load time.
+		log.Warnf("ZONE: bare hex rdata for %s type %s — serving %d raw bytes (RFC 3597)", domain, typeStr, len(data)/2)
 	}
 	return &dns.RFC3597{
 		Hdr:     dns.Header{Name: name, Class: class, TTL: ttl},
@@ -104,30 +109,33 @@ func buildRecord(domain string, record *config.ZoneRecord) dns.RR {
 // rfc3597Rdata validates RFC 3597 presentation content — `\# <rdlength>
 // <hex>` with contiguous hex — or a bare contiguous hex string, returning
 // the bare hex payload (the wire packer hex-decodes Data as-is, so the
-// `\# <rdlength>` prefix must not survive).
-func rfc3597Rdata(content string) (string, bool) {
+// `\# <rdlength>` prefix must not survive).  bare reports the non-standard
+// bare-hex form: the caller warns on it, since a typo'd record silently
+// becoming raw rdata of the declared type is exactly the "silently accepted
+// garbage" failure the dns.New fallback exists to prevent.
+func rfc3597Rdata(content string) (data string, bare, ok bool) {
 	fields := strings.Fields(content)
 	if len(fields) >= 2 && fields[0] == `\#` {
 		if len(fields) > 3 {
-			return "", false
+			return "", false, false
 		}
 		rdlength, err := strconv.Atoi(fields[1])
 		if err != nil || rdlength < 0 {
-			return "", false
+			return "", false, false
 		}
 		data := ""
 		if len(fields) == 3 {
 			data = fields[2]
 		}
 		if len(data) != rdlength*2 || !isHexData(data) {
-			return "", false
+			return "", false, false
 		}
-		return data, true
+		return data, false, true
 	}
 	if len(fields) == 1 && isHexData(fields[0]) {
-		return fields[0], true
+		return fields[0], true, true
 	}
-	return "", false
+	return "", false, false
 }
 
 // isHexData reports whether s is an even-length contiguous hex string

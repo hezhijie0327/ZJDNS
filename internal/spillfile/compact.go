@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"zjdns/internal/log"
 )
 
 // Compact rewrites the file keeping exactly the records for which keep
@@ -58,6 +59,11 @@ func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 	for _, blk := range sparseSnapshot {
 		buf := make([]byte, blk.blockEnd-blk.blockStart)
 		if _, err := oldRef.f.ReadAt(buf, blk.blockStart); err != nil {
+			// A whole sparse block is unreadable (bad sector, truncated file):
+			// every record it held vanishes from the rewrite.  That must be
+			// visible — a silent shrink of the persisted set is exactly the
+			// spill-persistence failure mode the log contract forbids.
+			log.Warnf("SPILL: compact block read failed — dropping its records: block=%d-%d: %v", blk.blockStart, blk.blockEnd, err)
 			continue
 		}
 		scanBlock(blk.blockStart, buf, func(key string, ts int64, ttl int, validated bool, wireOff int64, wireLen int) bool {
