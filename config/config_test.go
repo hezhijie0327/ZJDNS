@@ -672,6 +672,40 @@ func TestValidateConfig_QUICAndHTTP3SamePortRejected(t *testing.T) {
 	}
 }
 
+// TestValidateConfig_QUICHTTP3DNSCryptAnchorRejected pins Incompatible as
+// absolute: DoQ and DoH3 stay mutually exclusive even when DNSCrypt sits on
+// the same UDP port — the anchor rule (a third listener both sides share)
+// must not bridge a byte-level impossibility (identical QUIC long headers).
+func TestValidateConfig_QUICHTTP3DNSCryptAnchorRejected(t *testing.T) {
+	tmpDir := t.TempDir()
+	path := filepath.Join(tmpDir, "config.json")
+	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"},{"proto":"quic","port":"443"},{"proto":"http3","port":"443"},{"proto":"dnscrypt","port":"443"}],"certificate":{"domain":"test.example.com","tls":{"self_signed":true}}},"upstream":[{"address":"8.8.8.8:53"}]}`
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadConfig(path)
+	if err == nil || !strings.Contains(err.Error(), "cannot share") {
+		t.Errorf("expected anchor-bridged QUIC/HTTP3 rejection, got: %v", err)
+	}
+}
+
+// TestValidateConfig_ODOHSingleSiteRejected pins the oDoH TLS family's
+// one-site rule: a standalone odoh entry and an odoh rider on the DoH
+// listener are mutually exclusive — two sites would silently race for one
+// family's handler wiring.
+func TestValidateConfig_ODOHSingleSiteRejected(t *testing.T) {
+	tmpDir := t.TempDir()
+	path := filepath.Join(tmpDir, "config.json")
+	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"},{"proto":"odoh","port":"8443"},{"proto":"https","port":"443","riders":[{"name":"odoh","mode":"dual"}]}],"certificate":{"domain":"test.example.com","tls":{"self_signed":true}}},"upstream":[{"address":"8.8.8.8:53"}]}`
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadConfig(path)
+	if err == nil || !strings.Contains(err.Error(), "one TLS-family site") {
+		t.Errorf("expected oDoH single-site rejection, got: %v", err)
+	}
+}
+
 // TestValidateConfig_HTTPSUpstreamPlainSchemeRejected pins the DoH/DoH3
 // scheme gate: an http:// upstream would silently bypass net/http's custom
 // DialTLSContext and query in plaintext.

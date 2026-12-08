@@ -42,13 +42,10 @@ type Config struct {
 	// Riders wrap the family HTTP stacks (oDoH routes its families here,
 	// injected by the wiring as plain HTTP middlewares — the tls server
 	// knows nothing about the services behind them).  Applied in slice
-	// order, first entry outermost.  ODOHStandalone serves the oDoH TLS
-	// family on a dedicated listener at ODOHStandalonePort (set only when
-	// no DoH listener shares its port).
-	DOHRiders          []func(http.Handler) http.Handler
-	H3Riders           []func(http.Handler) http.Handler
-	ODOHStandalonePort string
-	ODOHStandalone     http.Handler
+	// order, first entry outermost.  The TLS family without a DoH listener
+	// to ride is a first-class Listener in the odoh package.
+	DOHRiders []func(http.Handler) http.Handler
+	H3Riders  []func(http.Handler) http.Handler
 
 	SelfSigned bool
 	CertFile   string
@@ -287,20 +284,8 @@ func (s *Server) Start() error {
 	}
 
 	// The oDoH family logs and the key-rotation tick live with the wiring
-	// (protocols.go / tasks.go) — this server only binds the standalone
-	// listener when the wiring tells it to (ODOHStandalonePort set, i.e.
-	// the TLS family is on and no DoH listener shares its port).
-	if s.cfg.ODOHStandalonePort != "" {
-		g.Go(func() error {
-			defer zdnsutil.HandlePanic("oDoH server")
-			if err := s.startODoHServer(s.cfg.ODOHStandalonePort); err != nil {
-				return fmt.Errorf("oDoH startup: %w", err)
-			}
-			<-ctx.Done()
-			return nil
-		})
-	}
-
+	// (protocols.go / tasks.go); the TLS family without a DoH listener to
+	// ride is the odoh package's first-class standalone Listener.
 	if s.cfg.HTTP3Port != "" && !s.cfg.SkipHTTP3 {
 		g.Go(func() error {
 			defer zdnsutil.HandlePanic("DoH3 server")

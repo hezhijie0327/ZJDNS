@@ -82,8 +82,7 @@ func TestServeDOHTrustedProxyClientIP(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h := &ipCaptureHandler{}
-			s := &Server{handler: h}
-			s.SetTrustedProxies(tt.trusted)
+			s := &Server{handler: h, trustedProxies: tt.trusted}
 			rec := httptest.NewRecorder()
 			s.ServeDOH(rec, newRequest(tt.remote, tt.cfIP))
 			if rec.Code != http.StatusOK {

@@ -273,8 +273,9 @@ Layer 4 (server sub-packages — never import server/ parent):
    the wiring blank-imports the line packages — the registry cycle runs one way only)
 
 Top layer (wiring):
-  server → all domain + all server sub-packages (owns protocol_view.go — the transient
-  legacy view over listeners[]; dies when the protocol builders read ListenerConfig directly)
+  server → all domain + all server sub-packages (consumes server.listeners[] through the
+  port topology in protocols.go: group key = socket+port, ≥2 members = the shared Mux
+  owns the bind and every member's Skip flag is a constructor parameter)
   cmd/zjdns → config, log, server, dnscert (CLI config generation)
 ```
 

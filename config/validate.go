@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -195,6 +196,14 @@ func validateListeners(cfg *ServerConfig) error {
 			if err := validateODoHSite(fmt.Sprintf("listeners[%d] (odoh)", i), &l.ODoHPolicy, ""); err != nil {
 				return err
 			}
+		}
+	}
+	// The oDoH TLS family has ONE serving site: a standalone odoh entry and
+	// an odoh rider on the DoH listener are mutually exclusive (the QUIC and
+	// TLCP families are rider-only and unaffected).
+	if l := cfg.Listener(ProtoODOH); l != nil {
+		if h := cfg.Listener(ProtoHTTPS); h != nil && h.Rider("odoh") != nil {
+			return errors.New("listeners: odoh cannot be both a standalone listener and a rider on https — one TLS-family site only")
 		}
 	}
 	// The HTTP-family path defaults need DefaultQueryPath; riders are only
@@ -429,16 +438,22 @@ func validatePorts(cfg *ServerConfig) error {
 // directly (both list each other), or anchored — a third configured
 // listener on the same port that both list bridges the pair (the TCP 443
 // group is anchored on DoH: http-tlcp and dnscrypt coexist only through a
-// configured https listener).
+// configured https listener).  Incompatible is absolute — no anchor
+// bridges it (QUIC and HTTP/3 initial datagrams are byte-identical; no
+// demux can tell them apart, even with DNSCrypt on the same port).
 func pairShares(uses []portUse, a, b portUse, socket string) bool {
 	da, ok := Protocol(a.proto)
 	if !ok {
 		return false
 	}
+	db, _ := Protocol(b.proto)
 	if da.SharesWith(b.proto, socket) {
 		return true
 	}
-	db, _ := Protocol(b.proto)
+	if slices.Contains(da.Incompatible, b.proto) ||
+		(db != nil && slices.Contains(db.Incompatible, a.proto)) {
+		return false
+	}
 	for _, c := range uses {
 		if c.port != a.port || !slices.Contains(c.sockets, socket) {
 			continue

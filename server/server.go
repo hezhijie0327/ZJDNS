@@ -66,9 +66,11 @@ type Server struct {
 	tlcpServer *servertlcp.Server
 	// odoh is the shared oDoH (RFC 9230) service — built once when any
 	// family is configured, injected into the TLS server (TLS + QUIC
-	// families and the standalone listener) and the HTTP-over-TLCP server
-	// (TLCP family middleware).
+	// families) and the HTTP-over-TLCP server (TLCP family middleware).
+	// odohStandalone is the TLS family's first-class listener for when it
+	// does not ride a DoH listener.
 	odoh            *odohsvc.Service
+	odohStandalone  *odohsvc.Standalone
 	dnscryptServer  *serverdnscrypt.Server
 	plain           *serverplain.Server
 	sharedManager   *shared.Mux

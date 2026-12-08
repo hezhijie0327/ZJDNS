@@ -40,7 +40,7 @@ type listenerAdapter struct {
 // after the TLS shutdown deadlocked the whole server whenever DNSCrypt
 // shared a UDP port with DoH3).
 var shutdownPriority = []string{
-	"plain", "shared", "tls", "dnscrypt", "pprof", "tlcp",
+	"plain", "shared", "tls", "odoh", "dnscrypt", "pprof", "tlcp",
 }
 
 func (l listenerAdapter) Name() string                       { return l.name }
@@ -49,8 +49,10 @@ func (l listenerAdapter) Shutdown(ctx context.Context) error { return l.shutdown
 
 // buildListeners assembles the listener set in start order.  s.tls /
 // s.tlcpServer / s.dnscryptServer / s.sharedManager / s.plain /
-// s.pprofServers must already be built (initProtocolListeners).
-func (s *Server) buildListeners(cfg *config.ServerConfig) []protocol.Listener {
+// s.pprofServers / s.odohStandalone must already be built
+// (initProtocolListeners); dc is the dnscrypt demux participation decided
+// there.
+func (s *Server) buildListeners(dc dnsCryptWiring) []protocol.Listener {
 	var listeners []protocol.Listener
 
 	// ── plain ───────────────────────────────────────────────────────────
@@ -120,29 +122,17 @@ func (s *Server) buildListeners(cfg *config.ServerConfig) []protocol.Listener {
 		})
 	}
 
+	// ── odoh standalone (first-class TLS-family listener) ───────────────
+	if s.odohStandalone != nil {
+		listeners = append(listeners, s.odohStandalone)
+	}
+
 	// ── dnscrypt (three states, decided once at assembly) ───────────────
 	if s.dnscryptServer != nil {
-		proto := legacyProtocolOf(cfg)
-		sharedDNSCrypt := (proto.DNSCrypt != "" && proto.DNSCrypt == proto.HTTPS.Port) ||
-			(proto.DNSCrypt != "" && (proto.DNSCrypt == proto.QUIC ||
-				proto.DNSCrypt == proto.HTTP3.Port ||
-				proto.DNSCrypt == proto.DTLS ||
-				proto.DNSCrypt == proto.DTLCP))
-		// UDP-shared but not TCP-shared: the shared Manager serves the UDP
-		// side, but the certificate fetch falls back from UDP to TCP on the
-		// dnscrypt port — bind a TCP-only listener there (the HTTPS-anchored
-		// shared TCP group owns the port only when dnscrypt sits on the
-		// HTTPS port).
-		udpSharedOnly := proto.DNSCrypt != "" && proto.DNSCrypt != proto.HTTPS.Port &&
-			(proto.DNSCrypt == proto.QUIC ||
-				proto.DNSCrypt == proto.HTTP3.Port ||
-				proto.DNSCrypt == proto.DTLS ||
-				proto.DNSCrypt == proto.DTLCP)
-
 		s.dnscryptServer.SetHandler(s)
 		var start func(ctx context.Context) error
 		switch {
-		case udpSharedOnly:
+		case dc.udpSharedOnly():
 			// UDP-shared without the HTTPS TCP group: the Manager serves
 			// the UDP side; bind a TCP-only listener here.
 			start = func(ctx context.Context) error {
@@ -162,9 +152,9 @@ func (s *Server) buildListeners(cfg *config.ServerConfig) []protocol.Listener {
 				}
 				return nil
 			}
-		case sharedDNSCrypt:
-			// Shared-port mode: the shared Manager routes UDP packets to
-			// the DNSCrypt server; only start the key renewal loop.
+		case dc.anyShared():
+			// Shared-port mode: the shared Manager routes the shared
+			// sides; only start the key renewal loop.
 			start = func(ctx context.Context) error {
 				s.dnscryptServer.StartBackground()
 				<-ctx.Done()

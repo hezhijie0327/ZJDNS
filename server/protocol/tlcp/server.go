@@ -23,12 +23,14 @@ import (
 
 // Server manages TLCP-based secure DNS protocol listeners and their lifecycle.
 type Server struct {
-	// Skip standalone listeners when the shared-port mux owns the bind
-	// (set by the wiring in server/protocols.go at the same place the mux
-	// route is registered).
-	SkipDOT   bool
-	SkipDOH   bool
-	SkipDTLCP bool
+	// Skip standalone listeners when the shared-port mux owns the bind —
+	// construction parameters decided by the assembly from the port
+	// topology (a standalone bind on a mux-owned port would fail with
+	// EADDRINUSE and the returned error tears down the whole server
+	// errgroup, silently killing every plain-TCP connection).
+	skipDOT   bool
+	skipDOH   bool
+	skipDTLCP bool
 
 	dotPort     string
 	dohPort     string
@@ -81,6 +83,17 @@ type Options struct {
 	// applied in slice order, first entry outermost; empty = no rider on
 	// this listener.
 	TLCPRiders []func(http.Handler) http.Handler
+	// TrustedProxies gates proxy-header client-IP extraction on the HTTP
+	// listener (HTTPTLCP): CF-Connecting-IP / X-Forwarded-For are honoured
+	// only when the socket peer falls inside one of these networks.  Nil
+	// keeps the socket address (headers never trusted).
+	TrustedProxies []*net.IPNet
+	// SkipDOT / SkipDOH / SkipDTLCP skip the standalone listeners when the
+	// shared-port mux owns the bind — decided by the assembly from the
+	// port topology.
+	SkipDOT   bool
+	SkipDOH   bool
+	SkipDTLCP bool
 }
 
 func New(opts *Options) (*Server, error) {
@@ -164,18 +177,22 @@ func New(opts *Options) (*Server, error) {
 	serverGroup.SetLimit(config.DefaultServerGoroutineLimit)
 
 	s := &Server{
-		dotPort:     opts.DOTPort,
-		dohPort:     opts.DOHPort,
-		dohEndpoint: opts.DOHEndpoint,
-		dtlcpPort:   opts.DTLCPPort,
-		domain:      opts.Domain,
-		tlcpConfig:  tlcpConfig,
-		dtlcpConfig: dtlcpConfig,
-		ctx:         ctx,
-		cancel:      cancel,
-		serverGroup: serverGroup,
-		serverCtx:   serverCtx,
-		dotConns:    make(map[net.Conn]struct{}),
+		dotPort:        opts.DOTPort,
+		dohPort:        opts.DOHPort,
+		dohEndpoint:    opts.DOHEndpoint,
+		dtlcpPort:      opts.DTLCPPort,
+		domain:         opts.Domain,
+		trustedProxies: opts.TrustedProxies,
+		skipDOT:        opts.SkipDOT,
+		skipDOH:        opts.SkipDOH,
+		skipDTLCP:      opts.SkipDTLCP,
+		tlcpConfig:     tlcpConfig,
+		dtlcpConfig:    dtlcpConfig,
+		ctx:            ctx,
+		cancel:         cancel,
+		serverGroup:    serverGroup,
+		serverCtx:      serverCtx,
+		dotConns:       make(map[net.Conn]struct{}),
 	}
 	// The oDoH TLCP family rides this DoH handler as a plain HTTP middleware
 	// (built by the shared service in server/protocol/odoh — one HPKE
@@ -228,21 +245,6 @@ func displayCertificateInfo(cert *tlcp.Certificate) {
 	}
 }
 
-// SetTrustedProxies enables proxy-header client-IP extraction on the HTTP
-// listener (CF-Connecting-IP / X-Forwarded-For from trusted peers).  Must be
-// called before Start — the server wiring does so; the field is read-only
-// once listeners serve.
-func (s *Server) SetTrustedProxies(trusted []*net.IPNet) {
-	s.trustedProxies = trusted
-}
-
-// SetDomain sets the certificate domain used for "{name}.{domain}" SNI
-// client-name extraction.  Must be called before Start — the server wiring
-// does so.
-func (s *Server) SetDomain(domain string) {
-	s.domain = domain
-}
-
 // dohHandler returns the HTTP-over-TLCP DoH handler.  New keeps dohHTTP
 // set; a Server built without it (handler-level tests) gets the unwrapped
 // handler.
@@ -261,25 +263,26 @@ func (s *Server) Start(dnsHandler edns.DNSHandler) error {
 	}
 	s.handler = dnsHandler
 
-	// The Skip* flags are set by the shared-port wiring when the mux owns
-	// the port's bind (mirrors tls.Server's Skip flags).  A standalone
-	// bind attempt on an already-owned port would fail with EADDRINUSE
-	// and the returned error tears down the whole server errgroup —
-	// which silently kills every plain-TCP connection (their per-conn
-	// contexts derive from the same errgroup context).
-	if s.dotPort != "" && !s.SkipDOT {
+	// The skip flags arrive via Options: the assembly decided from the
+	// port topology that the shared-port mux owns the bind (mirrors the
+	// tls server's Skip flags).  A standalone bind attempt on an
+	// already-owned port would fail with EADDRINUSE and the returned
+	// error tears down the whole server errgroup — which silently kills
+	// every plain-TCP connection (their per-conn contexts derive from the
+	// same errgroup context).
+	if s.dotPort != "" && !s.skipDOT {
 		if err := s.startDOTServer(); err != nil {
 			return fmt.Errorf("TLCP DoT startup: %w", err)
 		}
 	}
 
-	if s.dohPort != "" && !s.SkipDOH {
+	if s.dohPort != "" && !s.skipDOH {
 		if err := s.startDOHServer(); err != nil {
 			return fmt.Errorf("TLCP DoH startup: %w", err)
 		}
 	}
 
-	if s.dtlcpPort != "" && !s.SkipDTLCP {
+	if s.dtlcpPort != "" && !s.skipDTLCP {
 		if err := s.startDTLCPServer(); err != nil {
 			return fmt.Errorf("TLCP DTLCP startup: %w", err)
 		}
