@@ -1,6 +1,7 @@
 package dnscrypt
 
 import (
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha512"
 	"fmt"
@@ -38,15 +39,20 @@ func prepareQuery(state *State, q *dnscryptcrypto.EncryptedQuery, packet []byte)
 			// windowed.  A stable ClientPk per window also lets the
 			// resolver-side shared-key cache (decrypt path) actually hit.
 			if now := time.Now(); now.After(state.ephemeralEnd) {
-				// Pre-generate a fresh nonce so the key derivation matches
-				// dnscrypt-proxy's ephemeralKeys construction.  SHA-512/256
-				// is used here as a KDF to derive an X25519 seed from
-				// (nonce || secretKey).  This is NOT password hashing —
-				// secretKey is an X25519 private key, and the construction
-				// must match dnscrypt-proxy for interoperability.  (CodeQL
-				// false positive: go/weak-sensitive-data-hashing)
+				// Pre-generate a fresh salt so each window derives a fresh
+				// key pair: HKDF-SHA-512 expands the X25519 private key
+				// into the 32-byte ephemeral seed.  The seed derivation is
+				// a LOCAL concern — the resolver only ever sees the public
+				// key (the DH input), so any KDF interoperates; HKDF is
+				// the standard extract-and-expand construction for exactly
+				// this (a high-entropy key + a fresh salt).
 				rotateNonce := newNonce()
-				seed := sha512.Sum512_256(append(rotateNonce[:dnscryptcrypto.NonceSize/2], state.secretKey[:]...))
+				seedBytes, hkdfErr := hkdf.Key(sha512.New, state.secretKey[:], rotateNonce[:dnscryptcrypto.NonceSize/2], "zjdns dnscrypt ephemeral x25519 seed", dnscryptcrypto.KeySize)
+				if hkdfErr != nil {
+					return nil, dnscryptcrypto.Nonce{}, [dnscryptcrypto.SharedKeySize]byte{}, fmt.Errorf("ephemeral seed derivation: %w", hkdfErr)
+				}
+				var seed [32]byte
+				copy(seed[:], seedBytes)
 				epSk, epPk := dnscryptcrypto.X25519KeyPairFromSeed(seed)
 				epSharedKey, epErr := dnscryptcrypto.ComputeSharedKey(dnscryptcrypto.XChacha20Poly1305, &epSk, &state.resolverPK)
 				if epErr != nil {

@@ -68,7 +68,9 @@
         "mode": "dual",
         "port": "10445",
         "proto": "odoh",
-        "target_path": "/dns-query"
+        "paths": {
+          "target": "/dns-query"
+        }
       }
     ],
     "log_level": "debug"

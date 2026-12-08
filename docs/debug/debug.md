@@ -763,7 +763,7 @@ implements all three roles:
 
 | Role | Endpoint | Config |
 |------|----------|--------|
-| Target | `POST {family target_path}` (default `/dns-query`) | `protocol.{odoh,odoh3,odoh_tlcp}.{port,target_path}` |
+| Target | `POST {family paths.target}` (default `/dns-query`) | `protocol.{odoh,odoh3,odoh_tlcp}.{port}` + `paths: {target}` |
 | Relay | `POST /proxy?targethost=&targetpath=` | `protocol.{odoh,odoh3,odoh_tlcp}.mode: relay` (or `dual`), `relay: {allow_private_targets, skip_tls_verify}` |
 | Key config | `GET /.well-known/odohconfigs` | served in `target`/`dual` mode |
 
@@ -834,7 +834,7 @@ BIN=/tmp/zjdns bash docs/debug/port-share-matrix.sh   # PORT=11443: 443 needs ro
 
 | Aspect | Rule |
 |--------|------|
-| Destination policy | Public targets only by default: loopback, RFC 1918 / ULA, link-local, and shared-address (RFC 6598) destinations are refused **after name resolution, at dial time** — 403 + `Proxy-Status: error="http_request_denied"`.  `allow_private_targets` opts in; a relay is reachable by any client, so that makes it a door into the operator's network |
+| Destination policy | Public targets only by default: loopback, RFC 1918 / ULA, link-local, shared-address (RFC 6598), and the §10.3 special-use table are refused **after name resolution, at dial time** — 403 + `Proxy-Status: error="http_request_denied"` (`config.CheckRelayTarget` — the same gate the DNSCrypt anonymized relay runs).  `allow_private_targets` opts into loopback/RFC1918 lab nets; `allow_any_target` lifts everything (the experiment switch); `blacklisted_ips` denies on top of every relaxation; a relay is reachable by any client, so relaxations make it a door into the operator's network |
 | Target TLS | Verified against system roots.  `relay_skip_tls_verify` is for private or self-signed targets (loopback tests) |
 | Request checks | POST + `application/oblivious-dns-message` (RFC 9230 §4.1): 405 / 415 / 400, each with `Proxy-Status: error="http_request_error"` |
 | Routing | `targethost` (DNS name, IP literal, optional `:port`) and `targetpath` (rooted, no `..`).  The next hop is rebuilt from these values only; no client header reaches the target (§4.5) |
@@ -1014,7 +1014,8 @@ plain UDP listener is the routedns target's backend):
     "log_level": "warn",
     "listeners": [
       { "proto": "udp", "port": "10533" },
-      { "proto": "odoh", "port": "10445", "target_path": "/dns-query", "relay_path": "/proxy", "mode": "dual" }
+      { "proto": "odoh", "port": "10445", "mode": "dual",
+        "paths": { "target": "/dns-query", "relay": "/proxy" } }
     ],
     "certificate": {
       "domain": "zjdns-test.local",
