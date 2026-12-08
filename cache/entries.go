@@ -156,7 +156,9 @@ func (s *Cache) GetTypes(qname string, qclass uint16, qtypes [2]uint16) (entries
 // latency sorting.  Returns (entry, found, expired); found=false on corrupt
 // data.
 func (s *Cache) buildEntry(ce *cacheEntry, ts int64, entryTTL int, validated bool, msgWire []byte, qname string, qtype uint16) (*Entry, bool, bool) {
-	if len(msgWire) < 3 {
+	// Header needs 5 bytes: format marker + scope + flags + 2-byte offset
+	// count (read at [3:5] below) — a 3-4 byte BLOB is corrupt, not a panic.
+	if len(msgWire) < 5 {
 		return nil, false, false
 	}
 

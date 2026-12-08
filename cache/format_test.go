@@ -3,6 +3,7 @@ package cache
 import (
 	"fmt"
 	"net/netip"
+	"strconv"
 	"testing"
 	"zjdns/internal/log"
 
@@ -101,6 +102,31 @@ func TestGet_CorruptOffsetTable(t *testing.T) {
 	entry, found, _ := mc.Get(qname, dns.TypeA, dns.ClassINET, nil)
 	if found || entry != nil {
 		t.Fatal("Get should miss on a corrupt offset table, not panic or serve")
+	}
+}
+
+// TestGet_TruncatedHeaderBLOB pins the R1 P1 fix: a 3-4 byte BLOB (marker +
+// scope + flags only) used to read the 2-byte offset count at [3:5] and
+// panic on the slice bounds.  A corrupt state file must degrade to a miss.
+func TestGet_TruncatedHeaderBLOB(t *testing.T) {
+	mc := testStore()
+	defer func() { _ = mc.Close() }()
+
+	for _, blob := range [][]byte{
+		{cacheFormatPrePacked},
+		{cacheFormatPrePacked, 0x00},
+		{cacheFormatPrePacked, 0x00, 0x00},
+		{cacheFormatPrePacked, 0x00, 0x00, 0x00},
+		{cacheFormatPrePacked, 0x00, 0x00, 0x00, 0x02}, // count=2 but no table, no wire
+	} {
+		qname := "trunc-" + strconv.Itoa(len(blob)) + ".example.com."
+		mc.Set(qname, dns.TypeA, dns.ClassINET, nil,
+			[]dns.RR{&dns.A{Hdr: dns.Header{Name: qname, Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("192.0.2.1")}}, nil, nil, false, 0)
+		setLegacyWire(t, mc, qname, blob)
+		entry, found, _ := mc.Get(qname, dns.TypeA, dns.ClassINET, nil)
+		if found || entry != nil {
+			t.Fatalf("len=%d BLOB: Get should miss, not panic or serve", len(blob))
+		}
 	}
 }
 
