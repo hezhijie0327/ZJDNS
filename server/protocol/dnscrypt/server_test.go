@@ -667,3 +667,19 @@ func TestChunkEscapedTXTNeverSplitsEscapePair(t *testing.T) {
 			len(chunks), len(chunks[0]), len(chunks[1]), len(chunks[2]))
 	}
 }
+
+// TestNewFailsFastOnModeValidation pins the validation ORDER in New: cheap
+// structural config errors (anonymized rider mode) surface before any key
+// decoding or window-minting work runs.
+func TestNewFailsFastOnModeValidation(t *testing.T) {
+	_, err := New(&config.DNSCryptCertificate{
+		PublicKey:  "aabbccdd",
+		PrivateKey: "not-hex-garbage", // decode would fail if this were reached
+	}, nil, "bogus", "10533", "2.dnscrypt-cert.test.example", nil)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if !strings.Contains(err.Error(), "anonymized rider mode") {
+		t.Fatalf("mode validation should fail before key decoding, got: %v", err)
+	}
+}

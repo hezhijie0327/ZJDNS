@@ -151,6 +151,29 @@ func New(certificateCfg *config.DNSCryptCertificate, anonymized *config.RelayPol
 	if certificateCfg.PublicKey == "" || certificateCfg.PrivateKey == "" {
 		return nil, errors.New("certificate.dnscrypt.public_key and private_key are required — generate them with `zjdns --generate dnscrypt`")
 	}
+	// Config shape before crypto: the cheap structural validation (port,
+	// relay policy, rider mode) fails fast, so an invalid mode never pays
+	// for key decoding, state restore or window minting.
+	if port == "" {
+		port = config.DefaultDNSCryptPort
+	}
+	relay, err := newRelayConfig(anonymized, port)
+	if err != nil {
+		return nil, err
+	}
+	// The anonymized rider's mode: dual (default) or the pure relay.  A
+	// mode without a relay policy would refuse everything — "target" is
+	// the riderless listener — so it is rejected at construction.
+	m := relayModeDual
+	if mode != "" {
+		m = relayMode(mode)
+	}
+	if m != relayModeDual && m != relayModeRelay {
+		return nil, fmt.Errorf("anonymized rider mode must be \"dual\" or \"relay\", got %q", mode)
+	}
+	if m == relayModeRelay && relay == nil {
+		return nil, errors.New("anonymized rider mode \"relay\" requires a relay policy")
+	}
 	skBytes, err := dnscryptcrypto.HexDecodeKey(certificateCfg.PrivateKey)
 	if err != nil {
 		return nil, fmt.Errorf("decoding ed25519 private key: %w", err)
@@ -169,14 +192,12 @@ func New(certificateCfg *config.DNSCryptCertificate, anonymized *config.RelayPol
 	if !ok {
 		return nil, errors.New("signing key is not Ed25519")
 	}
-	if certificateCfg.PublicKey != "" {
-		cfgPK, pErr := dnscryptcrypto.HexDecodeKey(certificateCfg.PublicKey)
-		if pErr != nil {
-			return nil, fmt.Errorf("decoding ed25519 public key: %w", pErr)
-		}
-		if !bytes.Equal(cfgPK, signingPK) {
-			return nil, errors.New("public_key does not match private_key — the server would sign certificates no client can verify")
-		}
+	cfgPK, pErr := dnscryptcrypto.HexDecodeKey(certificateCfg.PublicKey)
+	if pErr != nil {
+		return nil, fmt.Errorf("decoding ed25519 public key: %w", pErr)
+	}
+	if !bytes.Equal(cfgPK, signingPK) {
+		return nil, errors.New("public_key does not match private_key — the server would sign certificates no client can verify")
 	}
 	rc := dnscert.ResolverConfig{
 		ProviderName: providerName,
@@ -238,25 +259,15 @@ func New(certificateCfg *config.DNSCryptCertificate, anonymized *config.RelayPol
 		log.Debugf("DNSCRYPT: generated initial key pair (serial=%d)", pair.Classical.Serial)
 	}
 
-	if port == "" {
-		port = config.DefaultDNSCryptPort
-	}
-	relay, err := newRelayConfig(anonymized, port)
+	// ── Ticket key (PQ resumption, §11.7) ─────────────────────────────────
+	// Fresh random TK per run: memory-only and independent of the long-lived
+	// signing identity, so a restart implicitly rotates it (clients holding
+	// an old ticket fall back to an initial query) and the sealing key never
+	// outlives the process.  The ticket-key ID is the first 4 bytes of
+	// SHA-256(TK); rotation on the renewal cadence lives in rotateTicketKey.
+	ticketGen, err := newTicketKeyGen()
 	if err != nil {
 		return nil, err
-	}
-	// The anonymized rider's mode: dual (default) or the pure relay.  A
-	// mode without a relay policy would refuse everything — "target" is
-	// the riderless listener — so it is rejected at construction.
-	m := relayModeDual
-	if mode != "" {
-		m = relayMode(mode)
-	}
-	if m != relayModeDual && m != relayModeRelay {
-		return nil, fmt.Errorf("anonymized rider mode must be \"dual\" or \"relay\", got %q", mode)
-	}
-	if m == relayModeRelay && relay == nil {
-		return nil, errors.New("anonymized rider mode \"relay\" requires a relay policy")
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 
@@ -286,19 +297,8 @@ func New(certificateCfg *config.DNSCryptCertificate, anonymized *config.RelayPol
 			s.renewal = d
 		}
 	}
-	s.publishKeys()
-
-	// ── Ticket key (PQ resumption, §11.7) ─────────────────────────────────
-	// Fresh random TK per run: memory-only and independent of the long-lived
-	// signing identity, so a restart implicitly rotates it (clients holding
-	// an old ticket fall back to an initial query) and the sealing key never
-	// outlives the process.  The ticket-key ID is the first 4 bytes of
-	// SHA-256(TK); rotation on the renewal cadence lives in rotateTicketKey.
-	ticketGen, err := newTicketKeyGen()
-	if err != nil {
-		return nil, err
-	}
 	s.ticketKeys.Store(&ticketKeyRing{cur: ticketGen})
+	s.publishKeys()
 
 	// Catch up renewals missed while the server was stopped: purge expired
 	// windows and mint every window up to now+renewal from the seed chain,
