@@ -355,12 +355,9 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 	// lone vote with the other upstreams still silent pays the full window —
 	// the injected-NXDOMAIN shape.  Without any window an all-NXDOMAIN
 	// fan-out would still be bounded by first-vote, not slowest-upstream.
-	var deferralTimer *time.Timer
-	var deferralCh <-chan time.Time
+	var deferralWindow nxdomainWindow
 	defer func() {
-		if deferralTimer != nil {
-			deferralTimer.Stop()
-		}
+		deferralWindow.stop()
 	}()
 	// Fallback adoption gate: until the timer fires, fallback results only
 	// accumulate in the stash (the fallbackReady case is a no-op); once it
@@ -424,7 +421,7 @@ waitLoop:
 				}
 			}
 		case <-nxdomainCh:
-			if config.DefaultNXDOMAINDeferralWindow <= 0 || nxdomainVotes.Load() >= config.DefaultNXDOMAINCorroborationVotes {
+			if immediateNXDOMAIN() || nxdomainVotes.Load() >= config.DefaultNXDOMAINCorroborationVotes {
 				// Zero window, or a corroborating vote: serve the collected
 				// NXDOMAIN immediately (mirrors the recursive walk's fast
 				// path, queryNameserversConcurrent).  Same drain as the
@@ -448,11 +445,8 @@ waitLoop:
 				}
 				continue
 			}
-			if deferralTimer == nil {
-				deferralTimer = time.NewTimer(config.DefaultNXDOMAINDeferralWindow)
-				deferralCh = deferralTimer.C
-			}
-		case <-deferralCh:
+			deferralWindow.arm()
+		case <-deferralWindow.expiry():
 			// A NOERROR winner may have landed concurrently with the
 			// deferral firing — serve it first (mirrors the recursive
 			// walk's winner drain).

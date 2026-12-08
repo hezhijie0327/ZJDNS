@@ -219,7 +219,7 @@ func TestResolveInner_CachedDNAMEAloneSynthesizes(t *testing.T) {
 		buildMsg: func(q Question, ecs *edns.ECSOption, rd, secure bool) *dns.Msg {
 			return dnsutil.SetQuestion(new(dns.Msg), dnsutil.Fqdn(q.Name), q.Qtype)
 		},
-		validator: &Validator{Crypto: dnssec.NewCryptoValidator(nil), Poisonguard: defense.Detector{}},
+		validator: &Validator{Crypto: dnssec.NewCryptoValidator(nil), Poisonguard: &defense.Detector{}},
 		recursive: &Recursive{delegations: lrumap.New[string, *delegationEntry](64), dnames: newDNAMECache()},
 	}
 	r.recursive.resolver = r
@@ -292,7 +292,7 @@ func TestResolveInner_CachedDNAMELoopDetected(t *testing.T) {
 		buildMsg: func(q Question, ecs *edns.ECSOption, rd, secure bool) *dns.Msg {
 			return dnsutil.SetQuestion(new(dns.Msg), dnsutil.Fqdn(q.Name), q.Qtype)
 		},
-		validator: &Validator{Crypto: dnssec.NewCryptoValidator(nil), Poisonguard: defense.Detector{}},
+		validator: &Validator{Crypto: dnssec.NewCryptoValidator(nil), Poisonguard: &defense.Detector{}},
 		recursive: &Recursive{delegations: lrumap.New[string, *delegationEntry](64), dnames: newDNAMECache()},
 	}
 	r.recursive.resolver = r
@@ -347,7 +347,7 @@ func TestResolveInner_CachedDNAMEOverflowYXDOMAIN(t *testing.T) {
 		buildMsg: func(q Question, ecs *edns.ECSOption, rd, secure bool) *dns.Msg {
 			return dnsutil.SetQuestion(new(dns.Msg), dnsutil.Fqdn(q.Name), q.Qtype)
 		},
-		validator: &Validator{Crypto: dnssec.NewCryptoValidator(nil), Poisonguard: defense.Detector{}},
+		validator: &Validator{Crypto: dnssec.NewCryptoValidator(nil), Poisonguard: &defense.Detector{}},
 		recursive: &Recursive{delegations: lrumap.New[string, *delegationEntry](64), dnames: newDNAMECache()},
 	}
 	r.recursive.resolver = r

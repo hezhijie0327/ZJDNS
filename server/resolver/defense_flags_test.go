@@ -66,7 +66,7 @@ func TestConfigureServers_DefenseFlagPropagation(t *testing.T) {
 				edns:        ednsHandler,
 				buildMsg:    func(q Question, ecs *edns.ECSOption, rd, secure bool) *dns.Msg { return new(dns.Msg) },
 				validator: &Validator{
-					Poisonguard: defense.Detector{},
+					Poisonguard: &defense.Detector{},
 				},
 				upstream: &upstreamSet{},
 			}

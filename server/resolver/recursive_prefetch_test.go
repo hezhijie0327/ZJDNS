@@ -34,7 +34,7 @@ func newPrefetchTestRecursive(client UpstreamClient) *Recursive {
 			},
 			validator: &Validator{
 				Crypto:      dnssec.NewCryptoValidator(nil),
-				Poisonguard: defense.Detector{},
+				Poisonguard: &defense.Detector{},
 			},
 		},
 	}

@@ -40,7 +40,7 @@ func withEarlierTimeout(ctx context.Context, d time.Duration) (context.Context, 
 	return context.WithTimeout(ctx, d)
 }
 
-func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers []string, question Question, ecs *edns.ECSOption, forceTCP bool, currentDomain string, detector defense.Detector, narrow bool) (*dns.Msg, defense.Verdict, error) {
+func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers []string, question Question, ecs *edns.ECSOption, forceTCP bool, currentDomain string, detector PoisonDetector, narrow bool) (*dns.Msg, defense.Verdict, error) {
 	if len(nameservers) == 0 {
 		return nil, defense.VerdictClean, errors.New("no nameservers")
 	}
@@ -450,15 +450,12 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 	// every all-NXDOMAIN level to its full tail — measured 41ms→382ms on a
 	// 15-server batch).  The poisonguard verdict + TCP fallback still gate
 	// poisoned responses.
-	var deferralTimer *time.Timer
-	var deferralCh <-chan time.Time
+	var deferralWindow nxdomainWindow
 	// The timer is created lazily inside the loop; stop it from function
 	// scope so a pending window never outlives the query (Stop on an
 	// already-fired timer is a no-op).
 	defer func() {
-		if deferralTimer != nil {
-			deferralTimer.Stop()
-		}
+		deferralWindow.stop()
 	}()
 	// waitErr carries a ctx cancellation that broke the wait loop — it must
 	// surface as the caller's cancellation, not as an authority failure.
@@ -469,7 +466,7 @@ waitLoop:
 		case won := <-resultChan:
 			return serveWinner(won)
 		case <-nxdomainCh:
-			if config.DefaultNXDOMAINDeferralWindow <= 0 {
+			if immediateNXDOMAIN() {
 				// Zero window: serve the collected NXDOMAIN immediately —
 				// no per-level timer churn (the channel only fires after a
 				// successful NXDOMAIN store).  Same drain as the deferred
@@ -491,11 +488,8 @@ waitLoop:
 				}
 				return nx.msg, verdict, nil
 			}
-			if deferralTimer == nil {
-				deferralTimer = time.NewTimer(config.DefaultNXDOMAINDeferralWindow)
-				deferralCh = deferralTimer.C
-			}
-		case <-deferralCh:
+			deferralWindow.arm()
+		case <-deferralWindow.expiry():
 			nx := nxdomainMsg.Load()
 			if nx == nil { // unreachable: the channel only fires after a store
 				return nil, verdict, errors.New("no successful response")
@@ -568,7 +562,7 @@ waitLoop:
 
 // retryWithoutEDNS attempts a query without EDNS options and sends the result
 // to resultChan. Used as a FORMERR fallback per RFC 6891 §6.2.2.
-func (r *Recursive) retryWithoutEDNS(ctx context.Context, resultChan chan<- nsResponse, cancel context.CancelFunc, server *config.UpstreamServer, question Question, detector defense.Detector, currentDomain, normalizedQname string, poisonRejected *atomic.Bool) {
+func (r *Recursive) retryWithoutEDNS(ctx context.Context, resultChan chan<- nsResponse, cancel context.CancelFunc, server *config.UpstreamServer, question Question, detector PoisonDetector, currentDomain, normalizedQname string, poisonRejected *atomic.Bool) {
 	if log.IsDebug() {
 		log.Debugf("RECURSION: ns=%s FORMERR, retrying without EDNS (RFC 6891 §6.2.2) for %s %s", server.Address, question.Name, dns.TypeToString[question.Qtype])
 	}

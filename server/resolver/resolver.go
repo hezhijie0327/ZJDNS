@@ -16,7 +16,6 @@ import (
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/lrumap"
 	"zjdns/internal/statestore"
-	"zjdns/server/defense"
 	"zjdns/server/resolver/dnssec"
 	transport "zjdns/server/transport"
 
@@ -136,7 +135,7 @@ type Resolver struct {
 // package-level dnssec.IsResponseValid function.
 type Validator struct {
 	Crypto      *dnssec.CryptoValidator // Full cryptographic DNSSEC validation
-	Poisonguard defense.Detector        // DNS poison detection
+	Poisonguard PoisonDetector          // DNS poison detection seam (defense.Detector in production)
 }
 
 // UpstreamClient is the interface for sending DNS queries to upstream servers,
@@ -149,7 +148,7 @@ type UpstreamClient interface {
 type Config struct {
 	QueryClient    UpstreamClient
 	Crypto         *dnssec.CryptoValidator
-	PoisonDetector defense.Detector // gated per-query by Recursive.poisonguard
+	PoisonDetector PoisonDetector // gated per-query by Recursive.poisonguard
 	EDNS           *edns.Handler
 	CIDRMatcher    CIDRMatcher
 	BuildMsg       BuildQueryFunc

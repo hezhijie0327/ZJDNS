@@ -171,7 +171,7 @@ func TestQueryNameservers_REFUSEDWithECSRetriesOptionless(t *testing.T) {
 	q, ecs := ecsQuery()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	resp, _, err := r.queryNameserversConcurrent(ctx, []string{"10.0.0.1:53"}, q, ecs, false, "example.com.", defense.Detector{}, false)
+	resp, _, err := r.queryNameserversConcurrent(ctx, []string{"10.0.0.1:53"}, q, ecs, false, "example.com.", &defense.Detector{}, false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

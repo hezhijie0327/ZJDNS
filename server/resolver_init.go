@@ -37,7 +37,7 @@ func initResolver(
 	r, err := resolver.New(&resolver.Config{
 		QueryClient:          queryClient,
 		Crypto:               cryptoValidator,
-		PoisonDetector:       poisonDetector,
+		PoisonDetector:       &poisonDetector,
 		EDNS:                 ednsHandler,
 		CIDRMatcher:          cidrMatcher,
 		BuildMsg:             buildMsg,
