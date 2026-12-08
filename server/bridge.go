@@ -128,6 +128,24 @@ func truncateWireStaged(data []byte, budget int) []byte {
 		if ok {
 			if _, ok = skipWireRRs(wire, addStart, int(binary.BigEndian.Uint16(wire[10:12]))); ok {
 				// Bare lengths: budget counts the message behind the prefix.
+				// RFC 6891 §6.1.1: a responder MUST include an OPT in its
+				// response to an OPT-carrying request — even a truncated
+				// one.  The plain section cuts below drop the OPT (the ECS
+				// scope echo, EDE and cookie options ride inside it), so
+				// each cut has an OPT-preserving sibling checked FIRST:
+				// the OPT sits after the glue records being dropped, so
+				// splicing it in costs optLen extra bytes — when the budget
+				// covers that, keep the OPT at the same section granularity.
+				if optStart, optEnd, hasOpt := lastWireOPT(wire, addStart); hasOpt {
+					// Authority + OPT, glue dropped (ARCOUNT=1).
+					if addStart+optEnd-optStart <= budget {
+						return cutKeepingOPT(data, addStart, optStart, optEnd, anCount, nsCount)
+					}
+					// Answer + OPT, authority and glue dropped.
+					if nsStart+optEnd-optStart <= budget {
+						return cutKeepingOPT(data, nsStart, optStart, optEnd, anCount, 0)
+					}
+				}
 				if addStart <= budget {
 					return cutWireSections(data, addStart, anCount, nsCount, 0)
 				}
@@ -168,6 +186,51 @@ func skipWireRRs(wire []byte, pos, count int) (int, bool) {
 		pos = end
 	}
 	return pos, true
+}
+
+// lastWireOPT walks the additional section from its start and reports the
+// byte range of the last OPT RR (type 0x29) on the bare wire; ok=false when
+// no OPT is present or any RR is malformed.
+func lastWireOPT(wire []byte, addStart int) (optStart, optEnd int, ok bool) {
+	optStart, optEnd = -1, -1
+	pos := addStart
+	for pos < len(wire) {
+		off, ok := zdnsutil.SkipWireName(wire, pos)
+		if !ok || off+10 > len(wire) {
+			return 0, 0, false
+		}
+		end := off + 10 + int(binary.BigEndian.Uint16(wire[off+8:])) // RDLENGTH
+		if end > len(wire) {
+			return 0, 0, false
+		}
+		if binary.BigEndian.Uint16(wire[off:]) == 0x29 {
+			optStart, optEnd = pos, end
+		}
+		pos = end
+	}
+	if optStart < 0 {
+		return 0, 0, false
+	}
+	return optStart, optEnd, true
+}
+
+// cutKeepingOPT builds the truncation view that drops the additional section
+// but keeps its OPT record: the OPT bytes are spliced in as the section's
+// sole RR (ARCOUNT=1).  Unlike cutWireSections this moves bytes (the OPT
+// sits after the records being cut), so it copies once — the over-budget
+// path is off the hot loop.
+func cutKeepingOPT(data []byte, nsStart, optStart, optEnd, an, ns int) []byte { //nolint:gosec // G115: wire offsets, protocol-bounded
+	optLen := optEnd - optStart
+	out := make([]byte, 0, dns.MsgPrefixSize+nsStart+optLen)
+	out = append(out, data[:dns.MsgPrefixSize+nsStart]...)
+	out = append(out, data[dns.MsgPrefixSize+optStart:dns.MsgPrefixSize+optEnd]...)
+	h := out[dns.MsgPrefixSize : dns.MsgPrefixSize+dns.MsgHeaderSize]
+	binary.BigEndian.PutUint16(h[6:8], uint16(an))  //nolint:gosec // G115: RR counts, protocol-bounded uint16
+	binary.BigEndian.PutUint16(h[8:10], uint16(ns)) //nolint:gosec // G115: RR counts, protocol-bounded uint16
+	binary.BigEndian.PutUint16(h[10:12], 1)
+	//nolint:gosec // G115: staged bare-message length, protocol-bounded
+	binary.BigEndian.PutUint16(out[:2], uint16(nsStart+optLen))
+	return out
 }
 
 // packSafe calls msg.Pack() and recovers from any panic, returning it as an

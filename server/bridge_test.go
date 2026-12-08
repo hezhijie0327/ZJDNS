@@ -245,3 +245,76 @@ func TestTruncateWireStaged_UnderBudgetUnchanged(t *testing.T) {
 		t.Error("under-budget wire was modified")
 	}
 }
+
+// TestTruncateWireStaged_KeepsOPTWhenItFits pins the R1 P2 fix (RFC 6891
+// §6.1.1): when the additional section is cut for budget, the OPT record
+// must survive — a response to an OPT-carrying request without an OPT
+// strips the ECS scope echo and EDE the client needs.  The OPT is spliced
+// in as the section's sole record (ARCOUNT=1).
+func TestTruncateWireStaged_KeepsOPTWhenItFits(t *testing.T) {
+	msg := new(dns.Msg)
+	req := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
+	req.ID = 0xBEEF
+	zdnsutil.SetReply(msg, req)
+	msg.RecursionAvailable = true
+	msg.Answer = []dns.RR{&dns.A{
+		Hdr:  dns.Header{Name: "example.com.", TTL: 300, Class: dns.ClassINET},
+		Addr: netip.MustParseAddr("192.0.2.1"),
+	}}
+	msg.Ns = []dns.RR{&dns.SOA{
+		Hdr: dns.Header{Name: "example.com.", TTL: 300, Class: dns.ClassINET},
+		Ns:  "ns1.example.com.", Mbox: "host.example.com.", Serial: 1, Refresh: 7200, Retry: 3600, Expire: 1209600, Minttl: 300,
+	}}
+	// Additional: three A glue records, then the OPT carrying a scope echo
+	// (msg.Pseudo materialises the OPT at pack time).
+	for i := range 3 {
+		msg.Extra = append(msg.Extra, &dns.A{
+			Hdr:  dns.Header{Name: "host.example.com.", TTL: 300, Class: dns.ClassINET},
+			Addr: netip.MustParseAddr("192.0.2." + strconv.Itoa(10+i)),
+		})
+	}
+	msg.Pseudo = append(msg.Pseudo, &dns.SUBNET{
+		Family: 1, Netmask: 24, Scope: 24, Address: netip.MustParseAddr("192.0.2.0"),
+	})
+	if err := msg.Pack(); err != nil {
+		t.Fatal(err)
+	}
+	full := msg.Data
+
+	// The OPT rung trades the authority section for the OPT: the budget
+	// fits question+answer+OPT but not answer+authority and not the full
+	// additional section.  Section boundaries walk the same RR steps the
+	// production helper takes.
+	wire := full[dns.MsgPrefixSize:]
+	ansStart, _ := zdnsutil.SkipWireName(wire, dns.MsgHeaderSize)
+	ansStart += 4                               // QTYPE + QCLASS
+	ansEnd, _ := skipWireRRs(wire, ansStart, 1) // one answer RR
+	addStart, _ := skipWireRRs(wire, ansEnd, 1) // one authority RR
+	optStart, optEnd, ok := lastWireOPT(wire, addStart)
+	if !ok {
+		t.Fatal("test wire carries no OPT — helper contract broken")
+	}
+	budget := ansEnd + (optEnd - optStart)
+	if budget >= addStart {
+		t.Fatalf("test budget %d does not pin the OPT rung (addStart=%d)", budget, addStart)
+	}
+	staged := truncateWireStaged(full, budget)
+
+	an, ns, ar := stagedCounts(staged)
+	if an != 1 || ns != 0 || ar != 1 {
+		t.Fatalf("RR counts = %d/%d/%d, want 1/0/1 (authority traded for the OPT)", an, ns, ar)
+	}
+	parsed := new(dns.Msg)
+	parsed.Data = bytes.Clone(staged)
+	if err := parsed.Unpack(); err != nil {
+		t.Fatalf("staged wire does not parse: %v", err)
+	}
+	// This fork folds the OPT into Pseudo on Unpack — its presence shows
+	// as a non-zero UDPSize (set only when an OPT was present).
+	if parsed.UDPSize == 0 || len(parsed.Extra) != 0 {
+		t.Fatalf("OPT did not survive as the sole additional RR: extra=%d udpsize=%d", len(parsed.Extra), parsed.UDPSize)
+	}
+	if len(staged) >= len(full) {
+		t.Error("staged wire is not smaller than the input")
+	}
+}

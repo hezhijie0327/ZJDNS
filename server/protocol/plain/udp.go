@@ -212,8 +212,16 @@ func (l *udpListener) serveDatagram(w *udpResponseWriter, data []byte) {
 	req := pool.DefaultMessage.Get()
 	req.Data = data
 	if err := req.Unpack(); err != nil {
-		// Unparseable: the fork's DefaultMsgInvalidFunc is a noop — drop.
-		// Public-Internet garbage lands here constantly; Debug only.
+		// Unparseable — but only wire-level garbage may stay silent: a
+		// header-parseable body that failed on a semantic rule (the fork's
+		// "multiple OPT RRs" is the common one) must get a FORMERR
+		// (RFC 6891 §6.1.2, RFC 8906 §5 — the stream path already answers
+		// via formErrFrame; this is its datagram twin).
+		if frame := shared.FormErrFrame(data); frame != nil {
+			if _, wErr := w.Write(frame[zdnsutil.DNSFramePrefixLen:]); wErr != nil && log.IsDebug() {
+				log.Debugf("PLAIN: UDP FORMERR write to %s failed: %v", w.RemoteAddr(), wErr)
+			}
+		}
 		if log.IsDebug() {
 			log.Debugf("PLAIN: UDP unpack from %s failed: %v", w.RemoteAddr(), err)
 		}

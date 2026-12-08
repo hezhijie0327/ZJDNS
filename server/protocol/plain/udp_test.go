@@ -235,3 +235,45 @@ func TestUDPConcurrentQueries(t *testing.T) {
 		}
 	}
 }
+
+// TestUDPMultipleOPTGetsFORMERR pins the R1 P2 fix (RFC 6891 §6.1.2): a
+// header-parseable query carrying two OPT RRs must be answered with FORMERR,
+// not silently dropped — RFC 8906 §5 forbids "parseable but no answer" and
+// the stream path already complies via FormErrFrame.
+func TestUDPMultipleOPTGetsFORMERR(t *testing.T) {
+	_, client := startTestListener(t, replyHandler())
+
+	// Header + question + two OPT records (the fork rejects >1 OPT at
+	// unpack; the header itself stays parseable).
+	body := []byte{}
+	req := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
+	req.ID = 0x7777
+	if err := req.Pack(); err != nil {
+		t.Fatal(err)
+	}
+	body = append(body, req.Data[dns.MsgPrefixSize:dns.MsgPrefixSize+dns.MsgHeaderSize+17]...) // header + question
+	opt := []byte{0x00, 0x29, 0x04, 0xD2, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}                  // root, OPT, payload, no options
+	body = append(body, opt...)
+	body = append(body, opt...)
+
+	_ = client.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	if _, err := client.Write(body); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	buf := make([]byte, dns.MsgPrefixSize+512)
+	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, err := client.Read(buf[dns.MsgPrefixSize:])
+	if err != nil {
+		t.Fatal("no FORMERR reply for a multiple-OPT query")
+	}
+	if n < dns.MsgHeaderSize {
+		t.Fatalf("reply too short: %d", n)
+	}
+	h := buf[dns.MsgPrefixSize : dns.MsgPrefixSize+n]
+	if got := binary.BigEndian.Uint16(h); got != 0x7777 {
+		t.Fatalf("ID = %x, want echoed 0x7777", got)
+	}
+	if rcode := h[3] & 0x0F; rcode != dns.RcodeFormatError {
+		t.Fatalf("rcode = %d, want FORMERR (RFC 6891 §6.1.2)", rcode)
+	}
+}

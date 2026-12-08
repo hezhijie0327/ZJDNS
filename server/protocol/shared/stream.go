@@ -200,7 +200,7 @@ func ServeStream(conn net.Conn, parent context.Context, handler edns.DNSHandler,
 			// connection in frame sync (the stream equivalent of the UDP
 			// path's MsgAcceptFunc rejection).  Built BEFORE the buffers go
 			// back to the pool — Put zeroes them.
-			frame := formErrFrame(msgBuf)
+			frame := FormErrFrame(msgBuf)
 			pool.DefaultMessage.Put(req)
 			if pooledBuf != nil {
 				pool.DefaultBuffer.Put(pooledBuf)
@@ -340,14 +340,14 @@ func writeFrames(conn net.Conn, writeCh <-chan writeTask, prefix string, remote 
 	}
 }
 
-// formErrFrame builds a framed FORMERR response for an unparseable stream
+// FormErrFrame builds a framed FORMERR response for an unparseable stream
 // frame (RFC 8906 §4: a silent drop leaves a connected client's retransmits
 // looping on the same connection until its timeout).  The ID, opcode and RD
 // bit are echoed from the received header; the question is echoed when it
 // parses off the wire, otherwise the response carries header only
 // (QDCOUNT=0).  data is the received fork-style frame (2-byte prefix +
 // body); nil when even the response header cannot be built.
-func formErrFrame(data []byte) []byte {
+func FormErrFrame(data []byte) []byte {
 	body := data[zdnsutil.DNSFramePrefixLen:]
 	if len(body) < dns.MsgHeaderSize {
 		return nil
