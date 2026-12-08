@@ -118,10 +118,12 @@ func (m *CacheLookup) synthesizeNegative(ctx context.Context, qctx *handler.Quer
 				// NSEC/NSEC3 records — a proof-backed validated negative.
 				return m.serveSynthesized(ctx, qctx, nil, authority, rcode, true, next)
 			}
-			if answer, authority, ok := m.store.SynthesizeWildcard(qctx.Qname, qctx.Qtype, qctx.Qclass); ok {
-				// A synthesized wildcard answer is a validated positive — no
-				// rcode override; AD follows the serve-path gates (RFC 6840 §5.8).
-				return m.serveSynthesized(ctx, qctx, answer, authority, dns.RcodeSuccess, true, next)
+			if qctx.ECSOpt == nil {
+				if answer, authority, ok := m.store.SynthesizeWildcard(qctx.Qname, qctx.Qtype, qctx.Qclass); ok {
+					// A synthesized wildcard answer is a validated positive — no
+					// rcode override; AD follows the serve-path gates (RFC 6840 §5.8).
+					return m.serveSynthesized(ctx, qctx, answer, authority, dns.RcodeSuccess, true, next)
+				}
 			}
 		}
 		if anc, ok := m.store.NegativeAncestor(qctx.Qname); ok {

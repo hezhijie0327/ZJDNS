@@ -97,8 +97,15 @@ type wildcardEntry struct {
 
 // keyedWildcard pairs a wildcard cache key with its entry (index build helper).
 type keyedWildcard struct {
-	key wildcardKey
-	e   *wildcardEntry
+	apex string
+	key  wildcardKey
+	e    *wildcardEntry
+}
+
+// wildcardRRGroup identifies one owner+type RRset inside an answer section.
+type wildcardRRGroup struct {
+	owner string
+	qtype uint16
 }
 
 // nsec3OptOutFlag is RFC 5155 §6.1 bit 0x01 of the NSEC3 flags field.
@@ -112,17 +119,29 @@ func (s *Cache) IndexNegative(qname string, qclass uint16, proof, authority []dn
 	if len(proof) == 0 {
 		return
 	}
+	qname = dnsutil.Canonical(qname)
 	soa := firstSOA(authority)
-	if soa == nil {
-		return // RFC 2308 §6.1 — no SOA, no zone identity
+	var apex string
+	negTTL := config.DefaultAggressiveNegativeTTL
+	if soa != nil {
+		apex = dnsutil.Canonical(soa.Hdr.Name)
+		// RFC 8198 §5.4: the effective TTL of aggressively served negatives is
+		// the RFC 2308 §5 negative TTL capped at the 3-hour suggestion.
+		negTTL = min(int(soa.Hdr.TTL), int(soa.Minttl), config.DefaultAggressiveNegativeTTL)
+	} else {
+		// Positive wildcard expansions carry covering NSEC/NSEC3 records in
+		// Authority without a zone SOA (RFC 4035 §3.1.3). Derive the apex from
+		// the paired denial RRSIG so the covering interval still feeds §5.3
+		// wildcard synthesis; buildSynthesizedAuthority requires r.soa != nil,
+		// so SOA-less intervals never synthesize negatives.
+		apex = proofSignerApex(proof, authority)
+		if apex == "" {
+			return
+		}
 	}
-	apex := dnsutil.Canonical(soa.Hdr.Name)
-	if !dnsutil.IsBelow(apex, qname) {
+	if !isBelowZone(apex, qname) {
 		return
 	}
-	// RFC 8198 §5.4: the effective TTL of aggressively served negatives is
-	// the RFC 2308 §5 negative TTL capped at the 3-hour suggestion.
-	negTTL := min(int(soa.Hdr.TTL), int(soa.Minttl), config.DefaultAggressiveNegativeTTL)
 	now := log.NowUnix()
 
 	var nsecRanges, nsec3Ranges []*nsecRange
@@ -138,14 +157,22 @@ func (s *Cache) IndexNegative(qname string, qclass uint16, proof, authority []dn
 			if slices.Contains(n.TypeBitMap, dns.TypeNXNAME) {
 				continue
 			}
-			if r := buildNSECRange(n, soa, authority, now, negTTL); r != nil {
+			ttlCap := negTTL
+			if soa == nil {
+				ttlCap = min(int(n.Hdr.TTL), negTTL)
+			}
+			if r := buildNSECRange(n, soa, authority, now, ttlCap); r != nil {
 				nsecRanges = append(nsecRanges, r)
 			}
 		case *dns.NSEC3:
 			if slices.Contains(n.TypeBitMap, dns.TypeNXNAME) {
 				continue
 			}
-			r, p := buildNSEC3Range(n, soa, authority, now, negTTL)
+			ttlCap := negTTL
+			if soa == nil {
+				ttlCap = min(int(n.Hdr.TTL), negTTL)
+			}
+			r, p := buildNSEC3Range(n, soa, authority, now, ttlCap)
 			if r != nil {
 				nsec3Ranges = append(nsec3Ranges, r)
 				if params == (nsec3Params{}) {
@@ -155,6 +182,22 @@ func (s *Cache) IndexNegative(qname string, qclass uint16, proof, authority []dn
 		}
 	}
 	s.insertRanges(nsecZoneKey{apex: apex, class: qclass}, nsecRanges, nsec3Ranges, params, now)
+}
+
+// proofSignerApex returns the canonical SignerName of an RRSIG in authority
+// covering one of the verified NSEC/NSEC3 records in proof ("" if none).
+func proofSignerApex(proof, authority []dns.RR) string {
+	for _, rr := range proof {
+		covered := dns.RRToType(rr)
+		name := rr.Header().Name
+		for _, cand := range authority {
+			sig, ok := cand.(*dns.RRSIG)
+			if ok && sig.TypeCovered == covered && dns.EqualName(sig.Header().Name, name) && sig.SignerName != "" {
+				return dnsutil.Canonical(sig.SignerName)
+			}
+		}
+	}
+	return ""
 }
 
 // SynthesizeNegative answers a query from the denial index when cached and
@@ -172,8 +215,8 @@ func (s *Cache) SynthesizeNegative(qname string, qtype, qclass uint16) (rcode ui
 
 	// The most specific (longest) enclosing apex wins — e.g. a name under a
 	// signed sub-zone must not be answered from the parent's delegation-level
-	// table.  Zones are copy-on-write immutable — safe past the read lock.
-	zone := s.nsecZoneFor(qname, qclass)
+	// table (except DS, which belongs to the parent side of the cut).
+	zone := s.nsecZoneFor(qname, qtype, qclass)
 	if zone == nil {
 		return 0, nil, false
 	}
@@ -215,8 +258,13 @@ func (s *Cache) SynthesizeNegative(qname string, qtype, qclass uint16) (rcode ui
 // wildcard's own denial records must prove qtype absent (NODATA, RFC 5155
 // §8.7 / RFC 4035 §5.4 bitmap).  ok=false means fall back to resolution.
 func (s *Cache) SynthesizeWildcard(qname string, qtype, qclass uint16) (answer, authority []dns.RR, ok bool) {
+	// DS lives on the parent side and is never synthesized from a wildcard
+	// (RFC 4035 §5.2 / RFC 4592); ANY and RRSIG queries must resolve normally.
+	if qtype == dns.TypeDS || qtype == dns.TypeANY || qtype == dns.TypeRRSIG {
+		return nil, nil, false
+	}
 	qname = dnsutil.Canonical(qname)
-	zone := s.nsecZoneFor(qname, qclass)
+	zone := s.nsecZoneFor(qname, qtype, qclass)
 	if zone == nil {
 		return nil, nil, false
 	}
@@ -257,7 +305,7 @@ func (s *Cache) synthesizeWildcardNSEC(qclass uint16, zone *nsecZone, qname stri
 	if covering.ttl-int(now-covering.ts) <= 0 {
 		return nil, nil, false
 	}
-	wildcard := nsecWildcardAt(nsecCommonAncestor(covering.owner, covering.next))
+	wildcard := nsecWildcardAt(nsecClosestEncloser(qname, covering.owner, covering.next))
 	// Positive: a previously seen expansion of this exact wildcard carries qtype.
 	if we := s.wildcardEntryFor(zone.key.apex, qclass, wildcard, qtype); we != nil {
 		if remaining := we.ttl - int(now-we.ts); remaining > 0 {
@@ -268,12 +316,8 @@ func (s *Cache) synthesizeWildcardNSEC(qclass uint16, zone *nsecZone, qname stri
 	// Wildcard NODATA: the exact NSEC at the wildcard owner (cached as an
 	// interval of its own) without qtype or CNAME in its bitmap.
 	if i, found := nsecExactIndex(ranges, wildcard); found {
-		if r, isNODATA := nsecNODATA(ranges[i], qtype); isNODATA {
+		if r, isNODATA := nsecNODATA(ranges[i], wildcard, qtype); isNODATA {
 			if r.ttl-int(now-r.ts) > 0 && r.soa != nil {
-				// The full RRsets go out — rrset[0] of each is the denial
-				// record the RRSIGs sign; appending only the signatures would
-				// make a downstream validator reject the answer as bogus
-				// (RFC 4035 §5.4 — signatures without their signed RRset).
 				return nil, buildSynthesizedAuthority(dedupRanges(covering, r), now), true
 			}
 		}
@@ -285,18 +329,9 @@ func (s *Cache) synthesizeWildcardNSEC(qclass uint16, zone *nsecZone, qname stri
 // NSEC3 zone: the closest-encloser walk proves qname nonexistent (§8.8), the
 // wildcard table carries the expansion (positive), or an exact NSEC3 at
 // H("*.CE") proves qtype absent (NODATA, §8.7) — all in non-Opt-Out space.
-// The §8.7 NODATA authority ships the complete proof: the CE match and
-// next-closer cover complete the §8.3 closest-encloser proof alongside the
-// matching wildcard record.
 func (s *Cache) synthesizeWildcardNSEC3(qclass uint16, zone *nsecZone, qname string, qtype uint16, now int64) (answer, authority []dns.RR, ok bool) {
 	ranges := zone.ranges
-	params := zone.params
-	hashName := func(name string) string {
-		if params.hash != dns.SHA1 || params.iterations > config.DefaultMaxNSEC3Iterations {
-			return ""
-		}
-		return strings.ToLower(dnsutil.NSEC3Name(name, params.salt, params.iterations))
-	}
+	hashName := newBoundedNSEC3Hasher(zone.params)
 	h := hashName(qname)
 	if h == "" {
 		return nil, nil, false
@@ -312,7 +347,7 @@ func (s *Cache) synthesizeWildcardNSEC3(qclass uint16, zone *nsecZone, qname str
 	if cover.ttl-int(now-cover.ts) <= 0 {
 		return nil, nil, false
 	}
-	wildcard := "*." + ce
+	wildcard := nsecWildcardAt(ce)
 	// Positive: a previously seen expansion of this exact wildcard carries qtype.
 	if we := s.wildcardEntryFor(zone.key.apex, qclass, wildcard, qtype); we != nil {
 		if remaining := we.ttl - int(now-we.ts); remaining > 0 {
@@ -336,8 +371,6 @@ func (s *Cache) synthesizeWildcardNSEC3(qclass uint16, zone *nsecZone, qname str
 				remaining := r.ttl - int(now-r.ts)
 				if remaining > 0 && r.soa != nil {
 					auth := buildSynthesizedAuthority(dedupRanges(ceRec, cover, r), now)
-					// The wildcard record keeps its own owner (the §8.7
-					// validator matches it at H(*.ce)) — only its TTL adjusts.
 					return nil, auth, true
 				}
 			}
@@ -347,25 +380,46 @@ func (s *Cache) synthesizeWildcardNSEC3(qclass uint16, zone *nsecZone, qname str
 }
 
 // nsecZoneFor returns the zone table with the most specific apex containing
-// qname (nil when none does).  Zones are copy-on-write immutable — safe to
-// use after the read lock is released.
-func (s *Cache) nsecZoneFor(qname string, qclass uint16) *nsecZone {
-	if idx := s.nsecTLD.Load(); idx != nil {
-		// Lock-free fast path: the index map and every zone table are
-		// copy-on-write immutable.
-		var zone *nsecZone
-		for _, z := range (*idx)[nsecTLDKey(qname)] {
-			if z.key.class != qclass || !dnsutil.IsBelow(z.key.apex, qname) {
+// qname (nil when none does). For DS queries (except at "."), a child zone's
+// own table is skipped so DS always consults the parent side of the cut
+// (RFC 4035 §5.2, RFC 6840 §4.1). Falls back to the root zone table "." so
+// nonexistent TLDs can be synthesized from cached root NSEC ranges.
+func (s *Cache) nsecZoneFor(qname string, qtype, qclass uint16) *nsecZone {
+	idx := s.nsecTLD.Load()
+	if idx == nil {
+		return nil
+	}
+	var zone *nsecZone
+	consider := func(list []*nsecZone) {
+		for _, z := range list {
+			if z.key.class != qclass || !isBelowZone(z.key.apex, qname) {
+				continue
+			}
+			// DS belongs to the parent zone: never let a child apex table
+			// synthesize DS NODATA for its own apex name.
+			if qtype == dns.TypeDS && qname != "." && z.key.apex == qname {
 				continue
 			}
 			if zone == nil || len(z.key.apex) > len(zone.key.apex) {
 				zone = z
 			}
 		}
-		return zone
 	}
-	// Index not built yet (no negative ever indexed) — nothing can match.
-	return nil
+	tldKey := nsecTLDKey(qname)
+	consider((*idx)[tldKey])
+	if zone == nil && tldKey != "." {
+		consider((*idx)["."])
+	}
+	return zone
+}
+
+// isBelowZone reports whether qname is equal to or below apex (handles the
+// root zone "." explicitly).
+func isBelowZone(apex, qname string) bool {
+	if apex == "." {
+		return true
+	}
+	return dnsutil.IsBelow(apex, qname)
 }
 
 // wildcardEntryFor returns the cached expansion for one wildcard name and
@@ -406,75 +460,148 @@ func rewriteOwnerSet(rrs []dns.RR, name string, ttl int) []dns.RR {
 // IndexWildcard feeds one validated positive answer's wildcard expansions into
 // the wildcard cache.  An RRset whose owner has more labels than its covering
 // RRSIG's Labels field was created by wildcard expansion (RFC 4035 §5.3.4) —
-// the expanded records plus their RRSIGs are cached under the literal wildcard
-// name so other names the cached NSEC ranges deny can be synthesized from it.
+// the complete expanded RRset plus all covering RRSIGs are cached under the
+// literal wildcard name so other names denied by cached NSEC/NSEC3 ranges can
+// be synthesized without breaking downstream RRSIG verification.
 func (s *Cache) IndexWildcard(qname string, qclass uint16, answer, authority []dns.RR) {
 	if len(answer) == 0 {
 		return
 	}
+	qname = dnsutil.Canonical(qname)
 	soa := firstSOA(authority)
-	if soa == nil {
-		return
-	}
-	apex := dnsutil.Canonical(soa.Hdr.Name)
-	if !dnsutil.IsBelow(apex, qname) {
-		return
+	var soaApex string
+	if soa != nil {
+		soaApex = dnsutil.Canonical(soa.Hdr.Name)
+		if !isBelowZone(soaApex, qname) {
+			return
+		}
 	}
 	now := log.NowUnix()
 
-	var entries []keyedWildcard
-	seen := make(map[wildcardKey]bool)
+	// Collect covering RRSIGs from answer (RFC 4035 §3.1.1 standard location)
+	// and authority (tolerated for non-standard/test inputs).
+	var sigs []*dns.RRSIG
+	for _, section := range [2][]dns.RR{answer, authority} {
+		for _, rr := range section {
+			if sig, ok := rr.(*dns.RRSIG); ok {
+				sigs = append(sigs, sig)
+			}
+		}
+	}
+	if len(sigs) == 0 {
+		return
+	}
+
+	// Group answer data records into complete RRsets by (canonical owner, type).
+	groups := make(map[wildcardRRGroup][]dns.RR)
+	var order []wildcardRRGroup
 	for _, rr := range answer {
 		typ := dns.RRToType(rr)
-		if typ == dns.TypeRRSIG {
+		if !wildcardCacheableType(typ) {
 			continue
 		}
-		owner := rr.Header().Name
-		ownerLabels := dnsutil.Labels(dnsutil.Canonical(owner))
-		for _, cand := range authority {
-			sig, ok := cand.(*dns.RRSIG)
+		key := wildcardRRGroup{owner: dnsutil.Canonical(rr.Header().Name), qtype: typ}
+		if _, exists := groups[key]; !exists {
+			order = append(order, key)
+		}
+		groups[key] = append(groups[key], rr)
+	}
+
+	var entries []keyedWildcard
+	for _, gk := range order {
+		rrs := groups[gk]
+		ownerLabels := dnsutil.Labels(gk.owner)
+		var matchedSigs []*dns.RRSIG
+		var wildcard, apex string
+		for _, sig := range sigs {
 			// RFC 4035 §5.3.4: owner labels > RRSIG Labels ⇔ wildcard expansion.
-			if !ok || sig.TypeCovered != typ || !dns.EqualName(sig.Header().Name, owner) || ownerLabels <= int(sig.Labels) {
+			if sig.TypeCovered != gk.qtype || !dns.EqualName(sig.Header().Name, gk.owner) || ownerLabels <= int(sig.Labels) {
 				continue
 			}
-			wildcard := "*." + wildcardAncestor(owner, int(sig.Labels))
-			if wildcard == "*." || !dnsutil.IsBelow(apex, wildcard) {
-				break
+			wc := nsecWildcardAt(wildcardAncestor(gk.owner, int(sig.Labels)))
+			if wc == "" {
+				continue
 			}
-			key := wildcardKey{name: wildcard, qtype: typ}
-			if seen[key] {
-				break
+			a := soaApex
+			if a == "" && sig.SignerName != "" {
+				a = dnsutil.Canonical(sig.SignerName)
 			}
-			// Positive expansions honor the RRset's own (already
-			// RFC 4035 §5.3.3-capped) TTL — the paired RRSIG remaining
-			// validity keeps the cached expansion from outliving its proof.
-			rrset, ttl := pairedRRset(rr, authority, typ, now,
-				min(int(rr.Header().TTL), config.DefaultMaxCacheableTTL))
-			if len(rrset) < 2 {
-				break // no RRSIG paired — impossible for validated data
+			if a == "" || !isBelowZone(a, qname) || !isBelowZone(a, wc) {
+				continue
 			}
-			seen[key] = true
-			entries = append(entries, keyedWildcard{
-				key: key,
-				e:   &wildcardEntry{rrset: rrset, ts: now, ttl: ttl},
-			})
-			break // one (rrset, RRSIG) pair per record is enough
+			if wildcard == "" {
+				wildcard = wc
+				apex = a
+			}
+			if wc == wildcard {
+				matchedSigs = append(matchedSigs, sig)
+			}
 		}
+		if len(matchedSigs) == 0 {
+			continue
+		}
+		ttl := config.DefaultMaxCacheableTTL
+		rrset := make([]dns.RR, 0, len(rrs)+len(matchedSigs))
+		for _, rr := range rrs {
+			if t := int(rr.Header().TTL); t < ttl {
+				ttl = t
+			}
+			rrset = append(rrset, rr.Clone())
+		}
+		for _, sig := range matchedSigs {
+			rrset = append(rrset, sig.Clone())
+			if remaining64 := int64(sig.Expiration) - now; remaining64 > 0 && remaining64 < int64(ttl) {
+				ttl = int(remaining64) //nolint:gosec // G115: DNS TTL — protocol-bounded by uint32 seconds
+			}
+		}
+		if ttl <= 0 {
+			continue
+		}
+		entries = append(entries, keyedWildcard{
+			apex: apex,
+			key:  wildcardKey{name: wildcard, qtype: gk.qtype},
+			e:    &wildcardEntry{rrset: rrset, ts: now, ttl: ttl},
+		})
 	}
 	if len(entries) == 0 {
 		return
 	}
-	s.insertWildcardEntries(wildcardZoneKey{apex: apex, class: qclass}, entries, now)
+	byApex := make(map[string][]keyedWildcard)
+	for _, kw := range entries {
+		byApex[kw.apex] = append(byApex[kw.apex], kw)
+	}
+	for apex, list := range byApex {
+		s.insertWildcardEntries(wildcardZoneKey{apex: apex, class: qclass}, list, now)
+	}
+}
+
+// wildcardCacheableType reports whether positive wildcard synthesis is safe
+// for typ: CNAME/DNAME redirections require chasing targets, DS belongs to the
+// parent side, and zone-cut/DNSSEC structural types must not synthesize.
+func wildcardCacheableType(typ uint16) bool {
+	switch typ {
+	case dns.TypeRRSIG, dns.TypeCNAME, dns.TypeDNAME, dns.TypeDS,
+		dns.TypeNS, dns.TypeSOA, dns.TypeNSEC, dns.TypeNSEC3:
+		return false
+	}
+	return true
 }
 
 // wildcardAncestor keeps the rightmost labels count of owner — the wildcard's
 // parent name its RRSIG Labels field points at (RFC 4034 §3.1.8.1: Labels
-// counts neither the "*" nor the root).  Returns "" when labels covers the
-// whole name (the wildcard would sit above the zone apex).
+// counts neither the "*" nor the root).  Returns "." for labels == 0 and ""
+// when labels covers the whole name.
 func wildcardAncestor(owner string, labels int) string {
-	full := strings.Split(dnsutil.Canonical(owner), ".")
+	canon := dnsutil.Canonical(owner)
+	if labels < 0 {
+		return ""
+	}
+	if labels == 0 {
+		return "."
+	}
+	full := strings.Split(canon, ".")
 	full = full[:len(full)-1] // drop the empty string after the trailing dot
-	if labels <= 0 || labels >= len(full) {
+	if labels >= len(full) {
 		return ""
 	}
 	return strings.Join(full[len(full)-labels:], ".") + "."
@@ -543,7 +670,7 @@ func nextHasZeroLabel(next string) bool {
 	return label != "" && label[0] == 0
 }
 
-func buildNSECRange(n *dns.NSEC, soa dns.RR, authority []dns.RR, now int64, negTTL int) *nsecRange {
+func buildNSECRange(n *dns.NSEC, soa *dns.SOA, authority []dns.RR, now int64, negTTL int) *nsecRange {
 	if nextHasZeroLabel(n.NextDomain) {
 		return nil
 	}
@@ -551,13 +678,17 @@ func buildNSECRange(n *dns.NSEC, soa dns.RR, authority []dns.RR, now int64, negT
 	// A proof without its RRSIGs (they rode in a section the pairing does
 	// not scan) can never be re-served as verified — mirror IndexWildcard's
 	// len(rrset) < 2 rejection.
-	if len(rrset) < 2 {
+	if len(rrset) < 2 || ttl <= 0 {
 		return nil
+	}
+	var soaClone dns.RR
+	if soa != nil {
+		soaClone = soa.Clone()
 	}
 	return &nsecRange{
 		owner: dnsutil.Canonical(n.Header().Name),
 		next:  dnsutil.Canonical(n.NextDomain),
-		soa:   soa.Clone(),
+		soa:   soaClone,
 		rrset: rrset,
 		ts:    now,
 		ttl:   ttl,
@@ -567,19 +698,23 @@ func buildNSECRange(n *dns.NSEC, soa dns.RR, authority []dns.RR, now int64, negT
 // buildNSEC3Range pairs one verified NSEC3 with its RRSIGs, rejecting records
 // with unsupported or over-capped hash parameters (they can never be queried
 // back — hashing with different parameters cannot match the zone's owners).
-func buildNSEC3Range(n *dns.NSEC3, soa dns.RR, authority []dns.RR, now int64, negTTL int) (*nsecRange, nsec3Params) {
+func buildNSEC3Range(n *dns.NSEC3, soa *dns.SOA, authority []dns.RR, now int64, negTTL int) (*nsecRange, nsec3Params) {
 	params := nsec3Params{hash: n.Hash, iterations: n.Iterations, salt: n.Salt}
 	if n.Hash != dns.SHA1 || n.Iterations > config.DefaultMaxNSEC3Iterations {
 		return nil, params
 	}
 	rrset, ttl := pairedRRset(n, authority, dns.TypeNSEC3, now, negTTL)
-	if len(rrset) < 2 { // no RRSIGs — see buildNSECRange
+	if len(rrset) < 2 || ttl <= 0 { // no RRSIGs — see buildNSECRange
 		return nil, params
+	}
+	var soaClone dns.RR
+	if soa != nil {
+		soaClone = soa.Clone()
 	}
 	return &nsecRange{
 		owner:  zdnsutil.NSEC3HashLabel(n.Header().Name),
 		next:   strings.ToLower(n.NextDomain),
-		soa:    soa.Clone(),
+		soa:    soaClone,
 		rrset:  rrset,
 		ts:     now,
 		ttl:    ttl,
@@ -748,7 +883,7 @@ func synthesizeNSEC(ranges []*nsecRange, qname string, qtype uint16, now int64) 
 	// Exact match — the name exists: NODATA when the bitmap lacks the qtype
 	// (and CNAME, RFC 6840 §4.3).
 	if i, ok := nsecExactIndex(ranges, qname); ok {
-		r, nodata := nsecNODATA(ranges[i], qtype)
+		r, nodata := nsecNODATA(ranges[i], qname, qtype)
 		if r == nil {
 			return nil, false
 		}
@@ -772,7 +907,7 @@ func synthesizeNSEC(ranges []*nsecRange, qname string, qtype uint16, now int64) 
 		// RFC 4035 §5.4 step 6: NXDOMAIN additionally requires proof that no
 		// wildcard covers the name — "*.closest-encloser" must fall inside a
 		// cached interval, else a wildcard might exist and match.
-		if wc, denied := nsecWildcardDenied(ranges, r, now); denied {
+		if wc, denied := nsecWildcardDenied(ranges, r, qname, now); denied {
 			return dedupRanges(r, wc), false
 		}
 	}
@@ -843,19 +978,25 @@ func nsecAppendixB(r *nsecRange, qname string) (*nsecRange, bool, bool) {
 	return r, false, true
 }
 
-// nsecWildcardDenied checks that "*.closest-encloser" of the covering
-// interval is itself covered by a cached interval (RFC 4035 §5.4 step 6) —
-// the same set-level check the response validator performs.  Only live
-// intervals count: an expired interval proves nothing about whether the
-// wildcard exists now.  The covering record is returned so the synthesis
-// ships the full §5.4 proof set.
-func nsecWildcardDenied(ranges []*nsecRange, covering *nsecRange, now int64) (*nsecRange, bool) {
-	wildcard := nsecWildcardAt(nsecCommonAncestor(covering.owner, covering.next))
-	for _, r := range ranges {
+// nsecWildcardDenied checks that "*.closest-encloser" of qname implied by the
+// covering interval does not exist and is covered by a live, non-occluded
+// interval (RFC 4035 §5.4 step 6, RFC 6840 §4.1).
+func nsecWildcardDenied(ranges []*nsecRange, covering *nsecRange, qname string, now int64) (*nsecRange, bool) {
+	wildcard := nsecWildcardAt(nsecClosestEncloser(qname, covering.owner, covering.next))
+	if i, exact := nsecExactIndex(ranges, wildcard); exact {
+		if ranges[i].ttl-int(now-ranges[i].ts) > 0 {
+			return nil, false // exact wildcard NSEC exists — contradicts NXDOMAIN
+		}
+	}
+	for _, i := range []int{nsecCoveringIndex(ranges, wildcard), len(ranges) - 1} {
+		if i < 0 || i >= len(ranges) {
+			continue
+		}
+		r := ranges[i]
 		if r.ttl-int(now-r.ts) <= 0 {
 			continue
 		}
-		if zdnsutil.DomainInRange(wildcard, r.owner, r.next) {
+		if _, isNODATA, proven := nsecAppendixB(r, wildcard); proven && !isNODATA {
 			return r, true
 		}
 	}
@@ -863,19 +1004,21 @@ func nsecWildcardDenied(ranges []*nsecRange, covering *nsecRange, now int64) (*n
 }
 
 // nsecNODATA reports whether an exact-owner NSEC denies qtype at that name.
-func nsecNODATA(r *nsecRange, qtype uint16) (*nsecRange, bool) {
+func nsecNODATA(r *nsecRange, qname string, qtype uint16) (*nsecRange, bool) {
 	nsec, _ := r.rrset[0].(*dns.NSEC)
 	if nsec == nil {
 		return nil, false
 	}
+	hasSOA := slices.Contains(nsec.TypeBitMap, dns.TypeSOA)
+	// RFC 6840 §4.1 / RFC 4035 §5.2: a child zone apex NSEC (SOA present)
+	// never proves absence of DS in the parent zone (except at root ".").
+	if qtype == dns.TypeDS && hasSOA && qname != "." {
+		return nil, false
+	}
 	// RFC 6840 §4.1: an NS-without-SOA bitmap is a delegation point's record —
 	// it proves "no DS at the cut" and nothing about the other types the child
-	// zone may serve at this very name (e.g. a DS negative indexed it).
-	// DS is the one type the PARENT is authoritative for at a delegation: a
-	// delegation NSEC without the DS bit IS the authenticated no-DS NODATA
-	// proof (RFC 4035 §5.2), so DS queries synthesize from it too (RFC 8198
-	// §2 covers DS negatives like any other type).
-	if slices.Contains(nsec.TypeBitMap, dns.TypeNS) && !slices.Contains(nsec.TypeBitMap, dns.TypeSOA) {
+	// zone may serve at this very name.
+	if slices.Contains(nsec.TypeBitMap, dns.TypeNS) && !hasSOA {
 		if qtype == dns.TypeDS && !slices.Contains(nsec.TypeBitMap, dns.TypeDS) {
 			return r, true
 		}
@@ -899,32 +1042,68 @@ func nsecNODATA(r *nsecRange, qtype uint16) (*nsecRange, bool) {
 // nsecWildcardAt returns the wildcard name at the closest encloser — the
 // root encloser yields "*." ("*.." would be malformed).
 func nsecWildcardAt(encloser string) string {
+	if encloser == "" {
+		return ""
+	}
 	if encloser == "." {
 		return "*."
 	}
 	return "*." + encloser
 }
 
-// nsecCommonAncestor returns the longest common label suffix of two names —
-// the closest encloser of everything inside a covering interval.
-func nsecCommonAncestor(a, b string) string {
-	la := dnsutil.Split(dnsutil.Canonical(a))
-	lb := dnsutil.Split(dnsutil.Canonical(b))
-	i, j := len(la)-1, len(lb)-1
+// nsecClosestEncloser returns the closest encloser of qname implied by a
+// covering NSEC interval (owner, next): the longest suffix of qname shared
+// with either endpoint (RFC 4035 §5.4 / RFC 4592).
+func nsecClosestEncloser(qname, owner, next string) string {
+	n := max(sharedRightLabels(qname, owner), sharedRightLabels(qname, next))
+	if n <= 0 {
+		return "."
+	}
+	labels := dnsutil.Split(dnsutil.Canonical(qname))
+	if n >= len(labels) {
+		return dnsutil.Canonical(qname)
+	}
+	return dnsutil.Fqdn(strings.Join(labels[len(labels)-n:], "."))
+}
+
+func sharedRightLabels(a, b string) int {
+	a = dnsutil.Canonical(a)
+	b = dnsutil.Canonical(b)
+	if a == "." || b == "." {
+		return 0
+	}
+	la := dnsutil.Split(a)
+	lb := dnsutil.Split(b)
+	i, j, shared := len(la)-1, len(lb)-1, 0
 	for i >= 0 && j >= 0 && la[i] == lb[j] {
+		shared++
 		i--
 		j--
 	}
-	suffix := la[i+1:]
-	if len(suffix) == 0 {
-		return "."
+	return shared
+}
+
+// newBoundedNSEC3Hasher returns a memoized NSEC3 hash function capped at
+// DefaultAggressiveNSEC3MaxHashes evaluations to bound CPU on deep queries.
+func newBoundedNSEC3Hasher(params nsec3Params) func(string) string {
+	remaining := config.DefaultAggressiveNSEC3MaxHashes
+	memo := make(map[string]string)
+	return func(name string) string {
+		if params.hash != dns.SHA1 || params.iterations > config.DefaultMaxNSEC3Iterations {
+			return ""
+		}
+		canon := dnsutil.Canonical(name)
+		if h, ok := memo[canon]; ok {
+			return h
+		}
+		if remaining <= 0 {
+			return ""
+		}
+		remaining--
+		h := strings.ToLower(dnsutil.NSEC3Name(canon, params.salt, params.iterations))
+		memo[canon] = h
+		return h
 	}
-	var sb strings.Builder
-	for _, l := range suffix {
-		sb.WriteString(l)
-		sb.WriteByte('.')
-	}
-	return sb.String()
 }
 
 // ── NSEC3 synthesis (RFC 8198 §5.2, RFC 5155 §8) ─────────────────────────────
@@ -932,17 +1111,9 @@ func nsecCommonAncestor(a, b string) string {
 // synthesizeNSEC3 classifies qname against the zone's cached NSEC3 table:
 // an exact hash match yields NODATA (RFC 5155 §8.5), and a full
 // closest-encloser proof — next-closer cover plus wildcard cover, all in
-// non-Opt-Out space (RFC 8198 §5.2) — yields NXDOMAIN (RFC 5155 §8.4).  The
-// returned set carries every record the response must ship: the §8.3
-// closest-encloser proof alone spans the CE match and the next-closer cover,
-// and §8.4 adds the wildcard cover.
+// non-Opt-Out space (RFC 8198 §5.2) — yields NXDOMAIN (RFC 5155 §8.4).
 func synthesizeNSEC3(ranges []*nsecRange, params nsec3Params, qname string, qtype uint16, now int64) ([]*nsecRange, bool) {
-	hashName := func(name string) string {
-		if params.hash != dns.SHA1 || params.iterations > config.DefaultMaxNSEC3Iterations {
-			return ""
-		}
-		return strings.ToLower(dnsutil.NSEC3Name(name, params.salt, params.iterations))
-	}
+	hashName := newBoundedNSEC3Hasher(params)
 
 	// RFC 5155 §8.5: exact match on H(qname).
 	h := hashName(qname)
@@ -958,11 +1129,15 @@ func synthesizeNSEC3(ranges []*nsecRange, params nsec3Params, qname string, qtyp
 		if nsec3 == nil {
 			return nil, false
 		}
+		hasSOA := slices.Contains(nsec3.TypeBitMap, dns.TypeSOA)
+		// RFC 6840 §4.1: a child apex NSEC3 (SOA set) never proves absence of
+		// DS in the parent zone (except at root ".").
+		if qtype == dns.TypeDS && hasSOA && qname != "." {
+			return nil, false
+		}
 		// RFC 6840 §4.1: a delegation point's NSEC3 (NS set, SOA absent)
 		// proves no DS at the cut — not the child zone's types at this name.
-		// DS is the parent-side exception: without the DS bit in the bitmap
-		// this is the authenticated no-DS NODATA proof (RFC 5155 §8.6).
-		if slices.Contains(nsec3.TypeBitMap, dns.TypeNS) && !slices.Contains(nsec3.TypeBitMap, dns.TypeSOA) {
+		if slices.Contains(nsec3.TypeBitMap, dns.TypeNS) && !hasSOA {
 			if qtype == dns.TypeDS && !slices.Contains(nsec3.TypeBitMap, dns.TypeDS) {
 				return []*nsecRange{r}, true
 			}
@@ -986,7 +1161,11 @@ func synthesizeNSEC3(ranges []*nsecRange, params nsec3Params, qname string, qtyp
 	}
 	// RFC 5155 §8.4 step 2: the wildcard at the closest encloser must be
 	// covered too — otherwise it might exist and match.
-	wc := nsec3Covering(ranges, hashName("*."+ce))
+	wh := hashName(nsecWildcardAt(ce))
+	if wh == "" {
+		return nil, false
+	}
+	wc := nsec3Covering(ranges, wh)
 	if wc == nil || wc.optOut || cover.optOut {
 		return nil, false
 	}
@@ -995,11 +1174,10 @@ func synthesizeNSEC3(ranges []*nsecRange, params nsec3Params, qname string, qtyp
 
 // nsec3ClosestEncloser implements the RFC 5155 §8.3 closest-encloser walk over
 // the cached table: it returns the closest encloser (the longest ancestor of
-// qname with a live exact NSEC3), that matched record, and the interval
-// covering the "next closer" name toward qname — the proof that qname itself
-// does not exist (§8.4/§8.8).  An expired exact match is skipped like an
-// absent one: stale evidence no longer vouches for the ancestor's existence,
-// and the walk continues toward shallower live ancestors.
+// qname with a live exact NSEC3), that matched record, and the live interval
+// covering the "next closer" name toward qname. An expired exact match, a
+// DNAME-bearing encloser, or a delegation encloser (NS && !SOA) aborts
+// synthesis immediately and falls back to normal resolution (RFC 6840 §4.1).
 func nsec3ClosestEncloser(ranges []*nsecRange, hashName func(string) string, qname string, now int64) (ce string, ceRec, nextCloserCover *nsecRange, ok bool) {
 	sname := qname
 	var covered *nsecRange
@@ -1009,14 +1187,27 @@ func nsec3ClosestEncloser(ranges []*nsecRange, hashName func(string) string, qna
 			return "", nil, nil, false
 		}
 		if i, exact := nsec3ExactIndex(ranges, hs); exact {
-			if ranges[i].ttl-int(now-ranges[i].ts) > 0 {
-				if covered == nil {
-					return "", nil, nil, false // match without prior cover — incomplete proof (§8.3)
-				}
-				return sname, ranges[i], covered, true
+			r := ranges[i]
+			if r.ttl-int(now-r.ts) <= 0 {
+				return "", nil, nil, false // stale exact ancestor — never climb past it
 			}
+			if covered == nil {
+				return "", nil, nil, false // match without prior cover — incomplete proof (§8.3)
+			}
+			if nsec3, _ := r.rrset[0].(*dns.NSEC3); nsec3 != nil {
+				if slices.Contains(nsec3.TypeBitMap, dns.TypeDNAME) {
+					return "", nil, nil, false // RFC 6840 §4.1: DNAME occludes subtree
+				}
+				if slices.Contains(nsec3.TypeBitMap, dns.TypeNS) && !slices.Contains(nsec3.TypeBitMap, dns.TypeSOA) {
+					return "", nil, nil, false // RFC 6840 §4.1: delegation cut occludes subtree
+				}
+			}
+			return sname, r, covered, true
 		}
 		covered = nsec3Covering(ranges, hs)
+		if covered != nil && covered.ttl-int(now-covered.ts) <= 0 {
+			covered = nil
+		}
 		idx := strings.IndexByte(sname, '.')
 		if idx < 0 || idx == len(sname)-1 {
 			return "", nil, nil, false

@@ -200,10 +200,16 @@ func (r *Resolver) checkForwardDNSSEC(ctx context.Context, resp *dns.Msg, server
 		if log.IsDebug() {
 			log.Debugf("SECURITY: forward DNSSEC validated %s via %s (ad=%t)", question.Name, server.Address, ok)
 		}
+		var proof []dns.RR
+		if ok {
+			// RFC 8198 §5.2: only non-Opt-Out (AD-eligible) denials feed
+			// aggressive negative caching.
+			proof = chainRes.DenialProof
+		}
 		return forwardDNSSECOutcome{
 			validated:       ok,
 			cryptoValidated: ok,
-			denialProof:     chainRes.DenialProof,
+			denialProof:     proof,
 		}
 	case dnssec.ChainInsecure:
 		if log.IsDebug() {

@@ -66,6 +66,10 @@ const (
 	// DefaultAggressiveNSECRangePerZone bounds the indexed intervals per zone
 	// table (oldest-canonical trim on overflow).
 	DefaultAggressiveNSECRangePerZone = 1024
+	// DefaultAggressiveNSEC3MaxHashes caps the NSEC3 SHA-1 hash evaluations per
+	// aggressive-synthesis lookup so deeply-nested random queries against a
+	// high-iteration NSEC3 zone fall back instead of exhausting CPU.
+	DefaultAggressiveNSEC3MaxHashes = 16
 
 	// DefaultMaxNXDOMAINEntries bounds the RFC 8020 NXDOMAIN-cut name index
 	// (denied names whose subtree is answered NXDOMAIN without resolution).

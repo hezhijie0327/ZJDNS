@@ -127,8 +127,9 @@ func StoreIfCacheable(store cache.Store, qname string, qtype, qclass uint16, ecs
 	// RFC 8198 §5.3: a validated positive answer's wildcard expansions
 	// (RFC 4035 §5.3.4, owner labels > RRSIG Labels) feed the wildcard cache
 	// — only from fresh cryptographic validation (qr.CryptoValidated, recursive
-	// or forward chain-of-trust), never from provenance-free cache hops.
-	if qr.CryptoValidated && len(qr.Answer) > 0 {
+	// or forward chain-of-trust), never from provenance-free cache hops or
+	// ECS-scoped answers (the wildcard index is not keyed by client subnet).
+	if qr.CryptoValidated && len(qr.Answer) > 0 && ecsOpt == nil && (qr.ECS == nil || qr.ECS.ScopePrefix == 0) {
 		store.IndexWildcard(qname, qclass, qr.Answer, qr.Authority)
 	}
 	return true

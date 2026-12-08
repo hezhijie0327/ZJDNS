@@ -9,6 +9,7 @@ import (
 	"testing"
 	"zjdns/cache"
 	"zjdns/config"
+	"zjdns/edns"
 	"zjdns/server/resolver"
 
 	"codeberg.org/miekg/dns"
@@ -85,5 +86,20 @@ func TestStoreIfCacheable_WildcardIndexNeedsCryptoValidation(t *testing.T) {
 	}
 	if got := ans[0].Header().Name; got != "new.example.com." {
 		t.Errorf("synthesized owner = %s, want new.example.com. (RFC 4035 §5.3.2 rewrite)", got)
+	}
+
+	// ECS-scoped wildcard answer must NOT feed the global wildcard index.
+	storeECS := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	t.Cleanup(func() { _ = storeECS.Close() })
+	ecsCrypto := &resolver.QueryResult{
+		Cacheable: true, Answer: answer, Authority: authority, DenialProof: proof,
+		Validated: true, CryptoValidated: true, Rcode: dns.RcodeSuccess,
+		ECS: &edns.ECSOption{Family: 1, SourcePrefix: 24, ScopePrefix: 24, Address: []byte{192, 0, 2, 0}},
+	}
+	if !StoreIfCacheable(storeECS, "www.example.com.", dns.TypeA, dns.ClassINET, ecsCrypto.ECS, ecsCrypto) {
+		t.Fatal("ECS-scoped result itself must still be stored in ECS-keyed cache")
+	}
+	if _, _, ok := storeECS.SynthesizeWildcard("new.example.com.", dns.TypeA, dns.ClassINET); ok {
+		t.Fatal("ECS-scoped wildcard expansion must not pollute the global wildcard index")
 	}
 }
