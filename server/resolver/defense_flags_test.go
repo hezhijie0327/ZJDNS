@@ -21,7 +21,7 @@ func TestConfigureServers_DefenseFlagPropagation(t *testing.T) {
 		{
 			name: "all flags enabled",
 			servers: []config.UpstreamServer{
-				{Protocol: config.ProtoRecursive, Spoofguard: true, Splitguard: true, Poisonguard: true, HopGuard: true},
+				{Protocol: config.ProtoRecursive, Defense: []string{config.DefenseSpoofguard, config.DefenseSplitguard, config.DefensePoisonguard, config.DefenseHopguard}},
 			},
 			wantFlags: struct{ spoofguard, splitguard, poisonguard, hopguard bool }{true, true, true, true},
 		},
@@ -35,22 +35,22 @@ func TestConfigureServers_DefenseFlagPropagation(t *testing.T) {
 		{
 			name: "only spoofguard",
 			servers: []config.UpstreamServer{
-				{Protocol: config.ProtoRecursive, Spoofguard: true},
+				{Protocol: config.ProtoRecursive, Defense: []string{config.DefenseSpoofguard}},
 			},
 			wantFlags: struct{ spoofguard, splitguard, poisonguard, hopguard bool }{true, false, false, false},
 		},
 		{
 			name: "OR semantics — any server enables flag",
 			servers: []config.UpstreamServer{
-				{Protocol: config.ProtoRecursive, Spoofguard: false, Poisonguard: false},
-				{Protocol: config.ProtoRecursive, Spoofguard: true, Poisonguard: true},
+				{Protocol: config.ProtoRecursive},
+				{Protocol: config.ProtoRecursive, Defense: []string{config.DefenseSpoofguard, config.DefensePoisonguard}},
 			},
 			wantFlags: struct{ spoofguard, splitguard, poisonguard, hopguard bool }{true, false, true, false},
 		},
 		{
 			name: "non-recursive servers do not affect flags",
 			servers: []config.UpstreamServer{
-				{Address: "8.8.8.8:53", Protocol: "udp", Spoofguard: true},
+				{Address: "8.8.8.8:53", Protocol: "udp", Defense: []string{config.DefenseSpoofguard}},
 				{Protocol: config.ProtoRecursive},
 			},
 			wantFlags: struct{ spoofguard, splitguard, poisonguard, hopguard bool }{false, false, false, false},

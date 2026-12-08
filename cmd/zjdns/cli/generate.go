@@ -23,29 +23,53 @@ func generateExampleConfig() (string, error) {
 	// The example advertises every protocol using RFC standard ports with
 	// shared-port multiplexing: TCP 443 (DoH+HTTPoverTLCP+DNSCrypt),
 	// TCP 853 (DoT+DoT/TLCP), UDP 443 (DoH3), UDP 853 (DoQ+DTLS+DTLCP).
-	cfg.Server.Protocol.TLS = config.DefaultTLSPort
-	cfg.Server.Protocol.QUIC = config.DefaultQUICPort
-	cfg.Server.Protocol.HTTPS = config.HTTPSEndpoint{Port: config.DefaultHTTPSPort, Endpoint: config.DefaultQueryPath}
-	cfg.Server.Protocol.HTTP3 = config.HTTPSEndpoint{Port: config.DefaultHTTP3Port, Endpoint: config.DefaultQueryPath}
-	cfg.Server.Protocol.DTLS = config.DefaultDTLSPort
-	cfg.Server.Protocol.DNSCrypt = config.DefaultDNSCryptPort
-	cfg.Server.Protocol.TLCP = config.DefaultTLCPPort
-	cfg.Server.Protocol.HTTPTLCP = config.HTTPSEndpoint{Port: config.DefaultHTTPTLCPPort, Endpoint: config.DefaultQueryPath}
-	cfg.Server.Protocol.DTLCP = config.DefaultDTLCPPort
-	// The three oDoH transport families are configured independently:
-	// odoh rides the DoH listener on its port (443 here), odoh3 rides the
-	// DoH3 listener (port must equal protocol.http3.port), odoh_tlcp rides
-	// the HTTP-over-TLCP listener (port must equal protocol.http_tlcp.port).
-	// Mode is "target" (default), "relay", or "dual" per family.  The HPKE
-	// key identity below (certificate.odoh) is shared by all three.
-	cfg.Server.Protocol.ODOH = config.ODoHSettings{
-		Port: config.DefaultHTTPSPort, TargetPath: config.DefaultQueryPath, RelayPath: config.DefaultODoHRelayPath, ConfigsPath: config.DefaultODoHConfigsPath, Mode: config.ODoHModeDual,
-	}
-	cfg.Server.Protocol.ODOH3 = config.ODoHSettings{Port: config.DefaultHTTP3Port, Mode: config.ODoHModeDual}
-	cfg.Server.Protocol.ODOHTLCP = config.ODoHSettings{Port: config.DefaultHTTPTLCPPort, Mode: config.ODoHModeDual}
+	// Each entry is one listener; the oDoH rider mounts on the three
+	// HTTP-family listeners (each mount carries its own serving mode), and
+	// the dnscrypt entry enables the Anonymized relay with its policy.
+	cfg.Server.Listeners = append(cfg.Server.Listeners,
+		config.ListenerConfig{
+			Proto: config.ProtoHTTPS, Port: config.DefaultHTTPSPort, Path: config.DefaultQueryPath,
+			Riders: []config.RiderMount{{
+				Name:       "odoh",
+				TargetPath: config.DefaultQueryPath, RelayPath: config.DefaultODoHRelayPath, ConfigsPath: config.DefaultODoHConfigsPath, Mode: config.ODoHModeDual,
+			}},
+		},
+		config.ListenerConfig{Proto: config.ProtoTLS, Port: config.DefaultTLSPort},
+		config.ListenerConfig{Proto: config.ProtoQUIC, Port: config.DefaultQUICPort},
+		config.ListenerConfig{
+			Proto: config.ProtoHTTP3, Port: config.DefaultHTTP3Port, Path: config.DefaultQueryPath,
+			Riders: []config.RiderMount{{Name: "odoh", Mode: config.ODoHModeDual}},
+		},
+		config.ListenerConfig{Proto: config.ProtoDTLS, Port: config.DefaultDTLSPort},
+		config.ListenerConfig{Proto: config.ProtoTLCP, Port: config.DefaultTLCPPort},
+		config.ListenerConfig{
+			Proto: config.ProtoHTTPTLCP, Port: config.DefaultHTTPTLCPPort, Path: config.DefaultQueryPath,
+			Riders: []config.RiderMount{{Name: "odoh", Mode: config.ODoHModeDual}},
+		},
+		config.ListenerConfig{Proto: config.ProtoDTLCP, Port: config.DefaultDTLCPPort},
+		config.ListenerConfig{
+			Proto: config.ProtoDNSCrypt, Port: config.DefaultDNSCryptPort,
+			AnonymizedRelay: &config.Anonymized{
+				// Relay other clients' DNSCrypt queries without reading them
+				// (draft-denis-dprive-dnscrypt §10.3): targets must be public
+				// unicast, and only the ports below are reachable.  The block's
+				// presence is the enable switch.
+				AllowedPorts:          []uint16{443, 53},
+				AllowNonReservedPorts: false,
+				BlacklistedIPs:        []string{"100.64.0.0/10"},
+				AllowPrivateTargets:   false, // lab opt-in: also allow private/loopback targets
+			},
+		},
+	)
 
 	cfg.Server.Certificate.Domain = "dns.example.com"
 	cfg.Server.Certificate.TLS = config.TLSCertificate{
+		SelfSigned: true,
+	}
+	// The TLCP family mints its own SM2 sign/enc pairs when self_signed —
+	// validation refuses tlcp-family listeners without the block (a
+	// missing certificate used to leave the listener silently unstarted).
+	cfg.Server.Certificate.TLCP = config.TLCPCertificate{
 		SelfSigned: true,
 	}
 	// Example identity key pair.  The private key is PUBLIC — anyone copying
@@ -55,16 +79,6 @@ func generateExampleConfig() (string, error) {
 	cfg.Server.Certificate.DNSCrypt = config.DNSCryptCertificate{
 		PublicKey:  "1A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074",
 		PrivateKey: "34E2546B6F4C1FCE695E0C62DD3D74D39CEA52C70A283E7615EF4B67F82178D51A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074",
-		Anonymized: &config.Anonymized{
-			// Relay other clients' DNSCrypt queries without reading them
-			// (draft-denis-dprive-dnscrypt §10.3): targets must be public
-			// unicast, and only the ports below are reachable.  The block's
-			// presence is the enable switch.
-			AllowedPorts:          []uint16{443, 53},
-			AllowNonReservedPorts: false,
-			BlacklistedIPs:        []string{"100.64.0.0/10"},
-			AllowPrivateTargets:   false, // lab opt-in: also allow private/loopback targets
-		},
 		// Short-term key windows mint every period (default 8h, the
 		// reference interval); old windows stay decryptable until their
 		// certificates expire.
@@ -187,15 +201,17 @@ func generateExampleConfig() (string, error) {
 		// The same through stamps: sdns://<dnscrypt-relay>/<dnscrypt-server>
 		// is the anonymized pair; protocol is auto-detected.
 		{Address: "sdns://gQ8yMDMuMC4xMTMuNzo0NDM/AQAAAAAAAAAAETIwMy4wLjExMy4xMDo4NDQzIBSYrMOavqmgEC-mVdpr50CEzvSvyZkuQ_2uNk7RVt5TGzIuZG5zY3J5cHQtY2VydC5leGFtcGxlLmNvbQ"},
-		// Defense mechanisms are per-upstream: poisonguard cross-validates
-		// recursive answers; spoofguard/hopguard/capsguard fingerprint UDP
-		// responses; splitguard segments TCP; mqtype bundles QTYPEs per
-		// RFC 10029; privacy_profile relaxes certificate checking.
+		// Defense mechanisms are per-upstream, an ordered middleware
+		// pipeline: poisonguard cross-validates recursive answers;
+		// spoofguard/hopguard/capsguard fingerprint UDP responses;
+		// splitguard segments TCP; mqtype bundles QTYPEs per RFC 10029;
+		// privacy_profile relaxes certificate checking.
 		{
-			Address: "203.0.113.10:53", Protocol: config.ProtoUDP, Poisonguard: true, Spoofguard: true, HopGuard: true, CapsGuard: true,
-			MQType: []uint16{1, 28}, PrivacyProfile: "strict", SkipCache: true,
+			Address: "203.0.113.10:53", Protocol: config.ProtoUDP,
+			Defense: []string{config.DefensePoisonguard, config.DefenseSpoofguard, config.DefenseHopguard, config.DefenseCapsguard},
+			MQType:  []uint16{1, 28}, PrivacyProfile: "strict", SkipCache: true,
 		},
-		{Address: "203.0.113.10:53", Protocol: config.ProtoTCP, Splitguard: true},
+		{Address: "203.0.113.10:53", Protocol: config.ProtoTCP, Defense: []string{config.DefenseSplitguard}},
 		// Built-in recursion: resolve from the root hints, no upstream.
 		{Protocol: config.ProtoRecursive},
 		// Fallback upstream: results adopted only after DefaultFallbackTimeout

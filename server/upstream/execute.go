@@ -13,8 +13,6 @@ import (
 	"zjdns/internal/log"
 	zpool "zjdns/internal/pool"
 
-	zdnsutil "zjdns/internal/dnsutil"
-
 	"codeberg.org/miekg/dns"
 )
 
@@ -99,7 +97,7 @@ func (c *Client) execute(ctx context.Context, msg *dns.Msg, server *config.Upstr
 		return result
 	}
 
-	if zdnsutil.IsSecureProtocol(protocol) {
+	if config.IsSecureProtocol(protocol) {
 		result.Response, result.Error = c.executeSecureQuery(queryCtx, msg, server, protocol)
 	} else {
 		if protocol == config.ProtoTCP {

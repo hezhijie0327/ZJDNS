@@ -13,7 +13,7 @@ func testDDRConfig(infoURL string) *ServerConfig {
 	cfg := &ServerConfig{
 		Server: ServerSettings{
 			Certificate: CertificateSettings{Domain: "dns.example.com"},
-			Protocol:    ProtocolSettings{TLS: "853"},
+			Listeners:   []ListenerConfig{{Proto: ProtoTLS, Port: "853"}},
 			Features:    FeatureFlags{DDR: DDRSettings{IPv4: "127.0.0.1", InfoURL: infoURL}},
 		},
 	}

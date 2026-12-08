@@ -15,6 +15,14 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
+// portUse records one listener (or pprof) port binding for conflict
+// detection.
+type portUse struct {
+	proto   string
+	port    string
+	sockets []string
+}
+
 // MQTypeMetaTypes are the RRTYPEs that must not appear in an MQTYPE-Query
 // list or as its primary question: RFC 6895 §3.1 Meta-TYPEs and QTYPEs.
 // Shared by config validation and the server-side MQTYPE middleware.
@@ -97,7 +105,7 @@ func validateConfig(cfg *ServerConfig) error {
 		return err
 	}
 
-	if err := validateODoHSettings(cfg); err != nil {
+	if err := validateListeners(cfg); err != nil {
 		return err
 	}
 
@@ -129,37 +137,68 @@ func validateDNSCryptRotation(cfg *ServerConfig) error {
 	return nil
 }
 
-// validateODoHSettings checks the Oblivious DoH listener settings per
-// transport family (odoh / odoh3 / odoh_tlcp) and the shared HPKE identity
-// (certificate.odoh).  A family is enabled when its port is non-empty; the
-// rider families must point at their DoH listener's port.
-func validateODoHSettings(cfg *ServerConfig) error {
-	proto := &cfg.Server.Protocol
-	for _, fam := range []struct {
-		field     string
-		block     *ODoHSettings
-		ridePort  string // port of the DoH listener this family rides ("" = standalone-capable TLS family)
-		rideField string // config field of that listener, for error messages
-	}{
-		{field: "server.protocol.odoh", block: &proto.ODOH},
-		{field: "server.protocol.odoh3", block: &proto.ODOH3, ridePort: proto.HTTP3.Port, rideField: "server.protocol.http3.port"},
-		{field: "server.protocol.odoh_tlcp", block: &proto.ODOHTLCP, ridePort: proto.HTTPTLCP.Port, rideField: "server.protocol.http_tlcp.port"},
-	} {
-		if fam.block.Empty() || fam.block.Port == "" {
-			continue // family off
+// validateListeners checks every server.listeners[] entry: known protocol,
+// listener-valid, no duplicates, port format, certificate sufficiency,
+// rider legality, and per-site oDoH path rules.  The descriptor table is
+// the only protocol knowledge this consults.
+func validateListeners(cfg *ServerConfig) error {
+	seen := make(map[string]bool, len(cfg.Server.Listeners))
+	for i := range cfg.Server.Listeners {
+		l := &cfg.Server.Listeners[i]
+		d, ok := Protocol(l.Proto)
+		if !ok {
+			return fmt.Errorf("listeners[%d]: unknown proto %q", i, l.Proto)
 		}
-		switch fam.block.Mode {
-		case "", ODoHModeTarget, ODoHModeRelay, ODoHModeDual:
-		default:
-			return fmt.Errorf("%s.mode must be one of \"target\", \"relay\", \"dual\", got %q", fam.field, fam.block.Mode)
+		if !d.Listener {
+			return fmt.Errorf("listeners[%d]: %q is not a listener protocol (transport only)", i, l.Proto)
 		}
-		if fam.rideField != "" && fam.block.Port != fam.ridePort {
-			return fmt.Errorf("%s.port must equal %s (%s): the family rides that listener, it owns no socket of its own", fam.field, fam.rideField, fam.ridePort)
+		if seen[l.Proto] {
+			return fmt.Errorf("listeners[%d]: duplicate proto %q — one entry per protocol", i, l.Proto)
 		}
-		if err := validateODoHPaths(proto, fam.field, fam.block); err != nil {
-			return err
+		seen[l.Proto] = true
+		if l.Port != "" {
+			if err := validatePort(fmt.Sprintf("listeners[%d] (%s) port", i, l.Proto), l.Port); err != nil {
+				return err
+			}
+		}
+		// Certificate sufficiency: an enabled listener whose certificate
+		// block is unconfigured would silently not start — reject instead
+		// (the dnscrypt identity self-mints, so it has no such gate).
+		switch d.CertID {
+		case "tls":
+			if !cfg.Server.Certificate.TLS.IsEnabled() {
+				return fmt.Errorf("listeners[%d] (%s): certificate.tls must be configured (cert_file+key_file or self_signed)", i, l.Proto)
+			}
+		case "tlcp":
+			if !cfg.Server.Certificate.TLCP.IsEnabled() {
+				return fmt.Errorf("listeners[%d] (%s): certificate.tlcp must be configured (self_signed or the four sign/enc files)", i, l.Proto)
+			}
+		}
+		// Riders: legal only where the descriptor admits them, and each
+		// mount's settings validated per rider.
+		for r := range l.Riders {
+			rider := &l.Riders[r]
+			if !slices.Contains(d.AcceptsRiders, rider.Name) {
+				return fmt.Errorf("listeners[%d] (%s): rider %q not supported here (accepted: %v)", i, l.Proto, rider.Name, d.AcceptsRiders)
+			}
+			riddenPath := ""
+			if len(d.NextProtos) > 0 && l.Proto != ProtoODOH {
+				// HTTP-family mounts share the ridden listener's path space.
+				riddenPath = l.Path
+			}
+			if err := validateODoHSite(fmt.Sprintf("listeners[%d] (%s) rider %s", i, l.Proto, rider.Name), &rider.ODoHPolicy, riddenPath); err != nil {
+				return err
+			}
+		}
+		// Standalone odoh listener: its own path space, self-paths only.
+		if l.Proto == ProtoODOH {
+			if err := validateODoHSite(fmt.Sprintf("listeners[%d] (odoh)", i), &l.ODoHPolicy, ""); err != nil {
+				return err
+			}
 		}
 	}
+	// The HTTP-family path defaults need DefaultQueryPath; riders are only
+	// meaningful on HTTP families, but validation must not assume any.
 	return validateODoHIdentity(&cfg.Server.Certificate.ODOH)
 }
 
@@ -193,16 +232,19 @@ func validateODoHIdentity(id *ODoHIdentity) error {
 	return nil
 }
 
-// validateODoHPaths rejects path collisions that would shadow an endpoint:
-// routeODOH matches the relay and key-config endpoints by path before the
-// media-type dispatch, so a collision makes the shadowed endpoint
-// unreachable.  The family's three oDoH paths always share one listener
-// (the target path is the sole media-type-dispatched exception and may
-// equal a DoH path); the DoH endpoint collides only when the family rides
-// its listener (identical port).  Families live on separate HTTP stacks —
-// TLS, QUIC, and TLCP record layers never share a path space — so there
-// are no cross-family path rules.
-func validateODoHPaths(proto *ProtocolSettings, field string, odoh *ODoHSettings) error {
+// validateODoHSite checks one oDoH serving site (a standalone listener
+// entry or a rider mount): mode vocabulary, self-path distinctness, and —
+// for mounts sharing the ridden listener's path space — relay and configs
+// must not shadow the ridden path.  routeODOH matches the relay and
+// key-config endpoints by path before the media-type dispatch, so a
+// collision makes the shadowed endpoint unreachable; the target path is
+// the media-type-dispatched exception and may equal the ridden path.
+func validateODoHSite(field string, odoh *ODoHPolicy, riddenPath string) error {
+	switch odoh.Mode {
+	case "", ODoHModeTarget, ODoHModeRelay, ODoHModeDual:
+	default:
+		return fmt.Errorf("%s.mode must be one of \"target\", \"relay\", \"dual\", got %q", field, odoh.Mode)
+	}
 	normalize := func(p, def string) string {
 		if p == "" {
 			p = def
@@ -227,26 +269,13 @@ func validateODoHPaths(proto *ProtocolSettings, field string, odoh *ODoHSettings
 			}
 		}
 	}
-	// The family's DoH endpoint matters only when the family rides that
-	// listener: odoh rides https when the ports coincide (else it binds a
-	// standalone listener with its own path space); odoh3/odoh_tlcp always
-	// ride (their port is pinned to the ridden listener's).
-	var dohPort, dohEndpoint, dohField string
-	switch field {
-	case "server.protocol.odoh":
-		dohPort, dohEndpoint, dohField = proto.HTTPS.Port, proto.HTTPS.Endpoint, "server.protocol.https.endpoint"
-	case "server.protocol.odoh3":
-		dohPort, dohEndpoint, dohField = proto.HTTP3.Port, proto.HTTP3.Endpoint, "server.protocol.http3.endpoint"
-	case "server.protocol.odoh_tlcp":
-		dohPort, dohEndpoint, dohField = proto.HTTPTLCP.Port, proto.HTTPTLCP.Endpoint, "server.protocol.http_tlcp.endpoint"
-	}
-	if odoh.Port != dohPort || dohField == "" {
+	if riddenPath == "" {
 		return nil
 	}
-	doh := normalize(dohEndpoint, DefaultQueryPath)
-	for _, p := range paths[1:] { // target is media-type dispatched, it may share a DoH path
+	doh := normalize(riddenPath, DefaultQueryPath)
+	for _, p := range paths[1:] { // target is media-type dispatched, it may share the ridden path
 		if p.path == doh {
-			return fmt.Errorf("%s %q must differ from %s %q on the shared port", p.field, p.path, dohField, doh)
+			return fmt.Errorf("%s %q must differ from the ridden listener path %q", p.field, p.path, doh)
 		}
 	}
 	return nil
@@ -342,207 +371,106 @@ func validateCache(cfg *ServerConfig) error {
 	return nil
 }
 
+// validatePorts checks port syntax for every listener entry and rejects
+// port conflicts: two listeners may share a port only when their bound
+// socket kinds overlap AND the descriptor table lists them as demux
+// partners (config.ProtocolDescriptor.Shares).  The pprof endpoint joins
+// the TCP namespace — it never shares.
 func validatePorts(cfg *ServerConfig) error {
-	proto := &cfg.Server.Protocol
-
-	// Validate all non-empty ports.
-	for _, p := range []struct{ field, value string }{
-		{"server.protocol.udp", proto.UDP},
-		{"server.protocol.tcp", proto.TCP},
-		{"server.protocol.tls", proto.TLS},
-		{"server.protocol.quic", proto.QUIC},
-		{"server.protocol.https.port", proto.HTTPS.Port},
-		{"server.protocol.http3.port", proto.HTTP3.Port},
-		{"server.protocol.tlcp", proto.TLCP},
-		{"server.protocol.http_tlcp.port", proto.HTTPTLCP.Port},
-		{"server.protocol.dtls", proto.DTLS},
-		{"server.protocol.dtlcp", proto.DTLCP},
-		{"server.protocol.dnscrypt", proto.DNSCrypt},
-		{"server.protocol.odoh.port", proto.ODOH.Port},
-		{"server.protocol.odoh3.port", proto.ODOH3.Port},
-		{"server.protocol.odoh_tlcp.port", proto.ODOHTLCP.Port},
-	} {
-		if p.value != "" {
-			if err := validatePort(p.field, p.value); err != nil {
-				return err
-			}
+	uses := make([]portUse, 0, len(cfg.Server.Listeners))
+	for i := range cfg.Server.Listeners {
+		l := &cfg.Server.Listeners[i]
+		d, ok := Protocol(l.Proto)
+		if !ok {
+			continue // reported by validateListeners
 		}
+		port := l.Port
+		if port == "" {
+			port = d.DefaultPort
+		}
+		if err := validatePort(fmt.Sprintf("listeners[%d] (%s) port", i, l.Proto), port); err != nil {
+			return err
+		}
+		uses = append(uses, portUse{proto: l.Proto, port: port, sockets: d.Sockets})
 	}
 	if cfg.Server.Pprof != "" {
 		if err := validatePort("server.pprof", cfg.Server.Pprof); err != nil {
 			return err
 		}
+		uses = append(uses, portUse{proto: "pprof", port: cfg.Server.Pprof, sockets: []string{SocketTCP}})
 	}
-
-	// Detect port conflicts.  TCP and UDP ports are tracked separately —
-	// e.g. UDP:53 and TCP:53 can coexist, but TLS:853 and TCP:853 cannot.
-	type portEntry struct {
-		field     string
-		value     string
-		transport string // "tcp" or "udp"
-	}
-	entries := []portEntry{
-		{"server.protocol.udp", proto.UDP, "udp"},
-		{"server.protocol.tcp", proto.TCP, "tcp"},
-		{"server.protocol.tls", proto.TLS, "tcp"},
-		{"server.protocol.quic", proto.QUIC, "udp"},
-		{"server.protocol.https.port", proto.HTTPS.Port, "tcp"},
-		{"server.protocol.http3.port", proto.HTTP3.Port, "udp"},
-		{"server.protocol.tlcp", proto.TLCP, "tcp"},
-		{"server.protocol.http_tlcp.port", proto.HTTPTLCP.Port, "tcp"},
-		{"server.protocol.dtls", proto.DTLS, "udp"},
-		{"server.protocol.dtlcp", proto.DTLCP, "udp"},
-		{"server.protocol.dnscrypt", proto.DNSCrypt, "udp"},
-		{"server.protocol.dnscrypt", proto.DNSCrypt, "tcp"}, // the DNSCrypt listener binds both
-		{"server.protocol.odoh.port", proto.ODOH.Port, "tcp"},
-		{"server.pprof", cfg.Server.Pprof, "tcp"},
-	}
-
-	tcpSeen := map[string]string{}
-	udpSeen := map[string]string{}
-	// Certain protocol groups may share the same port via record-layer
-	// or first-datagram demux.  Each allowed group lists the fields that
-	// may coexist on the same port.
-	type sharedGroup struct {
-		port      string
-		fields    []string
-		transport string
-	}
-	var sharedGroups []sharedGroup
-	// TCP 443: HTTPS + HTTPoverTLCP + DNSCrypt (record-layer / length-prefix demux).
-	// Any subset of these may share the same TCP port.
-	if tcp443Fields := func() []string {
-		port := proto.HTTPS.Port
-		if port == "" {
-			return nil
-		}
-		var f []string
-		if proto.HTTPS.Port == port {
-			f = append(f, "server.protocol.https.port")
-		}
-		if proto.HTTPTLCP.Port == port {
-			f = append(f, "server.protocol.http_tlcp.port")
-		}
-		if proto.DNSCrypt != "" && proto.DNSCrypt == port {
-			f = append(f, "server.protocol.dnscrypt")
-		}
-		if proto.ODOH.Port != "" && proto.ODOH.Port == port {
-			// oDoH rides the DoH listeners when it shares their port — the
-			// DoH handler routes oDoH requests over both record layers.
-			f = append(f, "server.protocol.odoh.port")
-		}
-		if len(f) < 2 {
-			return nil
-		}
-		return f
-	}(); tcp443Fields != nil {
-		sharedGroups = append(sharedGroups, sharedGroup{
-			port:      proto.HTTPS.Port,
-			fields:    tcp443Fields,
-			transport: "tcp",
-		})
-	}
-	// TCP 853: TLS(DoT) + TLCP(DoT) (record-layer demux).
-	if proto.TLS != "" && proto.TLS == proto.TLCP {
-		sharedGroups = append(sharedGroups, sharedGroup{
-			port:      proto.TLS,
-			fields:    []string{"server.protocol.tls", "server.protocol.tlcp"},
-			transport: "tcp",
-		})
-	}
-	// UDP shared: QUIC(DoQ) + DTLS + DTLCP + DNSCrypt + HTTP3 (first-datagram demux).
-	// Any subset (≥2) of these may share the same UDP port (any port).
-	// Multiple independent shared groups are allowed (e.g. 853 and 443).
-	// Note: QUIC(DoQ) and HTTP3 are both QUIC-based and indistinguishable at
-	// the byte level; they must not coexist on the same shared port.
-	{
-		candidates := []struct {
-			port  string
-			field string
-		}{
-			{proto.QUIC, "server.protocol.quic"},
-			{proto.DTLS, "server.protocol.dtls"},
-			{proto.DTLCP, "server.protocol.dtlcp"},
-		}
-		if proto.DNSCrypt != "" {
-			candidates = append(candidates, struct {
-				port  string
-				field string
-			}{proto.DNSCrypt, "server.protocol.dnscrypt"})
-		}
-		if proto.HTTP3.Port != "" {
-			candidates = append(candidates, struct {
-				port  string
-				field string
-			}{proto.HTTP3.Port, "server.protocol.http3.port"})
-		}
-		// QUIC (DoQ) and HTTP3 are both QUIC at the byte level — a shared
-		// port cannot demux them, so the combination is rejected outright
-		// instead of forming a group whose two listeners would race for the
-		// same socket.
-		if proto.QUIC != "" && proto.HTTP3.Port != "" && proto.QUIC == proto.HTTP3.Port {
-			return fmt.Errorf("configuration validation failed: server.protocol.quic and server.protocol.http3.port are both QUIC and cannot share UDP port %s (indistinguishable at the byte level)", proto.QUIC)
-		}
-		// Group candidates by port; emit a sharedGroup for each port with ≥2 protocols.
-		portFields := map[string][]string{}
-		for _, c := range candidates {
-			if c.port != "" {
-				portFields[c.port] = append(portFields[c.port], c.field)
+	for i := range uses {
+		for j := i + 1; j < len(uses); j++ {
+			a, b := uses[i], uses[j]
+			if a.port != b.port {
+				continue
 			}
-		}
-		for port, fields := range portFields {
-			if len(fields) >= 2 {
-				sharedGroups = append(sharedGroups, sharedGroup{port: port, fields: fields, transport: "udp"})
-			}
-		}
-	}
-	// sharedGroupFields returns the allowed field set for e's port if it
-	// belongs to a known shared-port group (or "").
-	sharedGroupFields := func(e portEntry) []string {
-		for _, g := range sharedGroups {
-			// Membership matters: a protocol that merely uses the same
-			// port as a group is not demuxed by it and would race the
-			// group for the bind.
-			if e.value == g.port && e.transport == g.transport && slices.Contains(g.fields, e.field) {
-				return g.fields
-			}
-		}
-		return nil
-	}
-	for _, e := range entries {
-		if e.value == "" {
-			continue
-		}
-		var seen map[string]string
-		if e.transport == "udp" {
-			seen = udpSeen
-		} else {
-			seen = tcpSeen
-		}
-		if first, ok := seen[e.value]; ok {
-			// Allow known shared-port group members to coexist.
-			if allowed := sharedGroupFields(e); allowed != nil {
-				allInGroup := true
-				for port, field := range seen {
-					if port != e.value {
-						continue
-					}
-					found := slices.Contains(allowed, field)
-					if !found {
-						allInGroup = false
-						break
-					}
-				}
-				if allInGroup {
-					continue
+			common := false
+			for _, s := range a.sockets {
+				if slices.Contains(b.sockets, s) {
+					common = true
+					break
 				}
 			}
-			return fmt.Errorf("port conflict: %s=%s and %s=%s both use %s port %s",
-				e.field, e.value, first, e.value, e.transport, e.value)
+			if !common {
+				continue
+			}
+			socket := socketOf(a.sockets, b.sockets)
+			if pairShares(uses, a, b, socket) {
+				continue
+			}
+			return fmt.Errorf("listeners: %s and %s both use %s port %s and cannot share it", a.proto, b.proto, socket, a.port)
 		}
-		seen[e.value] = e.field
 	}
 	return nil
+}
+
+// pairShares decides whether a and b may coexist on one port and socket:
+// directly (both list each other), or anchored — a third configured
+// listener on the same port that both list bridges the pair (the TCP 443
+// group is anchored on DoH: http-tlcp and dnscrypt coexist only through a
+// configured https listener).
+func pairShares(uses []portUse, a, b portUse, socket string) bool {
+	da, ok := Protocol(a.proto)
+	if !ok {
+		return false
+	}
+	if da.SharesWith(b.proto, socket) {
+		return true
+	}
+	db, _ := Protocol(b.proto)
+	for _, c := range uses {
+		if c.port != a.port || !slices.Contains(c.sockets, socket) {
+			continue
+		}
+		if slices.Contains(da.Shares[socket], c.proto) &&
+			db != nil && slices.Contains(db.Shares[socket], c.proto) {
+			return true
+		}
+	}
+	return false
+}
+
+// socketOf returns the first socket kind two listeners both bind (the
+// caller has already established the sets intersect).
+func socketOf(a, b []string) string {
+	for _, s := range a {
+		if slices.Contains(b, s) {
+			return s
+		}
+	}
+	return SocketTCP
+}
+
+// listenerCertEnabled reports whether any enabled listener consumes the
+// named certificate block (descriptor CertID: "tls" | "tlcp" | "dnscrypt").
+func listenerCertEnabled(cfg *ServerConfig, certID string) bool {
+	for i := range cfg.Server.Listeners {
+		if d, ok := Protocol(cfg.Server.Listeners[i].Proto); ok && d.CertID == certID {
+			return true
+		}
+	}
+	return false
 }
 
 // normalizeLatencyProbePort sets a default port when the configured port is ≤ 0.

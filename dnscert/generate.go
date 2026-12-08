@@ -39,7 +39,7 @@ type CertificateBlock struct {
 // single valid JSON config file.
 type FullConfig struct {
 	Server struct {
-		Protocol    config.ProtocolSettings `json:"protocol"`
+		Listeners   []config.ListenerConfig `json:"listeners"`
 		Certificate CertificateBlock        `json:"certificate"`
 	} `json:"server"`
 	Upstream []config.UpstreamServer `json:"upstream"`
@@ -219,7 +219,7 @@ func GenerateDNSCryptConfig(provider, addr string) (string, error) {
 	}
 
 	cfg := &FullConfig{}
-	cfg.Server.Protocol.DNSCrypt = port
+	cfg.Server.Listeners = []config.ListenerConfig{{Proto: config.ProtoDNSCrypt, Port: port}}
 	cfg.Server.Certificate.DNSCrypt = config.DNSCryptCertificate{
 		PublicKey:  rc.PublicKey,
 		PrivateKey: rc.PrivateKey,

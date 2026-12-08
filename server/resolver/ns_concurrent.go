@@ -102,10 +102,18 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 		server.Address = addr
 		server.Protocol = protocol
 		server.Proxy = r.resolver.recursiveProxyURL
-		server.Spoofguard = r.spoofguard && protocol == config.ProtoUDP
-		server.Splitguard = r.splitguard && protocol == config.ProtoTCP
-		server.HopGuard = r.hopguard && protocol == config.ProtoUDP
-		server.CapsGuard = r.capsguard // protocol-agnostic (DNS 0x20 echo check)
+		if r.spoofguard && protocol == config.ProtoUDP {
+			server.Defense = append(server.Defense, config.DefenseSpoofguard)
+		}
+		if r.splitguard && protocol == config.ProtoTCP {
+			server.Defense = append(server.Defense, config.DefenseSplitguard)
+		}
+		if r.hopguard && protocol == config.ProtoUDP {
+			server.Defense = append(server.Defense, config.DefenseHopguard)
+		}
+		if r.capsguard {
+			server.Defense = append(server.Defense, config.DefenseCapsguard) // protocol-agnostic (DNS 0x20 echo check)
+		}
 		return server
 	}
 	launchNS := func(server *config.UpstreamServer) {

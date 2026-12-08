@@ -211,7 +211,7 @@ func (s *Server) Start() error {
 	}
 
 	if s.dnscryptServer != nil {
-		proto := &s.config.Server.Protocol
+		proto := legacyProtocolOf(s.config)
 		sharedDNSCrypt := (proto.DNSCrypt != "" && proto.DNSCrypt == proto.HTTPS.Port) ||
 			(proto.DNSCrypt != "" && (proto.DNSCrypt == proto.QUIC ||
 				proto.DNSCrypt == proto.HTTP3.Port ||
@@ -369,7 +369,7 @@ func (s *Server) logServer(role string, server *config.UpstreamServer) {
 		protocol = "UDP"
 	}
 	info := fmt.Sprintf("%s (%s)", server.Address, protocol)
-	if server.SkipTLSVerify && zdnsutil.IsSecureProtocol(strings.ToLower(server.Protocol)) &&
+	if server.SkipTLSVerify && config.IsSecureProtocol(strings.ToLower(server.Protocol)) &&
 		server.Protocol != config.ProtoDNSCrypt && server.Protocol != config.ProtoDNSCryptTCP {
 		info += " [Skip TLS verification]"
 	}

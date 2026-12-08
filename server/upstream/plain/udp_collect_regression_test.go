@@ -154,7 +154,7 @@ func collectQueryMsg(name string) *dns.Msg {
 func TestExecuteUDPCollect_DivergentRoundsReleaseRegistration(t *testing.T) {
 	srv := newCollectTestServer(t)
 	c := newMaxPipeOneClient(1400 * time.Millisecond)
-	server := &config.UpstreamServer{Address: srv.addr(), Protocol: config.ProtoUDP, Spoofguard: true}
+	server := &config.UpstreamServer{Address: srv.addr(), Protocol: config.ProtoUDP, Defense: []string{config.DefenseSpoofguard}}
 
 	srv.setMode("divergent")
 	ctx1, cancel1 := context.WithTimeout(t.Context(), 1400*time.Millisecond)
@@ -190,7 +190,7 @@ func TestExecuteUDPCollect_DivergentRoundsReleaseRegistration(t *testing.T) {
 func TestExecuteUDPCollect_ConnDeathDivergentNotServed(t *testing.T) {
 	srv := newCollectTestServer(t)
 	c := newMaxPipeOneClient(5 * time.Second)
-	server := &config.UpstreamServer{Address: srv.addr(), Protocol: config.ProtoUDP, Spoofguard: true}
+	server := &config.UpstreamServer{Address: srv.addr(), Protocol: config.ProtoUDP, Defense: []string{config.DefenseSpoofguard}}
 
 	// Grab the pooled conn the collect will reuse, then kill it once the
 	// divergent candidates have landed (still inside the collect window).
@@ -221,7 +221,7 @@ func TestExecuteUDPCollect_ConnDeathDivergentNotServed(t *testing.T) {
 func TestExecuteUDPCollect_DripDeadlineNotServed(t *testing.T) {
 	srv := newCollectTestServer(t)
 	c := newMaxPipeOneClient(1500 * time.Millisecond)
-	server := &config.UpstreamServer{Address: srv.addr(), Protocol: config.ProtoUDP, Spoofguard: true}
+	server := &config.UpstreamServer{Address: srv.addr(), Protocol: config.ProtoUDP, Defense: []string{config.DefenseSpoofguard}}
 
 	srv.setMode("drip")
 	defer srv.setMode("single")
@@ -240,7 +240,7 @@ func TestExecuteUDPCollect_DripDeadlineNotServed(t *testing.T) {
 func TestExecuteUDPCollect_SilentRoundRetransmits(t *testing.T) {
 	srv := newCollectTestServer(t)
 	c := newMaxPipeOneClient(4 * time.Second)
-	server := &config.UpstreamServer{Address: srv.addr(), Protocol: config.ProtoUDP, Spoofguard: true}
+	server := &config.UpstreamServer{Address: srv.addr(), Protocol: config.ProtoUDP, Defense: []string{config.DefenseSpoofguard}}
 
 	srv.setMode("dropfirst")
 	resp, _, err := c.executeUDPCollect(t.Context(), collectQueryMsg("loss.example.com."), server)

@@ -22,7 +22,7 @@ func disableLogging() { log.Default.SetLevel(log.Error) }
 func BenchmarkBuildQueryMessage(b *testing.B) {
 	disableLogging()
 	cfg := &config.ServerConfig{
-		Server: config.ServerSettings{Protocol: config.ProtocolSettings{UDP: "5353", TCP: "5353", TLS: "853"}},
+		Server: config.ServerSettings{Listeners: []config.ListenerConfig{{Proto: config.ProtoUDP, Port: "5353"}, {Proto: config.ProtoTCP, Port: "5353"}, {Proto: config.ProtoTLS, Port: "853"}}},
 	}
 	srv, err := server.New(cfg)
 	if err != nil {
@@ -87,8 +87,8 @@ func buildBenchServer(b *testing.B) *server.Server {
 
 	cfg := &config.ServerConfig{
 		Server: config.ServerSettings{
-			LogLevel: "error",
-			Protocol: config.ProtocolSettings{UDP: "15353", TCP: "15353", TLS: "853"},
+			LogLevel:  "error",
+			Listeners: []config.ListenerConfig{{Proto: config.ProtoUDP, Port: "15353"}, {Proto: config.ProtoTCP, Port: "15353"}, {Proto: config.ProtoTLS, Port: "853"}},
 			Features: config.FeatureFlags{
 				DNSSECEnforce: false,
 				Cache:         config.CacheSettings{},
@@ -166,9 +166,9 @@ func BenchmarkServerStartup(b *testing.B) {
 	disableLogging()
 	cfg := &config.ServerConfig{
 		Server: config.ServerSettings{
-			LogLevel: "error",
-			Protocol: config.ProtocolSettings{UDP: "0", TCP: "0", TLS: "853"},
-			Features: config.FeatureFlags{},
+			LogLevel:  "error",
+			Listeners: []config.ListenerConfig{{Proto: config.ProtoTLS, Port: "853"}},
+			Features:  config.FeatureFlags{},
 		},
 	}
 	b.ResetTimer()

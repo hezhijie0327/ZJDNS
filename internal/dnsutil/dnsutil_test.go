@@ -12,34 +12,6 @@ import (
 
 type testCloser struct{ err error }
 
-func TestIsSecureProtocol(t *testing.T) {
-	tests := []struct {
-		proto string
-		want  bool
-	}{
-		{"tls", true},
-		{"TLS", false},
-		{"quic", true},
-		{"https", true},
-		{"http3", true},
-		{"dtls", true},
-		{"tlcp", true},
-		{"http-tlcp", true},
-		{"dtlcp", true},
-		{"dnscrypt", true},
-		{"dnscrypt-tcp", true},
-		{"udp", false},
-		{"tcp", false},
-		{"", false},
-		{"DoT", false}, // case-sensitive — callers normalize to lowercase first
-	}
-	for _, tc := range tests {
-		if got := IsSecureProtocol(tc.proto); got != tc.want {
-			t.Errorf("IsSecureProtocol(%q) = %t, want %t", tc.proto, got, tc.want)
-		}
-	}
-}
-
 func TestIsValidFilePath(t *testing.T) {
 	// Test with the test file itself
 	if !IsValidFilePath("/etc/hosts") {

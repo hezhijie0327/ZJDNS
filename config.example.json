@@ -32,15 +32,6 @@
     },
     "certificate": {
       "dnscrypt": {
-        "anonymized": {
-          "allowed_ports": [
-            443,
-            53
-          ],
-          "blacklisted_ips": [
-            "100.64.0.0/10"
-          ]
-        },
         "key_rotation_period": "8h",
         "private_key": "34E2546B6F4C1FCE695E0C62DD3D74D39CEA52C70A283E7615EF4B67F82178D51A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074",
         "public_key": "1A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074"
@@ -49,6 +40,9 @@
       "odoh": {
         "key_rotation_overlap": "24h",
         "key_rotation_period": "168h"
+      },
+      "tlcp": {
+        "self_signed": true
       },
       "tls": {
         "self_signed": true
@@ -132,45 +126,87 @@
       ],
       "state_file": "./zjdns.state"
     },
+    "listeners": [
+      {
+        "port": "53",
+        "proto": "udp"
+      },
+      {
+        "port": "53",
+        "proto": "tcp"
+      },
+      {
+        "path": "/dns-query",
+        "port": "443",
+        "proto": "https",
+        "riders": [
+          {
+            "configs_path": "/.well-known/odohconfigs",
+            "mode": "dual",
+            "name": "odoh",
+            "relay_path": "/proxy",
+            "target_path": "/dns-query"
+          }
+        ]
+      },
+      {
+        "port": "853",
+        "proto": "tls"
+      },
+      {
+        "port": "853",
+        "proto": "quic"
+      },
+      {
+        "path": "/dns-query",
+        "port": "443",
+        "proto": "http3",
+        "riders": [
+          {
+            "mode": "dual",
+            "name": "odoh"
+          }
+        ]
+      },
+      {
+        "port": "853",
+        "proto": "dtls"
+      },
+      {
+        "port": "853",
+        "proto": "tlcp"
+      },
+      {
+        "path": "/dns-query",
+        "port": "443",
+        "proto": "http-tlcp",
+        "riders": [
+          {
+            "mode": "dual",
+            "name": "odoh"
+          }
+        ]
+      },
+      {
+        "port": "853",
+        "proto": "dtlcp"
+      },
+      {
+        "anonymized_relay": {
+          "allowed_ports": [
+            443,
+            53
+          ],
+          "blacklisted_ips": [
+            "100.64.0.0/10"
+          ]
+        },
+        "port": "443",
+        "proto": "dnscrypt"
+      }
+    ],
     "log_level": "info",
     "pprof": "6060",
-    "protocol": {
-      "dnscrypt": "443",
-      "dtlcp": "853",
-      "dtls": "853",
-      "http3": {
-        "endpoint": "/dns-query",
-        "port": "443"
-      },
-      "http_tlcp": {
-        "endpoint": "/dns-query",
-        "port": "443"
-      },
-      "https": {
-        "endpoint": "/dns-query",
-        "port": "443"
-      },
-      "odoh": {
-        "configs_path": "/.well-known/odohconfigs",
-        "mode": "dual",
-        "port": "443",
-        "relay_path": "/proxy",
-        "target_path": "/dns-query"
-      },
-      "odoh3": {
-        "mode": "dual",
-        "port": "443"
-      },
-      "odoh_tlcp": {
-        "mode": "dual",
-        "port": "443"
-      },
-      "quic": "853",
-      "tcp": "53",
-      "tlcp": "853",
-      "tls": "853",
-      "udp": "53"
-    },
     "trusted_proxies": [
       "10.0.0.254/32"
     ]
@@ -178,21 +214,21 @@
   "upstream": [
     {
       "address": "203.0.113.1:53",
-      "protocol": "tcp",
+      "proto": "tcp",
       "proxy": "socks5://127.0.0.1:1080"
     },
     {
       "address": "203.0.113.2:53",
-      "protocol": "udp"
+      "proto": "udp"
     },
     {
       "address": "203.0.113.1:853",
-      "protocol": "tls",
+      "proto": "tls",
       "server_name": "dns.example.net"
     },
     {
       "address": "203.0.113.2:853",
-      "protocol": "quic",
+      "proto": "quic",
       "server_name": "dns.example.net"
     },
     {
@@ -200,7 +236,7 @@
       "match": [
         "corp-net"
       ],
-      "protocol": "https",
+      "proto": "https",
       "server_name": "dns.example.net"
     },
     {
@@ -208,7 +244,7 @@
       "match": [
         "!corp-net"
       ],
-      "protocol": "http3",
+      "proto": "http3",
       "server_name": "dns.example.net"
     },
     {
@@ -219,39 +255,39 @@
     },
     {
       "address": "203.0.113.1:853",
-      "protocol": "tlcp",
+      "proto": "tlcp",
       "server_name": "dns.example.net"
     },
     {
       "address": "https://203.0.113.1:443/dns-query",
-      "protocol": "http-tlcp",
+      "proto": "http-tlcp",
       "server_name": "dns.example.net",
       "skip_tls_verify": true
     },
     {
       "address": "203.0.113.2:853",
-      "protocol": "dtlcp",
+      "proto": "dtlcp",
       "server_name": "dns.example.net"
     },
     {
       "address": "203.0.113.2:853",
-      "protocol": "dtls",
+      "proto": "dtls",
       "server_name": "dns.example.net"
     },
     {
       "address": "https://odoh.example.com/dns-query",
-      "protocol": "odoh",
+      "proto": "odoh",
       "server_name": "odoh.example.com"
     },
     {
       "address": "https://odoh.example.com/dns-query",
-      "protocol": "odoh-tlcp",
+      "proto": "odoh-tlcp",
       "server_name": "odoh.example.com",
       "skip_tls_verify": true
     },
     {
       "address": "https://odoh.example.com/dns-query",
-      "protocol": "odoh3",
+      "proto": "odoh3",
       "relay": "https://odoh-proxy.example.com/proxy{?targethost,targetpath}",
       "server_name": "odoh.example.com"
     },
@@ -260,13 +296,13 @@
       "anonymized_relay": "203.0.113.7:443",
       "ephemeral_keys": true,
       "pqdnscrypt": true,
-      "protocol": "dnscrypt",
+      "proto": "dnscrypt",
       "public_key": "1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53",
       "server_name": "2.dnscrypt-cert.example.com"
     },
     {
       "address": "203.0.113.10:8443",
-      "protocol": "dnscrypt-tcp",
+      "proto": "dnscrypt-tcp",
       "public_key": "1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53",
       "server_name": "2.dnscrypt-cert.example.com"
     },
@@ -275,30 +311,34 @@
     },
     {
       "address": "203.0.113.10:53",
-      "capsguard": true,
-      "hopguard": true,
+      "defense": [
+        "poisonguard",
+        "spoofguard",
+        "hopguard",
+        "capsguard"
+      ],
       "mqtype": [
         1,
         28
       ],
-      "poisonguard": true,
       "privacy_profile": "strict",
-      "protocol": "udp",
-      "skip_cache": true,
-      "spoofguard": true
+      "proto": "udp",
+      "skip_cache": true
     },
     {
       "address": "203.0.113.10:53",
-      "protocol": "tcp",
-      "splitguard": true
+      "defense": [
+        "splitguard"
+      ],
+      "proto": "tcp"
     },
     {
-      "protocol": "recursive"
+      "proto": "recursive"
     },
     {
       "address": "https://203.0.113.10/dns-query",
       "fallback": true,
-      "protocol": "https",
+      "proto": "https",
       "server_name": "dns.example.net"
     }
   ],

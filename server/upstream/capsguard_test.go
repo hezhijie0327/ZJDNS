@@ -107,7 +107,7 @@ func TestExecuteQuery_CapsGuard_EchoAccepted(t *testing.T) {
 
 	client := New()
 	defer client.Close()
-	server := &config.UpstreamServer{Address: addr, Protocol: config.ProtoUDP, CapsGuard: true}
+	server := &config.UpstreamServer{Address: addr, Protocol: config.ProtoUDP, Defense: []string{config.DefenseCapsguard}}
 
 	const name = "wWw.BaiDu.CoM"
 	res := client.ExecuteQuery(context.Background(), queryA(name+"."), server)
@@ -139,7 +139,7 @@ func TestExecuteQuery_CapsGuard_MismatchRetried(t *testing.T) {
 
 	client := New()
 	defer client.Close()
-	server := &config.UpstreamServer{Address: addr, Protocol: config.ProtoUDP, CapsGuard: true}
+	server := &config.UpstreamServer{Address: addr, Protocol: config.ProtoUDP, Defense: []string{config.DefenseCapsguard}}
 
 	// Many letters: P(no flip at all) ≈ 2^-24, so the randomized path runs
 	// for all practical purposes; the no-flip branch is still asserted.
@@ -221,8 +221,8 @@ func TestExecuteQuery_CapsGuard_SharedQuestionRRCopied(t *testing.T) {
 	msg1.Question[0] = shared.Question[0]
 	msg2.Question[0] = shared.Question[0]
 
-	server1 := &config.UpstreamServer{Address: addr1, Protocol: config.ProtoUDP, CapsGuard: true}
-	server2 := &config.UpstreamServer{Address: addr2, Protocol: config.ProtoUDP, CapsGuard: true}
+	server1 := &config.UpstreamServer{Address: addr1, Protocol: config.ProtoUDP, Defense: []string{config.DefenseCapsguard}}
+	server2 := &config.UpstreamServer{Address: addr2, Protocol: config.ProtoUDP, Defense: []string{config.DefenseCapsguard}}
 
 	ctx := context.Background()
 	var wg sync.WaitGroup
@@ -263,7 +263,7 @@ func TestExecuteQuery_CapsGuard_PTRExempt(t *testing.T) {
 
 	client := New()
 	defer client.Close()
-	server := &config.UpstreamServer{Address: addr, Protocol: config.ProtoUDP, CapsGuard: true}
+	server := &config.UpstreamServer{Address: addr, Protocol: config.ProtoUDP, Defense: []string{config.DefenseCapsguard}}
 
 	msg := new(dns.Msg)
 	msg.ID = 0x1234
@@ -285,7 +285,7 @@ func TestExecuteQuery_CapsGuard_NoLettersNotRandomized(t *testing.T) {
 
 	client := New()
 	defer client.Close()
-	server := &config.UpstreamServer{Address: addr, Protocol: config.ProtoUDP, CapsGuard: true}
+	server := &config.UpstreamServer{Address: addr, Protocol: config.ProtoUDP, Defense: []string{config.DefenseCapsguard}}
 
 	const name = "12345.67890."
 	res := client.ExecuteQuery(context.Background(), queryA(name), server)

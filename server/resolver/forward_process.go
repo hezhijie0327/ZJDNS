@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"zjdns/config"
 	"zjdns/edns"
-	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
 	"zjdns/server/resolver/dnssec"
@@ -70,7 +69,7 @@ func captureUpstreamEDE(lastEDE *atomic.Pointer[dns.EDE], resp *dns.Msg, serverA
 // where hijacking is impossible and first-wins needs no defense gating.
 // DNSCrypt carries its own crypto on the DNS layer — not a TLS transport.
 func isSecureUpstream(server *config.UpstreamServer) bool {
-	return zdnsutil.IsSecureProtocol(server.Protocol) &&
+	return config.IsSecureProtocol(server.Protocol) &&
 		server.Protocol != config.ProtoDNSCrypt &&
 		server.Protocol != config.ProtoDNSCryptTCP
 }

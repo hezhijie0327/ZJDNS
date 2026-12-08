@@ -83,8 +83,8 @@ func relayClient(t *testing.T) *net.UDPConn {
 func relayServer(t *testing.T, cfg *config.Anonymized) *Server {
 	t.Helper()
 	certCfg := testCfg()
-	certCfg.Anonymized = cfg
-	srv, err := New(certCfg, "0", "2.dnscrypt-cert.example.com", nil)
+	anonymized := cfg
+	srv, err := New(certCfg, anonymized, "0", "2.dnscrypt-cert.example.com", nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

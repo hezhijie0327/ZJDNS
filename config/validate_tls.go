@@ -17,23 +17,11 @@ import (
 
 func validateTLSCertificateConfig(cfg *ServerConfig) error {
 	tlsCert := &cfg.Server.Certificate.TLS
-	proto := &cfg.Server.Protocol
-
-	// Any TLS-family listener requires the TLS certificate material: QUIC/
-	// DTLS/HTTP3/ODOH share it (see server/protocols.go — every TLS-family
-	// listener is gated on Certificate.TLS.IsEnabled()), and without it the
-	// listener is silently NOT created — the operator thinks DoT is up while
-	// the port never listens.  Reject at validation time instead.
-	tlsEnabled := proto.TLS != "" || proto.QUIC != "" || proto.HTTPS.Port != "" || proto.HTTP3.Port != "" || proto.DTLS != "" || proto.ODOH.Port != ""
-	if tlsEnabled && !tlsCert.IsEnabled() {
-		return errors.New("certificate.tls must be configured (cert_file+key_file or self_signed) when tls-family protocols (tls/quic/https/http3/dtls/odoh) are enabled — otherwise their listeners are silently not created")
-	}
+	// Material is validated only when some listener consumes it (descriptor
+	// CertID "tls": tls/quic/https/http3/dtls/odoh).  Certificate PRESENCE
+	// is enforced by validateListeners — without it the listener would
+	// silently not start.
 	if !tlsCert.IsEnabled() {
-		return nil
-	}
-
-	// Only require cert validation if at least one TLS-based protocol is enabled.
-	if !tlsEnabled {
 		return nil
 	}
 
@@ -71,13 +59,12 @@ func validateTLCPCertificateConfig(cfg *ServerConfig) error {
 		return nil
 	}
 
-	// Only require cert validation if at least one TLCP protocol is enabled.
-	proto := &cfg.Server.Protocol
-	// Mirror the runtime TLCP-server gate (server/protocols.go): DTLCP rides
-	// the same SM2 certificate pair — without the gate a DTLCP-only config
-	// would silently skip certificate validation and then silently not listen.
-	tlcpEnabled := proto.TLCP != "" || proto.HTTPTLCP.Port != "" || proto.DTLCP != ""
-	if !tlcpEnabled {
+	// Only require cert validation if at least one listener consumes the
+	// TLCP certificate block (descriptor CertID "tlcp": tlcp/http-tlcp/
+	// dtlcp ride the same SM2 pair — without the gate a DTLCP-only config
+	// would silently skip certificate validation and then silently not
+	// listen).
+	if !listenerCertEnabled(cfg, "tlcp") {
 		return nil
 	}
 
@@ -119,17 +106,21 @@ func validateTLCPCertificateConfig(cfg *ServerConfig) error {
 }
 
 func validateCertDomain(cfg *ServerConfig) error {
-	proto := &cfg.Server.Protocol
 	cert := &cfg.Server.Certificate
 
-	needsDomain := proto.TLS != "" || proto.QUIC != "" || proto.HTTPS.Port != "" || proto.HTTP3.Port != "" ||
-		proto.TLCP != "" || proto.HTTPTLCP.Port != "" || proto.DTLS != "" || proto.DTLCP != "" || proto.DNSCrypt != ""
+	needsDomain := false
+	for i := range cfg.Server.Listeners {
+		if d, ok := Protocol(cfg.Server.Listeners[i].Proto); ok && d.CertID != "" {
+			needsDomain = true
+			break
+		}
+	}
 	if !needsDomain {
 		return nil
 	}
 
 	if cert.Domain == "" {
-		return errors.New("certificate.domain is required when secure protocols (tls/quic/https/http3/tlcp/http_tlcp/dtls/dtlcp/dnscrypt) are enabled")
+		return errors.New("certificate.domain is required when certificate-consuming listeners (tls-family/tlcp-family/dnscrypt) are enabled")
 	}
 	return nil
 }

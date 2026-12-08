@@ -69,16 +69,6 @@ func BenchmarkCompressDecompressRoundTrip(b *testing.B) {
 
 // ── Domain helpers ───────────────────────────────────────────────────────────
 
-func BenchmarkIsSecureProtocol(b *testing.B) {
-	protos := []string{"tls", "quic", "https", "http3", "dtls", "tlcp", "http-tlcp", "dtlcp", "udp", "tcp"}
-	b.ResetTimer()
-	for b.Loop() {
-		for _, p := range protos {
-			_ = IsSecureProtocol(p)
-		}
-	}
-}
-
 func BenchmarkExtractIP(b *testing.B) {
 	a := &dns.A{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("192.0.2.1")}
 	b.ResetTimer()

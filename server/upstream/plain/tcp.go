@@ -35,7 +35,7 @@ func (c *Client) ExecuteTCP(ctx context.Context, msg *dns.Msg, server *config.Up
 	proxyDialer := c.getProxy(server)
 
 	segSize := 0
-	if server.Splitguard {
+	if server.HasDefense(config.DefenseSplitguard) {
 		segSize = config.DefaultSplitguardMaxSegSize
 		if log.IsDebug() {
 			log.Debugf("UPSTREAM: splitguard active for %s", server.Address)
@@ -51,7 +51,7 @@ func (c *Client) ExecuteTCP(ctx context.Context, msg *dns.Msg, server *config.Up
 		// queries must not share a connection, or one query's segmentation
 		// setting cross-applies to the other's writes (defense degradation).
 		// Worst case doubles the per-upstream pool.
-		if server.Splitguard {
+		if server.HasDefense(config.DefenseSplitguard) {
 			poolKey += "|split"
 		}
 		pc, acqErr := c.tcpPool.Acquire(ctx, poolKey, server.Address, func(dialCtx context.Context, addr string) (net.Conn, error) {

@@ -5,23 +5,24 @@ import (
 	"testing"
 )
 
-// TestValidateTLSCertificateConfig_NoCertWithTLSFamily pins the Round 6 D2
-// fix: any enabled TLS-family protocol without certificate.tls fails
+// TestValidateListeners_NoCertWithTLSFamily pins the certificate-sufficiency
+// gate: any enabled TLS-family listener without certificate.tls fails
 // validation up front — previously validation passed and the listener was
-// silently not created (server/protocols.go gates every TLS-family listener
-// on Certificate.TLS.IsEnabled()).
-func TestValidateTLSCertificateConfig_NoCertWithTLSFamily(t *testing.T) {
-	for name, set := range map[string]func(*ProtocolSettings){
-		"tls":   func(p *ProtocolSettings) { p.TLS = "853" },
-		"quic":  func(p *ProtocolSettings) { p.QUIC = "853" },
-		"https": func(p *ProtocolSettings) { p.HTTPS.Port = "443" },
-		"http3": func(p *ProtocolSettings) { p.HTTP3.Port = "443" },
-		"dtls":  func(p *ProtocolSettings) { p.DTLS = "853" },
+// silently not created (every TLS-family listener is gated on
+// Certificate.TLS.IsEnabled()).
+func TestValidateListeners_NoCertWithTLSFamily(t *testing.T) {
+	for name, proto := range map[string]string{
+		"tls":   ProtoTLS,
+		"quic":  ProtoQUIC,
+		"https": ProtoHTTPS,
+		"http3": ProtoHTTP3,
+		"dtls":  ProtoDTLS,
+		"odoh":  ProtoODOH,
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := &ServerConfig{}
-			set(&cfg.Server.Protocol)
-			err := validateTLSCertificateConfig(cfg)
+			cfg.Server.Listeners = []ListenerConfig{{Proto: proto, Port: "853"}}
+			err := validateListeners(cfg)
 			if err == nil {
 				t.Fatalf("%s listener without certificate.tls passed validation — the listener would silently never be created", name)
 			}
@@ -34,11 +35,11 @@ func TestValidateTLSCertificateConfig_NoCertWithTLSFamily(t *testing.T) {
 
 // TestValidateTLSCertificateConfig_DTLSOnlyBadCertPath pins the DTLS gap: a
 // DTLS-only deployment's cert/key files must run the same checks as every
-// other TLS-family protocol (DTLS was missing from tlsEnabled, deferring file
-// errors to listener init).
+// other TLS-family protocol (DTLS was missing from the family list, deferring
+// file errors to listener init).
 func TestValidateTLSCertificateConfig_DTLSOnlyBadCertPath(t *testing.T) {
 	cfg := &ServerConfig{}
-	cfg.Server.Protocol.DTLS = "853"
+	cfg.Server.Listeners = []ListenerConfig{{Proto: ProtoDTLS, Port: "853"}}
 	cfg.Server.Certificate.TLS = TLSCertificate{CertFile: "/nonexistent/cert.pem", KeyFile: "/nonexistent/key.pem"}
 	err := validateTLSCertificateConfig(cfg)
 	if err == nil {
@@ -46,5 +47,32 @@ func TestValidateTLSCertificateConfig_DTLSOnlyBadCertPath(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("error = %v, want the cert-file-not-found path", err)
+	}
+}
+
+// TestValidateListeners_TLCPCertGate pins the same gate for the TLCP family.
+func TestValidateListeners_TLCPCertGate(t *testing.T) {
+	cfg := &ServerConfig{}
+	cfg.Server.Listeners = []ListenerConfig{{Proto: ProtoDTLCP, Port: "853"}}
+	err := validateListeners(cfg)
+	if err == nil {
+		t.Fatal("dtlcp listener without certificate.tlcp passed validation")
+	}
+	if !strings.Contains(err.Error(), "certificate.tlcp") {
+		t.Fatalf("error = %v, want a certificate.tlcp requirement", err)
+	}
+}
+
+// TestValidateListeners_UnknownProtoAndDuplicate pins the table-driven
+// listener checks.
+func TestValidateListeners_UnknownProtoAndDuplicate(t *testing.T) {
+	cfg := &ServerConfig{}
+	cfg.Server.Listeners = []ListenerConfig{{Proto: "bogus"}}
+	if err := validateListeners(cfg); err == nil || !strings.Contains(err.Error(), "unknown proto") {
+		t.Fatalf("unknown proto error = %v", err)
+	}
+	cfg.Server.Listeners = []ListenerConfig{{Proto: ProtoUDP}, {Proto: ProtoUDP}}
+	if err := validateListeners(cfg); err == nil || !strings.Contains(err.Error(), "duplicate proto") {
+		t.Fatalf("duplicate proto error = %v", err)
 	}
 }

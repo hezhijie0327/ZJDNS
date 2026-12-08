@@ -67,7 +67,7 @@ func (c *Client) WarmUpConnections(ctx context.Context, servers []config.Upstrea
 			continue
 		}
 		protocol := strings.ToLower(servers[i].Protocol)
-		if !zdnsutil.IsSecureProtocol(protocol) {
+		if !config.IsSecureProtocol(protocol) {
 			continue
 		}
 		// Copy the element: the goroutine must own its data — a pointer into

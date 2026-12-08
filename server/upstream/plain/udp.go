@@ -19,7 +19,7 @@ import (
 )
 
 // ExecuteUDP sends a DNS query over UDP to the upstream server, optionally
-// routing through a SOCKS5 proxy. When server.Spoofguard is true, uses raw
+// routing through a SOCKS5 proxy. When server.HasDefense(config.DefenseSpoofguard) is true, uses raw
 // socket multi-read to capture both GFW-injected fakes and the real response,
 // returning the best candidate (EDNS preferred, richer answer wins, random
 // tie-break).  The boolean reports a positive per-query defense verification:
@@ -46,7 +46,7 @@ func (c *Client) ExecuteUDP(ctx context.Context, msg *dns.Msg, server *config.Up
 		(dns.RRToType(msg.Question[0]) == dns.TypeA ||
 			dns.RRToType(msg.Question[0]) == dns.TypeAAAA)
 
-	if isAQtype && (server.Spoofguard || server.HopGuard || server.CapsGuard) {
+	if isAQtype && (server.HasDefense(config.DefenseSpoofguard) || server.HasDefense(config.DefenseHopguard) || server.HasDefense(config.DefenseCapsguard)) {
 		if c.udpPool != nil {
 			// Pooled collect mode — readLoop captures the IP TTL via
 			// control messages, so both spoofguard and hopguard run over
@@ -200,7 +200,7 @@ func (c *Client) acquireUDP(ctx context.Context, addr, proxy string, wantTTL boo
 // baseline plus this datagram's captured TTL passing the fingerprint window —
 // an armed baseline alone never clears a datagram.
 func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, bool, error) {
-	uc, err := c.acquireUDP(ctx, server.Address, server.Proxy, server.HopGuard, c.getProxy(server))
+	uc, err := c.acquireUDP(ctx, server.Address, server.Proxy, server.HasDefense(config.DefenseHopguard), c.getProxy(server))
 	if err != nil {
 		return nil, false, err
 	}
@@ -261,7 +261,7 @@ func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *con
 	// capture gates this exact datagram against the armed fingerprint.  TTL
 	// 0 (capture unavailable) is never a positive verification.
 	var hg *defense.HopGuard
-	if server.HopGuard {
+	if server.HasDefense(config.DefenseHopguard) {
 		hg = c.hopGuard
 	}
 	verified := hg != nil && hg.Confident(server.Address) && respTTL != 0 && hg.Validate(server.Address, respTTL)
@@ -280,7 +280,7 @@ func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *con
 // winner (capture miss) under an armed baseline is not a positive
 // verification.
 func (c *Client) executeUDPCollect(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, bool, error) {
-	uc, err := c.acquireUDP(ctx, server.Address, server.Proxy, server.HopGuard, c.getProxy(server))
+	uc, err := c.acquireUDP(ctx, server.Address, server.Proxy, server.HasDefense(config.DefenseHopguard), c.getProxy(server))
 	if err != nil {
 		return nil, false, err
 	}
@@ -290,7 +290,7 @@ func (c *Client) executeUDPCollect(ctx context.Context, msg *dns.Msg, server *co
 	// degrades to spoofguard-only behaviour: TTL=0 passes Validate and
 	// never becomes confident.
 	var hg *defense.HopGuard
-	if server.HopGuard {
+	if server.HasDefense(config.DefenseHopguard) {
 		hg = c.hopGuard
 		if uc.Capture() == nil {
 			// nil capture is the defined degradation (proxy relays, non-unix
@@ -444,7 +444,7 @@ func (c *Client) executeUDPCollect(ctx context.Context, msg *dns.Msg, server *co
 					continue
 				}
 				ttlConfident := hg != nil && hg.Confident(server.Address) && pkt.TTL != 0
-				resp := sg.processPacket(pkt.Data, len(pkt.Data), msg, server.Address, ttlConfident, pkt.TTL, server.Spoofguard)
+				resp := sg.processPacket(pkt.Data, len(pkt.Data), msg, server.Address, ttlConfident, pkt.TTL, server.HasDefense(config.DefenseSpoofguard))
 				pkt.Release()
 				if resp != nil {
 					// Safe: fast-return (AN≥2/NS>0/AD=1), TTL-confident EDNS,

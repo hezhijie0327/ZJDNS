@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 
-	zdnsutil "zjdns/internal/dnsutil"
 	zstamp "zjdns/internal/stamp"
 
 	"codeberg.org/miekg/dns"
@@ -95,14 +94,14 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 		}
 
 		// Generic server_name requirement for encrypted transports.
-		if zdnsutil.IsSecureProtocol(protocol) && server.ServerName == "" && !strings.HasPrefix(server.Address, "sdns://") {
+		if IsSecureProtocol(protocol) && server.ServerName == "" && !strings.HasPrefix(server.Address, "sdns://") {
 			return fmt.Errorf("upstream server %d using %s requires server_name", i, server.Protocol)
 		}
 
 		// Validate privacy profile for TLS-based protocols.
 		// Strict mode (default) rejects skip_tls_verify; opportunistic allows it.
 		// DNSCrypt has its own key infrastructure and doesn't use TLS certificates.
-		if zdnsutil.IsSecureProtocol(protocol) && server.PrivacyProfile == PrivacyProfileStrict && server.SkipTLSVerify &&
+		if IsSecureProtocol(protocol) && server.PrivacyProfile == PrivacyProfileStrict && server.SkipTLSVerify &&
 			protocol != ProtoDNSCrypt && protocol != ProtoDNSCryptTCP {
 			return fmt.Errorf("upstream server %d: privacy_profile=strict requires skip_tls_verify=false", i)
 		}

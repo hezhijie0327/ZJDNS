@@ -127,7 +127,7 @@ func (s *Server) hasClientMagic(b []byte) bool {
 	return false
 }
 
-func New(certificateCfg *config.DNSCryptCertificate, port, providerName string, store *statestore.Namespace) (*Server, error) {
+func New(certificateCfg *config.DNSCryptCertificate, anonymized *config.Anonymized, port, providerName string, store *statestore.Namespace) (*Server, error) {
 	// ── Signing identity ───────────────────────────────────────────────────
 	// Explicit keys are required — like TLS requires a certificate.  The
 	// Ed25519 identity is pinned in config so the sdns:// stamp stays valid
@@ -225,7 +225,7 @@ func New(certificateCfg *config.DNSCryptCertificate, port, providerName string, 
 	if port == "" {
 		port = config.DefaultDNSCryptPort
 	}
-	relay, err := newRelayConfig(certificateCfg.Anonymized, port)
+	relay, err := newRelayConfig(anonymized, port)
 	if err != nil {
 		return nil, err
 	}

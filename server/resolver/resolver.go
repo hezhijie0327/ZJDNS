@@ -292,11 +292,11 @@ func (r *Resolver) ConfigureServers(servers []config.UpstreamServer) {
 			if s.Proxy != "" {
 				r.recursiveProxyURL = s.Proxy
 			}
-			r.recursive.spoofguard = r.recursive.spoofguard || s.Spoofguard
-			r.recursive.splitguard = r.recursive.splitguard || s.Splitguard
-			r.recursive.poisonguard = r.recursive.poisonguard || s.Poisonguard
-			r.recursive.hopguard = r.recursive.hopguard || s.HopGuard
-			r.recursive.capsguard = r.recursive.capsguard || s.CapsGuard
+			r.recursive.spoofguard = r.recursive.spoofguard || s.HasDefense(config.DefenseSpoofguard)
+			r.recursive.splitguard = r.recursive.splitguard || s.HasDefense(config.DefenseSplitguard)
+			r.recursive.poisonguard = r.recursive.poisonguard || s.HasDefense(config.DefensePoisonguard)
+			r.recursive.hopguard = r.recursive.hopguard || s.HasDefense(config.DefenseHopguard)
+			r.recursive.capsguard = r.recursive.capsguard || s.HasDefense(config.DefenseCapsguard)
 			// RFC 10029: the recursive walk bundles the configured types via
 			// MQTYPE-Query when querying authorities.  Multiple recursive
 			// upstreams concatenate here — dedup so the outbound

@@ -68,8 +68,10 @@ func NewDefaultServerConfig() *ServerConfig {
 	cfg := &ServerConfig{}
 	cfg.Server.LogLevel = log.DefaultLevel
 
-	cfg.Server.Protocol.UDP = DefaultUDPPort
-	cfg.Server.Protocol.TCP = DefaultTCPPort
+	cfg.Server.Listeners = []ListenerConfig{
+		{Proto: ProtoUDP, Port: DefaultUDPPort},
+		{Proto: ProtoTCP, Port: DefaultTCPPort},
+	}
 
 	cfg.Server.Features.ECS = ECSConfig{IPv4: "auto", IPv6: "auto"}
 	cfg.Server.Features.DNSSECEnforce = true

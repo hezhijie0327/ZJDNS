@@ -53,19 +53,6 @@ var dangerousPrefixes = []string{"/etc/", "/proc/", "/sys/", "/dev/", "/run/"}
 // CPU amplification under load).
 var reportedPanics sync.Map
 
-// IsSecureProtocol reports whether the protocol is an encrypted DNS transport.
-// Accepts the config.Proto* constant values (e.g. "tls", "quic", "dnscrypt").
-// Strings are hardcoded because this internal package cannot import the config
-// package.  Keep in sync with the Proto* constants in config/defaults.go.
-func IsSecureProtocol(protocol string) bool {
-	switch protocol {
-	case "tls", "quic", "https", "http3", "odoh", "dtls", "tlcp", "http-tlcp", "odoh-tlcp", "odoh3", "dtlcp", "dnscrypt", "dnscrypt-tcp":
-		return true
-	default:
-		return false
-	}
-}
-
 // CloseWithLog closes a resource and logs any error that occurs.
 // The prefix parameter sets the log component prefix (e.g., "SERVER", "TLS").
 // A resource that is already closed is the intended end state, not a

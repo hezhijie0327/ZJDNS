@@ -21,7 +21,7 @@ import (
 // the pre-packed plaintext must be byte-identical to the fields path
 // plaintext, and at least as long as the original wire.
 func TestEncrypt_PrePackedResponse(t *testing.T) {
-	srv, err := New(testCfg(), "0", "2.dnscrypt-cert.example.com", nil)
+	srv, err := New(testCfg(), nil, "0", "2.dnscrypt-cert.example.com", nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

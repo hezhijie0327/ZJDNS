@@ -185,7 +185,7 @@ func (c *Client) ExecuteQuery(ctx context.Context, msg *dns.Msg, server *config.
 	randomized := false
 	var randName string
 	qtype := uint16(0)
-	if server.CapsGuard && original != "" && !c.capsDisabled(server.Address) {
+	if server.HasDefense(config.DefenseCapsguard) && original != "" && !c.capsDisabled(server.Address) {
 		qtype = dns.RRToType(msg.Question[0])
 		randName = defense.RandomizeCase(original)
 		if randName != original {

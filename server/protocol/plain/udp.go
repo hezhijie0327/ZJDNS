@@ -58,11 +58,11 @@ type udpResponseWriter struct {
 // startUDP launches the hand-rolled sharded UDP listener serving udpHandler
 // (the server bridge).  The listener's design rationale lives in udpListener.
 func (s *Server) startUDP(g Group, ctx context.Context, handler dns.Handler) error {
-	if s.config.Server.Protocol.UDP == "" {
+	if s.config.Listener("udp").Port == "" {
 		return nil
 	}
 
-	addrs, err := zdnsutil.ResolveBindAddrs(config.ProtoUDP, s.config.Server.Protocol.UDP)
+	addrs, err := zdnsutil.ResolveBindAddrs(config.ProtoUDP, s.config.Listener("udp").Port)
 	if err != nil {
 		return fmt.Errorf("UDP address resolution: %w", err)
 	}

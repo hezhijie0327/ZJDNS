@@ -27,60 +27,62 @@ import (
 // certificate, invalid port) is a configuration error, not something to
 // silently skip.
 func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Handler) error {
+	// TRANSIENT per-listener view (dies with the P4/P5 wiring rewrite).
+	proto := legacyProtocolOf(cfg)
 	// Detect shared ports early so protocol servers can coordinate:
 	//   - TCP 443: HTTPS + HTTPoverTLCP + DNSCrypt (any subset ≥2)
 	//   - TCP 853: TLS(DoT) + TLCP(DoT) (record-layer demux)
 	//   - UDP:     any combination of QUIC(DoQ), DTLS, DTLCP, DNSCrypt, HTTP3
-	wantShared := cfg.Server.Protocol.HTTPS.Port != "" &&
+	wantShared := proto.HTTPS.Port != "" &&
 		cfg.Server.Certificate.TLS.IsEnabled() &&
-		((cfg.Server.Protocol.HTTPS.Port == cfg.Server.Protocol.HTTPTLCP.Port && cfg.Server.Certificate.TLCP.IsEnabled()) ||
-			(cfg.Server.Protocol.DNSCrypt != "" && cfg.Server.Protocol.DNSCrypt == cfg.Server.Protocol.HTTPS.Port &&
+		((proto.HTTPS.Port == proto.HTTPTLCP.Port && cfg.Server.Certificate.TLCP.IsEnabled()) ||
+			(proto.DNSCrypt != "" && proto.DNSCrypt == proto.HTTPS.Port &&
 				cfg.Server.Certificate.DNSCrypt.PublicKey != "" && cfg.Server.Certificate.DNSCrypt.PrivateKey != ""))
-	wantSharedDOT := cfg.Server.Protocol.TLS != "" &&
-		cfg.Server.Protocol.TLS == cfg.Server.Protocol.TLCP &&
+	wantSharedDOT := proto.TLS != "" &&
+		proto.TLS == proto.TLCP &&
 		cfg.Server.Certificate.TLS.IsEnabled() &&
 		cfg.Server.Certificate.TLCP.IsEnabled()
 	// UDP port sharing: detect per-protocol-pair sharing.
 	// Each combination only checks the certificates it actually needs:
 	// QUIC/DTLS/HTTP3 use TLS certs; DTLCP/DTLCP use TLCP certs.
-	dtlsDTLCPShare := cfg.Server.Protocol.DTLS != "" &&
-		cfg.Server.Protocol.DTLS == cfg.Server.Protocol.DTLCP &&
+	dtlsDTLCPShare := proto.DTLS != "" &&
+		proto.DTLS == proto.DTLCP &&
 		cfg.Server.Certificate.TLS.IsEnabled() && cfg.Server.Certificate.TLCP.IsEnabled()
-	quicDTLSShare := cfg.Server.Protocol.QUIC != "" &&
-		cfg.Server.Protocol.QUIC == cfg.Server.Protocol.DTLS &&
+	quicDTLSShare := proto.QUIC != "" &&
+		proto.QUIC == proto.DTLS &&
 		cfg.Server.Certificate.TLS.IsEnabled()
-	quicDTLCPShare := cfg.Server.Protocol.QUIC != "" &&
-		cfg.Server.Protocol.QUIC == cfg.Server.Protocol.DTLCP &&
+	quicDTLCPShare := proto.QUIC != "" &&
+		proto.QUIC == proto.DTLCP &&
 		cfg.Server.Certificate.TLS.IsEnabled() && cfg.Server.Certificate.TLCP.IsEnabled()
 
 	// DNSCrypt shared-port detection:
 	//   - TCP 443: DNSCrypt + DoH + HTTPoverTLCP (length-prefix demux)
 	//   - UDP:     DNSCrypt + QUIC/DTLS/DTLCP/HTTP3 (client-magic demux)
-	dnsCryptReady := cfg.Server.Protocol.DNSCrypt != "" &&
+	dnsCryptReady := proto.DNSCrypt != "" &&
 		cfg.Server.Certificate.DNSCrypt.PublicKey != "" &&
 		cfg.Server.Certificate.DNSCrypt.PrivateKey != ""
 	wantSharedDNSTCP := dnsCryptReady &&
-		cfg.Server.Protocol.DNSCrypt == cfg.Server.Protocol.HTTPS.Port
+		proto.DNSCrypt == proto.HTTPS.Port
 	wantSharedDNSUDP := dnsCryptReady &&
-		(cfg.Server.Protocol.DNSCrypt == cfg.Server.Protocol.QUIC ||
-			cfg.Server.Protocol.DNSCrypt == cfg.Server.Protocol.HTTP3.Port ||
-			cfg.Server.Protocol.DNSCrypt == cfg.Server.Protocol.DTLS ||
-			cfg.Server.Protocol.DNSCrypt == cfg.Server.Protocol.DTLCP)
+		(proto.DNSCrypt == proto.QUIC ||
+			proto.DNSCrypt == proto.HTTP3.Port ||
+			proto.DNSCrypt == proto.DTLS ||
+			proto.DNSCrypt == proto.DTLCP)
 	// wantSharedUDP: true when ANY two UDP protocols share a port.
 	wantSharedUDP := dtlsDTLCPShare || quicDTLSShare || quicDTLCPShare || wantSharedDNSUDP
 
 	// Per-protocol "port is shared" checks for skip flags and handler wiring.
 	// Each is true when the protocol's UDP port has ≥2 protocols on it.
-	quicPortShared := (cfg.Server.Protocol.QUIC != "") &&
-		(cfg.Server.Protocol.QUIC == cfg.Server.Protocol.DTLS ||
-			cfg.Server.Protocol.QUIC == cfg.Server.Protocol.DTLCP ||
-			(dnsCryptReady && cfg.Server.Protocol.QUIC == cfg.Server.Protocol.DNSCrypt))
-	dtlsPortShared := (cfg.Server.Protocol.DTLS != "") &&
-		(cfg.Server.Protocol.DTLS == cfg.Server.Protocol.QUIC ||
-			cfg.Server.Protocol.DTLS == cfg.Server.Protocol.DTLCP ||
-			(dnsCryptReady && cfg.Server.Protocol.DTLS == cfg.Server.Protocol.DNSCrypt))
-	http3PortShared := (cfg.Server.Protocol.HTTP3.Port != "") &&
-		(dnsCryptReady && cfg.Server.Protocol.HTTP3.Port == cfg.Server.Protocol.DNSCrypt)
+	quicPortShared := (proto.QUIC != "") &&
+		(proto.QUIC == proto.DTLS ||
+			proto.QUIC == proto.DTLCP ||
+			(dnsCryptReady && proto.QUIC == proto.DNSCrypt))
+	dtlsPortShared := (proto.DTLS != "") &&
+		(proto.DTLS == proto.QUIC ||
+			proto.DTLS == proto.DTLCP ||
+			(dnsCryptReady && proto.DTLS == proto.DNSCrypt))
+	http3PortShared := (proto.HTTP3.Port != "") &&
+		(dnsCryptReady && proto.HTTP3.Port == proto.DNSCrypt)
 
 	// Parse the trusted-proxy list once for all HTTP-based listeners (DoH,
 	// DoH3, HTTPTLCP).  Load-time validation already rejects bad entries.
@@ -96,8 +98,8 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 	// that routes one of its families: the TLS server (TLS + QUIC families
 	// and the standalone listener) and the HTTP-over-TLCP server (TLCP
 	// family), all as plain HTTP middlewares/handlers.
-	if cfg.Server.Protocol.ODOH.Port != "" || cfg.Server.Protocol.ODOH3.Port != "" || cfg.Server.Protocol.ODOHTLCP.Port != "" {
-		p := &cfg.Server.Protocol
+	if proto.ODOH.Port != "" || proto.ODOH3.Port != "" || proto.ODOHTLCP.Port != "" {
+		p := legacyProtocolOf(cfg)
 		s.odoh, err = odoh.New(h, trustedProxies, &odoh.Config{
 			TLS:           odohFamilyConfig(&p.ODOH, p.ODOH.Port == p.HTTPS.Port),
 			QUIC:          odohFamilyConfig(&p.ODOH3, true),
@@ -113,13 +115,13 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 
 	if cfg.Server.Certificate.TLS.IsEnabled() {
 		tlsCfg := tls.Config{
-			TLSPort:       cfg.Server.Protocol.TLS,
-			QUICPort:      cfg.Server.Protocol.QUIC,
-			DTLSPort:      cfg.Server.Protocol.DTLS,
-			HTTPSPort:     cfg.Server.Protocol.HTTPS.Port,
-			HTTP3Port:     cfg.Server.Protocol.HTTP3.Port,
-			HTTPSEndpoint: cfg.Server.Protocol.HTTPS.Endpoint,
-			HTTP3Endpoint: cfg.Server.Protocol.HTTP3.Endpoint,
+			TLSPort:       proto.TLS,
+			QUICPort:      proto.QUIC,
+			DTLSPort:      proto.DTLS,
+			HTTPSPort:     proto.HTTPS.Port,
+			HTTP3Port:     proto.HTTP3.Port,
+			HTTPSEndpoint: proto.HTTPS.Endpoint,
+			HTTP3Endpoint: proto.HTTP3.Endpoint,
 
 			// The oDoH middlewares are plain http middlewares — the tls
 			// server never sees the service behind them.
@@ -174,17 +176,17 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 
 	// Create the TLCP server before the shared Manager so that TLCP-side
 	// handlers can be wired into the shared config.
-	if cfg.Server.Certificate.TLCP.IsEnabled() && (cfg.Server.Protocol.TLCP != "" || cfg.Server.Protocol.HTTPTLCP.Port != "" || cfg.Server.Protocol.DTLCP != "") {
+	if cfg.Server.Certificate.TLCP.IsEnabled() && (proto.TLCP != "" || proto.HTTPTLCP.Port != "" || proto.DTLCP != "") {
 		if st := s.odoh.TLCPStatus(); st.Enabled {
 			log.Infof("TLCP: oDoH served on the DoH-TLCP listener (port %s, mode %s, target %s)", st.Port, st.Mode, st.TargetPath)
 		}
 		tlcpSrv, err := servertlcp.New(&servertlcp.Options{
 			Certificate: &cfg.Server.Certificate.TLCP,
 			Domain:      cfg.Server.Certificate.Domain,
-			DOTPort:     cfg.Server.Protocol.TLCP,
-			DOHPort:     cfg.Server.Protocol.HTTPTLCP.Port,
-			DOHEndpoint: cfg.Server.Protocol.HTTPTLCP.Endpoint,
-			DTLCPPort:   cfg.Server.Protocol.DTLCP,
+			DOTPort:     proto.TLCP,
+			DOHPort:     proto.HTTPTLCP.Port,
+			DOHEndpoint: proto.HTTPTLCP.Endpoint,
+			DTLCPPort:   proto.DTLCP,
 			// The odoh_tlcp family rides the DoH-TLCP listener: the TLCP
 			// server wraps its DoH handler with the service's middleware
 			// (validation pins odoh_tlcp.port to http_tlcp.port).
@@ -200,11 +202,11 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 
 	// Create the DNSCrypt server BEFORE the shared Manager so that its
 	// callbacks can be wired into the shared config.
-	if cfg.Server.Protocol.DNSCrypt != "" {
+	if proto.DNSCrypt != "" {
 		providerName := cfg.Server.Certificate.DNSCrypt.ProviderName(cfg.Server.Certificate.Domain)
 		// The unified state file keeps the identity + cert windows in its
 		// dnscrypt namespace (nil namespace = identity re-minted per run).
-		dnscryptSrv, err := serverdnscrypt.New(&cfg.Server.Certificate.DNSCrypt, cfg.Server.Protocol.DNSCrypt, providerName, s.stateNS.dnscrypt)
+		dnscryptSrv, err := serverdnscrypt.New(&cfg.Server.Certificate.DNSCrypt, proto.AnonymizedRelay, proto.DNSCrypt, providerName, s.stateNS.dnscrypt)
 		if err != nil {
 			return fmt.Errorf("DNSCrypt server init: %w", err)
 		}
@@ -224,13 +226,13 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 		tcpGroups := make([]shared.TCPGroup, 0, 2)
 		if wantShared {
 			g := shared.TCPGroup{
-				Port:       cfg.Server.Protocol.HTTPS.Port,
+				Port:       proto.HTTPS.Port,
 				TLSCfg:     s.tls.ETLSConfigForDOH(),
 				NextProtos: config.NextProtoDOH,
 				DOHHandler: s.tls.DOHHandler(),
 				WrapConn:   wrapConn,
 			}
-			if s.tlcpServer != nil && cfg.Server.Protocol.HTTPTLCP.Port == cfg.Server.Protocol.HTTPS.Port {
+			if s.tlcpServer != nil && proto.HTTPTLCP.Port == proto.HTTPS.Port {
 				// The mux serves HTTPoverTLCP on this port — the standalone
 				// DoH-TLCP listener would EADDRINUSE.  DoH-TLCP joins ONLY
 				// when its configured port IS this group's port: attaching it
@@ -251,7 +253,7 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 			// standalone TLCP DoT bind (tls.Server gets SkipDOT above).
 			s.tlcpServer.SkipDOT = true
 			tcpGroups = append(tcpGroups, shared.TCPGroup{
-				Port:       cfg.Server.Protocol.TLS,
+				Port:       proto.TLS,
 				TLSCfg:     s.tls.ETLSConfigForDOH(),
 				NextProtos: config.NextProtoDOT,
 				DOTHandler: s.tls.HandleDOTFromListener,
@@ -266,40 +268,40 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 			// attaching handlers whose configured port differed from it
 			// double-bound ports (REUSEPORT group vs standalone bind) or
 			// served protocols on ports they were not configured for.
-			dtlcpShared := cfg.Server.Protocol.DTLCP != "" &&
+			dtlcpShared := proto.DTLCP != "" &&
 				(dtlsDTLCPShare || quicDTLCPShare ||
-					(wantSharedDNSUDP && cfg.Server.Protocol.DTLCP == cfg.Server.Protocol.DNSCrypt))
+					(wantSharedDNSUDP && proto.DTLCP == proto.DNSCrypt))
 			sharedPorts := make(map[string]struct{}, 2)
 			addSharedPort := func(p string) { sharedPorts[p] = struct{}{} }
 			if quicPortShared {
-				addSharedPort(cfg.Server.Protocol.QUIC)
+				addSharedPort(proto.QUIC)
 			}
 			if dtlsPortShared {
-				addSharedPort(cfg.Server.Protocol.DTLS)
+				addSharedPort(proto.DTLS)
 			}
 			if dtlcpShared {
-				addSharedPort(cfg.Server.Protocol.DTLCP)
+				addSharedPort(proto.DTLCP)
 			}
 			if wantSharedDNSUDP {
-				addSharedPort(cfg.Server.Protocol.DNSCrypt)
+				addSharedPort(proto.DNSCrypt)
 			}
 
 			udpGroups := make([]shared.UDPGroup, 0, len(sharedPorts))
 			for port := range sharedPorts {
 				g := shared.UDPGroup{Port: port}
-				if quicPortShared && cfg.Server.Protocol.QUIC == port {
+				if quicPortShared && proto.QUIC == port {
 					g.DOQHandler = s.tls.HandleDOQFromPacketConn
 				}
-				if dtlsPortShared && cfg.Server.Protocol.DTLS == port {
+				if dtlsPortShared && proto.DTLS == port {
 					g.DTLSHandler = s.tls.HandleDTLSFromPacketListener
 				}
-				if s.tlcpServer != nil && dtlcpShared && cfg.Server.Protocol.DTLCP == port {
+				if s.tlcpServer != nil && dtlcpShared && proto.DTLCP == port {
 					// The mux serves DTLCP on this UDP port — skip the
 					// standalone DTLCP bind.
 					s.tlcpServer.SkipDTLCP = true
 					g.ServeDTLCP = s.tlcpServer.ServeDTLCPClient
 				}
-				if wantSharedDNSUDP && cfg.Server.Protocol.DNSCrypt == port {
+				if wantSharedDNSUDP && proto.DNSCrypt == port {
 					g.ServeDNSCrypt = s.dnscryptServer.HandleSharedUDPPacket
 					g.ClassifyDNSCrypt = func(data []byte) string {
 						if s.dnscryptServer.HasClientMagic(data) {
@@ -307,8 +309,8 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 						}
 						return ""
 					}
-					if http3PortShared && cfg.Server.Protocol.HTTP3.Port == port {
-						if cfg.Server.Protocol.QUIC == port && quicPortShared {
+					if http3PortShared && proto.HTTP3.Port == port {
+						if proto.QUIC == port && quicPortShared {
 							// DoQ and DoH3 initial datagrams are both QUIC
 							// long headers — the demux layer cannot tell
 							// them apart, and the dispatch would route
@@ -380,7 +382,7 @@ func odohRotationPeriod(v string) time.Duration {
 // odohFamilyConfig converts one oDoH transport family's listener block to
 // the odoh service's family config; viaDOH records whether the DoH handlers
 // route it (port equality for the TLS family, inherent for the riders).
-func odohFamilyConfig(f *config.ODoHSettings, viaDOH bool) odoh.Family {
+func odohFamilyConfig(f *legacyODoH, viaDOH bool) odoh.Family {
 	return odoh.Family{
 		Port:               f.Port,
 		Mode:               f.Mode,

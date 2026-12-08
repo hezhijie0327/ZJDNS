@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"slices"
 
 	zdnsutil "zjdns/internal/dnsutil"
 )
@@ -20,7 +21,7 @@ type ServerConfig struct {
 type ServerSettings struct {
 	Pprof       string              `json:"pprof,omitzero"`
 	LogLevel    string              `json:"log_level,omitzero"`
-	Protocol    ProtocolSettings    `json:"protocol,omitzero"`
+	Listeners   []ListenerConfig    `json:"listeners,omitzero"`
 	Certificate CertificateSettings `json:"certificate,omitzero"`
 	Features    FeatureFlags        `json:"features,omitzero"`
 	// TrustedProxies lists reverse-proxy addresses (CIDR blocks or bare
@@ -37,59 +38,59 @@ type ServerSettings struct {
 	ACL ACLSettings `json:"acl,omitzero"`
 }
 
-// ProtocolSettings holds the port and endpoint configuration for every DNS
-// transport protocol that the server can listen on.  A protocol is enabled when
-// its field is non-empty; an empty/omitted field means the listener is skipped.
-type ProtocolSettings struct {
-	UDP      string        `json:"udp,omitzero"`
-	TCP      string        `json:"tcp,omitzero"`
-	TLS      string        `json:"tls,omitzero"`
-	QUIC     string        `json:"quic,omitzero"`
-	HTTPS    HTTPSEndpoint `json:"https,omitzero"`
-	HTTP3    HTTPSEndpoint `json:"http3,omitzero"`
-	TLCP     string        `json:"tlcp,omitzero"`
-	HTTPTLCP HTTPSEndpoint `json:"http_tlcp,omitzero"`
-	DTLS     string        `json:"dtls,omitzero"`
-	DTLCP    string        `json:"dtlcp,omitzero"`
-	DNSCrypt string        `json:"dnscrypt,omitzero"`
-	// ODoH serves Oblivious DoH (RFC 9230) over TLS: it rides the DoH
-	// listener when port equals protocol.https.port, otherwise binds a
-	// dedicated standalone TLS listener.
-	ODOH ODoHSettings `json:"odoh,omitzero"`
-	// ODOH3 serves oDoH over QUIC: it rides the DoH3 listener, so port must
-	// equal protocol.http3.port (validated).
-	ODOH3 ODoHSettings `json:"odoh3,omitzero"`
-	// ODOHTLCP serves oDoH over HTTP-over-TLCP: it rides the DoH-TLCP
-	// listener, so port must equal protocol.http_tlcp.port (validated).
-	ODOHTLCP ODoHSettings `json:"odoh_tlcp,omitzero"`
-}
-
-// HTTPSEndpoint holds the port and HTTP endpoint path for HTTP-based DNS
-// transports (DoH, DoH3, TLCP DoH).
-type HTTPSEndpoint struct {
-	Port     string `json:"port,omitzero"`
-	Endpoint string `json:"endpoint,omitzero"`
-}
-
-// ODoHSettings holds one oDoH transport family's listener settings: port,
-// the target/relay/configs paths, serving mode, and the relay forwarding
-// policy.  The port is the enable switch (non-empty = family served); the
-// HPKE key identity is shared by all three families and lives in
-// certificate.odoh.
-type ODoHSettings struct {
-	// Port is the family's enable switch.  odoh: rides the DoH listener
-	// when it equals protocol.https.port, otherwise binds a standalone
-	// TLS listener.  odoh3 / odoh_tlcp carry no listener of their own —
-	// the port must equal protocol.http3.port / protocol.http_tlcp.port.
+// ListenerConfig declares one inbound listener: which protocol, where to
+// bind, and which riders to mount.  Two listeners may share one port when
+// the protocol descriptors admit it (record-layer or first-datagram demux)
+// — see ProtocolDescriptor.Shares.  Riding is explicit: an odoh entry on
+// its own port is a standalone listener; an odoh rider mounted on a DoH
+// listener serves the family over that listener's record layer.
+type ListenerConfig struct {
+	// Proto selects the protocol (config.Protocol descriptor name, e.g.
+	// "udp", "doh" family names are the descriptor names: "https", "http3",
+	// "http-tlcp"...).
+	Proto string `json:"proto"`
+	// Port to bind.  Empty applies the descriptor default (53/853/443 per
+	// protocol).
 	Port string `json:"port,omitzero"`
+	// Path is the HTTP query path for HTTP-family listeners (DoH, DoH3,
+	// HTTP-over-TLCP, standalone oDoH; default /dns-query).
+	Path string `json:"path,omitzero"`
+	// Riders mounts rider services onto the listener (HTTP families only —
+	// see ProtocolDescriptor.AcceptsRiders).  Each mount carries its own
+	// settings, so the same rider may serve differently per family.
+	Riders []RiderMount `json:"riders,omitzero"`
+	// AnonymizedRelay enables the Anonymized DNSCrypt relay on the
+	// dnscrypt listener (pointer = enable switch, project pattern).  The
+	// relayed payload stays opaque; policy gates the target.
+	AnonymizedRelay *Anonymized `json:"anonymized_relay,omitzero"`
+
+	// ODoHPolicy carries the standalone odoh listener's serving settings.
+	ODoHPolicy `json:",omitzero"`
+}
+
+// RiderMount mounts one rider service on a listener.  Name selects the
+// rider ("odoh" today); the settings block is rider-specific and validated
+// per name.
+type RiderMount struct {
+	// Name is the rider key (ProtocolDescriptor.AcceptsRiders vocabulary).
+	Name string `json:"name"`
+
+	// ODoHPolicy carries the odoh rider's serving settings for this mount.
+	ODoHPolicy `json:",omitzero"`
+}
+
+// ODoHPolicy holds one oDoH serving site's settings — a standalone listener
+// entry or a rider mount; the HPKE key identity is shared by all sites and
+// lives in certificate.odoh.  Flattened into its parent JSON.
+type ODoHPolicy struct {
 	// TargetPath is the oDoH target query path (default /dns-query) — the
 	// "targetpath" the relay template carries (RFC 9230 §4.1).
 	TargetPath string `json:"target_path,omitzero"`
 	// RelayPath is the relay endpoint path (default /proxy, matching the
 	// folbricht/routedns reference).  Relay stamps advertise the path
 	// their operator chose, so override it to match whichever stamp you
-	// publish.  It must not shadow the target, configs, or the family's
-	// shared-port DoH path — the relay is matched by path before the
+	// publish.  It must not shadow the target, configs, or the ridden
+	// listener's DoH path — the relay is matched by path before the
 	// media-type dispatch.
 	RelayPath string `json:"relay_path,omitzero"`
 	// ConfigsPath is the key-config discovery path (default
@@ -187,10 +188,6 @@ type DNSCryptCertificate struct {
 	// windows stay decryptable until their certificates expire — the
 	// overlap is the certificate validity itself, no separate knob.
 	KeyRotationPeriod string `json:"key_rotation_period,omitzero"`
-	// Anonymized configures the Anonymized DNSCrypt relay target.
-	// Presence of the block enables the relay (the project-wide pattern:
-	// configured means on).
-	Anonymized *Anonymized `json:"anonymized,omitzero"`
 }
 
 // Anonymized configures the Anonymized DNSCrypt relay target: clients
@@ -298,7 +295,7 @@ type LimitSettings struct {
 // and optional matching.
 type UpstreamServer struct {
 	Address        string `json:"address,omitzero"`
-	Protocol       string `json:"protocol,omitzero"`
+	Protocol       string `json:"proto,omitzero"`
 	ServerName     string `json:"server_name,omitzero"`
 	SkipTLSVerify  bool   `json:"skip_tls_verify,omitzero"`
 	PrivacyProfile string `json:"privacy_profile,omitzero"` // "strict" (RFC 8310 §6) or "opportunistic" (§5)
@@ -320,15 +317,10 @@ type UpstreamServer struct {
 	// classical when no PQ certificate is offered.
 	PQDNSCrypt    *bool `json:"pqdnscrypt,omitzero"`
 	EphemeralKeys *bool `json:"ephemeral_keys,omitzero"` // per-query X25519 keys for forward secrecy (default true)
-	Poisonguard   bool  `json:"poisonguard,omitzero"`
-	Spoofguard    bool  `json:"spoofguard,omitzero"`
-	Splitguard    bool  `json:"splitguard,omitzero"`
-	HopGuard      bool  `json:"hopguard,omitzero"`
-	// CapsGuard randomizes the case bit of every ASCII letter in the outbound
-	// question (DNS 0x20, draft-vixie-dnsext-dns0x20-00 §5.1) and discards
-	// responses that do not echo the randomized case, retrying once with the
-	// original case.  Works over every protocol.
-	CapsGuard bool `json:"capsguard,omitzero"`
+	// Defense lists the defense middlewares composed around this upstream's
+	// transport, in application order (outermost first).  Names come from
+	// the Defense* constants; unknown names are rejected at validation.
+	Defense []string `json:"defense,omitzero"`
 	// MQType lists the QTYPE values (numeric, e.g. [1, 28] for A and AAAA)
 	// to bundle into queries via the RFC 10029 MQTYPE-Query EDNS option — an
 	// A (1) query also asks for AAAA (28).  The primary QTYPE is excluded
@@ -396,15 +388,18 @@ type LatencyProbeStep struct {
 }
 
 // DNSCryptV2Prefix is the provider name prefix for DNSCrypt v2 certificates.
-const DNSCryptV2Prefix = "2.dnscrypt-cert."
+// Defense pipeline names for UpstreamServer.Defense — each entry is a
+// transport middleware (server/transport/middleware) composed in list
+// order around the upstream.s line.
+const (
+	DefensePoisonguard = "poisonguard"
+	DefenseSpoofguard  = "spoofguard"
+	DefenseSplitguard  = "splitguard"
+	DefenseHopguard    = "hopguard"
+	DefenseCapsguard   = "capsguard"
+)
 
-// Empty reports whether the family block is absent (all fields zero): with
-// omitzero such a block is indistinguishable from an omitted one, and the
-// port is the enable switch anyway.
-func (s *ODoHSettings) Empty() bool {
-	return s.Port == "" && s.Mode == "" && s.TargetPath == "" && s.RelayPath == "" && s.ConfigsPath == "" &&
-		!s.RelayAllowPrivate && !s.RelaySkipTLSVerify && len(s.RelayAllowPorts) == 0
-}
+const DNSCryptV2Prefix = "2.dnscrypt-cert."
 
 // AggressiveNSECEnabled resolves the RFC 8198 toggle (default true).
 func (c *CacheSettings) AggressiveNSECEnabled() bool {
@@ -440,6 +435,12 @@ func (t *TLSCertificate) IsEnabled() bool {
 	return t.SelfSigned || (t.CertFile != "" && t.KeyFile != "")
 }
 
+// HasDefense reports whether the named defense middleware is configured on
+// this upstream (Defense pipeline membership).
+func (s *UpstreamServer) HasDefense(name string) bool {
+	return slices.Contains(s.Defense, name)
+}
+
 // IsRecursive reports whether the upstream server is the built-in recursive
 // resolver (Protocol = "recursive").
 func (s *UpstreamServer) IsRecursive() bool {
@@ -447,4 +448,24 @@ func (s *UpstreamServer) IsRecursive() bool {
 		return false
 	}
 	return s.Protocol == ProtoRecursive
+}
+
+// Listener returns the listener entry for proto, or nil.
+func (c *ServerConfig) Listener(proto string) *ListenerConfig {
+	for i := range c.Server.Listeners {
+		if c.Server.Listeners[i].Proto == proto {
+			return &c.Server.Listeners[i]
+		}
+	}
+	return nil
+}
+
+// Rider returns the named rider mount on the listener entry, or nil.
+func (l *ListenerConfig) Rider(name string) *RiderMount {
+	for i := range l.Riders {
+		if l.Riders[i].Name == name {
+			return &l.Riders[i]
+		}
+	}
+	return nil
 }

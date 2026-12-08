@@ -12,7 +12,7 @@ func TestEmptyPortDisablesPlainDNS(t *testing.T) {
 		},
 	}
 	// No port set — plain DNS should be skipped without error.
-	cfg.Server.Protocol.UDP = ""
+	// No udp listener entry — plain DNS is skipped without error.
 
 	srv, err := New(cfg)
 	if err != nil {
@@ -33,7 +33,7 @@ func TestPortSetAllowsPlainDNS(t *testing.T) {
 			{Protocol: config.ProtoRecursive},
 		},
 	}
-	cfg.Server.Protocol.UDP = "15353"
+	cfg.Server.Listeners = []config.ListenerConfig{{Proto: config.ProtoUDP, Port: "15353"}}
 
 	srv, err := New(cfg)
 	if err != nil {

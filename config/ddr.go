@@ -9,14 +9,7 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
-// protoDef describes a single protocol endpoint for DDR SVCB record generation.
-// Each enabled protocol contributes one entry; entries sharing the same port are
 // merged into a single SVCB record with all ALPNs.
-type protoDef struct {
-	port     string
-	alpn     string
-	endpoint string // only HTTP-based protocols
-}
 
 // aggRecord accumulates ALPNs per port during DDR SVCB aggregation.
 type aggRecord struct {
@@ -35,17 +28,19 @@ type flatRecord struct {
 
 // shouldEnableDDR checks whether DDR advertisement should be generated.
 // DDR requires a certificate domain, at least one IPv4 or IPv6 hint, and at
-// least one enabled secure protocol.
+// least one enabled protocol the descriptor table advertises (DDRAlpn).
 func shouldEnableDDR(cfg *ServerConfig) bool {
 	ddr := cfg.Server.Features.DDR
 	if cfg.Server.Certificate.Domain == "" || (ddr.IPv4 == "" && ddr.IPv6 == "") {
 		return false
 	}
-	// At least one secure protocol must be enabled — otherwise there is
-	// nothing to advertise.
-	p := cfg.Server.Protocol
-	return p.TLS != "" || p.QUIC != "" || p.HTTPS.Port != "" || p.HTTP3.Port != "" ||
-		p.DTLS != "" || p.TLCP != "" || p.DTLCP != "" || p.HTTPTLCP.Port != ""
+	for i := range cfg.Server.Listeners {
+		d, ok := Protocol(cfg.Server.Listeners[i].Proto)
+		if ok && len(d.DDRAlpn) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // addDDRRecords generates SVCB zone rules for RFC 9462 Discovery of Designated
@@ -92,41 +87,42 @@ func addDDRRecords(cfg *ServerConfig) {
 	}
 
 	ddrNames := []string{"_dns.resolver.arpa", "_dns." + domain}
-	if cfg.Server.Protocol.UDP != "" && cfg.Server.Protocol.UDP != DefaultUDPPort {
-		ddrNames = append(ddrNames, "_"+cfg.Server.Protocol.UDP+"._dns."+domain)
+	if udp := cfg.Listener(ProtoUDP); udp != nil && udp.Port != DefaultUDPPort {
+		ddrNames = append(ddrNames, "_"+udp.Port+"._dns."+domain)
 	}
 	// (The resolver.arpa NODATA rule is added in addResolverInfoRecords,
 	// AFTER the RESINFO rules — a same-name sentinel here would make
 	// hasZoneRule skip the RESINFO records entirely.)
 
-	// Build SVCB records for all enabled encrypted protocols.
-	// Each unique port gets one record; ALPNs are aggregated from all
-	// protocols that share the same port.
-	defs := []protoDef{
-		{cfg.Server.Protocol.HTTPS.Port, "h2", cfg.Server.Protocol.HTTPS.Endpoint},
-		{cfg.Server.Protocol.HTTP3.Port, "h3", cfg.Server.Protocol.HTTP3.Endpoint},
-		{cfg.Server.Protocol.HTTPTLCP.Port, "h2", cfg.Server.Protocol.HTTPTLCP.Endpoint},
-		{cfg.Server.Protocol.TLS, "dot", ""},
-		{cfg.Server.Protocol.QUIC, "doq", ""},
-		{cfg.Server.Protocol.DTLS, "dot", ""},
-		{cfg.Server.Protocol.TLCP, "dot", ""},
-		{cfg.Server.Protocol.DTLCP, "dot", ""},
-	}
-
+	// Build SVCB records for all enabled advertised protocols: the
+	// descriptor table carries each protocol's DDR ALPN (NextProtos and
+	// DDRAlpn differ — DoH negotiates h2+http/1.1, advertises h2).  Each
+	// unique port gets one record; ALPNs are aggregated from all protocols
+	// that share the same port.
 	byPort := make(map[string]*aggRecord)
 
-	for _, d := range defs {
-		if d.port == "" {
+	for i := range cfg.Server.Listeners {
+		l := &cfg.Server.Listeners[i]
+		d, ok := Protocol(l.Proto)
+		if !ok || len(d.DDRAlpn) == 0 {
 			continue
 		}
-		r, ok := byPort[d.port]
-		if !ok {
-			r = &aggRecord{port: d.port, alpns: make(map[string]bool)}
-			byPort[d.port] = r
+		port := l.Port
+		if port == "" {
+			port = d.DefaultPort
 		}
-		r.alpns[d.alpn] = true
-		if d.endpoint != "" && r.dohpath == "" {
-			r.dohpath = normalizeEndpoint(d.endpoint)
+		r, ok := byPort[port]
+		if !ok {
+			r = &aggRecord{port: port, alpns: make(map[string]bool)}
+			byPort[port] = r
+		}
+		for _, alpn := range d.DDRAlpn {
+			r.alpns[alpn] = true
+		}
+		// HTTP-based protocols advertise dohpath — that is exactly the
+		// h2/h3 ALPN set.
+		if (slices.Contains(d.DDRAlpn, "h2") || slices.Contains(d.DDRAlpn, "h3")) && r.dohpath == "" {
+			r.dohpath = normalizeEndpoint(l.Path)
 		}
 	}
 
