@@ -17,7 +17,8 @@
     "listeners": [
       {
         "anonymized_relay": {
-          "allow_non_reserved_ports": true
+          "allow_non_reserved_ports": true,
+          "allow_private_targets": true
         },
         "port": "22444",
         "proto": "dnscrypt"
