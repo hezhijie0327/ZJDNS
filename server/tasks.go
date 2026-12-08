@@ -50,17 +50,23 @@ func (s *Server) startStateMaintenance() {
 }
 
 // runBackgroundTicker runs fn on each tick of a time.Ticker with the given
-// interval. The ticker is automatically stopped on return. Panics in fn are
-// recovered and logged with the given name. Returns via backgroundCtx cancellation.
+// interval. The ticker is automatically stopped on return. A panic in fn
+// recovers INSIDE the tick loop (HandlePanic logs + samples) and the next
+// tick still runs: the deferred recover sits on the loop, not the goroutine,
+// so one panicking tick cannot permanently kill a periodic task (cookie
+// rotation, state compaction, pool reaping, oDoH key rotation) — the task
+// outlives the crash and returns via backgroundCtx cancellation.
 func (s *Server) runBackgroundTicker(name string, interval time.Duration, fn func()) {
 	s.backgroundGroup.Go(func() error {
-		defer zdnsutil.HandlePanic(name)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ticker.C:
-				fn()
+				func() {
+					defer zdnsutil.HandlePanic(name)
+					fn()
+				}()
 			case <-s.backgroundCtx.Done():
 				return nil
 			}
