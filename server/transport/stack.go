@@ -69,7 +69,6 @@ var lineOrder = []string{
 	config.ProtoTLCP, config.ProtoHTTPTLCP,
 	config.ProtoODOH, config.ProtoODOH3, config.ProtoODOHTLCP,
 	config.ProtoUDP, config.ProtoTCP,
-	config.ProtoRecursive,
 }
 
 // NewStack creates a Stack: shared pools, session caches, and proxy dialers
@@ -133,14 +132,6 @@ func NewStack() *Stack {
 	s.capabilities = deps.Capabilities()
 
 	return s
-}
-
-// SetRecursive wires the built-in recursive walker as the recursive line.
-// The walker lives in server/resolver (which consumes this package), so the
-// wiring injects it after the resolver exists; until then the line serves
-// errors.
-func (s *Stack) SetRecursive(t Transport) {
-	s.lines[config.ProtoRecursive] = t
 }
 
 // SetKTLS configures kernel TLS offload for upstream DoT/DoH connections —

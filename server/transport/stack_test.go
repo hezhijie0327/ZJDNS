@@ -24,10 +24,10 @@ func TestNew(t *testing.T) {
 		t.Fatal("NewStack returned nil")
 	}
 	lines := transport.StackLines(c)
-	if len(lines) != 16 {
-		t.Errorf("lines built = %d, want 16 registered lines", len(lines))
+	if len(lines) != 15 {
+		t.Errorf("lines built = %d, want 15 registered lines (the network lines — recursive is a resolver mode, not a line)", len(lines))
 	}
-	for _, name := range []string{config.ProtoUDP, config.ProtoTLS, config.ProtoODOHTLCP, config.ProtoRecursive} {
+	for _, name := range []string{config.ProtoUDP, config.ProtoTLS, config.ProtoODOHTLCP} {
 		if lines[name] == nil {
 			t.Errorf("line %s missing", name)
 		}

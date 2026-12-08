@@ -6,7 +6,7 @@
 
 高性能递归 DNS 服务器：DNSSEC 完整信任链、五层防污染、纯内存缓存、全协议加密传输（DoT / DoQ / DoH / DoH3 / DTLS / (PQ)DNSCrypt / TLCP / DTLCP）、oDoH 匿名查询（RFC 9230）与匿名 DNSCrypt 中继，KTLS 内核卸载。Go 1.27，纯 Go 交叉编译（`CGO_ENABLED=0`）。
 
-**架构即插件**：一张协议描述符表驱动校验与装配；16 条出向线路原生实现 `Transport` 接口经 registry 分发；防御与跨线路回退是 `Middleware`，按 `defense[]` 管道组合；入向监听器统一 `Listener` 生命周期由 Supervisor 按显式优先级启停；rider（oDoH）以 HTTP 中间件挂载到任意 HTTP 族监听。新协议 = 一个包 + 一条注册装配项，核心代码零改动。工程契约与架构见 [AGENTS.md](AGENTS.md)。
+**架构即插件**：一张协议描述符表驱动校验与装配；15 条出向网络线路原生实现 `Transport` 接口经 registry 分发（recursive 上游是解析模式，由 resolver 直接分发）；防御与跨线路回退是 `Middleware`，按 `defense[]` 管道组合；入向监听器统一 `Listener` 生命周期由 Supervisor 按显式优先级启停；rider（oDoH）以 HTTP 中间件挂载到任意 HTTP 族监听。新协议 = 一个包 + 一条注册装配项，核心代码零改动。工程契约与架构见 [AGENTS.md](AGENTS.md)。
 
 ## 特性
 
