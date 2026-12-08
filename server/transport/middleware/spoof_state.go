@@ -1,9 +1,11 @@
-// Spoofguard: the UDP multi-read response-validation state machine.
-// spoofguardState tracks EDNS-bearing candidates and applies the
-// accept/collect/confirm detection logic (see docs/poc/spoofguard and
-// AGENTS.md "Defense Mechanisms").
+// Spoofguard: the UDP multi-read response-validation state machine,
+// living beside the CollectGuard driver that feeds it (the datagram
+// defense state machines are middleware, not line code).  spoofguardState
+// tracks EDNS-bearing candidates and applies the accept/collect/confirm
+// detection logic (see docs/poc/spoofguard and AGENTS.md "Defense
+// Mechanisms").
 
-package plain
+package middleware
 
 import (
 	"errors"
@@ -12,7 +14,8 @@ import (
 	"time"
 	"zjdns/config"
 	"zjdns/internal/log"
-	"zjdns/internal/pool"
+	zpool "zjdns/internal/pool"
+	"zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 )
@@ -84,26 +87,28 @@ const (
 )
 
 // Sentinel errors for the spoofguard/hopguard collect paths — package-level
-// so the per-query hot path never allocates; callers only check err == nil,
-// so the strings carry no per-query information.
+// so the per-query hot path never allocates; callers only check err == nil /
+// errors.Is, so the strings carry no per-query information.  The ambiguous
+// and conn-death verdicts are the contract the datagram line's fall-through
+// rules pin against (a verdict must never reach the single-read pooled
+// path), so they are exported.
 var (
-	errQuestionMismatch   = errors.New("pooled UDP response question mismatch")
-	errCollectClosed      = errors.New("pooled UDP connection closed during spoofguard collect")
-	errAmbiguousNoConfirm = errors.New("ambiguous UDP response (single-answer, no EDNS) — no matching confirmation")
-	errAmbiguous          = errors.New("ambiguous UDP response (single-answer, no EDNS)")
-	errNoResponse         = errors.New("no UDP response received")
+	// ErrCollectClosed: the pooled conn died mid-collect — fail closed
+	// (the TCP fallback, via the fallback middleware).
+	ErrCollectClosed = errors.New("pooled UDP connection closed during spoofguard collect")
+	// ErrAmbiguousNoConfirm: an ambiguous candidate exhausted its
+	// confirmation rounds without a match.
+	ErrAmbiguousNoConfirm = errors.New("ambiguous UDP response (single-answer, no EDNS) — no matching confirmation")
+	// ErrAmbiguous: an ambiguous candidate was still unconfirmed at the
+	// deadline.
+	ErrAmbiguous = errors.New("ambiguous UDP response (single-answer, no EDNS)")
+
+	errNoResponse = errors.New("no UDP response received")
 )
 
-// matchQuestion reports whether the response echoes the query's question.
+// matchQuestion is the transport-wide question-echo check.
 func matchQuestion(response, query *dns.Msg) bool {
-	if len(response.Question) != 1 || len(query.Question) != 1 {
-		return false
-	}
-	rq := response.Question[0]
-	qq := query.Question[0]
-	return dns.EqualName(rq.Header().Name, qq.Header().Name) &&
-		dns.RRToType(rq) == dns.RRToType(qq) &&
-		rq.Header().Class == qq.Header().Class
+	return transport.MatchQuestion(response, query)
 }
 
 // sameUDPAnswer reports whether two candidate responses carry the same
@@ -180,10 +185,10 @@ func (s *spoofguardState) copyData(raw []byte, n int) []byte {
 // unpackCandidate unpacks raw[:n] into a pooled message, detaching Data
 // before return; nil when the wire does not parse.
 func (s *spoofguardState) unpackCandidate(raw []byte, n int) *dns.Msg {
-	resp := pool.DefaultMessage.Get()
+	resp := zpool.DefaultMessage.Get()
 	resp.Data = s.copyData(raw, n)
 	if err := resp.Unpack(); err != nil {
-		pool.DefaultMessage.Put(resp)
+		zpool.DefaultMessage.Put(resp)
 		return nil
 	}
 	resp.Data = nil
@@ -199,7 +204,7 @@ func (s *spoofguardState) unpackMatching(raw []byte, n int, query *dns.Msg) *dns
 		return nil
 	}
 	if !matchQuestion(resp, query) {
-		pool.DefaultMessage.Put(resp)
+		zpool.DefaultMessage.Put(resp)
 		return nil
 	}
 	return resp
@@ -226,15 +231,15 @@ func (s *spoofguardState) processPacket(raw []byte, n int, query *dns.Msg, addr 
 			return nil
 		}
 		if s.prev != nil {
-			pool.DefaultMessage.Put(s.prev)
+			zpool.DefaultMessage.Put(s.prev)
 			s.prev = nil
 		}
 		if s.last != nil {
-			pool.DefaultMessage.Put(s.last)
+			zpool.DefaultMessage.Put(s.last)
 			s.last = nil
 		}
 		if s.nonEDNS != nil {
-			pool.DefaultMessage.Put(s.nonEDNS)
+			zpool.DefaultMessage.Put(s.nonEDNS)
 			s.nonEDNS = nil
 		}
 		if log.IsDebug() {
@@ -268,15 +273,15 @@ func (s *spoofguardState) processPacket(raw []byte, n int, query *dns.Msg, addr 
 		// concurrent query's Feed flips Confident between this round's
 		// packets), so earlier-collected candidates may be orphaned here.
 		if s.prev != nil {
-			pool.DefaultMessage.Put(s.prev)
+			zpool.DefaultMessage.Put(s.prev)
 			s.prev = nil
 		}
 		if s.last != nil {
-			pool.DefaultMessage.Put(s.last)
+			zpool.DefaultMessage.Put(s.last)
 			s.last = nil
 		}
 		if s.nonEDNS != nil {
-			pool.DefaultMessage.Put(s.nonEDNS)
+			zpool.DefaultMessage.Put(s.nonEDNS)
 			s.nonEDNS = nil
 		}
 		s.last = resp
@@ -329,7 +334,7 @@ func (s *spoofguardState) processPacket(raw []byte, n int, query *dns.Msg, addr 
 	s.nonEDNSSafe = hasCNAME
 	s.rejected++
 	if s.nonEDNS != nil {
-		pool.DefaultMessage.Put(s.nonEDNS)
+		zpool.DefaultMessage.Put(s.nonEDNS)
 	}
 	s.nonEDNS = resp
 	s.nonEDNSAns = len(resp.Answer)
@@ -346,15 +351,15 @@ func (s *spoofguardState) processPacket(raw []byte, n int, query *dns.Msg, addr 
 func (s *spoofguardState) collectEDNSCandidate(resp *dns.Msg, ttlConfident bool, ttl uint8, addr string) *dns.Msg {
 	if ttlConfident {
 		if s.prev != nil {
-			pool.DefaultMessage.Put(s.prev)
+			zpool.DefaultMessage.Put(s.prev)
 			s.prev = nil
 		}
 		if s.last != nil {
-			pool.DefaultMessage.Put(s.last)
+			zpool.DefaultMessage.Put(s.last)
 			s.last = nil
 		}
 		if s.nonEDNS != nil {
-			pool.DefaultMessage.Put(s.nonEDNS)
+			zpool.DefaultMessage.Put(s.nonEDNS)
 			s.nonEDNS = nil
 		}
 		s.last = resp
@@ -375,9 +380,9 @@ func (s *spoofguardState) collectEDNSCandidate(resp *dns.Msg, ttlConfident bool,
 		if log.IsDebug() {
 			log.Debugf("UPSTREAM: UDP spoofguard confirmed by identical repeat from %s (answer=%d)", addr, len(resp.Answer))
 		}
-		pool.DefaultMessage.Put(s.last)
+		zpool.DefaultMessage.Put(s.last)
 		if s.prev != nil {
-			pool.DefaultMessage.Put(s.prev)
+			zpool.DefaultMessage.Put(s.prev)
 			s.prev = nil
 		}
 		s.last = resp
@@ -387,7 +392,7 @@ func (s *spoofguardState) collectEDNSCandidate(resp *dns.Msg, ttlConfident bool,
 		return resp
 	}
 	if s.prev != nil {
-		pool.DefaultMessage.Put(s.prev)
+		zpool.DefaultMessage.Put(s.prev)
 	}
 	if s.last != nil && !sameUDPAnswer(s.last, resp) {
 		s.divergentEDNS = true
@@ -419,7 +424,7 @@ func (s *spoofguardState) takeCandidates() map[string]candidateSig {
 		if c.msg != nil {
 			key := answerSignature(c.msg)
 			if old, ok := out[key]; ok {
-				pool.DefaultMessage.Put(old.msg)
+				zpool.DefaultMessage.Put(old.msg)
 			}
 			out[key] = candidateSig{msg: c.msg, ttl: c.ttl}
 		}
@@ -467,7 +472,7 @@ func (s *spoofguardState) pickBest() (best *dns.Msg, ttl uint8) {
 	}
 	// EDNS candidates exist — prefer them.  Discard non-EDNS fallback.
 	if s.nonEDNS != nil {
-		pool.DefaultMessage.Put(s.nonEDNS)
+		zpool.DefaultMessage.Put(s.nonEDNS)
 		s.nonEDNS = nil
 	}
 	if s.prev == nil {
@@ -479,7 +484,7 @@ func (s *spoofguardState) pickBest() (best *dns.Msg, ttl uint8) {
 		if log.IsDebug() {
 			log.Debugf("UPSTREAM: spoofguard chose richer prev (ans=%d) over tail (ans=%d)", s.prevAns, s.lastAns)
 		}
-		pool.DefaultMessage.Put(s.last)
+		zpool.DefaultMessage.Put(s.last)
 		s.last = nil
 		resp, ttl := s.prev, s.prevTTL
 		s.prev = nil
@@ -489,7 +494,7 @@ func (s *spoofguardState) pickBest() (best *dns.Msg, ttl uint8) {
 		if log.IsDebug() {
 			log.Debugf("UPSTREAM: spoofguard chose richer tail (ans=%d) over prev (ans=%d)", s.lastAns, s.prevAns)
 		}
-		pool.DefaultMessage.Put(s.prev)
+		zpool.DefaultMessage.Put(s.prev)
 		s.prev = nil
 		resp, ttl := s.last, s.lastTTL
 		s.last = nil
@@ -501,7 +506,7 @@ func (s *spoofguardState) pickBest() (best *dns.Msg, ttl uint8) {
 		if log.IsDebug() {
 			log.Debugf("UPSTREAM: spoofguard chose prev (ans=%d, same richness, random)", s.prevAns)
 		}
-		pool.DefaultMessage.Put(s.last)
+		zpool.DefaultMessage.Put(s.last)
 		s.last = nil
 		resp, ttl := s.prev, s.prevTTL
 		s.prev = nil
@@ -510,7 +515,7 @@ func (s *spoofguardState) pickBest() (best *dns.Msg, ttl uint8) {
 	if log.IsDebug() {
 		log.Debugf("UPSTREAM: spoofguard chose tail (ans=%d, same richness, random)", s.lastAns)
 	}
-	pool.DefaultMessage.Put(s.prev)
+	zpool.DefaultMessage.Put(s.prev)
 	s.prev = nil
 	resp, ttl := s.last, s.lastTTL
 	s.last = nil

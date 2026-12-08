@@ -7,6 +7,7 @@ import (
 	"context"
 	"sync"
 	"zjdns/config"
+	"zjdns/server/defense"
 	"zjdns/server/transport"
 )
 
@@ -15,6 +16,15 @@ import (
 type lineTransport struct {
 	c    *Client
 	line string
+}
+
+// udpLine is the udp line plus the pooled-socket collect capability: the
+// transport/middleware CollectGuard type-asserts this at composition and
+// drives the spoof/hop state machines over it.  The tcp line deliberately
+// does not implement the capability — a datagram discipline on a stream
+// line would dial UDP sockets for TCP upstreams.
+type udpLine struct {
+	lineTransport
 }
 
 var (
@@ -37,7 +47,8 @@ func clientFor(deps *transport.Deps) *Client {
 }
 
 // Exchange performs one exchange: the deterministic stream on tcp, the
-// datagram discipline (collect-window defense verdicts) on udp.
+// single-read datagram discipline on udp (the collect defense is the
+// CollectGuard middleware composed around the udp line).
 func (t lineTransport) Exchange(ctx context.Context, q *transport.Query) (*transport.Response, error) {
 	if t.line == config.ProtoTCP {
 		resp, err := t.c.ExecuteTCP(ctx, q.Msg, q.Server)
@@ -49,9 +60,23 @@ func (t lineTransport) Exchange(ctx context.Context, q *transport.Query) (*trans
 
 func init() {
 	transport.Register(config.ProtoUDP, func(deps *transport.Deps) (transport.Transport, error) {
-		return lineTransport{c: clientFor(deps), line: config.ProtoUDP}, nil
+		return udpLine{lineTransport{c: clientFor(deps), line: config.ProtoUDP}}, nil
 	})
 	transport.Register(config.ProtoTCP, func(deps *transport.Deps) (transport.Transport, error) {
 		return lineTransport{c: clientFor(deps), line: config.ProtoTCP}, nil
 	})
 }
+
+// AcquireCollect implements transport.DatagramCollect.
+func (t udpLine) AcquireCollect(ctx context.Context, server *config.UpstreamServer) (transport.CollectSocket, error) {
+	return t.c.AcquireCollect(ctx, server)
+}
+
+// EvictDead implements transport.DatagramCollect.
+func (t udpLine) EvictDead(cs transport.CollectSocket) { t.c.EvictDead(cs) }
+
+// HopGuard implements transport.DatagramCollect.
+func (t udpLine) HopGuard() *defense.HopGuard { return t.c.HopGuard() }
+
+// WarnCaptureUnavailable implements transport.DatagramCollect.
+func (t udpLine) WarnCaptureUnavailable(addr string) { t.c.WarnCaptureUnavailable(addr) }

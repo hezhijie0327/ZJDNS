@@ -561,10 +561,10 @@ func TestDrainCollectChClosedChannelReturns(t *testing.T) {
 	// a non-blocking receive on a closed channel is always ready, so the
 	// default branch never fired (observed as one 100% core per dead conn,
 	// hit via ExchangeCollect's write-error path and ReleaseCollect).
-	ch := make(chan collectPacket, 4)
+	ch := make(chan CollectPacket, 4)
 	released := 0
 	for range 3 {
-		ch <- collectPacket{Release: func() { released++ }}
+		ch <- CollectPacket{Release: func() { released++ }}
 	}
 	close(ch)
 
@@ -584,10 +584,10 @@ func TestDrainCollectChClosedChannelReturns(t *testing.T) {
 }
 
 func TestDrainCollectChOpenChannelDrains(t *testing.T) {
-	ch := make(chan collectPacket, 4)
+	ch := make(chan CollectPacket, 4)
 	released := 0
 	for range 3 {
-		ch <- collectPacket{Release: func() { released++ }}
+		ch <- CollectPacket{Release: func() { released++ }}
 	}
 	drainCollectCh(ch)
 	if released != 3 {

@@ -14,20 +14,29 @@ import (
 	"zjdns/server/defense"
 	proxy "zjdns/server/proxy"
 	socks5 "zjdns/server/proxy/socks5"
+	"zjdns/server/transport"
 	zpool "zjdns/server/transport/pool"
 
 	"codeberg.org/miekg/dns"
 )
 
-// ExecuteUDP sends a DNS query over UDP to the upstream server, optionally
-// routing through a SOCKS5 proxy. When server.HasDefense(config.DefenseSpoofguard) is true, uses raw
-// socket multi-read to capture both GFW-injected fakes and the real response,
-// returning the best candidate (EDNS preferred, richer answer wins, random
-// tie-break).  The boolean reports a positive per-query defense verification:
-// true only when the response was accepted through the pooled collect
-// discipline; single-read fallbacks accept a datagram on ID match alone and
-// report false, so the defense-uncertainty marking at the ExecuteQuery level
-// never mistakes them for verified.
+// errQuestionMismatch rejects a pooled single-read response whose question
+// section does not echo the query — a stale or forged datagram must not be
+// served on its ID alone.
+var errQuestionMismatch = errors.New("pooled UDP response question mismatch")
+
+// matchQuestion is the transport-wide question-echo check (the collect
+// machine in the middleware uses the same exported form).
+func matchQuestion(response, query *dns.Msg) bool {
+	return transport.MatchQuestion(response, query)
+}
+
+// ExecuteUDP sends a DNS query over pooled single-read UDP to the upstream
+// server, optionally routing through a SOCKS5 proxy — the collect defense
+// (spoofguard multi-read + hopguard TTL gate) is the CollectGuard
+// middleware around this line; a query reaching here takes the plain
+// single-read discipline and reports verified=false (never a positive
+// per-query defense verification).
 func (c *Client) ExecuteUDP(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, bool, error) {
 	if msg == nil {
 		return nil, false, errors.New("nil query message")
@@ -36,38 +45,6 @@ func (c *Client) ExecuteUDP(ctx context.Context, msg *dns.Msg, server *config.Up
 		return nil, false, errors.New("nil server config")
 	}
 	proxyDialer := c.getProxy(server)
-
-	// GFW only hijacks A/AAAA — skip multi-read for other QTYPEs.
-	// Capsguard rides the collect discipline too: the 0x20 mismatch retry
-	// alone accepts the first datagram of the unrandomized re-query, so a
-	// case-blind injector wins the retry race — with the collect loop the
-	// bare non-EDNS fake lands in the low-priority fallback slot and the
-	// real EDNS echo outranks it.
-	isAQtype := len(msg.Question) > 0 &&
-		(dns.RRToType(msg.Question[0]) == dns.TypeA ||
-			dns.RRToType(msg.Question[0]) == dns.TypeAAAA)
-
-	if isAQtype && (server.HasDefense(config.DefenseSpoofguard) || server.HasDefense(config.DefenseHopguard) || server.HasDefense(config.DefenseCapsguard)) {
-		if c.udpPool != nil {
-			// Pooled collect mode — readLoop captures the IP TTL via
-			// control messages, so both spoofguard and hopguard run over
-			// the pooled sockets (proxy ASSOCIATE sockets included; hopguard
-			// TTL capture degrades to unavailable over SOCKS5).
-			resp, verified, err := c.executeUDPCollect(ctx, msg, server)
-			if err == nil {
-				return resp, verified, nil
-			}
-			// An ambiguity verdict must never reach the single-read pooled
-			// path below — its first ID-matching datagram under injection is
-			// the spoof.  Surface it so the resolver retries over TCP.
-			if errors.Is(err, errAmbiguous) || errors.Is(err, errAmbiguousNoConfirm) {
-				return nil, false, err
-			}
-			// Pooled collect failed — fall through to pooled single.  The
-			// single-read response below runs no defense discipline; its
-			// verified flag stays false.
-		}
-	}
 
 	// Pooled path: reuse connected UDP sockets, proxied ASSOCIATE relays
 	// included (see pool/udp.go).
@@ -157,7 +134,7 @@ func (c *Client) exchangeOneShotUDP(ctx context.Context, msg *dns.Msg, addr stri
 		response.Data = nil
 		// Question verification (RFC 7766 §7 discipline) — a stale/duplicated
 		// datagram can carry this query's ID for a different question.
-		if !matchQuestion(response, msg) {
+		if !transport.MatchQuestion(response, msg) {
 			pool.DefaultMessage.Put(response)
 			continue
 		}
@@ -254,7 +231,7 @@ func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *con
 	// Question verification (RFC 7766 §7 discipline): the routing key was the
 	// ID, but a stale/duplicated datagram could carry a matching ID for a
 	// different question.
-	if !matchQuestion(response, msg) {
+	if !transport.MatchQuestion(response, msg) {
 		pool.DefaultMessage.Put(response)
 		return nil, false, errQuestionMismatch
 	}
@@ -267,427 +244,6 @@ func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *con
 	}
 	verified := hg != nil && hg.Confident(server.Address) && respTTL != 0 && hg.Validate(server.Address, respTTL)
 	return response, verified, nil
-}
-
-// executeUDPCollect sends a query over a pooled UDP socket and collects
-// multiple responses via the pool's collect mode — the spoofguard state
-// machine runs in this goroutine, reusing the pooled connection across
-// queries.  HopGuard TTL validation gates the same packets (the pool's
-// readLoop captures the IP TTL via control messages); when capture is
-// unavailable (e.g. Windows), HopGuard degrades to TTL-less operation.
-// executeUDPCollect serves a query over the pooled collect discipline.  The
-// verified flag reports defense verification of the served datagram: the
-// collect window/confirmation rules, minus the carve-out that a TTL-less
-// winner (capture miss) under an armed baseline is not a positive
-// verification.
-func (c *Client) executeUDPCollect(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, bool, error) {
-	uc, err := c.acquireUDP(ctx, server.Address, server.Proxy, server.HasDefense(config.DefenseHopguard), c.getProxy(server))
-	if err != nil {
-		return nil, false, err
-	}
-
-	// HopGuard: the pooled socket captured TTLs in readLoop — wire the
-	// fingerprint gate here.  A nil capture (no control-message support)
-	// degrades to spoofguard-only behaviour: TTL=0 passes Validate and
-	// never becomes confident.
-	var hg *defense.HopGuard
-	if server.HasDefense(config.DefenseHopguard) {
-		hg = c.hopGuard
-		if uc.Capture() == nil {
-			// nil capture is the defined degradation (proxy relays, non-unix
-			// platforms) — Debug, not Warn: the recursive walk touches one
-			// new NS address after another, and a Warn per address floods.
-			if _, warned := c.hopguardWarned.LoadOrStore(server.Address, struct{}{}); !warned {
-				log.Debugf("UPSTREAM: hopguard TTL/HopLimit capture not available on %s", server.Address)
-			}
-		}
-	}
-
-	originalID := msg.ID
-	maxDeadline := time.Now().Add(c.timeout)
-	if dl, ok := ctx.Deadline(); ok && dl.Before(maxDeadline) {
-		maxDeadline = dl
-	}
-
-	// One timer per collect window, Reset per iteration — time.After inside
-	// the select allocates a fresh timer every poll.
-	pollTimer := time.NewTimer(config.DefaultSpoofguardPollInterval)
-	defer pollTimer.Stop()
-
-	// previous holds the best candidate of the prior round when it was
-	// ambiguous (a bare single-answer non-EDNS response).  A matching repeat
-	// confirms it as the real server's answer — GFW fakes vary per packet
-	// while the real answer is deterministic — and an ambiguous response is
-	// NEVER served without that confirmation (pure UDP, no TCP fallback).
-	var previous *dns.Msg
-	// prevRoundSigs holds the prior round's divergent EDNS candidates by
-	// answer signature for cross-round confirmation (ownership included).
-	var prevRoundSigs map[string]candidateSig
-
-	for round := 0; ; round++ {
-		trackingID := uc.NextID()
-		msg.ID = trackingID
-		// Pooled pack buffer per round — released after ExchangeCollect's
-		// synchronous write (see executeUDPPooled).
-		packBuf := pool.AcquirePackBuf()
-		msg.Data = packBuf
-		packErr := msg.Pack()
-		msgData := msg.Data
-		if packErr != nil {
-			pool.ReleasePackBuf(packBuf)
-			msg.Data = nil
-			if previous != nil {
-				pool.DefaultMessage.Put(previous)
-			}
-			return nil, false, packErr
-		}
-		if cap(msgData) != pool.UDPBufferSize {
-			pool.ReleasePackBuf(packBuf) // Pack grew past the class — recycle it, drop the grown buffer
-		}
-		msg.Data = nil
-		msg.ID = originalID
-
-		matchKey := zpool.IDKey(trackingID)
-		collectCh, err := uc.ExchangeCollect(ctx, msgData, matchKey)
-		pool.ReleasePackBuf(msgData) // class-capacity check inside; grown buffers are dropped
-		if err != nil {
-			if uc.IsDead() {
-				c.udpPool.Remove(uc)
-			}
-			if previous != nil {
-				pool.DefaultMessage.Put(previous)
-			}
-			return nil, false, err
-		}
-
-		var sg spoofguardState
-		// Round-local retransmit state: a fully silent round (no candidate,
-		// no fallback slot — at most hopguard-rejected junk) re-sends the
-		// query after DefaultUDPRetransmitInterval, mirroring the
-		// single-read Exchange path; without it one lost datagram burns the
-		// whole budget and falls to TCP.
-		roundStart := time.Now()
-		roundRetransmits := 0
-		// winnerVerified carves out the TTL-less winner: under an armed
-		// baseline a datagram without captured TTL passed no fingerprint
-		// check, so serving it is not a positive per-query verification.
-		winnerVerified := func(ttl uint8) bool {
-			return hg == nil || !hg.Confident(server.Address) || ttl != 0
-		}
-	collect:
-		for {
-			select {
-			case <-ctx.Done():
-				if sg.last != nil {
-					pool.DefaultMessage.Put(sg.last)
-				}
-				if sg.prev != nil {
-					pool.DefaultMessage.Put(sg.prev)
-				}
-				if sg.nonEDNS != nil {
-					pool.DefaultMessage.Put(sg.nonEDNS)
-				}
-				if previous != nil {
-					pool.DefaultMessage.Put(previous)
-				}
-				for _, c := range prevRoundSigs {
-					pool.DefaultMessage.Put(c.msg)
-				}
-				uc.ReleaseCollect(matchKey)
-				return nil, false, ctx.Err()
-			case pkt, ok := <-collectCh:
-				if !ok {
-					// The conn died mid-collect: return the other candidates
-					// to the pool — only sg.last is handed to the caller.
-					uc.ReleaseCollect(matchKey)
-					if sg.prev != nil {
-						pool.DefaultMessage.Put(sg.prev)
-					}
-					if sg.nonEDNS != nil {
-						pool.DefaultMessage.Put(sg.nonEDNS)
-					}
-					if previous != nil {
-						pool.DefaultMessage.Put(previous)
-					}
-					for _, c := range prevRoundSigs {
-						pool.DefaultMessage.Put(c.msg)
-					}
-					if sg.last != nil && (!sg.divergentEDNS || sg.confirmed) {
-						// Only a corroborated (or single-window) candidate may
-						// be served when the conn dies — a divergent-round
-						// candidate was never confirmed across rounds, and
-						// serving it here bypasses the cross-round check the
-						// live path enforces (fail-closed: TCP fallback).
-						sg.last.ID = originalID // tracking ID must not escape
-						return sg.last, winnerVerified(sg.lastTTL), nil
-					}
-					return nil, false, errCollectClosed
-				}
-				// Gate on 12 bytes first — processPacket reads raw[8..11] (the
-				// header behind Msg.Data's 2-byte length prefix) for the
-				// fast-signal checks; a 2-9 byte datagram with a matching ID
-				// would index out of range (the multi-read path gates the
-				// datagram at 12 bytes).  ID/length validation also runs BEFORE
-				// HopGuard Feed so that stray datagrams never enter the TTL
-				// histogram.
-				if len(pkt.Data) < dns.MsgPrefixSize+12 ||
-					uint16(pkt.Data[dns.MsgPrefixSize])<<8|uint16(pkt.Data[dns.MsgPrefixSize+1]) != trackingID {
-					pkt.Release() // every rejected packet returns its tiered buffer
-					continue
-				}
-				// HopGuard: validate gates packet acceptance; Feed happens
-				// only after spoofguard accepts the response (below).
-				if hg != nil && !hg.Validate(server.Address, pkt.TTL) {
-					if hg.ShouldSampleRejected(server.Address) {
-						hg.FeedRejected(server.Address, pkt.TTL)
-					}
-					pkt.Release()
-					continue
-				}
-				ttlConfident := hg != nil && hg.Confident(server.Address) && pkt.TTL != 0
-				resp := sg.processPacket(pkt.Data, len(pkt.Data), msg, server.Address, ttlConfident, pkt.TTL, server.HasDefense(config.DefenseSpoofguard))
-				pkt.Release()
-				if resp != nil {
-					// Safe: fast-return (AN≥2/NS>0/AD=1), TTL-confident EDNS,
-					// repeat-confirmed, or hopguard-armed direct path.
-					if sg.last != nil && sg.last != resp {
-						pool.DefaultMessage.Put(sg.last)
-					}
-					if sg.prev != nil && sg.prev != resp {
-						pool.DefaultMessage.Put(sg.prev)
-					}
-					if sg.nonEDNS != nil && sg.nonEDNS != resp {
-						pool.DefaultMessage.Put(sg.nonEDNS)
-					}
-					if previous != nil {
-						pool.DefaultMessage.Put(previous)
-					}
-					// Baseline honesty: feed only when the TTL gate is armed
-					// (Validate filtered this packet) or the answer was
-					// corroborated by an identical repeat — the raw
-					// fast-signal bits are forgeable, so feeding them into
-					// an unarmed histogram is how a baseline gets poisoned.
-					if hg != nil && (hg.Confident(server.Address) || sg.confirmed) {
-						hg.Feed(server.Address, pkt.TTL)
-					}
-					resp.ID = originalID
-					uc.ReleaseCollect(matchKey)
-					return resp, winnerVerified(pkt.TTL), nil
-				}
-			case <-pollTimer.C:
-				now := time.Now()
-				// Adaptive re-arm: with candidates collected, wake exactly
-				// when the silence window expires instead of a fixed 100ms
-				// cadence — the fixed poll quantised the 150ms single window
-				// to 150-250ms actual waits (avg +50ms per window-bound
-				// response).  Window semantics are unchanged: the same
-				// silence must still elapse before a candidate is served.
-				next := config.DefaultSpoofguardPollInterval
-				if sg.last != nil || sg.nonEDNS != nil {
-					if remaining := sg.collectWindow() - now.Sub(sg.lastRecv); remaining > 0 && remaining < next {
-						next = remaining
-					}
-				}
-				pollTimer.Reset(next)
-				if sg.last != nil && now.Sub(sg.lastRecv) > sg.collectWindow() {
-					// Divergent EDNS candidates: an EDNS-capable forger
-					// ties the real answer on richness and pickBest's
-					// random tie-break is a coin flip.  The real answer is
-					// deterministic across re-queries while the forger
-					// varies per packet — serve only a signature present
-					// in BOTH rounds; comparing picks would just compare
-					// two coin flips.
-					if sg.divergentEDNS && !sg.confirmed {
-						roundsLeft := round+1 < config.DefaultSpoofguardConfirmRounds && !now.After(maxDeadline)
-						sigs := sg.takeCandidates()
-						putAll := func(keep map[string]candidateSig, exclude *dns.Msg) {
-							for _, c := range keep {
-								if c.msg != exclude {
-									pool.DefaultMessage.Put(c.msg)
-								}
-							}
-						}
-						if prevRoundSigs != nil {
-							var match *dns.Msg
-							var matchTTL uint8
-							for sig, c := range sigs {
-								if _, ok := prevRoundSigs[sig]; ok {
-									match, matchTTL = c.msg, c.ttl
-									break
-								}
-							}
-							if match != nil {
-								if hg != nil {
-									hg.Feed(server.Address, matchTTL)
-								}
-								putAll(sigs, match)
-								putAll(prevRoundSigs, nil)
-								if previous != nil {
-									pool.DefaultMessage.Put(previous)
-								}
-								match.ID = originalID
-								uc.ReleaseCollect(matchKey)
-								return match, winnerVerified(matchTTL), nil
-							}
-							// No signature repeated across rounds — every
-							// candidate varied, so none is corroborated.
-							putAll(sigs, nil)
-							putAll(prevRoundSigs, nil)
-							prevRoundSigs = nil
-							if previous != nil {
-								pool.DefaultMessage.Put(previous)
-								previous = nil // loop continues — a later exit must not Put the same pointer twice
-							}
-							if !roundsLeft {
-								uc.ReleaseCollect(matchKey)
-								return nil, false, errAmbiguousNoConfirm
-							}
-							// The next round registers under a fresh matchKey —
-							// this round's registration must not outlive it.
-							uc.ReleaseCollect(matchKey)
-							break collect // fresh divergent round
-						}
-						if !roundsLeft {
-							putAll(sigs, nil)
-							if previous != nil {
-								pool.DefaultMessage.Put(previous)
-							}
-							uc.ReleaseCollect(matchKey)
-							return nil, false, errAmbiguousNoConfirm
-						}
-						prevRoundSigs = sigs // ownership moves
-						if previous != nil {
-							pool.DefaultMessage.Put(previous)
-							previous = nil // loop continues — a later exit must not Put the same pointer twice
-						}
-						// The next round registers under a fresh matchKey —
-						// this round's registration must not outlive it.
-						uc.ReleaseCollect(matchKey)
-						break collect // re-query in the next round
-					}
-					// Single / repeat-confirmed EDNS candidate — safe,
-					// return directly.  Feed the baseline only when armed
-					// or when the window saw a single datagram (corroborated
-					// by silence); divergent picks never reach here.
-					resp, respTTL := sg.pickBest()
-					if hg != nil && (hg.Confident(server.Address) || sg.packets == 1) {
-						hg.Feed(server.Address, respTTL)
-					}
-					if previous != nil {
-						pool.DefaultMessage.Put(previous)
-					}
-					resp.ID = originalID
-					uc.ReleaseCollect(matchKey)
-					return resp, winnerVerified(respTTL), nil
-				}
-				if sg.last == nil && sg.nonEDNS != nil && now.Sub(sg.lastRecv) > sg.collectWindow() {
-					resp, respTTL := sg.pickBest()
-					uc.ReleaseCollect(matchKey)
-					if sg.nonEDNSSafe || sg.rejected <= 1 {
-						// CNAME-bearing — served directly (no confirmation
-						// re-query latency), but the CNAME shape is forgeable
-						// too: the baseline only learns from corroborated
-						// samples (armed baseline = continued calibration, or
-						// a single datagram corroborated by silence), matching
-						// the pickBest feed gate above.  Or a single clean
-						// response: the empirical GFW pattern injects TWO bare
-						// fakes per query, so a lone response carries no
-						// injection signal.
-						if hg != nil && (hg.Confident(server.Address) || sg.packets == 1) {
-							hg.Feed(server.Address, respTTL)
-						}
-						if previous != nil {
-							pool.DefaultMessage.Put(previous)
-						}
-						resp.ID = originalID
-						return resp, winnerVerified(respTTL), nil
-					}
-					// Ambiguous bare single-answer non-EDNS: confirm with a
-					// matching re-query before serving (pure UDP).
-					if previous != nil && sameUDPAnswer(previous, resp) {
-						if hg != nil {
-							hg.Feed(server.Address, respTTL)
-						}
-						pool.DefaultMessage.Put(previous)
-						resp.ID = originalID
-						return resp, winnerVerified(respTTL), nil
-					}
-					if previous != nil {
-						pool.DefaultMessage.Put(previous)
-					}
-					previous = resp
-					if round+1 >= config.DefaultSpoofguardConfirmRounds || now.After(maxDeadline) {
-						pool.DefaultMessage.Put(resp)
-						return nil, false, errAmbiguousNoConfirm
-					}
-					break collect // re-query in the next round
-				}
-				if sg.last == nil && sg.nonEDNS == nil && sg.prev == nil &&
-					roundRetransmits < config.DefaultUDPRetransmitCount &&
-					now.Sub(roundStart) > config.DefaultUDPRetransmitInterval {
-					// Fully silent round — the response datagram was likely
-					// lost (or a drifting hopguard baseline rejected it).
-					// Re-send the same tracking ID so a late duplicate still
-					// matches this round's registration.
-					roundRetransmits++
-					roundStart = now
-					if rtBuf := pool.AcquirePackBuf(); true {
-						msg.ID = trackingID
-						msg.Data = rtBuf
-						rtErr := msg.Pack()
-						if rtErr == nil && uc.WriteQuery(msg.Data) != nil {
-							rtErr = errCollectClosed
-						}
-						pool.ReleasePackBuf(rtBuf) // class-capacity check inside
-						msg.Data = nil
-						msg.ID = originalID
-						if rtErr != nil {
-							if previous != nil {
-								pool.DefaultMessage.Put(previous)
-							}
-							uc.ReleaseCollect(matchKey)
-							return nil, false, rtErr
-						}
-					}
-				}
-				if now.After(maxDeadline) {
-					// Classify before pickBest — it clears the winning slot.
-					// Divergent-unconfirmed candidates are never safe: a
-					// forger dripping varied answers under the window length
-					// keeps every window alive, so the deadline is exactly
-					// where the last-injected packet would win pickBest's
-					// coin flip.
-					safe := (sg.last != nil || sg.nonEDNSSafe || sg.rejected <= 1) && (!sg.divergentEDNS || sg.confirmed)
-					resp, respTTL := sg.pickBest()
-					if resp == nil {
-						if previous != nil {
-							pool.DefaultMessage.Put(previous)
-						}
-						uc.ReleaseCollect(matchKey)
-						return nil, false, errNoResponse
-					}
-					if safe {
-						if hg != nil && (hg.Confident(server.Address) || sg.packets == 1) {
-							hg.Feed(server.Address, respTTL)
-						}
-						if previous != nil {
-							pool.DefaultMessage.Put(previous)
-						}
-						resp.ID = originalID
-						uc.ReleaseCollect(matchKey)
-						return resp, winnerVerified(respTTL), nil
-					}
-					// Ambiguous at the deadline — never serve it.
-					pool.DefaultMessage.Put(resp)
-					if previous != nil {
-						pool.DefaultMessage.Put(previous)
-					}
-					uc.ReleaseCollect(matchKey)
-					return nil, false, errAmbiguous
-				}
-			}
-		}
-	}
 }
 
 // exchangeViaProxyUDP sends a DNS query over UDP through a SOCKS5 proxy
@@ -764,4 +320,35 @@ func dialProxyUDP(ctx context.Context, proxyDialer proxy.Dialer, addr string, pa
 	}
 
 	return pconn, nil
+}
+
+// AcquireCollect implements transport.DatagramCollect: the pooled-socket
+// checkout the collect middleware drives (the pool key carries proxy +
+// TTL-capture want — a TTL-less socket pooled under the same key would
+// silently disable hopguard for every later hopguard-enabled query).
+func (c *Client) AcquireCollect(ctx context.Context, server *config.UpstreamServer) (transport.CollectSocket, error) {
+	if c.udpPool == nil {
+		return nil, errors.New("udp pool unavailable")
+	}
+	uc, err := c.acquireUDP(ctx, server.Address, server.Proxy, server.HasDefense(config.DefenseHopguard), c.getProxy(server))
+	if err != nil {
+		return nil, err
+	}
+	return uc, nil
+}
+
+// EvictDead implements transport.DatagramCollect: the machine observed
+// the socket dead mid-exchange.
+func (c *Client) EvictDead(cs transport.CollectSocket) {
+	if uc, ok := cs.(*zpool.UDPConn); ok {
+		c.udpPool.Remove(uc)
+	}
+}
+
+// WarnCaptureUnavailable implements transport.DatagramCollect: notice the
+// TTL-capture degradation once per address.
+func (c *Client) WarnCaptureUnavailable(addr string) {
+	if _, warned := c.hopguardWarned.LoadOrStore(addr, struct{}{}); !warned {
+		log.Debugf("UPSTREAM: hopguard TTL/HopLimit capture not available on %s", addr)
+	}
 }

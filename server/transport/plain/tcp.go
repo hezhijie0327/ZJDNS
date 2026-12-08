@@ -58,6 +58,8 @@ func (c *Client) ExecuteTCP(ctx context.Context, msg *dns.Msg, server *config.Up
 			return dialTCP(dialCtx, addr, proxyDialer)
 		})
 		if acqErr == nil {
+			// The framer knob is the splitguard contract (the segmented
+			// write path lives in the pool conn; segSize 0 = disable).
 			pc.SetSegmentation(segSize)
 			response, exErr := pc.Exchange(ctx, msg)
 			if exErr == nil {

@@ -49,7 +49,7 @@ var (
 
 // drainCollectCh empties a collect channel without blocking, returning each
 // queued payload buffer to its tier pool.
-func drainCollectCh(ch <-chan collectPacket) {
+func drainCollectCh(ch <-chan CollectPacket) {
 	for {
 		select {
 		case pkt, ok := <-ch:

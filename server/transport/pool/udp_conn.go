@@ -21,11 +21,11 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
-// collectPacket is one datagram delivered to a collect-mode caller, carrying
+// CollectPacket is one datagram delivered to a collect-mode caller, carrying
 // the IP-layer TTL/HopLimit captured by readLoop (0 when unavailable).
 // Release must be called exactly once after Data is consumed (the caller
 // copies it out — processPacket's copyData — before releasing).
-type collectPacket struct {
+type CollectPacket struct {
 	Data    []byte
 	TTL     uint8
 	Release func()
@@ -37,7 +37,7 @@ type udpPending struct {
 	// together with the datagram's captured IP TTL — the struct travels on
 	// the channel so the pairing cannot race a second datagram.
 	resultCh  chan udpResult
-	collectCh chan collectPacket // buffered multi-packet channel for collect mode
+	collectCh chan CollectPacket // buffered multi-packet channel for collect mode
 }
 
 // udpResult is one delivered single-read datagram; data == nil marks a
@@ -156,7 +156,7 @@ func acquirePacketBuf(n int) (packet []byte, release func()) {
 
 // ReleaseUDPPayload returns a pooled payload buffer to its tier.  Used by
 // result-channel consumers that received the raw slice (collect-mode callers
-// use collectPacket.release instead).
+// use CollectPacket.release instead).
 func ReleaseUDPPayload(packet []byte) { releasePacketBuf(packet) }
 
 // releasePacketBuf returns a pooled payload buffer to its tier, keyed by
@@ -319,7 +319,7 @@ func (c *UDPConn) Exchange(ctx context.Context, payload []byte, matchKey MatchKe
 // packet.  The caller must call ReleaseCollect when done to clean up.
 // collectCh is buffered at 4 slots (2 EDNS candidates + non-EDNS fallback +
 // one overflow); packets beyond that are silently dropped.
-func (c *UDPConn) ExchangeCollect(ctx context.Context, payload []byte, matchKey MatchKey) (<-chan collectPacket, error) {
+func (c *UDPConn) ExchangeCollect(ctx context.Context, payload []byte, matchKey MatchKey) (<-chan CollectPacket, error) {
 	select {
 	case c.capacity <- struct{}{}:
 		c.inFlight.Add(1)
@@ -334,7 +334,7 @@ func (c *UDPConn) ExchangeCollect(ctx context.Context, payload []byte, matchKey 
 		return nil, ErrConnClosed
 	}
 
-	collectCh := make(chan collectPacket, 4)
+	collectCh := make(chan CollectPacket, 4)
 	c.mu.Lock()
 	if c.closed.Load() {
 		c.mu.Unlock()
@@ -472,7 +472,7 @@ func (c *UDPConn) readLoop() {
 		// multi-read loop (spoofguard) and calls ReleaseCollect to clean up.
 		if p.collectCh != nil {
 			select {
-			case p.collectCh <- collectPacket{Data: packet, TTL: ttl, Release: release}:
+			case p.collectCh <- CollectPacket{Data: packet, TTL: ttl, Release: release}:
 			default:
 				// collectCh full (4 candidates already queued) — drop.
 				release()

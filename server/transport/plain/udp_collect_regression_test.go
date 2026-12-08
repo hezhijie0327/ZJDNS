@@ -1,3 +1,8 @@
+// The collect regression tests drive the full composition: the plain udp
+// line wrapped by the middleware CollectGuard (the production shape) —
+// the guard is constructed directly so the pool capacity stays pinned at
+// one slot per conn.
+
 package plain
 
 import (
@@ -15,6 +20,8 @@ import (
 	"zjdns/internal/lrumap"
 	"zjdns/server/defense"
 	"zjdns/server/proxy"
+	"zjdns/server/transport"
+	"zjdns/server/transport/middleware"
 	"zjdns/server/transport/pool"
 
 	"codeberg.org/miekg/dns"
@@ -140,6 +147,20 @@ func newMaxPipeOneClient(timeout time.Duration) *Client {
 	}
 }
 
+// optRR is a bare EDNS OPT for the scripted responses (the middleware
+// test package has its own copy).
+func optRR() *dns.OPT { return new(dns.OPT) }
+
+// collectGuard composes the production shape around the test client.
+func collectGuard(c *Client, timeout time.Duration) transport.Transport {
+	line := udpLine{lineTransport{c: c, line: config.ProtoUDP}}
+	dc, ok := transport.Transport(line).(transport.DatagramCollect)
+	if !ok {
+		panic("udp line lost its DatagramCollect capability")
+	}
+	return middleware.NewCollectGuard(line, dc, timeout)
+}
+
 func collectQueryMsg(name string) *dns.Msg {
 	msg := dnsutil.SetQuestion(new(dns.Msg), name, dns.TypeA)
 	return msg
@@ -159,7 +180,7 @@ func TestExecuteUDPCollect_DivergentRoundsReleaseRegistration(t *testing.T) {
 	srv.setMode("divergent")
 	ctx1, cancel1 := context.WithTimeout(t.Context(), 1400*time.Millisecond)
 	defer cancel1()
-	_, _, err := c.executeUDPCollect(ctx1, collectQueryMsg("pair.example.com."), server)
+	_, err := collectGuard(c, 1400*time.Millisecond).Exchange(ctx1, &transport.Query{Msg: collectQueryMsg("pair.example.com."), Server: server})
 	if err == nil {
 		t.Fatal("divergent rounds with no cross-round signature match must not serve an answer")
 	}
@@ -171,7 +192,8 @@ func TestExecuteUDPCollect_DivergentRoundsReleaseRegistration(t *testing.T) {
 	start := time.Now()
 	ctx2, cancel2 := context.WithTimeout(t.Context(), 1400*time.Millisecond)
 	defer cancel2()
-	resp, _, err2 := c.executeUDPCollect(ctx2, collectQueryMsg("pair.example.com."), server)
+	resp2, err2 := collectGuard(c, 1400*time.Millisecond).Exchange(ctx2, &transport.Query{Msg: collectQueryMsg("pair.example.com."), Server: server})
+	resp := resp2.Msg
 	if err2 != nil {
 		t.Fatalf("second collect query blocked — a divergent round leaked its registration: %v", err2)
 	}
@@ -204,11 +226,12 @@ func TestExecuteUDPCollect_ConnDeathDivergentNotServed(t *testing.T) {
 		c.udpPool.Remove(uc)
 	}()
 
-	resp, _, err := c.executeUDPCollect(t.Context(), collectQueryMsg("conndeath.example.com."), server)
+	respMsg, err := collectGuard(c, 5*time.Second).Exchange(t.Context(), &transport.Query{Msg: collectQueryMsg("conndeath.example.com."), Server: server})
+	resp := respMsg.Msg
 	if err == nil && resp != nil {
 		t.Fatalf("conn death must not serve an unconfirmed divergent candidate (got answer %v)", resp.Answer)
 	}
-	if err != nil && !errors.Is(err, errCollectClosed) {
+	if err != nil && !errors.Is(err, middleware.ErrCollectClosed) {
 		t.Logf("conn death returned %v (fail-closed is acceptable)", err)
 	}
 }
@@ -227,7 +250,8 @@ func TestExecuteUDPCollect_DripDeadlineNotServed(t *testing.T) {
 	defer srv.setMode("single")
 	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
-	resp, _, err := c.executeUDPCollect(ctx, collectQueryMsg("drip.example.com."), server)
+	respMsg, err := collectGuard(c, 1500*time.Millisecond).Exchange(ctx, &transport.Query{Msg: collectQueryMsg("drip.example.com."), Server: server})
+	resp := respMsg.Msg
 	if err == nil && resp != nil {
 		t.Fatalf("deadline under divergent drip must not serve the last packet (got answer %v)", resp.Answer)
 	}
@@ -243,7 +267,8 @@ func TestExecuteUDPCollect_SilentRoundRetransmits(t *testing.T) {
 	server := &config.UpstreamServer{Address: srv.addr(), Protocol: config.ProtoUDP, Defense: []string{config.DefenseSpoofguard}}
 
 	srv.setMode("dropfirst")
-	resp, _, err := c.executeUDPCollect(t.Context(), collectQueryMsg("loss.example.com."), server)
+	respMsg, err := collectGuard(c, 4*time.Second).Exchange(t.Context(), &transport.Query{Msg: collectQueryMsg("loss.example.com."), Server: server})
+	resp := respMsg.Msg
 	if err != nil || resp == nil {
 		t.Fatalf("collect query did not recover via retransmit: resp=%v err=%v", resp, err)
 	}

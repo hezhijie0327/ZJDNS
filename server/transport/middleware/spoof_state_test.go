@@ -1,4 +1,4 @@
-package plain
+package middleware
 
 import (
 	"net/netip"

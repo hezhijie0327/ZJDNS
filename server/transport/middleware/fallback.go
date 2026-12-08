@@ -188,6 +188,14 @@ func (t *fallbackTransport) Exchange(ctx context.Context, q *transport.Query) (*
 func ComposeStack(s *transport.Stack) {
 	for _, name := range s.LineNames() {
 		composed := s.Line(name)
+		// The datagram collect defenses (spoof/hop, plus capsguard's
+		// collect ride) sit INSIDE the fallback: their ambiguous verdicts
+		// are exactly the TCP upgrade trigger, and their pool failures
+		// fall through to the line's single-read discipline.  Only lines
+		// exposing the pooled-socket capability get the guard.
+		if dc, ok := composed.(transport.DatagramCollect); ok {
+			composed = NewCollectGuard(composed, dc, s.Timeout())
+		}
 		if spec, ok := fallbackSpecs[name]; ok {
 			spec.Timeout = s.Timeout()
 			if fb := s.Line(spec.To); fb != nil {
