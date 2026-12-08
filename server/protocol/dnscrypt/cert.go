@@ -376,8 +376,20 @@ func chunkEscapedTXT(escaped []byte) []string {
 	var chunks []string
 	for i := 0; i < len(escaped); {
 		end := min(i+maxChunk, len(escaped))
-		if end < len(escaped) && escaped[end-1] == '\\' && escaped[end] == '\\' {
-			end--
+		// Retreat one byte only when the run of backslashes ending at
+		// end-1 is ODD (end-1 is a pair's first half).  A 4-run with the
+		// boundary between its halves has an even run at end-1 — the
+		// chunk already ends on a complete pair, and the old
+		// escaped[end-1]=='\\' && escaped[end]=='\\' test would retreat
+		// into the run, leaving an orphan first-half '' at the tail.
+		if end < len(escaped) && escaped[end-1] == '\\' {
+			run := 0
+			for j := end - 1; j >= i && escaped[j] == '\\'; j-- {
+				run++
+			}
+			if run%2 == 1 {
+				end--
+			}
 		}
 		chunks = append(chunks, string(escaped[i:end]))
 		i = end
@@ -391,7 +403,11 @@ func certTXTWireSize(cert *dnscryptcrypto.Certificate) int {
 		return 0
 	}
 	escaped := escapeBackslash(certBytes)
-	nChunks := (len(escaped) + 254) / 255
+	// A chunk can lose one byte to the pair-boundary retreat, so the
+	// block count is bounded by 254-byte chunks — overestimating by one
+	// block is safe (a cert that might have fit is skipped), underestimating
+	// puts one byte past the wire budget and breaks the reply (§11.3).
+	nChunks := (len(escaped) + 253) / 254
 	// RR header (pointer compressed name): type(2) + class(2) + ttl(4) + rdlength(2)
 	// Rdata: 1-byte length prefix per chunk + chunk data
 	rdataLen := nChunks + len(escaped)
