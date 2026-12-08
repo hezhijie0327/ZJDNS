@@ -197,3 +197,50 @@ func TestFindClosestEncloser_DNAMEMatchRejected(t *testing.T) {
 		t.Errorf("CE = %q ok=%t, want %q true (control without DNAME bit)", ce, ok, ceName)
 	}
 }
+
+// TestDelegationNSECReplayDecoy pins the R1 P0 fix: the RFC 6840 §4.1
+// ancestor-delegation filter must judge on cryptographically VERIFIED
+// signatures only.  An on-path attacker replays the REAL child-zone apex
+// NSEC RRSIG (SignerName == the delegation NSEC's owner) alongside the real
+// parent-zone delegation NSEC — a raw-signature scan short-circuits on the
+// decoy ("signed by its own zone"), un-filters the delegation NSEC, and the
+// covering interval then "proves" NXDOMAIN for the whole sub-tree with a
+// verified parent signature feeding RFC 8198 aggressive negative caching.
+func TestDelegationNSECReplayDecoy(t *testing.T) {
+	const parent, child = "example.com.", "a.example.com."
+	parentZSK, parentPriv := genTestKey(parent, dns.FlagZONE)
+	childZSK, childPriv := genTestKey(child, dns.FlagZONE)
+
+	delegation := &dns.NSEC{
+		Hdr:        dns.Header{Name: child, Class: dns.ClassINET, TTL: 300},
+		NextDomain: "b.example.com.",
+		TypeBitMap: []uint16{dns.TypeNS, dns.TypeRRSIG},
+	}
+	realSig := signRRset([]dns.RR{delegation}, parent, parentPriv, parentZSK.KeyTag(), dns.ECDSAP256SHA256)
+	// Decoy: real child-zone apex NSEC signature replayed into the response —
+	// its SignerName equals the delegation NSEC's owner and it matches the
+	// FindRRSIGs(owner, NSEC) scan, but it verifies under nothing the
+	// validator trusts.
+	decoySig := signRRset([]dns.RR{delegation}, child, childPriv, childZSK.KeyTag(), dns.ECDSAP256SHA256)
+
+	cv := NewCryptoValidator(testCache())
+
+	budget := newWorkBudget()
+	verified, proves := cv.verifyNSEC(
+		// Authority-section order is attacker-controlled: the decoy rides
+		// FIRST, ahead of the real parent-zone signature.
+		[]*dns.RRSIG{decoySig, realSig},
+		[]*dns.NSEC{delegation},
+		[]*dns.DNSKEY{parentZSK},
+		"x.a.example.com.", // strictly below the delegated child
+		dns.TypeA,
+		"NXDOMAIN",
+		budget,
+	)
+	if proves {
+		t.Error("delegation NSEC + replayed apex decoy must not prove sub-tree NXDOMAIN (RFC 6840 §4.1 bypass)")
+	}
+	if len(verified) != 0 {
+		t.Errorf("delegation NSEC must be filtered from the verified set, got %d records", len(verified))
+	}
+}

@@ -28,15 +28,24 @@ func (c *CryptoValidator) verifyNSEC(authSigs []*dns.RRSIG, nsecs []*dns.NSEC, v
 		if budget != nil && budget.cryptoOps <= 0 {
 			return verified, false
 		}
+		rrsigs := FindRRSIGs(authSigs, nsec.Header().Name, dns.TypeNSEC)
+		// Verify BEFORE the delegation filter: the RFC 6840 §4.1 SignerName
+		// scan must judge on cryptographically verified signatures only.
+		// authSigs also holds unverifiable replayed material (e.g. the
+		// child-zone apex NSEC RRSIG an on-path attacker rides alongside the
+		// real parent-zone delegation NSEC) — an unverified decoy whose
+		// SignerName equals the NSEC owner would otherwise short-circuit the
+		// filter and let the delegation NSEC prove non-existence below its
+		// zone cut.
+		passedSigs := c.verifyNSECsig(nsec, rrsigs, verifiedDNSKEYs, budget)
+		if len(passedSigs) == 0 {
+			continue
+		}
 		// RFC 6840 §4.1: ancestor delegation NSEC MUST NOT prove non-existence
 		// below that zone cut.  However, an NSEC whose owner matches the
 		// queried name proves NODATA AT the delegation point itself (e.g. no
 		// DS for an insecure delegation — RFC 4035 §5.2), which is valid.
-		if isAncestorDelegation(nsec, authSigs) && !dns.EqualName(nsec.Header().Name, normalizedQname) {
-			continue
-		}
-		rrsigs := FindRRSIGs(authSigs, nsec.Header().Name, dns.TypeNSEC)
-		if !c.verifyNSECsig(nsec, rrsigs, verifiedDNSKEYs, budget) {
+		if isAncestorDelegation(nsec, passedSigs) && !dns.EqualName(nsec.Header().Name, normalizedQname) {
 			continue
 		}
 		verified = append(verified, nsec)
@@ -309,10 +318,12 @@ func sharedRightLabels(a, b string) int {
 // verifyNSECsig cryptographically verifies a single NSEC RRset against the
 // zone keys — deliberately match-free: for NXDOMAIN the covering record and
 // the wildcard proof may be different NSECs, so membership in the verified
-// set must not depend on matching the queried name.
-func (c *CryptoValidator) verifyNSECsig(nsec *dns.NSEC, rrsigs []*dns.RRSIG, verifiedDNSKEYs []*dns.DNSKEY, budget *workBudget) bool {
+// set must not depend on matching the queried name.  Returns the subset of
+// rrsigs that verify; len==0 when the RRset does not verify under any key.
+func (c *CryptoValidator) verifyNSECsig(nsec *dns.NSEC, rrsigs []*dns.RRSIG, verifiedDNSKEYs []*dns.DNSKEY, budget *workBudget) []*dns.RRSIG {
+	var passed []*dns.RRSIG
 	if len(rrsigs) == 0 {
-		return false
+		return passed
 	}
 	rrset := []dns.RR{nsec}
 	keyTags := KeyTags(verifiedDNSKEYs)
@@ -325,14 +336,15 @@ func (c *CryptoValidator) verifyNSECsig(nsec *dns.NSEC, rrsigs []*dns.RRSIG, ver
 				continue
 			}
 			if err := budget.spendCrypto(); err != nil {
-				return false
+				return passed
 			}
 			if err := c.VerifyRRset(rrset, sig, key); err == nil {
-				return true
+				passed = append(passed, sig)
+				break
 			}
 		}
 	}
-	return false
+	return passed
 }
 
 // ProvesNoDSAtDelegation checks the shape an authenticated no-DS denial
@@ -560,8 +572,11 @@ func asProofRRs[T dns.RR](verified []T) []dns.RR {
 // delegation record per RFC 6840 §4.1.  An NSEC with NS=1, SOA=0, and
 // signer shorter than the owner name represents a delegation point from
 // an ancestor zone — it MUST NOT be used to prove non-existence below
-// that zone cut.
-func isAncestorDelegation(nsec *dns.NSEC, authSigs []*dns.RRSIG) bool {
+// that zone cut.  sigs must be the subset that cryptographically verified
+// under the caller's trusted keys (verifyNSECsig's return) — judging on
+// raw response signatures lets a replayed decoy RRSIG (SignerName == owner)
+// defeat the scan.
+func isAncestorDelegation(nsec *dns.NSEC, sigs []*dns.RRSIG) bool {
 	if !isAncestorDelegationBitmap(nsec) {
 		return false
 	}
@@ -572,7 +587,7 @@ func isAncestorDelegation(nsec *dns.NSEC, authSigs []*dns.RRSIG) bool {
 	// condition the filter is over-aggressive and turns valid proofs into
 	// false bogus.
 	owner := dnsutil.Fqdn(nsec.Header().Name)
-	for _, sig := range authSigs {
+	for _, sig := range sigs {
 		if dns.EqualName(sig.SignerName, owner) {
 			return false
 		}
