@@ -361,12 +361,10 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 		}
 		stream.CancelWrite(quic.StreamErrorCode(doq.QUICCodeRequestCancelled))
 		// Pool returns mirror the normal path's guards below.
-		if response != nil && response != req {
+		if response != nil {
 			pool.DefaultMessage.Put(response)
 		}
-		if response != req {
-			pool.DefaultMessage.Put(req)
-		}
+		pool.DefaultMessage.Put(req)
 		return
 	default:
 	}
@@ -377,17 +375,13 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 		}
 	}
 	// Return req to the pool AFTER responding: respondQUIC packs the
-	// response, and pool.Put zeroes the message struct — an identity
-	// response (handler returned req itself) must be packed while intact.
-	// The != guards cover every case: a handler may return the request
-	// message itself as the response — pooling the same pointer twice
-	// would let two goroutines race on it.
-	if response != nil && response != req {
+	// response, and pool.Put zeroes the message struct.  An identity
+	// response (handler returned req itself) was nil-ed above, so req is
+	// packed while intact and the same pointer is never returned twice.
+	if response != nil {
 		pool.DefaultMessage.Put(response)
 	}
-	if response != req {
-		pool.DefaultMessage.Put(req)
-	}
+	pool.DefaultMessage.Put(req)
 
 	// RFC 9250 §4.3.3: more than one query on a stream is a protocol error
 	// (SHOULD abort with DOQ_PROTOCOL_ERROR).  A well-behaved client FINs

@@ -119,7 +119,8 @@ func (c *Client) ExecuteHTTP3(ctx context.Context, msg *dns.Msg, server *config.
 	// Evict only on QUIC/connection-level failures. Caller-side cancellation,
 	// deadline expiry, and HTTP-level errors (e.g. non-200) do not mean the
 	// transport is broken — tearing it down would hurt concurrent requests.
-	if err != nil && isQUICRetryable(err) && c.doh3Transports != nil && c.doh3Transports.CompareAndDelete(key, client) {
+	// err is non-nil here: both err==nil paths returned above.
+	if isQUICRetryable(err) && c.doh3Transports != nil && c.doh3Transports.CompareAndDelete(key, client) {
 		if t, ok := client.Transport.(*http3Transport); ok {
 			_ = t.Close()
 		}

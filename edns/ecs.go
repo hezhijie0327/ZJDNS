@@ -256,7 +256,9 @@ func VerifyECSResponse(query, response *ECSOption) bool {
 	}
 	// A wire-supplied SourcePrefix larger than the address width would index
 	// past the slice end below; degrade to 'mismatch' instead of panicking.
-	if int(query.SourcePrefix) > len(query.Address)*8 || int(response.SourcePrefix) > len(response.Address)*8 {
+	// One bound suffices: the SourcePrefix and length equalities checked
+	// above make the two sides of the old disjunction equivalent.
+	if int(query.SourcePrefix) > addrLen*8 {
 		return false
 	}
 	fullBytes := int(query.SourcePrefix) / 8
@@ -268,7 +270,9 @@ func VerifyECSResponse(query, response *ECSOption) bool {
 		}
 	}
 	remainBits := int(query.SourcePrefix) % 8
-	if remainBits > 0 && fullBytes < addrLen {
+	// The width bound above already implies fullBytes < addrLen whenever a
+	// partial byte exists (SourcePrefix ≤ 8·addrLen and not a multiple of 8).
+	if remainBits > 0 {
 		mask := byte(0xFF << (8 - remainBits))
 		if query.Address[fullBytes]&mask != response.Address[fullBytes]&mask {
 			return false

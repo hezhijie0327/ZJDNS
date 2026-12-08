@@ -68,7 +68,8 @@ func (c *Client) ExecuteHTTPS(ctx context.Context, msg *dns.Msg, server *config.
 	// Evict the transport only on transport-level failures, not on
 	// caller-side timeouts or cancelled contexts — a healthy connection pool
 	// must survive a slow upstream (http3.go applies the same distinction).
-	if err != nil && !isCallerSideTimeout(err) && c.dohTransports != nil && c.dohTransports.CompareAndDelete(ep.key, client) {
+	// err is non-nil here: both err==nil paths returned above.
+	if !isCallerSideTimeout(err) && c.dohTransports != nil && c.dohTransports.CompareAndDelete(ep.key, client) {
 		if tr, ok := client.Transport.(*http.Transport); ok {
 			tr.CloseIdleConnections()
 		}
