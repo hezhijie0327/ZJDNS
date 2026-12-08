@@ -88,7 +88,7 @@ type Server struct {
 // New creates a fully-wired Server from the given configuration.  Database
 // setup, cache, zone rules, the resolver, the middleware chain, and all
 // protocol listeners are constructed and connected.
-func New(cfg *config.ServerConfig) (*Server, error) {
+func New(cfg *config.ServerConfig) (srv *Server, err error) {
 	if cfg == nil {
 		return nil, errors.New("nil config")
 	}
@@ -109,6 +109,13 @@ func New(cfg *config.ServerConfig) (*Server, error) {
 	// Unified multi-namespace state (features.state_file): opened before the
 	// module constructions so the disk tiers warm from the namespaces.
 	s.initUnifiedState(cfg)
+	// Any init failure below must release the state store — its file handle
+	// and async writer would otherwise leak on every failed New().
+	defer func() {
+		if err != nil && s.stateStore != nil {
+			s.closeUnifiedState()
+		}
+	}()
 
 	// Two-tier cache: the state file IS the persistence — its namespace
 	// views are warmed inside cache.New (nil views = memory-only).

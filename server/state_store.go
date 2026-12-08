@@ -93,6 +93,11 @@ func compactUnifiedState(store *statestore.Store, ns unifiedNS, cacheCap, latenc
 		}
 		entries := view.Entries()
 		if len(entries) == 0 {
+			// Empty snapshot — still register the keep-all sentinel: records
+			// the async writer flushes between this snapshot and the rewrite
+			// must survive (an empty view must not opt the namespace out of
+			// the keep callback).
+			keep[name] = nil
 			return
 		}
 		expired := 0
@@ -137,7 +142,11 @@ func compactUnifiedState(store *statestore.Store, ns unifiedNS, cacheCap, latenc
 	if err := store.Compact(func(name, key string, _ int64, _ int) bool {
 		set, known := keep[name]
 		if !known {
-			return false // unknown namespace — unreachable via any view; drop
+			// Unknown namespace: default to KEEP (AUDIT keep-all rule —
+			// compaction must never drop a namespace the keep map does not
+			// enumerate; a newly added namespace whose view wiring lags this
+			// file must not lose its records).
+			return true
 		}
 		return set == nil || set[key] // keep-all sentinel or explicit set
 	}); err != nil {

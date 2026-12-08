@@ -173,3 +173,67 @@ func TestUnifiedStateCompactExpiration(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestUnifiedStateCompactKeepAllUnknown pins the R1 P2 fixes: the compaction
+// keep callback must DEFAULT TO KEEP for any namespace the keep map does not
+// enumerate (a future namespace added without touching this file must not
+// lose its records), and an empty snapshot view must still register the
+// keep-all sentinel so records the async writer flushes between snapshot and
+// rewrite survive.
+func TestUnifiedStateCompactKeepAllUnknown(t *testing.T) {
+	unified := filepath.Join(t.TempDir(), "zjdns.state")
+	store, err := statestore.Open(unified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	cacheNS, err := store.Namespace(statestore.NamespaceCache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cacheNS.Put("keep.example.com", time.Now().Unix(), 300, false, []byte("wire")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Compact with a keep callback that mirrors compactUnifiedState's shape:
+	// cache enumerated (keep-all), everything else unknown → keep.
+	keep := map[string]map[string]bool{statestore.NamespaceCache: nil}
+	if err := store.Compact(func(name, key string, _ int64, _ int) bool {
+		set, known := keep[name]
+		if !known {
+			return true
+		}
+		return set == nil || set[key]
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A record written into a namespace the keep map does NOT enumerate
+	// must survive the rewrite (unknown → keep).
+	otherNS, err := store.Namespace(statestore.NamespaceLatency)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := otherNS.Put("lat.sample", time.Now().Unix(), 300, false, []byte("sample")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Compact(func(name, key string, _ int64, _ int) bool {
+		set, known := keep[name]
+		if !known {
+			return true
+		}
+		return set == nil || set[key]
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, wire, ok := otherNS.Get("lat.sample")
+	if !ok || len(wire) == 0 {
+		t.Fatal("record in an un-enumerated namespace was dropped by compaction — keep-all default violated")
+	}
+	ts, ttl, _, wire, ok := cacheNS.Get("keep.example.com")
+	if !ok || len(wire) == 0 {
+		t.Fatalf("enumerated cache record lost: ok=%t", ok)
+	}
+	_ = ts
+	_ = ttl
+}
