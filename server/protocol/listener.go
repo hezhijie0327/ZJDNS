@@ -27,7 +27,7 @@ type Listener interface {
 // Rider mounts one middleware onto an HTTP-family listener's handler stack
 // (DoH, DoH3, HTTP-over-TLCP, the standalone oDoH listener).  The listener
 // never learns what the rider serves.
-type Rider func(http.Handler) http.Handler
+type RiderMiddleware func(http.Handler) http.Handler
 
 // Supervisor runs a fixed set of listeners: Start fans every Start into one
 // errgroup, Shutdown walks the explicit shutdown priority — registration

@@ -10,6 +10,7 @@ import (
 	"zjdns/config"
 	"zjdns/internal/log"
 	"zjdns/server/handler"
+	"zjdns/server/protocol"
 	"zjdns/server/protocol/odoh"
 	"zjdns/server/protocol/shared"
 	"zjdns/server/protocol/tls"
@@ -113,6 +114,32 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 		}
 	}
 
+	// Rider mounts resolve through the wiring's local rider registry — one
+	// entry per rider service; each HTTP-family listener entry's riders[]
+	// drives the family mounts (descriptor AcceptsRiders pre-validated the
+	// names, MountRiders rejects duplicates and unknowns).
+	riders := map[string]protocol.Rider{}
+	if s.odoh != nil {
+		riders["odoh"] = s.odoh.AsRider()
+	}
+	mountRiders := func(l *config.ListenerConfig, family string) ([]func(http.Handler) http.Handler, error) {
+		if l == nil {
+			return nil, nil
+		}
+		return protocol.MountRiders(riders, l, family)
+	}
+	httpsL := cfg.Listener(config.ProtoHTTPS)
+	http3L := cfg.Listener(config.ProtoHTTP3)
+	httpTLCP := cfg.Listener(config.ProtoHTTPTLCP)
+	dohRiders, err := mountRiders(httpsL, config.ProtoHTTPS)
+	if err != nil {
+		return err
+	}
+	h3Riders, err := mountRiders(http3L, config.ProtoHTTP3)
+	if err != nil {
+		return err
+	}
+
 	if cfg.Server.Certificate.TLS.IsEnabled() {
 		tlsCfg := tls.Config{
 			TLSPort:       proto.TLS,
@@ -123,10 +150,10 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 			HTTPSEndpoint: proto.HTTPS.Endpoint,
 			HTTP3Endpoint: proto.HTTP3.Endpoint,
 
-			// The oDoH middlewares are plain http middlewares — the tls
-			// server never sees the service behind them.
-			ODOHDOH: s.odoh.DOHMiddleware(),
-			ODOHH3:  s.odoh.H3Middleware(),
+			// The rider middlewares are plain http middlewares — the tls
+			// server never sees the services behind them.
+			DOHRiders: dohRiders,
+			H3Riders:  h3Riders,
 
 			SelfSigned: cfg.Server.Certificate.TLS.SelfSigned,
 			CertFile:   cfg.Server.Certificate.TLS.CertFile,
@@ -180,6 +207,10 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 		if st := s.odoh.TLCPStatus(); st.Enabled {
 			log.Infof("TLCP: oDoH served on the DoH-TLCP listener (port %s, mode %s, target %s)", st.Port, st.Mode, st.TargetPath)
 		}
+		tlcpRiders, rerr := mountRiders(httpTLCP, config.ProtoHTTPTLCP)
+		if rerr != nil {
+			return rerr
+		}
 		tlcpSrv, err := servertlcp.New(&servertlcp.Options{
 			Certificate: &cfg.Server.Certificate.TLCP,
 			Domain:      cfg.Server.Certificate.Domain,
@@ -187,10 +218,10 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 			DOHPort:     proto.HTTPTLCP.Port,
 			DOHEndpoint: proto.HTTPTLCP.Endpoint,
 			DTLCPPort:   proto.DTLCP,
-			// The odoh_tlcp family rides the DoH-TLCP listener: the TLCP
-			// server wraps its DoH handler with the service's middleware
-			// (validation pins odoh_tlcp.port to http_tlcp.port).
-			ODOHMiddleware: s.odoh.TLCPMiddleware(),
+			// The odoh TLCP family rides the DoH-TLCP listener: the TLCP
+			// server wraps its DoH handler with the registry-resolved
+			// rider middlewares.
+			TLCPRiders: tlcpRiders,
 		})
 		if err != nil {
 			return fmt.Errorf("TLCP server init: %w", err)

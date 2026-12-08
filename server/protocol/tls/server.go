@@ -39,15 +39,14 @@ type Config struct {
 	HTTP3Port     string // DoH3
 	HTTPSEndpoint string
 	HTTP3Endpoint string
-	// The oDoH (RFC 9230) integration points, injected by the wiring as
-	// plain HTTP middlewares/handlers — the tls server knows nothing about
-	// the oDoH service behind them.  nil = that family is off.
-	// ODOHDOH routes the TLS family on the DoH handler; ODOHH3 routes the
-	// QUIC family on the DoH3 handler; ODOHStandalone serves the TLS
+	// Riders wrap the family HTTP stacks (oDoH routes its families here,
+	// injected by the wiring as plain HTTP middlewares — the tls server
+	// knows nothing about the services behind them).  Applied in slice
+	// order, first entry outermost.  ODOHStandalone serves the oDoH TLS
 	// family on a dedicated listener at ODOHStandalonePort (set only when
 	// no DoH listener shares its port).
-	ODOHDOH            func(http.Handler) http.Handler
-	ODOHH3             func(http.Handler) http.Handler
+	DOHRiders          []func(http.Handler) http.Handler
+	H3Riders           []func(http.Handler) http.Handler
 	ODOHStandalonePort string
 	ODOHStandalone     http.Handler
 
@@ -255,12 +254,12 @@ func New(dnsHandler edns.DNSHandler, cfg *Config) (*Server, error) {
 	// injected oDoH middlewares around each HTTP stack (DoH on TCP, DoH3
 	// on QUIC) — the transports only ever see a plain http.Handler.
 	s.dohHandler = http.HandlerFunc(s.ServeHTTP)
-	if cfg.ODOHDOH != nil {
-		s.dohHandler = cfg.ODOHDOH(s.dohHandler)
+	for _, rider := range cfg.DOHRiders {
+		s.dohHandler = rider(s.dohHandler)
 	}
 	s.h3Handler = http.HandlerFunc(s.ServeHTTP)
-	if cfg.ODOHH3 != nil {
-		s.h3Handler = cfg.ODOHH3(s.h3Handler)
+	for _, rider := range cfg.H3Riders {
+		s.h3Handler = rider(s.h3Handler)
 	}
 
 	s.displayCertificateInfo(&eCert)

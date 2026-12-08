@@ -39,8 +39,8 @@ func TestODOHMiddlewareWrapsHandlers(t *testing.T) {
 		HTTP3Port:          "443",
 		SelfSigned:         true,
 		Domain:             "odoh-wrap.local",
-		ODOHDOH:            marker("doh"),
-		ODOHH3:             marker("h3"),
+		DOHRiders:          []func(http.Handler) http.Handler{marker("doh")},
+		H3Riders:           []func(http.Handler) http.Handler{marker("h3")},
 		ODOHStandalonePort: "8443",
 		ODOHStandalone:     http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}),
 	})
@@ -53,12 +53,12 @@ func TestODOHMiddlewareWrapsHandlers(t *testing.T) {
 	rec := httptest.NewRecorder()
 	s.dohHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dns-query?dns=x", http.NoBody))
 	if got := rec.Header().Get("X-ODOH-Stack"); got != "doh" {
-		t.Fatalf("DoH handler stack marker = %q, want the ODOHDOH middleware", got)
+		t.Fatalf("DoH handler stack marker = %q, want the DOHRiders middleware", got)
 	}
 	rec = httptest.NewRecorder()
 	s.h3Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/dns-query", http.NoBody))
 	if got := rec.Header().Get("X-ODOH-Stack"); got != "h3" {
-		t.Fatalf("DoH3 handler stack marker = %q, want the ODOHH3 middleware", got)
+		t.Fatalf("DoH3 handler stack marker = %q, want the H3Riders middleware", got)
 	}
 
 	// The standalone listener fields flow through Start untouched.

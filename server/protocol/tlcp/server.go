@@ -76,10 +76,11 @@ type Options struct {
 	DOHPort     string
 	DOHEndpoint string
 	DTLCPPort   string
-	// ODOHMiddleware is the oDoH routing middleware for the odoh_tlcp
-	// family, injected by the wiring (see odoh.go); nil = oDoH off on
+	// Riders wrap the DoH-over-TLCP HTTP stack (oDoH routes its TLCP
+	// family here), injected by the wiring as plain HTTP middlewares —
+	// applied in slice order, first entry outermost; empty = no rider on
 	// this listener.
-	ODOHMiddleware func(http.Handler) http.Handler
+	TLCPRiders []func(http.Handler) http.Handler
 }
 
 func New(opts *Options) (*Server, error) {
@@ -182,8 +183,8 @@ func New(opts *Options) (*Server, error) {
 	// this listener.  This package owns the integration point and never
 	// touches oDoH state.
 	s.dohHTTP = http.HandlerFunc(s.serveDOH)
-	if opts.ODOHMiddleware != nil {
-		s.dohHTTP = opts.ODOHMiddleware(s.dohHTTP)
+	for _, rider := range opts.TLCPRiders {
+		s.dohHTTP = rider(s.dohHTTP)
 	}
 
 	displayCertificateInfo(&signCert)

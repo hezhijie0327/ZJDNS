@@ -83,6 +83,57 @@ type Handler struct {
 	CookieGenerator  *CookieGenerator
 }
 
+// optionWriter is one EDNS option's serializer: appends the option RR to
+// msg.Pseudo when the message role and options call for it, and reports
+// whether it wrote (the ApplyToMessage debug line per-option presence).
+// Table order is the wire order; a new EDNS option appends one entry here
+// (plus its MessageOptions field and the parse side in handler/middleware).
+type optionWriter struct {
+	name  string
+	write func(msg *dns.Msg, opt *MessageOptions) bool
+}
+
+// optionWriters is the serialization registry — wire order.
+var optionWriters = []optionWriter{
+	{"ecs", writeECS},
+	{"cookie", func(msg *dns.Msg, opt *MessageOptions) bool {
+		if opt.Cookie == "" {
+			return false
+		}
+		msg.Pseudo = append(msg.Pseudo, &dns.COOKIE{Cookie: opt.Cookie})
+		return true
+	}},
+	{"ede", func(msg *dns.Msg, opt *MessageOptions) bool {
+		if opt.EDE == nil {
+			return false
+		}
+		msg.Pseudo = append(msg.Pseudo, &dns.EDE{
+			InfoCode:  opt.EDE.InfoCode,
+			ExtraText: opt.EDE.ExtraText,
+		})
+		return true
+	}},
+	{"tcp-keepalive", func(msg *dns.Msg, opt *MessageOptions) bool {
+		if opt.IsRequest || opt.TCPKeepalive <= 0 {
+			return false
+		}
+		msg.Pseudo = append(msg.Pseudo, &dns.TCPKEEPALIVE{
+			Timeout: opt.TCPKeepalive,
+		})
+		return true
+	}},
+	{"nsid", func(msg *dns.Msg, opt *MessageOptions) bool {
+		if !opt.NSID {
+			return false
+		}
+		// RFC 5001 §2.3: the response NSID payload is opaque bytes — the
+		// fork's NSID struct holds it hex-encoded (packed two digits per
+		// octet).
+		msg.Pseudo = append(msg.Pseudo, &dns.NSID{Nsid: hex.EncodeToString([]byte(ServerNSID()))})
+		return true
+	}},
+}
+
 // NewHandler creates a Handler with the given default ECS configuration.
 func NewHandler(defaultECS config.ECSConfig) (*Handler, error) {
 	// RFC 5001: resolve the NSID identifier once at handler init (the OS
@@ -134,13 +185,66 @@ func NewHandler(defaultECS config.ECSConfig) (*Handler, error) {
 	return h, nil
 }
 
+// writeECS serializes the ECS option: invalid addresses skip (RFC 7871 §6),
+// response scope echoes the authoritative's clamped to the family width
+// (§7.3.2), request source prefixes clamp to the cacheable maximum (§7.1.1).
+func writeECS(msg *dns.Msg, opt *MessageOptions) bool {
+	ecs := opt.ECS
+	if ecs == nil {
+		return false
+	}
+	if addr := addrToNetip(ecs.Address); !addr.IsValid() {
+		// RFC 7871 §6: never serialize an option whose netmask claims
+		// address bytes that are not present.
+		if log.IsDebug() {
+			log.Debugf("EDNS: skipping ECS option with invalid address")
+		}
+		return false
+	}
+	sourcePrefix := ecs.SourcePrefix
+	address := addrToNetip(ecs.Address)
+	// RFC 7871 §6: a query's SCOPE PREFIX-LENGTH is 0.  §7.3.2: a
+	// response echoes the authoritative's scope — the caller sets
+	// ecs.ScopePrefix to it (upstream echo / cached entry) — masked
+	// here to the family's bit width so the scope never claims bits
+	// beyond the serialized address.
+	scope := uint8(DefaultECSScope)
+	if !opt.IsRequest {
+		scopeBits := uint8(128)
+		if address.Is4() || address.Is4In6() {
+			scopeBits = 32
+		}
+		scope = min(ecs.ScopePrefix, scopeBits)
+	}
+	if opt.IsRequest {
+		// RFC 7871 §7.1.1: the outgoing SOURCE PREFIX-LENGTH is the
+		// shorter of the client's and the maximum the resolver caches
+		// (/24 v4, /56 v6); the ADDRESS is truncated to match.  The
+		// caller's original option is untouched — OutboundECS returns
+		// the clamped copy that is actually serialized.
+		if outbound := OutboundECS(ecs); outbound != nil {
+			sourcePrefix = outbound.SourcePrefix
+			address = addrToNetip(outbound.Address)
+		}
+	}
+	msg.Pseudo = append(msg.Pseudo, &dns.SUBNET{
+		Family:  ecs.Family,
+		Netmask: sourcePrefix,
+		Scope:   scope,
+		Address: address,
+	})
+	return true
+}
+
 // ApplyToMessage adds the EDNS(0) options described by opt (ECS, Cookie,
-// EDE, Padding, TCP Keepalive) to a DNS message.
+// EDE, Padding, TCP Keepalive, NSID) to a DNS message: header flags first,
+// then the option-writer registry in wire order, then padding (the
+// cross-cutting option — it must see the final option set to place its
+// padding RR last).
 func (h *Handler) ApplyToMessage(msg *dns.Msg, opt MessageOptions) {
 	if msg == nil {
 		return
 	}
-	ecs := opt.ECS
 	// Set EDNS flags directly on the message header (v2 API).
 	// UDPSize = 1232 follows DNS Flag Day 2020 recommendation: all modern
 	// DNS servers and clients MUST support EDNS with at least 1232 bytes.
@@ -166,86 +270,20 @@ func (h *Handler) ApplyToMessage(msg *dns.Msg, opt MessageOptions) {
 		msg.Security = true
 	}
 
-	if ecs != nil {
-		addr := addrToNetip(ecs.Address)
-		if !addr.IsValid() {
-			// RFC 7871 §6: never serialize an option whose netmask claims
-			// address bytes that are not present.
-			if log.IsDebug() {
-				log.Debugf("EDNS: skipping ECS option with invalid address")
-			}
-			ecs = nil
-		}
-	}
-	if ecs != nil {
-		sourcePrefix := ecs.SourcePrefix
-		address := addrToNetip(ecs.Address)
-		// RFC 7871 §6: a query's SCOPE PREFIX-LENGTH is 0.  §7.3.2: a
-		// response echoes the authoritative's scope — the caller sets
-		// ecs.ScopePrefix to it (upstream echo / cached entry) — masked
-		// here to the family's bit width so the scope never claims bits
-		// beyond the serialized address.
-		scope := uint8(DefaultECSScope)
-		if !opt.IsRequest {
-			scopeBits := uint8(128)
-			if address.Is4() || address.Is4In6() {
-				scopeBits = 32
-			}
-			scope = min(ecs.ScopePrefix, scopeBits)
-		}
-		if opt.IsRequest {
-			// RFC 7871 §7.1.1: the outgoing SOURCE PREFIX-LENGTH is the
-			// shorter of the client's and the maximum the resolver caches
-			// (/24 v4, /56 v6); the ADDRESS is truncated to match.  The
-			// caller's original option is untouched — OutboundECS returns
-			// the clamped copy that is actually serialized.
-			if outbound := OutboundECS(ecs); outbound != nil {
-				sourcePrefix = outbound.SourcePrefix
-				address = addrToNetip(outbound.Address)
-			}
-		}
-		msg.Pseudo = append(msg.Pseudo, &dns.SUBNET{
-			Family:  ecs.Family,
-			Netmask: sourcePrefix,
-			Scope:   scope,
-			Address: address,
-		})
+	wrote := make(map[string]bool, len(optionWriters))
+	for i := range optionWriters {
+		wrote[optionWriters[i].name] = optionWriters[i].write(msg, &opt)
 	}
 
-	if opt.Cookie != "" {
-		msg.Pseudo = append(msg.Pseudo, &dns.COOKIE{Cookie: opt.Cookie})
-	}
-
-	if opt.EDE != nil {
-		msg.Pseudo = append(msg.Pseudo, &dns.EDE{
-			InfoCode:  opt.EDE.InfoCode,
-			ExtraText: opt.EDE.ExtraText,
-		})
-	}
-
-	if !opt.IsRequest && opt.TCPKeepalive > 0 {
-		msg.Pseudo = append(msg.Pseudo, &dns.TCPKEEPALIVE{
-			Timeout: opt.TCPKeepalive,
-		})
-	}
-
-	if opt.NSID {
-		// RFC 5001 §2.3: the response NSID payload is opaque bytes — the
-		// fork's NSID struct holds it hex-encoded (packed two digits per
-		// octet).
-		msg.Pseudo = append(msg.Pseudo, &dns.NSID{Nsid: hex.EncodeToString([]byte(ServerNSID()))})
-	}
-
-	var paddingBytes int
 	paddingBlockSize := config.DefaultPaddingResponseBlockSize
 	if opt.IsRequest {
 		paddingBlockSize = config.DefaultPaddingRequestBlockSize
 	}
-	paddingBytes = addPadding(msg, opt.IsSecure, paddingBlockSize, opt.ClientWantsPadding)
+	paddingBytes := addPadding(msg, opt.IsSecure, paddingBlockSize, opt.ClientWantsPadding)
 
 	if log.IsDebug() {
-		log.Debugf("EDNS: built OPT secure=%t ecs=%t cookie=%t opt.EDE=%t keepalive=%d padding=%d bytes block=%d req=%t want_pad=%t",
-			opt.IsSecure, ecs != nil, opt.Cookie != "", opt.EDE != nil, opt.TCPKeepalive, paddingBytes, paddingBlockSize, opt.IsRequest, opt.ClientWantsPadding)
+		log.Debugf("EDNS: built OPT secure=%t ecs=%t cookie=%t ede=%t keepalive=%d nsid=%t padding=%d bytes block=%d req=%t want_pad=%t",
+			opt.IsSecure, wrote["ecs"], opt.Cookie != "", opt.EDE != nil, opt.TCPKeepalive, wrote["nsid"], paddingBytes, paddingBlockSize, opt.IsRequest, opt.ClientWantsPadding)
 	}
 }
 
