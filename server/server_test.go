@@ -45,3 +45,31 @@ func TestPortSetAllowsPlainDNS(t *testing.T) {
 	// Port is set, but New() doesn't start listeners — so udp/tcp
 	// servers are still empty.  The guard only matters in Start().
 }
+
+// TestNewPprofAdapterWired pins the R1 regression fix: cf534eed moved the
+// listener assembly (buildListeners) inside initProtocolListeners while
+// initPprof stayed after it — the pprof adapter was snapshotted before
+// pprofServers existed, so a configured pprof port never reached the
+// Supervisor and the diagnostics listener silently never listened.
+func TestNewPprofAdapterWired(t *testing.T) {
+	cfg := unifiedTestConfig("")
+	cfg.Server.Pprof = "16613"
+	srv, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New() with pprof port: %v", err)
+	}
+	// The wiring test only inspects the assembled set — no Start, so no
+	// shutdown path is exercised here.
+	if len(srv.pprofServers) == 0 {
+		t.Fatal("pprofServers empty after New — adapter would never start")
+	}
+	inListeners := false
+	for _, l := range srv.listeners {
+		if l.Name() == "pprof" {
+			inListeners = true
+		}
+	}
+	if !inListeners {
+		t.Fatal("pprof listener missing from the assembled listener set")
+	}
+}

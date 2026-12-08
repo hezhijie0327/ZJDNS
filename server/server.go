@@ -158,12 +158,17 @@ func New(cfg *config.ServerConfig) (srv *Server, err error) {
 
 	s.handler = h
 
+	// pprof BEFORE the listener assembly: buildListeners (inside
+	// initProtocolListeners) snapshots the adapter list, so a pprofServers
+	// construction after that point would never reach the Supervisor —
+	// cf534eed reordered the assembly and silently dropped the pprof
+	// listener (R1: the adapter was built but never started).
+	s.initPprof(cfg)
+
 	if err := s.initProtocolListeners(cfg, h); err != nil {
 		cancel(err)
 		return nil, err
 	}
-
-	s.initPprof(cfg)
 
 	s.startBackgroundTasks()
 
