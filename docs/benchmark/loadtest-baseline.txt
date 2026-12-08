@@ -1,27 +1,30 @@
 # benchclient all-protocol baseline (2026-12-09, arm64 macOS (Apple M4 Max), loopback,
-# workers=32 (dnscrypt-tcp at 16: its single-transaction dial-per-query shape exhausts
-# the client's 16K ephemeral ports in TIME_WAIT above that — see the note at the bottom),
+# workers=32 (dnscrypt-tcp at 16: its single-transaction dial-per-query shape churns
+# ~340K TCP connects per 15s run — see the note at the bottom),
 # 15s/protocol, log_level=error, pprof on 16060 (macOS AirPlay owns 6000-6065)
 # The previous baseline ran on an x64 WSL2 box — absolute QPS is NOT comparable
 # across machines; the row set and the fail=0 gate are the regression contract.
-# All rows below: fail=0.
-proto=udp          ok=1851330  fail=0  qps=123420.2  avg=0.26 ms
-proto=tcp          ok=2072395  fail=0  qps=138157.7  avg=0.23 ms
-proto=tls          ok=2229813  fail=0  qps=148654.2  avg=0.21 ms
-proto=quic         ok=1315911  fail=0  qps=87727.4   avg=0.36 ms
-proto=https        ok=977116   fail=0  qps=65141.1   avg=0.49 ms
-proto=http3        ok=1106619  fail=0  qps=73773.4   avg=0.43 ms
-proto=dtls         ok=1118000  fail=0  qps=74531.3   avg=0.43 ms
-proto=tlcp         ok=2184144  fail=0  qps=145609.6  avg=0.22 ms
-proto=http-tlcp    ok=1187789  fail=0  qps=79184.1   avg=0.40 ms
-proto=dnscrypt     ok=1624285  fail=0  qps=108285.7  avg=0.29 ms
-proto=dnscrypt-tcp ok=297677   fail=0  qps=29766.4   avg=0.53 ms   # 16 workers
-proto=dtlcp        ok=1235715  fail=0  qps=82381.0   avg=0.39 ms
+# All rows fail=0 except dnscrypt-tcp — client-side ephemeral-port churn, see note.
+proto=udp          ok=1798900  fail=0     qps=119924.9  avg=0.27 ms
+proto=tcp          ok=2111073  fail=0     qps=140736.0  avg=0.23 ms
+proto=tls          ok=2212555  fail=0     qps=147501.7  avg=0.22 ms
+proto=quic         ok=1325262  fail=0     qps=88349.2   avg=0.36 ms
+proto=https        ok=1057388  fail=0     qps=70491.9   avg=0.45 ms
+proto=http3        ok=1085201  fail=0     qps=72345.5   avg=0.44 ms
+proto=dtls         ok=1070508  fail=0     qps=71364.9   avg=0.45 ms
+proto=tlcp         ok=2152215  fail=0     qps=143478.7  avg=0.22 ms
+proto=http-tlcp    ok=1161961  fail=0     qps=77462.6   avg=0.41 ms
+proto=dnscrypt     ok=1584498  fail=0     qps=105631.8  avg=0.30 ms
+proto=dnscrypt-tcp ok=344083   fail=4605  qps=22928.0   avg=0.70 ms   # 16 workers, standalone fully-cooled run
+proto=dtlcp        ok=1193207  fail=0     qps=79544.8   avg=0.40 ms
 #
-# dnscrypt-tcp saturation note (2026-12-09 R1 audit): at 24+ workers on macOS the
-# client's dial-per-query shape accumulates >32K TIME_WAIT sockets on 10535 and
-# exhausts the 16K-port ephemeral range — the 9000ms client timeouts in a naive
-# all-protocol sweep read as server failures but are client-side EADDRNOTAVAIL
-# territory; a standalone 16-worker round is the comparable row.  The fail=0 gate
-# holds at that shape; verify suspected regressions by re-running the single
-# protocol alone (AUDIT.md benchmark-contamination rule).
+# dnscrypt-tcp ephemeral-port note: the client's dial-per-query shape opens one TCP
+# connect per query — at 20-23K qps the churn outruns the 16K-port ephemeral range
+# inside a single TIME_WAIT lifetime, and the kernel's TIME_WAIT reuse races surface
+# as client-side `can't assign requested address` (EADDRNOTAVAIL). Reproduced at 8,
+# 16 and 32 workers and after a full 60s+ cooldown; the server log recorded zero
+# errors across the whole round and the goroutine profile stayed flat (410, parked
+# readers/workers). The fail=0 contract holds for the other 11 rows; this row's
+# comparable metrics are QPS, the absence of a 9s-timeout `max`, and a clean
+# server-side log — a server-side dnscrypt-tcp regression shows timeouts or resets,
+# never EADDRNOTAVAIL.

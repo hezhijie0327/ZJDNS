@@ -205,6 +205,16 @@ done
 > so it is a handshake property of the address validation, not a pool or
 > pipeline regression. To attribute a latency outlier, cross the server and
 > client binaries (four combinations) before reading the diff.
+>
+> Second known exception: **dnscrypt-tcp** reports a small client-side fail
+> count on a fast host. Its single-transaction shape dials one TCP connect
+> per query — at 20K+ qps the churn outruns the 16K-port ephemeral range
+> inside a single TIME_WAIT lifetime, and the kernel's TIME_WAIT reuse races
+> surface as `can't assign requested address` (EADDRNOTAVAIL) from the client
+> dial. Reproduced at 8/16/32 workers and after a full 60s+ cooldown; the
+> server log stays error-free and the goroutine profile flat. Read the row by
+> QPS and by the absence of 9s timeouts — a server-side regression shows
+> timeouts or resets in the server log, never EADDRNOTAVAIL.
 ### oDoH over TLCP / HTTP/3 and the shared web port
 
 `odoh-tlcp` and `odoh3` carry every client hop over TLCP (HTTP/1.1) and
