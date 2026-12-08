@@ -224,6 +224,12 @@ func GenerateDNSCryptConfig(provider, addr string) (string, error) {
 	if !strings.Contains(addr, ":") {
 		return "", fmt.Errorf("address must be host:port format (got %q)", addr)
 	}
+	// Shape check before key generation: an invalid port must fail without
+	// paying for the Ed25519/X25519 keypair and the stamp encoding.
+	_, port, _ := strings.CutLast(addr, ":")
+	if pn, err := strconv.Atoi(port); err != nil || pn < 1 || pn > 65535 {
+		return "", fmt.Errorf("dnscrypt address %q has no valid port", addr)
+	}
 
 	rc, err := GenerateResolverConfig(provider, nil)
 	if err != nil {
@@ -233,11 +239,6 @@ func GenerateDNSCryptConfig(provider, addr string) (string, error) {
 	stamp, err := rc.CreateStamp(addr)
 	if err != nil {
 		return "", fmt.Errorf("creating stamp: %w", err)
-	}
-
-	_, port, _ := strings.CutLast(addr, ":")
-	if pn, err := strconv.Atoi(port); err != nil || pn < 1 || pn > 65535 {
-		return "", fmt.Errorf("dnscrypt address %q has no valid port", addr)
 	}
 
 	cfg := &FullConfig{}

@@ -188,19 +188,20 @@ func (c *Client) resolveStamp(server *config.UpstreamServer) (addr, providerName
 
 	addr = server.Address
 	providerName = server.ServerName
+	// Shape checks before the hex decode: a missing address or provider
+	// name fails fast without paying for it.
+	if addr == "" {
+		return "", "", nil, errors.New("address is empty")
+	}
+	if providerName == "" {
+		return "", "", nil, errors.New("provider_name is required for non-stamp DNSCrypt servers")
+	}
 	if server.PublicKey != "" {
 		var pkErr error
 		publicKey, pkErr = dnscryptcrypto.HexDecodeKey(server.PublicKey)
 		if pkErr != nil {
 			return "", "", nil, fmt.Errorf("decoding public key: %w", pkErr)
 		}
-	}
-
-	if addr == "" {
-		return "", "", nil, errors.New("address is empty")
-	}
-	if providerName == "" {
-		return "", "", nil, errors.New("provider_name is required for non-stamp DNSCrypt servers")
 	}
 	if len(publicKey) == 0 {
 		return "", "", nil, errors.New("public_key is required for non-stamp DNSCrypt servers")
@@ -402,6 +403,13 @@ func (c *Client) buildState(
 		return nil, fmt.Errorf("no valid dnscrypt certificate for %q", providerName)
 	}
 
+	// A certificate already past NotAfter at selection time (race between
+	// parseCert's IsDateValid snapshot and here) must fail the fetch, not
+	// seed the cache — checked before the keypair work it would waste.
+	if dnscryptcrypto.NowUnix32() > selectedCert.NotAfter {
+		return nil, fmt.Errorf("selected dnscrypt certificate for %q expired (not_after=%d)", providerName, selectedCert.NotAfter)
+	}
+
 	var sharedKey [dnscryptcrypto.SharedKeySize]byte
 	var secretKey, clientPK [dnscryptcrypto.KeySize]byte
 	var err error
@@ -416,13 +424,6 @@ func (c *Client) buildState(
 		if err != nil {
 			return nil, fmt.Errorf("computing shared key: %w", err)
 		}
-	}
-
-	// A certificate already past NotAfter at selection time (race between
-	// parseCert's IsDateValid snapshot and here) must fail the fetch, not
-	// seed the cache.
-	if dnscryptcrypto.NowUnix32() > selectedCert.NotAfter {
-		return nil, fmt.Errorf("selected dnscrypt certificate for %q expired (not_after=%d)", providerName, selectedCert.NotAfter)
 	}
 	// Cap the cache lifetime by the selected certificate's window: the policy
 	// TTL alone let a state fetched just before expiry serve past NotAfter

@@ -520,3 +520,20 @@ func TestBuildStateExpiryCappedByCertNotAfter(t *testing.T) {
 		t.Fatalf("a certificate past NotAfter must fail buildState, got %v", err)
 	}
 }
+
+// TestResolveStampFailsFastOnShape pins the validation order in
+// resolveStamp: a missing address fails before the public-key hex decode
+// runs — shape checks precede the work they would waste.
+func TestResolveStampFailsFastOnShape(t *testing.T) {
+	c := &Client{}
+	_, _, _, err := c.resolveStamp(&config.UpstreamServer{
+		Address:   "",
+		PublicKey: "not-hex-garbage", // decode would fail if this were reached
+	})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if !strings.Contains(err.Error(), "address is empty") {
+		t.Fatalf("address shape should fail before key decoding, got: %v", err)
+	}
+}

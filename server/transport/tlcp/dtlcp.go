@@ -164,13 +164,15 @@ func (c *Client) ExecuteDTLCP(ctx context.Context, msg *dns.Msg, server *config.
 // dialDTLCPConn dials a DTLCP connection and completes the handshake.  The
 // returned connection is owned by the caller (or the pool) and must be closed.
 func (c *Client) dialDTLCPConn(ctx context.Context, addr string, server *config.UpstreamServer, proxyDialer proxy.Dialer) (net.Conn, error) {
-	dtlcpConfig := c.dtlcpClientConfig(server)
-
+	// Address shape before the TLS config load: a malformed address must
+	// fail without reading the system certificate pool.
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, fmt.Errorf("parse address %s: %w", addr, err)
 	}
 	serverAddr := net.JoinHostPort(host, port)
+
+	dtlcpConfig := c.dtlcpClientConfig(server)
 
 	if proxyDialer != nil {
 		pconn, pErr := proxyDialer.ListenPacket(ctx)
