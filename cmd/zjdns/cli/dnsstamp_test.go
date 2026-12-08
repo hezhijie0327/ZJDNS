@@ -91,8 +91,8 @@ func TestRunDNSStampDecodeDNSCryptRelayTarget(t *testing.T) {
 	if entry.Address != "1.2.3.4:8443" {
 		t.Errorf("address = %q", entry.Address)
 	}
-	if entry.AnonymizedRelay != "5.6.7.8:5443" {
-		t.Errorf("anonymized_relay = %q", entry.AnonymizedRelay)
+	if entry.Relay != "5.6.7.8:5443" {
+		t.Errorf("anonymized_relay = %q", entry.Relay)
 	}
 	if entry.ServerName != "2.dnscrypt-cert.example.com" {
 		t.Errorf("server_name = %q", entry.ServerName)

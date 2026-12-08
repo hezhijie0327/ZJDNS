@@ -59,24 +59,32 @@ type ListenerConfig struct {
 	// see ProtocolDescriptor.AcceptsRiders).  Each mount carries its own
 	// settings, so the same rider may serve differently per family.
 	Riders []RiderMount `json:"riders,omitzero"`
-	// AnonymizedRelay enables the Anonymized DNSCrypt relay on the
-	// dnscrypt listener (pointer = enable switch, project pattern).  The
-	// relayed payload stays opaque; policy gates the target.
-	AnonymizedRelay *Anonymized `json:"anonymized_relay,omitzero"`
+	// Relay carries the relay role's forwarding policy — the standalone
+	// odoh entry's relay half (the dnscrypt listener's anonymized rider
+	// carries its own on the mount; pointer = relay serving enabled,
+	// project pattern).  The relayed payload stays opaque; the policy
+	// gates the target.
+	Relay *RelayPolicy `json:"relay,omitzero"`
 
 	// ODoHPolicy carries the standalone odoh listener's serving settings.
 	ODoHPolicy `json:",omitzero"`
 }
 
 // RiderMount mounts one rider service on a listener.  Name selects the
-// rider ("odoh" today); the settings block is rider-specific and validated
-// per name.
+// rider ("odoh" and "anonymized" today); the settings blocks are
+// rider-specific and validated per name.
 type RiderMount struct {
 	// Name is the rider key (ProtocolDescriptor.AcceptsRiders vocabulary).
 	Name string `json:"name"`
 
-	// ODoHPolicy carries the odoh rider's serving settings for this mount.
+	// ODoHPolicy carries the odoh rider's serving settings (mode + the
+	// three endpoint paths) for this mount.
 	ODoHPolicy `json:",omitzero"`
+
+	// Relay carries the anonymized DNSCrypt rider's target policy (and the
+	// odoh relay's forwarding policy — one shared vocabulary).  Pointer =
+	// relay serving enabled on this mount, project pattern.
+	Relay *RelayPolicy `json:"relay,omitzero"`
 }
 
 // ODoHPolicy holds one oDoH serving site's settings — a standalone listener
@@ -103,22 +111,40 @@ type ODoHPolicy struct {
 	// forwards oblivious queries to targethost/targetpath without reading
 	// them; dual serves both roles plus the key-config endpoint.
 	Mode string `json:"mode,omitzero"`
-	// RelayAllowPrivate lets the relay (relay/dual modes) forward to
-	// private, loopback, link-local, and shared-address targets.  Off by
-	// default: a relay is reachable by any client, and forwarding to
-	// internal addresses would make it a door into the operator's network.
-	RelayAllowPrivate bool `json:"relay_allow_private,omitzero"`
-	// RelaySkipTLSVerify disables target certificate verification on the
-	// relay-to-target hop, for targets serving private or self-signed
-	// certificates.  Client privacy is unaffected either way — the relay
-	// only ever carries HPKE ciphertext.
-	RelaySkipTLSVerify bool `json:"relay_skip_tls_verify,omitzero"`
-	// RelayAllowPorts restricts the target ports a relay may forward to.
-	// Empty means the default (443 only): oDoH targets are HTTPS endpoints,
-	// and an unrestricted relay doubles as a public-internet TLS port
-	// prober.  Explicit entries replace the default (fail-closed, mirroring
-	// the DNSCrypt anonymized relay's allowed_ports).
-	RelayAllowPorts []int `json:"relay_allow_ports,omitzero"`
+	// Relay is the relay role's forwarding policy (relay/dual modes;
+	// pointer = relay serving enabled, project pattern).  Shared with the
+	// anonymized DNSCrypt rider — one RelayPolicy vocabulary.
+	Relay *RelayPolicy `json:"relay,omitzero"`
+}
+
+// RelayPolicy is the shared relay forwarding policy: what a relay may
+// forward to and under which relaxation.  oDoH (RFC 9230) and the
+// Anonymized DNSCrypt relay (draft-denis-dprive-dnscrypt §10) consume the
+// same vocabulary — the gates differ only by transport: skip_tls_verify
+// applies to the oDoH relay's HTTPS hop (the DNSCrypt hop is plain UDP and
+// ignores it), the remaining gates are transport-neutral.
+type RelayPolicy struct {
+	// AllowPorts is the explicit target-port allowlist.  Empty means the
+	// default (443 only): an unrestricted relay doubles as a
+	// public-internet port prober.  Explicit entries replace the default
+	// (fail-closed).
+	AllowPorts []int `json:"allow_ports,omitzero"`
+	// AllowNonReservedPorts admits any target port >= 1024 (coarser than
+	// AllowPorts; both are honored when both are set).
+	AllowNonReservedPorts bool `json:"allow_non_reserved_ports,omitzero"`
+	// AllowPrivateTargets lifts the public-address requirement for relay
+	// targets — loopback, RFC 1918 and link-local addresses become
+	// reachable through the relay.  For tests and lab topologies; a
+	// production relay must not forward into private networks
+	// (SSRF-style reachability).
+	AllowPrivateTargets bool `json:"allow_private_targets,omitzero"`
+	// BlacklistedIPs are never accepted as relay targets (CIDR prefix or
+	// bare IP), even under AllowPrivateTargets.
+	BlacklistedIPs []string `json:"blacklisted_ips,omitzero"`
+	// SkipTLSVerify disables target certificate verification on the relay
+	// hop (oDoH only).  Client privacy is unaffected either way — the
+	// relay only ever carries HPKE ciphertext.
+	SkipTLSVerify bool `json:"skip_tls_verify,omitzero"`
 }
 
 // CertificateSettings holds the unified TLS, TLCP, and DNSCrypt certificate and key
@@ -191,30 +217,6 @@ type DNSCryptCertificate struct {
 }
 
 // Anonymized configures the Anonymized DNSCrypt relay target: clients
-// prepend [0xff×8 0x00 0x00][16B IP][2B port] to an encrypted DNSCrypt query
-// and ZJDNS forwards the encapsulated query to the target, returning only
-// responses no larger than the encapsulated query (anti-amplification).
-// The relayed payload is opaque to ZJDNS — it never decrypts it.  The
-// pointer IS the enable switch: a nil field runs no relay, relay-magic
-// datagrams fall through to the regular DNSCrypt handshake path and are
-// dropped there.
-type Anonymized struct {
-	// AllowNonReservedPorts permits any target port >= 1024.  When false,
-	// only AllowedPorts entries are acceptable targets.
-	AllowNonReservedPorts bool `json:"allow_non_reserved_ports,omitzero"`
-	// AllowedPorts is the explicit target-port allowlist (used alone when
-	// AllowNonReservedPorts is false, in addition to it otherwise).
-	AllowedPorts []uint16 `json:"allowed_ports,omitzero"`
-	// BlacklistedIPs are never accepted as relay targets (CIDR prefix or
-	// bare IP).
-	BlacklistedIPs []string `json:"blacklisted_ips,omitzero"`
-	// AllowPrivateTargets lifts the public-address requirement for relay
-	// targets — loopback, RFC 1918 and link-local addresses become reachable
-	// through the relay.  For tests and lab topologies; a production relay
-	// must not forward into private networks (SSRF-style reachability).
-	AllowPrivateTargets bool `json:"allow_private_targets,omitzero"`
-}
-
 // FeatureFlags enables optional features: KTLS, DDR, ECS,
 // cache, latency probes, and stats.
 type FeatureFlags struct {
@@ -326,19 +328,19 @@ type UpstreamServer struct {
 	// A (1) query also asks for AAAA (28).  The primary QTYPE is excluded
 	// automatically; empty (default) disables the option.
 	MQType []uint16 `json:"mqtype,omitzero"`
-	// Relay is the optional Oblivious DoH relay URI template (RFC 9230 §4.1)
-	// for protocol "odoh" upstreams, e.g.
-	// "https://relay.example/dns-query{?targethost,targetpath}".  It must
-	// contain exactly the targethost and targetpath variables; empty sends
-	// queries directly to the target (address).
+	// Relay is the optional relay hop for upstreams that route through
+	// one, keyed by protocol: the Oblivious DoH relay URI template
+	// (RFC 9230 §4.1) for protocol "odoh" —
+	// "https://relay.example/dns-query{?targethost,targetpath}", exactly
+	// the targethost and targetpath variables; or the Anonymized DNSCrypt
+	// relay (draft-denis-dprive-dnscrypt §10) for dnscrypt/dnscrypt-tcp —
+	// "IP:port", "host:port", or an sdns:// DNSCrypt-relay stamp (the
+	// query travels prefixed with the target's IP and port, and the relay
+	// — which cannot decrypt it — forwards it, so the resolver never sees
+	// this server's address).  One shared field: the relay is the relay,
+	// whichever protocol rides it.  Empty sends queries directly to the
+	// target (address).
 	Relay string `json:"relay,omitzero"`
-	// AnonymizedRelay routes the DNSCrypt exchange through an Anonymized
-	// DNSCrypt relay (draft-denis-dprive-dnscrypt §10): the query travels
-	// prefixed with the target's IP and port, and the relay — which cannot
-	// decrypt it — forwards it, so the resolver never sees this server's
-	// address.  Value: "IP:port", "host:port", or an sdns:// DNSCrypt-relay
-	// stamp.  Protocols dnscrypt / dnscrypt-tcp only.
-	AnonymizedRelay string `json:"anonymized_relay,omitzero"`
 }
 
 // ZoneRule defines a DNS zone rule for constructing synthetic responses.

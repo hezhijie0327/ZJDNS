@@ -60,7 +60,7 @@ func testCfg() *config.DNSCryptCertificate {
 // TestPersistRequiresKeys verifies that a missing identity key pair is a
 // hard configuration error, not auto-generated.
 func TestPersistRequiresKeys(t *testing.T) {
-	if _, err := New(&config.DNSCryptCertificate{}, nil, "0", "2.dnscrypt-cert.example.com", nil); err == nil {
+	if _, err := New(&config.DNSCryptCertificate{}, nil, "", "0", "2.dnscrypt-cert.example.com", nil); err == nil {
 		t.Fatal("New with empty keys: want error, got nil")
 	}
 }
@@ -71,7 +71,7 @@ func TestPersistRoundTrip(t *testing.T) {
 	ns, load := testNS(t)
 	cfg := testCfg()
 
-	srv1, err := New(cfg, nil, "0", "2.dnscrypt-cert.example.com", ns)
+	srv1, err := New(cfg, nil, "", "0", "2.dnscrypt-cert.example.com", ns)
 	if err != nil {
 		t.Fatalf("New (first start): %v", err)
 	}
@@ -91,7 +91,7 @@ func TestPersistRoundTrip(t *testing.T) {
 	sk1 := srv1.current().Classical.ResolverSk
 
 	// "Restart" with the same namespace.
-	srv2, err := New(cfg, nil, "0", "2.dnscrypt-cert.example.com", ns)
+	srv2, err := New(cfg, nil, "", "0", "2.dnscrypt-cert.example.com", ns)
 	if err != nil {
 		t.Fatalf("New (restart): %v", err)
 	}
@@ -130,7 +130,7 @@ func TestPersistRotation(t *testing.T) {
 	ns, _ := testNS(t)
 	cfg := testCfg()
 
-	srv, err := New(cfg, nil, "0", "2.dnscrypt-cert.example.com", ns)
+	srv, err := New(cfg, nil, "", "0", "2.dnscrypt-cert.example.com", ns)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -140,7 +140,7 @@ func TestPersistRotation(t *testing.T) {
 		t.Fatalf("after renewal: want 2 windows, got %d", len(srv.keys))
 	}
 
-	srv2, err := New(cfg, nil, "0", "2.dnscrypt-cert.example.com", ns)
+	srv2, err := New(cfg, nil, "", "0", "2.dnscrypt-cert.example.com", ns)
 	if err != nil {
 		t.Fatalf("New (restart): %v", err)
 	}
@@ -164,7 +164,7 @@ func TestPersistConfigIdentityChange(t *testing.T) {
 	ns, load := testNS(t)
 	cfg := testCfg()
 
-	srv1, err := New(cfg, nil, "0", "2.dnscrypt-cert.example.com", ns)
+	srv1, err := New(cfg, nil, "", "0", "2.dnscrypt-cert.example.com", ns)
 	if err != nil {
 		t.Fatalf("New (first start): %v", err)
 	}
@@ -180,7 +180,7 @@ func TestPersistConfigIdentityChange(t *testing.T) {
 		PrivateKey: dnscryptcrypto.HexEncodeKey(priv),
 	}
 
-	srv2, err := New(cfg2, nil, "0", "2.dnscrypt-cert.example.com", ns)
+	srv2, err := New(cfg2, nil, "", "0", "2.dnscrypt-cert.example.com", ns)
 	if err != nil {
 		t.Fatalf("New (identity change): %v", err)
 	}

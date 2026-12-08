@@ -167,7 +167,7 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 	// names, MountRiders rejects duplicates and unknowns).
 	riders := map[string]protocol.Rider{}
 	if s.odoh != nil {
-		riders["odoh"] = s.odoh.AsRider()
+		riders[config.RiderODOH] = s.odoh.AsRider()
 	}
 	mountRiders := func(l *config.ListenerConfig, family string) ([]func(http.Handler) http.Handler, error) {
 		if l == nil {
@@ -276,9 +276,20 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 	// callbacks can be wired into the shared config.
 	if dnscryptL := cfg.Listener(config.ProtoDNSCrypt); dnscryptL != nil {
 		providerName := cfg.Server.Certificate.DNSCrypt.ProviderName(cfg.Server.Certificate.Domain)
-		// The unified state file keeps the identity + cert windows in its
-		// dnscrypt namespace (nil namespace = identity re-minted per run).
-		dnscryptSrv, err := serverdnscrypt.New(&cfg.Server.Certificate.DNSCrypt, dnscryptL.AnonymizedRelay, cfg.ListenerPort(config.ProtoDNSCrypt), providerName, s.stateNS.dnscrypt)
+		// The anonymized rider adds the relay role (mode relay/dual; the
+		// riderless listener is a pure target).  The unified state file
+		// keeps the identity + cert windows in its dnscrypt namespace (nil
+		// namespace = identity re-minted per run).
+		var relayPolicy *config.RelayPolicy
+		relayMode := ""
+		if m := dnscryptL.Rider(config.RiderAnonymized); m != nil {
+			relayPolicy = m.Relay
+			relayMode = m.Mode
+			if st := m.Mode; st == "relay" {
+				log.Infof("DNSCRYPT: anonymized relay on port %s (pure relay mode — regular queries refused)", cfg.ListenerPort(config.ProtoDNSCrypt))
+			}
+		}
+		dnscryptSrv, err := serverdnscrypt.New(&cfg.Server.Certificate.DNSCrypt, relayPolicy, relayMode, cfg.ListenerPort(config.ProtoDNSCrypt), providerName, s.stateNS.dnscrypt)
 		if err != nil {
 			return fmt.Errorf("DNSCrypt server init: %w", err)
 		}
@@ -441,11 +452,11 @@ func listenerEndpoint(l *config.ListenerConfig) string {
 // the two mutually exclusive — one TLS-family serving site.
 func odohTLSFamily(cfg *config.ServerConfig) odoh.Family {
 	if l := cfg.Listener(config.ProtoODOH); l != nil {
-		return odohFamilyConfig(cfg.ListenerPort(config.ProtoODOH), &l.ODoHPolicy, false)
+		return odohFamilyConfig(cfg.ListenerPort(config.ProtoODOH), &l.ODoHPolicy, l.Relay, false)
 	}
 	if l := cfg.Listener(config.ProtoHTTPS); l != nil {
-		if m := l.Rider("odoh"); m != nil {
-			return odohFamilyConfig(cfg.ListenerPort(config.ProtoHTTPS), &m.ODoHPolicy, true)
+		if m := l.Rider(config.RiderODOH); m != nil {
+			return odohFamilyConfig(cfg.ListenerPort(config.ProtoHTTPS), &m.ODoHPolicy, m.Relay, true)
 		}
 	}
 	return odoh.Family{}
@@ -457,26 +468,25 @@ func odohRiderFamily(cfg *config.ServerConfig, l *config.ListenerConfig) odoh.Fa
 	if l == nil {
 		return odoh.Family{}
 	}
-	m := l.Rider("odoh")
+	m := l.Rider(config.RiderODOH)
 	if m == nil {
 		return odoh.Family{}
 	}
-	return odohFamilyConfig(cfg.ListenerPort(l.Proto), &m.ODoHPolicy, true)
+	return odohFamilyConfig(cfg.ListenerPort(l.Proto), &m.ODoHPolicy, m.Relay, true)
 }
 
 // odohFamilyConfig converts one oDoH transport family's listener block to
 // the odoh service's family config; viaDOH records whether the family's
-// HTTP handlers route it (inherent for riders).
-func odohFamilyConfig(port string, pol *config.ODoHPolicy, viaDOH bool) odoh.Family {
+// HTTP handlers route it (inherent for riders).  relay is the mount's (or
+// the standalone entry's) shared relay policy; nil = relay defaults.
+func odohFamilyConfig(port string, pol *config.ODoHPolicy, relay *config.RelayPolicy, viaDOH bool) odoh.Family {
 	return odoh.Family{
-		Port:               port,
-		Mode:               pol.Mode,
-		TargetPath:         pol.TargetPath,
-		RelayPath:          pol.RelayPath,
-		ConfigsPath:        pol.ConfigsPath,
-		RelayAllowPrivate:  pol.RelayAllowPrivate,
-		RelaySkipTLSVerify: pol.RelaySkipTLSVerify,
-		RelayAllowPorts:    pol.RelayAllowPorts,
-		ViaDOH:             viaDOH,
+		Port:        port,
+		Mode:        pol.Mode,
+		TargetPath:  pol.TargetPath,
+		RelayPath:   pol.RelayPath,
+		ConfigsPath: pol.ConfigsPath,
+		Relay:       relay,
+		ViaDOH:      viaDOH,
 	}
 }

@@ -28,10 +28,10 @@ func TestAnonymizedDNSCryptViaSOCKS5(t *testing.T) {
 	c := New(func(*config.UpstreamServer) proxy.Dialer { return dialer })
 
 	server := &config.UpstreamServer{
-		Address:         stamp,
-		Protocol:        config.ProtoDNSCrypt,
-		AnonymizedRelay: relayAddr,
-		Proxy:           px.Addr(),
+		Address:  stamp,
+		Protocol: config.ProtoDNSCrypt,
+		Relay:    relayAddr,
+		Proxy:    px.Addr(),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()

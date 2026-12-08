@@ -192,17 +192,23 @@
         "proto": "dtlcp"
       },
       {
-        "anonymized_relay": {
-          "allowed_ports": [
-            443,
-            53
-          ],
-          "blacklisted_ips": [
-            "100.64.0.0/10"
-          ]
-        },
         "port": "443",
-        "proto": "dnscrypt"
+        "proto": "dnscrypt",
+        "riders": [
+          {
+            "mode": "dual",
+            "name": "anonymized",
+            "relay": {
+              "allow_ports": [
+                443,
+                53
+              ],
+              "blacklisted_ips": [
+                "100.64.0.0/10"
+              ]
+            }
+          }
+        ]
       }
     ],
     "log_level": "info",
@@ -293,11 +299,11 @@
     },
     {
       "address": "203.0.113.10:8443",
-      "anonymized_relay": "203.0.113.7:443",
       "ephemeral_keys": true,
       "pqdnscrypt": true,
       "proto": "dnscrypt",
       "public_key": "1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53",
+      "relay": "203.0.113.7:443",
       "server_name": "2.dnscrypt-cert.example.com"
     },
     {

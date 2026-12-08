@@ -56,8 +56,11 @@ type familyState struct {
 	// relay-to-target hop (baked into relayClient's transport at New).
 	relaySkipTLSVerify bool
 	// relayPorts is the resolved target-port allowlist (fail-closed).
-	relayPorts  map[int]struct{}
-	relayClient *http.Client
+	relayPorts map[int]struct{}
+	// relayAllNonReserved admits every target port >= 1024 on top of the
+	// allowlist (RelayPolicy.AllowNonReservedPorts).
+	relayAllNonReserved bool
+	relayClient         *http.Client
 }
 
 // keySeedSize is the minimum oDoH HPKE seed length (X25519 scalar).
@@ -158,27 +161,48 @@ func resolveFamily(proto, name string, c *Family) (*familyState, error) {
 		}
 		return p
 	}
-	ports := c.RelayAllowPorts
-	if len(ports) == 0 {
-		ports = config.DefaultODoHRelayAllowPorts
+	relayAllowPrivate := false
+	relaySkipTLSVerify := false
+	ports := config.DefaultODoHRelayAllowPorts
+	allNonReserved := false
+	if c.Relay != nil {
+		relayAllowPrivate = c.Relay.AllowPrivateTargets
+		relaySkipTLSVerify = c.Relay.SkipTLSVerify
+		// Explicit entries replace the default; the non-reserved switch
+		// admits everything >= 1024 on top (both honored when both set —
+		// the shared RelayPolicy semantics).
+		if len(c.Relay.AllowPorts) > 0 {
+			ports = c.Relay.AllowPorts
+		}
+		allNonReserved = c.Relay.AllowNonReservedPorts
 	}
 	relayPorts := make(map[int]struct{}, len(ports))
 	for _, p := range ports {
 		relayPorts[p] = struct{}{}
 	}
 	return &familyState{
-		proto:              proto,
-		name:               name,
-		port:               c.Port,
-		viaDOH:             c.ViaDOH,
-		mode:               cmp.Or(c.Mode, config.ODoHModeTarget),
-		targetPath:         normalize(c.TargetPath, config.DefaultODoHTargetPath),
-		relayPath:          normalize(c.RelayPath, config.DefaultODoHRelayPath),
-		configsPath:        normalize(c.ConfigsPath, config.DefaultODoHConfigsPath),
-		relayAllowPrivate:  c.RelayAllowPrivate,
-		relaySkipTLSVerify: c.RelaySkipTLSVerify,
-		relayPorts:         relayPorts,
+		proto:               proto,
+		name:                name,
+		port:                c.Port,
+		viaDOH:              c.ViaDOH,
+		mode:                cmp.Or(c.Mode, config.ODoHModeTarget),
+		targetPath:          normalize(c.TargetPath, config.DefaultODoHTargetPath),
+		relayPath:           normalize(c.RelayPath, config.DefaultODoHRelayPath),
+		configsPath:         normalize(c.ConfigsPath, config.DefaultODoHConfigsPath),
+		relayAllowPrivate:   relayAllowPrivate,
+		relaySkipTLSVerify:  relaySkipTLSVerify,
+		relayPorts:          relayPorts,
+		relayAllNonReserved: allNonReserved,
 	}, nil
+}
+
+// allowsTargetPort reports whether the relay may forward to port p:
+// the explicit allowlist, or any non-reserved port under the switch.
+func (f *familyState) allowsTargetPort(p int) bool {
+	if _, allowed := f.relayPorts[p]; allowed {
+		return true
+	}
+	return f.relayAllNonReserved && p >= 1024
 }
 
 // allowPortList returns the family's target-port allowlist sorted for

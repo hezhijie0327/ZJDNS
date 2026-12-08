@@ -438,7 +438,7 @@ func startTestDNSCryptServerWithHandler(t *testing.T, handler interface {
 	}
 	port := freeDualPort(t)
 	cfg := &config.DNSCryptCertificate{PublicKey: rc.PublicKey, PrivateKey: rc.PrivateKey}
-	srv, err := serverdnscrypt.New(cfg, nil, strconv.Itoa(port), rc.ProviderName, nil)
+	srv, err := serverdnscrypt.New(cfg, nil, "", strconv.Itoa(port), rc.ProviderName, nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

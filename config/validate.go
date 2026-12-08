@@ -182,12 +182,32 @@ func validateListeners(cfg *ServerConfig) error {
 			if !slices.Contains(d.AcceptsRiders, rider.Name) {
 				return fmt.Errorf("listeners[%d] (%s): rider %q not supported here (accepted: %v)", i, l.Proto, rider.Name, d.AcceptsRiders)
 			}
+			if rider.Name == RiderAnonymized {
+				// The anonymized rider adds the relay role; "target" is the
+				// riderless listener itself, so it is not a mount mode here.
+				switch rider.Mode {
+				case "", "relay", "dual":
+				default:
+					return fmt.Errorf("listeners[%d] (%s) rider anonymized: mode must be \"relay\" or \"dual\", got %q", i, l.Proto, rider.Mode)
+				}
+				continue
+			}
 			riddenPath := ""
 			if len(d.NextProtos) > 0 && l.Proto != ProtoODOH {
 				// HTTP-family mounts share the ridden listener's path space.
 				riddenPath = l.Path
 			}
 			if err := validateODoHSite(fmt.Sprintf("listeners[%d] (%s) rider %s", i, l.Proto, rider.Name), &rider.ODoHPolicy, riddenPath); err != nil {
+				return err
+			}
+			if rider.Name == RiderODOH && rider.Relay != nil {
+				if err := validateRelayPolicy(fmt.Sprintf("listeners[%d] (%s) rider odoh relay", i, l.Proto), rider.Relay); err != nil {
+					return err
+				}
+			}
+		}
+		if l.Relay != nil {
+			if err := validateRelayPolicy(fmt.Sprintf("listeners[%d] (%s) relay", i, l.Proto), l.Relay); err != nil {
 				return err
 			}
 		}
@@ -209,6 +229,17 @@ func validateListeners(cfg *ServerConfig) error {
 	// The HTTP-family path defaults need DefaultQueryPath; riders are only
 	// meaningful on HTTP families, but validation must not assume any.
 	return validateODoHIdentity(&cfg.Server.Certificate.ODOH)
+}
+
+// validateRelayPolicy checks the shared relay forwarding policy: the
+// blacklist entries must parse as CIDR prefixes or bare IPs.
+func validateRelayPolicy(field string, p *RelayPolicy) error {
+	for _, b := range p.BlacklistedIPs {
+		if _, _, err := net.ParseCIDR(b); err != nil && net.ParseIP(b) == nil {
+			return fmt.Errorf("%s.blacklisted_ips: %q is neither a CIDR prefix nor an IP", field, b)
+		}
+	}
+	return nil
 }
 
 // validateODoHIdentity checks the shared oDoH HPKE identity: the optional

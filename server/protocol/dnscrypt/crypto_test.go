@@ -14,7 +14,7 @@ import (
 // the ticket-key ring initialized for sealing.
 func shortWindowServer(t *testing.T, validity uint32) (*Server, *dnscryptcrypto.CertPair) {
 	t.Helper()
-	srv, err := New(testCfg(), nil, "0", "2.dnscrypt-cert.example.com", nil)
+	srv, err := New(testCfg(), nil, "", "0", "2.dnscrypt-cert.example.com", nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

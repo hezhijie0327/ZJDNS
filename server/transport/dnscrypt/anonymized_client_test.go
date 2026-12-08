@@ -147,9 +147,9 @@ func TestAnonymizedDNSCrypt(t *testing.T) {
 
 	c := New(nil)
 	server := &config.UpstreamServer{
-		Address:         stamp,
-		Protocol:        config.ProtoDNSCrypt,
-		AnonymizedRelay: relayAddr,
+		Address:  stamp,
+		Protocol: config.ProtoDNSCrypt,
+		Relay:    relayAddr,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
@@ -172,7 +172,7 @@ func TestAnonymizedDNSCrypt(t *testing.T) {
 // address, big-endian port.
 func TestAnonymizedPrefix(t *testing.T) {
 	route, err := anonymizedRoute(context.Background(),
-		&config.UpstreamServer{AnonymizedRelay: "203.0.113.10:5443"}, "192.0.2.1:443")
+		&config.UpstreamServer{Relay: "203.0.113.10:5443"}, "192.0.2.1:443")
 	if err != nil {
 		t.Fatalf("anonymizedRoute: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestAnonymizedPrefix(t *testing.T) {
 	}
 	// IPv6 targets ride verbatim.
 	route6, err := anonymizedRoute(context.Background(),
-		&config.UpstreamServer{AnonymizedRelay: "203.0.113.10:5443"}, "[2001:db8::1]:443")
+		&config.UpstreamServer{Relay: "203.0.113.10:5443"}, "[2001:db8::1]:443")
 	if err != nil {
 		t.Fatalf("anonymizedRoute IPv6: %v", err)
 	}
@@ -227,10 +227,10 @@ func TestAnonymizedRelay_OversizedQueryUsesTCP(t *testing.T) {
 	c := New(nil)
 	pqFalse := false
 	server := &config.UpstreamServer{
-		Address:         stamp,
-		Protocol:        config.ProtoDNSCrypt,
-		PQDNSCrypt:      &pqFalse,
-		AnonymizedRelay: relayAddr,
+		Address:    stamp,
+		Protocol:   config.ProtoDNSCrypt,
+		PQDNSCrypt: &pqFalse,
+		Relay:      relayAddr,
 	}
 
 	// Escalate the UDP budget past the target: each big query is truncated

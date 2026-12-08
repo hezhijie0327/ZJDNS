@@ -169,6 +169,14 @@ func (s *Server) handleSaturated(ctx context.Context, b []byte, addr net.Addr, p
 		}
 		return
 	}
+	if s.relayMode == relayModeRelay {
+		// Pure relay (draft-denis-dprive-dnscrypt §10.3): the overload
+		// path refuses regular queries exactly like the worker path.
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: regular query from %s refused — pure relay listener", addr)
+		}
+		return
+	}
 	if !s.hasClientMagic(b[:dnscryptcrypto.ClientMagicSize]) && !bytes.Equal(b[:dnscryptcrypto.PQResumeMagicLen], dnscryptcrypto.PQResumeMagic[:]) {
 		// Certificate handshake — cheap, serve it.  An oversized reply is
 		// truncated with TC (§11.3), never dropped silently: the client
@@ -234,6 +242,16 @@ func (s *Server) processUDPPacket(ctx context.Context, b []byte, src net.Addr, p
 	// magic checks so relay queries cannot collide with either.
 	if s.relayHandles(b) {
 		s.handleAnonymizedDNS(ctx, b, src, pc)
+		return
+	}
+	if s.relayMode == relayModeRelay {
+		// Pure relay (draft-denis-dprive-dnscrypt §10.3): the relay role
+		// carries no decrypting duty, so regular DNSCrypt queries are
+		// refused outright — dropped, the payload is opaque, and the
+		// client retries on its own clock.
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: regular query from %s refused — pure relay listener", src)
+		}
 		return
 	}
 	if !s.hasClientMagic(b[:dnscryptcrypto.ClientMagicSize]) && !bytes.Equal(b[:dnscryptcrypto.PQResumeMagicLen], dnscryptcrypto.PQResumeMagic[:]) {

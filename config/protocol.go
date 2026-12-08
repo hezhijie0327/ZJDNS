@@ -161,7 +161,13 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 			SocketTCP: {ProtoHTTPS},
 			SocketUDP: {ProtoQUIC, ProtoDTLS, ProtoDTLCP, ProtoHTTP3},
 		},
-		Owner: "dnscrypt",
+		// The anonymized rider mounts the Anonymized DNSCrypt relay role
+		// (draft-denis-dprive-dnscrypt §10) on this listener — the frame
+		// branch is the listener's, so unlike the odoh rider it is not an
+		// HTTP middleware; the config vocabulary (mode + RelayPolicy) is
+		// the same.
+		AcceptsRiders: []string{"anonymized"},
+		Owner:         "dnscrypt",
 	},
 	ProtoODOH: {
 		// Standalone-capable TLS listener, or a rider on any HTTP-family

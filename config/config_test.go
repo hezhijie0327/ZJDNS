@@ -689,6 +689,22 @@ func TestValidateConfig_QUICHTTP3DNSCryptAnchorRejected(t *testing.T) {
 	}
 }
 
+// TestValidateConfig_AnonymizedRiderModeRejected pins the anonymized
+// rider's mode vocabulary: relay and dual are the mount modes; "target"
+// is the riderless dnscrypt listener itself and must not reach the rider.
+func TestValidateConfig_AnonymizedRiderModeRejected(t *testing.T) {
+	tmpDir := t.TempDir()
+	path := filepath.Join(tmpDir, "config.json")
+	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"},{"proto":"dnscrypt","port":"15443","riders":[{"name":"anonymized","mode":"target","relay":{"allow_ports":[443]}}]}],"certificate":{"domain":"test.example.com","dnscrypt":{"public_key":"1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53","private_key":"BC1F1237E602BAF1F302329495008EC8A662AC33444A191E3CC4A8B44583D3BE1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53"}}},"upstream":[{"address":"8.8.8.8:53"}]}`
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadConfig(path)
+	if err == nil || !strings.Contains(err.Error(), `mode must be "relay" or "dual"`) {
+		t.Errorf("expected anonymized mode=target rejection, got: %v", err)
+	}
+}
+
 // TestValidateConfig_ODOHSingleSiteRejected pins the oDoH TLS family's
 // one-site rule: a standalone odoh entry and an odoh rider on the DoH
 // listener are mutually exclusive — two sites would silently race for one
@@ -1073,8 +1089,8 @@ func TestResolveStamp_DNSCryptRelayTarget(t *testing.T) {
 	if server.PublicKey == "" {
 		t.Error("public_key not populated from the target stamp")
 	}
-	if server.AnonymizedRelay != "5.6.7.8:5443" {
-		t.Errorf("anonymized_relay = %q, want the relay stamp address", server.AnonymizedRelay)
+	if server.Relay != "5.6.7.8:5443" {
+		t.Errorf("anonymized_relay = %q, want the relay stamp address", server.Relay)
 	}
 }
 

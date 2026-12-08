@@ -18,7 +18,7 @@ proto=dnscrypt   ok=1088695  fail=0      qps=108866.6   avg=0.29    ms min=0.06 
 proto=dnscrypt-tcp ok=310030 fail=0      qps=31001.0    avg=1.03    ms min=0.15    ms max=142.63  ms
 # Section B — one port for the web family: HTTPS + HTTPoverTLCP on TCP 11443, HTTP3 on UDP 11443, oDoH riding
 # all three; the *-relay rows post through a relay instance (11446) that forwards to the same target
-# (the relay fixture needs relay_allow_ports: [11443] — the default 443-only allowlist denies the test port):
+# (the relay fixture needs relay: {allow_ports: [11443]} — the default 443-only allowlist denies the test port):
 proto=https      ok=343337   fail=0      qps=68663.0    avg=0.46    ms min=0.05    ms max=5.47    ms
 proto=http-tlcp  ok=387246   fail=0      qps=77444.9    avg=0.41    ms min=0.22    ms max=4.68    ms
 proto=http3      ok=324573   fail=0      qps=64910.0    avg=0.49    ms min=0.07    ms max=17.97   ms

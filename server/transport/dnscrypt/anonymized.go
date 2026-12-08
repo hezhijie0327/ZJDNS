@@ -31,18 +31,18 @@ type anonRoute struct {
 	prefix []byte
 }
 
-// anonymizedRoute resolves the upstream's anonymized_relay setting against
-// the target address.  Returns nil without a relay configured — the caller
-// dials the target directly as before.
+// anonymizedRoute resolves the upstream's relay setting against the target
+// address.  Returns nil without a relay configured — the caller dials the
+// target directly as before.
 func anonymizedRoute(ctx context.Context, server *config.UpstreamServer, targetAddr string) (*anonRoute, error) {
-	if server.AnonymizedRelay == "" {
+	if server.Relay == "" {
 		return nil, nil //nolint:nilnil // no relay configured: the direct route is the normal case
 	}
-	relayAddr := server.AnonymizedRelay
+	relayAddr := server.Relay
 	if strings.HasPrefix(relayAddr, "sdns://") {
 		stamp, err := zstamp.Parse(relayAddr)
 		if err != nil {
-			return nil, fmt.Errorf("parsing anonymized_relay stamp: %w", err)
+			return nil, fmt.Errorf("parsing relay stamp: %w", err)
 		}
 		relayAddr = stamp.Address
 	}

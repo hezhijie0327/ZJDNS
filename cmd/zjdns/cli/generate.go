@@ -49,16 +49,20 @@ func generateExampleConfig() (string, error) {
 		config.ListenerConfig{Proto: config.ProtoDTLCP, Port: config.DefaultDTLCPPort},
 		config.ListenerConfig{
 			Proto: config.ProtoDNSCrypt, Port: config.DefaultDNSCryptPort,
-			AnonymizedRelay: &config.Anonymized{
+			Riders: []config.RiderMount{{
+				Name: config.RiderAnonymized, Mode: "dual",
 				// Relay other clients' DNSCrypt queries without reading them
 				// (draft-denis-dprive-dnscrypt §10.3): targets must be public
-				// unicast, and only the ports below are reachable.  The block's
-				// presence is the enable switch.
-				AllowedPorts:          []uint16{443, 53},
-				AllowNonReservedPorts: false,
-				BlacklistedIPs:        []string{"100.64.0.0/10"},
-				AllowPrivateTargets:   false, // lab opt-in: also allow private/loopback targets
-			},
+				// unicast, and only the ports below are reachable.  Mode
+				// "relay" would serve ONLY this role (regular queries are
+				// refused — §10.3 gives the relay no decrypting duty).
+				Relay: &config.RelayPolicy{
+					AllowPorts:            []int{443, 53},
+					AllowNonReservedPorts: false,
+					BlacklistedIPs:        []string{"100.64.0.0/10"},
+					AllowPrivateTargets:   false, // lab opt-in: also allow private/loopback targets
+				},
+			}},
 		},
 	)
 
@@ -191,8 +195,8 @@ func generateExampleConfig() (string, error) {
 		// a fresh X25519 key per query.
 		{
 			Address: "203.0.113.10:8443", Protocol: config.ProtoDNSCrypt, ServerName: "2.dnscrypt-cert.example.com",
-			PublicKey:       "1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53",
-			AnonymizedRelay: "203.0.113.7:443", PQDNSCrypt: new(true), EphemeralKeys: new(true),
+			PublicKey: "1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53",
+			Relay:     "203.0.113.7:443", PQDNSCrypt: new(true), EphemeralKeys: new(true),
 		},
 		{
 			Address: "203.0.113.10:8443", Protocol: config.ProtoDNSCryptTCP, ServerName: "2.dnscrypt-cert.example.com",

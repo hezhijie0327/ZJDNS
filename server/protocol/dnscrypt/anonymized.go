@@ -162,19 +162,19 @@ var relayForbiddenTargetPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("2002::/16"),       // 6to4, deprecated (RFC 7526)
 }
 
-// newRelayConfig compiles the certificate.dnscrypt.anonymized_dns settings
-// into the runtime relay policy.  Returns nil when the relay is disabled.
-func newRelayConfig(cfg *config.Anonymized, port string) (*relayConfig, error) {
+// newRelayConfig compiles the anonymized rider's RelayPolicy into the
+// runtime relay policy.  Returns nil when the relay is not mounted.
+func newRelayConfig(cfg *config.RelayPolicy, port string) (*relayConfig, error) {
 	if cfg == nil {
-		return nil, nil //nolint:nilnil // no relay block: valid configuration, not an error
+		return nil, nil //nolint:nilnil // no relay mount: valid configuration, not an error
 	}
 	ownPort, err := strconv.ParseUint(port, 10, 16)
 	if err != nil {
-		return nil, fmt.Errorf("parsing dnscrypt port for anonymized_dns: %w", err)
+		return nil, fmt.Errorf("parsing dnscrypt port for the anonymized rider: %w", err)
 	}
 	r := &relayConfig{
 		allowNonReservedPorts: cfg.AllowNonReservedPorts,
-		allowedPorts:          make(map[uint16]struct{}, len(cfg.AllowedPorts)),
+		allowedPorts:          make(map[uint16]struct{}, len(cfg.AllowPorts)),
 		ownPort:               uint16(ownPort), //nolint:gosec // G115: ParseUint(_, 10, 16) bounds the value
 		certCache:             lrumap.New[string, certCacheEntry](config.DefaultDNSCryptRelayCertCacheSize),
 		sockets:               newRelaySockets(config.DefaultDNSCryptRelaySocketPoolIdle),
@@ -182,19 +182,20 @@ func newRelayConfig(cfg *config.Anonymized, port string) (*relayConfig, error) {
 		gates:                 defaultRelayGates(),
 	}
 	if cfg.AllowPrivateTargets {
-		// Lab opt-in (mirrors the oDoH relay's relay_allow_private): the
-		// global-address gate drops everything but private ranges, so the
-		// check becomes plain routability.  The §10.3 special-use table
-		// still applies — those ranges are unroutable, not merely private.
+		// Lab opt-in (the shared RelayPolicy AllowPrivateTargets — oDoH
+		// relay_allow_private parity): the global-address gate drops
+		// everything but private ranges, so the check becomes plain
+		// routability.  The §10.3 special-use table still applies — those
+		// ranges are unroutable, not merely private.
 		r.isGlobal = isRelayableTarget
 	}
-	for _, p := range cfg.AllowedPorts {
-		r.allowedPorts[p] = struct{}{}
+	for _, p := range cfg.AllowPorts {
+		r.allowedPorts[uint16(p)] = struct{}{} //nolint:gosec // G115: validated port range at config load
 	}
 	for _, raw := range cfg.BlacklistedIPs {
 		pfx, err := parseRelayCIDR(raw)
 		if err != nil {
-			return nil, fmt.Errorf("parsing anonymized_dns blacklisted_ips entry %q: %w", raw, err)
+			return nil, fmt.Errorf("parsing relay blacklisted_ips entry %q: %w", raw, err)
 		}
 		r.blacklist = append(r.blacklist, pfx)
 	}

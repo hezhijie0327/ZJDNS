@@ -134,7 +134,7 @@ Notes:
 
 - The default relay gate requires a **globally routable** target (§10.3);
   `allow_private_targets` opts in to loopback and RFC 1918/ULA lab nets
-  (loopback parity with the oDoH relay's `relay_allow_private`), which is
+  (loopback parity with the oDoH relay's `allow_private_targets`), which is
   what makes the single-host closed loop possible: dnscrypt-proxy →
   ZJDNS relay (22444) → local ZJDNS DNSCrypt target (12443).  A public-
   target variant (dnscrypt-proxy → relay → Quad9) also passes when the
@@ -764,7 +764,7 @@ implements all three roles:
 | Role | Endpoint | Config |
 |------|----------|--------|
 | Target | `POST {family target_path}` (default `/dns-query`) | `protocol.{odoh,odoh3,odoh_tlcp}.{port,target_path}` |
-| Relay | `POST /proxy?targethost=&targetpath=` | `protocol.{odoh,odoh3,odoh_tlcp}.mode: relay` (or `dual`), `relay_allow_private`, `relay_skip_tls_verify` |
+| Relay | `POST /proxy?targethost=&targetpath=` | `protocol.{odoh,odoh3,odoh_tlcp}.mode: relay` (or `dual`), `relay: {allow_private_targets, skip_tls_verify}` |
 | Key config | `GET /.well-known/odohconfigs` | served in `target`/`dual` mode |
 
 oDoH is configured as **three independent per-transport-family blocks**
@@ -834,7 +834,7 @@ BIN=/tmp/zjdns bash docs/debug/port-share-matrix.sh   # PORT=11443: 443 needs ro
 
 | Aspect | Rule |
 |--------|------|
-| Destination policy | Public targets only by default: loopback, RFC 1918 / ULA, link-local, and shared-address (RFC 6598) destinations are refused **after name resolution, at dial time** — 403 + `Proxy-Status: error="http_request_denied"`.  `relay_allow_private` opts in; a relay is reachable by any client, so that makes it a door into the operator's network |
+| Destination policy | Public targets only by default: loopback, RFC 1918 / ULA, link-local, and shared-address (RFC 6598) destinations are refused **after name resolution, at dial time** — 403 + `Proxy-Status: error="http_request_denied"`.  `allow_private_targets` opts in; a relay is reachable by any client, so that makes it a door into the operator's network |
 | Target TLS | Verified against system roots.  `relay_skip_tls_verify` is for private or self-signed targets (loopback tests) |
 | Request checks | POST + `application/oblivious-dns-message` (RFC 9230 §4.1): 405 / 415 / 400, each with `Proxy-Status: error="http_request_error"` |
 | Routing | `targethost` (DNS name, IP literal, optional `:port`) and `targetpath` (rooted, no `..`).  The next hop is rebuilt from these values only; no client header reaches the target (§4.5) |
@@ -929,8 +929,8 @@ status "$R?targethost=127.0.0.1:10446&targetpath=/dns-query"                    
 status "$R?targethost=a.example&targetpath=/&extra=1"                                     # 400 (unknown parameter)
 status "$R?targethost=does-not-exist-zzz.invalid&targetpath=/dns-query"                   # 502 error="connection_failed"
 
-# Destination policy: without relay_allow_private a loopback target is refused.
-sed -e 's/"relay_allow_private": true/"relay_allow_private": false/' -e 's/10446/10448/' \
+# Destination policy: without allow_private_targets a loopback target is refused.
+sed -e 's/"allow_private_targets": true/"allow_private_targets": false/' -e 's/10446/10448/' \
   docs/debug/loopback/server-odoh-relay.json > /tmp/relay-strict.json && chmod 600 /tmp/relay-strict.json
 /tmp/zjdns -config /tmp/relay-strict.json &
 sleep 2
@@ -961,7 +961,7 @@ For a loopback run of that entry use `odoh-target --provider-name
 127.0.0.1:11443` and `odoh-relay --stamp-addr 127.0.0.1:11446 --provider-name
 127.0.0.1`, which match the shared-port target and the relay instance of
 `docs/benchmark/loadtest.md` (oDoH over TLCP / HTTP/3); that relay sets
-`relay_allow_private`.
+`allow_private_targets`.
 
 Every stamped upstream takes its `server_name` from the provider name minus
 the port: public stamps carry the port on it (Quad9's DoH stamp says
@@ -1104,7 +1104,7 @@ pkill -f "zjdns-odoh-test/rdns-"; pkill -f "zjdns-odoh-test/server.json"
 > use the ZJDNS relay — as its own instance (copy
 > `loopback/server-odoh-relay.json` and point it at the target), because the
 > relay refuses private destinations and untrusted target certificates unless
-> `relay_allow_private` / `relay_skip_tls_verify` are set.
+> `allow_private_targets` / `skip_tls_verify` are set.
 
 ## RouteDNS DTLS Test (ZJDNS ↔ RouteDNS)
 

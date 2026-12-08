@@ -24,6 +24,14 @@ import (
 	"github.com/cloudflare/circl/sign/ed25519"
 )
 
+// relayMode is the anonymized rider's role split: "dual" (default) serves
+// decrypting queries and the relay frame branch together; "relay" is the
+// pure relay of draft-denis-dprive-dnscrypt §10.3 — its MUST list is
+// self-contained (no provider-side decrypting duty), so regular DNSCrypt
+// queries are refused outright.  "target" is the riderless listener
+// itself and never reaches here.
+type relayMode string
+
 // Server is a DNSCrypt v2 server that listens on UDP and TCP.
 type Server struct {
 	keys []keyEntry // [current, previous, ...], newest first
@@ -31,6 +39,9 @@ type Server struct {
 	handler      edns.DNSHandler
 	port         string
 	providerName string
+	// relayMode is the anonymized rider's role split (dual default; relay
+	// = the pure §10.3 relay — regular queries are refused).
+	relayMode relayMode
 	// renewal is the key-window minting interval: the configured
 	// key_rotation_period, defaulting to the reference 8h.
 	renewal        time.Duration
@@ -104,6 +115,11 @@ type keySnapshot struct {
 
 // isStarted is lock-free: the flag is an atomic.Bool (all transitions still
 // under s.mu, so Shutdown ordering is unchanged).
+const (
+	relayModeDual  relayMode = "dual"
+	relayModeRelay relayMode = "relay"
+)
+
 func (s *Server) isStarted() bool {
 	return s.started.Load()
 }
@@ -127,7 +143,7 @@ func (s *Server) hasClientMagic(b []byte) bool {
 	return false
 }
 
-func New(certificateCfg *config.DNSCryptCertificate, anonymized *config.Anonymized, port, providerName string, store *statestore.Namespace) (*Server, error) {
+func New(certificateCfg *config.DNSCryptCertificate, anonymized *config.RelayPolicy, mode, port, providerName string, store *statestore.Namespace) (*Server, error) {
 	// ── Signing identity ───────────────────────────────────────────────────
 	// Explicit keys are required — like TLS requires a certificate.  The
 	// Ed25519 identity is pinned in config so the sdns:// stamp stays valid
@@ -229,12 +245,26 @@ func New(certificateCfg *config.DNSCryptCertificate, anonymized *config.Anonymiz
 	if err != nil {
 		return nil, err
 	}
+	// The anonymized rider's mode: dual (default) or the pure relay.  A
+	// mode without a relay policy would refuse everything — "target" is
+	// the riderless listener — so it is rejected at construction.
+	m := relayModeDual
+	if mode != "" {
+		m = relayMode(mode)
+	}
+	if m != relayModeDual && m != relayModeRelay {
+		return nil, fmt.Errorf("anonymized rider mode must be \"dual\" or \"relay\", got %q", mode)
+	}
+	if m == relayModeRelay && relay == nil {
+		return nil, errors.New("anonymized rider mode \"relay\" requires a relay policy")
+	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 
 	s := &Server{
 		keys:           entries,
 		port:           port,
 		providerName:   providerName,
+		relayMode:      m,
 		certificateCfg: certificateCfg,
 		tcpConns:       make(map[net.Conn]struct{}),
 		wg:             &sync.WaitGroup{},

@@ -39,9 +39,9 @@
 
 ### 隐私与匿名
 
-- **oDoH（RFC 9230）**：target / relay 双角色 + 上游客户端（`protocol` = `odoh` / `odoh3` / `odoh-tlcp`，客户跳分别走 TLS / QUIC / TLCP）。查询对 relay 与 target 均加密——target 只见 relay，relay 只见密文。relay 兼容 `?targethost,targetpath` 模板，`relay_allow_private` / `relay_skip_tls_verify` 控制目的地与证书策略。三个监听路径可配置：`target_path`（默认 `/dns-query`）、`relay_path`（默认 `/proxy`，与 routedns 参考一致；relay stamp 各家广告自己的路径，按需覆盖）、`configs_path`（默认 `/.well-known/odohconfigs`）——校验器拒绝互相遮蔽的路径组合（relay/configs 与 target、彼此、以及共享端口上的 DoH 端点）。上游对 `/.well-known/odohconfigs` 自动发现（`application/octet-stream`，兼容 odoh-go 的 0xff06 版本字节），401 触发重取并重封一次
+- **oDoH（RFC 9230）**：target / relay 双角色 + 上游客户端（`protocol` = `odoh` / `odoh3` / `odoh-tlcp`，客户跳分别走 TLS / QUIC / TLCP）。查询对 relay 与 target 均加密——target 只见 relay，relay 只见密文。relay 兼容 `?targethost,targetpath` 模板，`relay: {allow_private_targets, skip_tls_verify}` 控制目的地与证书策略（与匿名 DNSCrypt relay 共用同一 `RelayPolicy` 词汇）。三个监听路径可配置：`target_path`（默认 `/dns-query`）、`relay_path`（默认 `/proxy`，与 routedns 参考一致；relay stamp 各家广告自己的路径，按需覆盖）、`configs_path`（默认 `/.well-known/odohconfigs`）——校验器拒绝互相遮蔽的路径组合（relay/configs 与 target、彼此、以及共享端口上的 DoH 端点）。上游对 `/.well-known/odohconfigs` 自动发现（`application/octet-stream`，兼容 odoh-go 的 0xff06 版本字节），401 触发重取并重封一次
 - **oDoH 密钥轮换**（可选）：`certificate.odoh.key_rotation_period` 周期换发目标密钥（三家族共享同一身份），`key_rotation_overlap`（默认 24h = 一个 configs 缓存生存期）让退役密钥继续可解密——持旧配置的客户端拿到应答而非 401
-- **匿名 DNSCrypt**（[draft §10](docs/rfc/draft-denis-dprive-dnscrypt.txt)）：服务端 relay 角色（`certificate.dnscrypt.anonymized`：目标端口白名单、黑名单、`allow_private_targets` 实验开关，防放大校验，中继证书缓存）；客户端上游 `anonymized_relay` 或两段式 stamp `sdns://<relay>/<server>`——resolver 只见 relay，relay 无法解密
+- **匿名 DNSCrypt**（[draft §10](docs/rfc/draft-denis-dprive-dnscrypt.txt)）：服务端 relay 是 dnscrypt listener 上的 `anonymized` rider（`mode: relay` = 纯 relay，普通查询拒绝——§10.3 的 relay 义务清单不含解密职责；`mode: dual` 与解密服务并存；`relay: {allow_ports, allow_non_reserved_ports, allow_private_targets, blacklisted_ips}` 与 oDoH 共用同一 `RelayPolicy` 词汇，防放大校验、中继证书缓存）；客户端上游 `relay` 字段或两段式 stamp `sdns://<relay>/<server>`——resolver 只见 relay，relay 无法解密
 - **DNSCrypt 密钥轮换**：`certificate.dnscrypt.key_rotation_period` 配置短期密钥窗口换发周期（默认 8h，与参考实现同值）；旧窗口在证书有效期内继续可解密
 - **SOCKS5 代理**：每上游可选（TCP CONNECT + UDP ASSOCIATE，[RFC 1928](docs/rfc/rfc1928.txt)）
 - **TLS 隐私 Profile**：[RFC 8310](docs/rfc/rfc8310.txt) strict（默认）/ opportunistic
@@ -111,7 +111,7 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT         # DNSCrypt 证书
 | `public_key` | DNSCrypt 公钥（hex；stamp 形式自动填充） |
 | `pqdnscrypt` / `ephemeral_keys` | PQ 严格模式（`true` = 拒绝 Classical 回退，§11.9；默认 `false`） / 每查询 X25519 前向安全（默认 `true`） |
 | `relay` | oDoH relay URI 模板（`{?targethost,targetpath}`） |
-| `anonymized_relay` | 匿名 DNSCrypt relay：`IP:port` / `host:port` / `sdns://` relay stamp |
+| `relay` | 上游 relay 跳：oDoH relay URI 模板（`{?targethost,targetpath}`）或匿名 DNSCrypt relay（`IP:port` / `host:port` / `sdns://` relay stamp）——两协议同名字段 |
 | `proxy` | SOCKS5：`socks5://[user:pass@]host:port` |
 | `fallback` | 兜底上游（见特性） |
 | `match` | 规则集标签分流（`!tag` 取反） |
@@ -140,11 +140,9 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT         # DNSCrypt 证书
       { "proto": "tlcp", "port": "853" },
       { "proto": "dtlcp", "port": "853" },
       { "proto": "dnscrypt", "port": "443",
-        "anonymized_relay": {
-          "allowed_ports": [443, 53],
-          "blacklisted_ips": ["100.64.0.0/10"],
-          "allow_private_targets": false
-        } }
+        "riders": [ { "name": "anonymized", "mode": "dual",
+          "relay": { "allow_ports": [443, 53], "blacklisted_ips": ["100.64.0.0/10"],
+                     "allow_private_targets": false } } ] }
     ],
     "certificate": {
       "domain": "dns.example.com",
@@ -180,7 +178,7 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT         # DNSCrypt 证书
 ### CLI 工具
 
 ```bash
-./zjdns --dnsstamp --decode "sdns://..."              # 解码为上游 JSON（两段式含 relay / anonymized_relay）
+./zjdns --dnsstamp --decode "sdns://..."              # 解码为上游 JSON（两段式含 relay 跳）
 ./zjdns --dnsstamp --encode --proto doh \             # 编码为 sdns://
     --stamp-addr 9.9.9.9 --provider-name dns.quad9.net:443 --path /dns-query
 # --proto: plain dnscrypt dnscrypt-relay doh dot doq odoh-target odoh-relay

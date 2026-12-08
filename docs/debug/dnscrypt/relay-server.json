@@ -16,12 +16,18 @@
     "listen": "127.0.0.1",
     "listeners": [
       {
-        "anonymized_relay": {
-          "allow_non_reserved_ports": true,
-          "allow_private_targets": true
-        },
         "port": "22444",
-        "proto": "dnscrypt"
+        "proto": "dnscrypt",
+        "riders": [
+          {
+            "name": "anonymized",
+            "mode": "dual",
+            "relay": {
+              "allow_non_reserved_ports": true,
+              "allow_private_targets": true
+            }
+          }
+        ]
       }
     ],
     "log_level": "debug:DNSCRYPT",

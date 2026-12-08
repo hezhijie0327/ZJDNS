@@ -10,7 +10,10 @@
 // DNSCrypt lives in its own package.
 package odoh
 
-import "time"
+import (
+	"time"
+	"zjdns/config"
+)
 
 // Family configures one oDoH transport family (protocol.odoh / odoh3 /
 // odoh_tlcp): serving mode, the three endpoint paths, and the relay
@@ -25,15 +28,11 @@ type Family struct {
 	// ConfigsPath is the key-config discovery path (default
 	// /.well-known/odohconfigs).
 	ConfigsPath string
-	// RelayAllowPrivate lets the relay forward to private, loopback,
-	// link-local, and shared-address targets (relay/dual modes).
-	RelayAllowPrivate bool
-	// RelaySkipTLSVerify disables target certificate verification on the
-	// relay-to-target hop (relay/dual modes).
-	RelaySkipTLSVerify bool
-	// RelayAllowPorts is the target-port allowlist of the relay
-	// (relay/dual modes); empty means DefaultODoHRelayAllowPorts.
-	RelayAllowPorts []int
+	// Relay is the relay role's forwarding policy (relay/dual modes;
+	// nil = the defaults: 443-only targets, public only, verified TLS) —
+	// the shared RelayPolicy vocabulary with the anonymized DNSCrypt
+	// rider.
+	Relay *config.RelayPolicy
 	// ViaDOH marks the family as routed by the DoH handlers (the wiring
 	// sets it from port equality).  False on the TLS family means the
 	// wiring mounts StandaloneHandler on a dedicated listener instead.

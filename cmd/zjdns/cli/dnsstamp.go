@@ -46,7 +46,7 @@ func RunDNSStampDecode(stampStr string) error {
 	case zstamp.ProtoDNSCrypt:
 		entry.Address = s.Address
 		if relay != nil {
-			entry.AnonymizedRelay = relay.Address
+			entry.Relay = relay.Address
 		}
 	default:
 		// Every other stamp type carries a plain host:port address.

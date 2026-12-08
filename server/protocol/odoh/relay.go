@@ -108,7 +108,7 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 	// prober — the same gap the DNSCrypt anonymized relay closes with
 	// allowed_ports.  Fail-closed: DefaultODoHRelayAllowPorts (443) unless
 	// the operator configures relay_allow_ports.
-	if _, allowed := f.relayPorts[target.port]; !allowed {
+	if !f.allowsTargetPort(target.port) {
 		s.rejectRelay(w, http.StatusForbidden, proxyStatusRequestDenied, "target port denied by relay policy")
 		return
 	}

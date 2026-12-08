@@ -69,7 +69,7 @@ func extractCert(t *testing.T, rr dns.RR) []byte {
 func TestKeyRotation(t *testing.T) {
 	certificateCfg := testCfg()
 
-	srv, err := New(certificateCfg, nil, "0", "2.dnscrypt-cert.example.com", nil)
+	srv, err := New(certificateCfg, nil, "", "0", "2.dnscrypt-cert.example.com", nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestKeyRotation(t *testing.T) {
 func TestCertPairTXT(t *testing.T) {
 	certificateCfg := testCfg()
 
-	srv, err := New(certificateCfg, nil, "0", "2.dnscrypt-cert.example.com", nil)
+	srv, err := New(certificateCfg, nil, "", "0", "2.dnscrypt-cert.example.com", nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestCertPairTXT(t *testing.T) {
 func TestHandshakeTTL(t *testing.T) {
 	certificateCfg := testCfg()
 
-	srv, err := New(certificateCfg, nil, "0", "2.dnscrypt-cert.example.com", nil)
+	srv, err := New(certificateCfg, nil, "", "0", "2.dnscrypt-cert.example.com", nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -257,7 +257,7 @@ func TestHandshakeTTL(t *testing.T) {
 
 func TestHandshakeRefusesNonProvider(t *testing.T) {
 	certificateCfg := testCfg()
-	srv, err := New(certificateCfg, nil, "0", "2.dnscrypt-cert.example.com", nil)
+	srv, err := New(certificateCfg, nil, "", "0", "2.dnscrypt-cert.example.com", nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -337,7 +337,7 @@ func TestHandshakeRefusesNonProvider(t *testing.T) {
 
 func TestSeedChain(t *testing.T) {
 	certificateCfg := testCfg()
-	srv, err := New(certificateCfg, nil, "0", "2.dnscrypt-cert.example.com", nil)
+	srv, err := New(certificateCfg, nil, "", "0", "2.dnscrypt-cert.example.com", nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -373,7 +373,7 @@ func TestSeedChain(t *testing.T) {
 
 func TestPurgeExpiredKeys(t *testing.T) {
 	certificateCfg := testCfg()
-	srv, err := New(certificateCfg, nil, "0", "2.dnscrypt-cert.example.com", nil)
+	srv, err := New(certificateCfg, nil, "", "0", "2.dnscrypt-cert.example.com", nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -412,7 +412,7 @@ func TestHandshakeTC_ClassicalPreserved(t *testing.T) {
 	// When the UDP cert query is too small for the PQ cert, the response
 	// must have TC=true with the classical cert preserved (§5.5/§10.3).
 	certificateCfg := testCfg()
-	srv, err := New(certificateCfg, nil, "0", "2.dnscrypt-cert.example.com", nil)
+	srv, err := New(certificateCfg, nil, "", "0", "2.dnscrypt-cert.example.com", nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -461,7 +461,7 @@ func TestHandshakeTC_ClassicalPreserved(t *testing.T) {
 func TestHandshakeTC_AllFit_NoTC(t *testing.T) {
 	// TCP query → no anti-amplification → both certs fit → TC=false.
 	certificateCfg := testCfg()
-	srv, err := New(certificateCfg, nil, "0", "2.dnscrypt-cert.example.com", nil)
+	srv, err := New(certificateCfg, nil, "", "0", "2.dnscrypt-cert.example.com", nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -579,7 +579,7 @@ func sealTestTicket(t *testing.T, srv *Server) []byte {
 // previous-generation tickets stay openable after one rotation, and tickets
 // from two generations back are rejected (the superseded key is erased).
 func TestTicketKeyRotation(t *testing.T) {
-	srv, err := New(testCfg(), nil, "0", "2.dnscrypt-cert.example.com", nil)
+	srv, err := New(testCfg(), nil, "", "0", "2.dnscrypt-cert.example.com", nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

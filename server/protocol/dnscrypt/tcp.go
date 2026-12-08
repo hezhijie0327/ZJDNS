@@ -253,6 +253,15 @@ func (s *Server) handleTCPMsg(ctx context.Context, b []byte, conn net.Conn) erro
 		s.handleAnonymizedTCP(ctx, b, conn)
 		return nil
 	}
+	if s.relayMode == relayModeRelay {
+		// Pure relay (draft-denis-dprive-dnscrypt §10.3): no decrypting
+		// duty — refuse the frame (the §5.4.4 half-close still runs, so
+		// the connection lifecycle stays uniform).
+		if log.IsDebug() {
+			log.Debugf("DNSCRYPT: regular TCP frame refused — pure relay listener")
+		}
+		return nil
+	}
 
 	// dnscryptcrypto.Certificate handshake or encrypted query?
 	if !s.hasClientMagic(b[:dnscryptcrypto.ClientMagicSize]) && !bytes.Equal(b[:dnscryptcrypto.PQResumeMagicLen], dnscryptcrypto.PQResumeMagic[:]) {

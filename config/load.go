@@ -152,8 +152,8 @@ func resolveStamp(server *UpstreamServer, index int, category string) error {
 				server.Relay = relay.BuildODoHRelayTemplate()
 			}
 		case relay.Proto == zstamp.ProtoDNSCryptRelay && s.Proto == zstamp.ProtoDNSCrypt:
-			if server.AnonymizedRelay == "" {
-				server.AnonymizedRelay = relay.Address
+			if server.Relay == "" {
+				server.Relay = relay.Address
 			}
 		default:
 			return fmt.Errorf("%s server %d: %s stamp does not apply to a %s target",

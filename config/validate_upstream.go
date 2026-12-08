@@ -131,20 +131,22 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 			}
 		}
 
-		if server.AnonymizedRelay != "" {
-			if protocol != ProtoDNSCrypt && protocol != ProtoDNSCryptTCP {
-				return fmt.Errorf("upstream server %d: anonymized_relay is only valid for the protocols %s and %s", i, ProtoDNSCrypt, ProtoDNSCryptTCP)
-			}
-			if err := validateAnonymizedRelay(server.AnonymizedRelay); err != nil {
-				return fmt.Errorf("upstream server %d: anonymized_relay invalid: %w", i, err)
-			}
-		}
+		// One shared relay field, two protocol families with different
+		// shapes: the anonymized DNSCrypt relay address (draft §10.2) for
+		// dnscrypt/dnscrypt-tcp, the oDoH relay URI template (RFC 9230
+		// §4.1) for the odoh family.
 		if server.Relay != "" {
-			if !odohProtocols[protocol] {
-				return fmt.Errorf("upstream server %d: relay is only valid for the oDoH protocols %s, %s, %s", i, ProtoODOH, ProtoODOHTLCP, ProtoODOH3)
-			}
-			if err := validateODoHRelayTemplate(server.Relay); err != nil {
-				return fmt.Errorf("upstream server %d: relay invalid: %w", i, err)
+			switch {
+			case protocol == ProtoDNSCrypt || protocol == ProtoDNSCryptTCP:
+				if err := validateAnonymizedRelay(server.Relay); err != nil {
+					return fmt.Errorf("upstream server %d: relay invalid: %w", i, err)
+				}
+			case odohProtocols[protocol]:
+				if err := validateODoHRelayTemplate(server.Relay); err != nil {
+					return fmt.Errorf("upstream server %d: relay invalid: %w", i, err)
+				}
+			default:
+				return fmt.Errorf("upstream server %d: relay is only valid for %s/%s and the oDoH protocols", i, ProtoDNSCrypt, ProtoDNSCryptTCP)
 			}
 		}
 
