@@ -23,22 +23,41 @@ func generateExampleConfig() (string, error) {
 	// The example advertises every protocol using RFC standard ports with
 	// shared-port multiplexing: TCP 443 (DoH+HTTPoverTLCP+DNSCrypt),
 	// TCP 853 (DoT+DoT/TLCP), UDP 443 (DoH3), UDP 853 (DoQ+DTLS+DTLCP).
-	// Each entry is one listener; the oDoH rider mounts on the three
-	// HTTP-family listeners (each mount carries its own serving mode), and
-	// the dnscrypt entry enables the Anonymized relay with its policy.
+	// Each entry is one listener; the oDoH rider mounts on the two other
+	// HTTP-family listeners (the TLS family is served by the standalone
+	// odoh entry below — one TLS-family site), and the dnscrypt entry
+	// enables the Anonymized relay with its policy.  The odoh mount below
+	// carries EVERY oDoH tunable; paths{} and relay{} are the two policy
+	// groups.
 	cfg.Server.Listeners = append(cfg.Server.Listeners,
 		config.ListenerConfig{
 			Proto: config.ProtoHTTPS, Port: config.DefaultHTTPSPort, Path: config.DefaultQueryPath,
-			Riders: []config.RiderMount{{
-				Name:       "odoh",
-				TargetPath: config.DefaultQueryPath, RelayPath: config.DefaultODoHRelayPath, ConfigsPath: config.DefaultODoHConfigsPath, Mode: config.ODoHModeDual,
-			}},
 		},
 		config.ListenerConfig{Proto: config.ProtoTLS, Port: config.DefaultTLSPort},
 		config.ListenerConfig{Proto: config.ProtoQUIC, Port: config.DefaultQUICPort},
 		config.ListenerConfig{
 			Proto: config.ProtoHTTP3, Port: config.DefaultHTTP3Port, Path: config.DefaultQueryPath,
 			Riders: []config.RiderMount{{Name: "odoh", Mode: config.ODoHModeDual}},
+		},
+		// Standalone oDoH TLS site (dedicated port): every oDoH tunable on
+		// one entry — the shape mirrors the rider mounts above.
+		config.ListenerConfig{
+			Proto: config.ProtoODOH, Port: "10445", Mode: config.ODoHModeDual,
+			Paths: &config.ODoHPaths{
+				// The family's three endpoints; defaults in parentheses.
+				TargetPath:  config.DefaultQueryPath,       // (default /dns-query)
+				RelayPath:   config.DefaultODoHRelayPath,   // (default /proxy)
+				ConfigsPath: config.DefaultODoHConfigsPath, // (default /.well-known/odohconfigs)
+			},
+			Relay: &config.RelayPolicy{
+				// Relay/dual mode forwarding policy (shared with the
+				// anonymized DNSCrypt rider).
+				AllowPorts:            []int{443},                // empty = 443 only
+				AllowNonReservedPorts: false,                     // admit any target port >= 1024
+				AllowPrivateTargets:   false,                     // lab opt-in: loopback/RFC1918 targets
+				BlacklistedIPs:        []string{"100.64.0.0/10"}, // never forward here
+				SkipTLSVerify:         false,                     // oDoH only: skip target cert verification
+			},
 		},
 		config.ListenerConfig{Proto: config.ProtoDTLS, Port: config.DefaultDTLSPort},
 		config.ListenerConfig{Proto: config.ProtoTLCP, Port: config.DefaultTLCPPort},

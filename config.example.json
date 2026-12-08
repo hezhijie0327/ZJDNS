@@ -138,16 +138,7 @@
       {
         "path": "/dns-query",
         "port": "443",
-        "proto": "https",
-        "riders": [
-          {
-            "configs_path": "/.well-known/odohconfigs",
-            "mode": "dual",
-            "name": "odoh",
-            "relay_path": "/proxy",
-            "target_path": "/dns-query"
-          }
-        ]
+        "proto": "https"
       },
       {
         "port": "853",
@@ -167,6 +158,24 @@
             "name": "odoh"
           }
         ]
+      },
+      {
+        "mode": "dual",
+        "paths": {
+          "configs": "/.well-known/odohconfigs",
+          "relay": "/proxy",
+          "target": "/dns-query"
+        },
+        "port": "10445",
+        "proto": "odoh",
+        "relay": {
+          "allow_ports": [
+            443
+          ],
+          "blacklisted_ips": [
+            "100.64.0.0/10"
+          ]
+        }
       },
       {
         "port": "853",

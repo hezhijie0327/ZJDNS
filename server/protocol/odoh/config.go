@@ -20,14 +20,11 @@ import (
 // forwarding policy.
 type Family struct {
 	// Port is the family's enable switch (non-empty = served).
-	Port       string
-	Mode       string // "target" (default), "relay", or "dual"
-	TargetPath string // default /dns-query
-	// RelayPath is the relay endpoint path (default /proxy).
-	RelayPath string
-	// ConfigsPath is the key-config discovery path (default
-	// /.well-known/odohconfigs).
-	ConfigsPath string
+	Port string
+	Mode string // "target" (default), "relay", or "dual"
+	// Paths carries the family's three endpoint paths (nil = all defaults:
+	// target /dns-query, relay /proxy, configs /.well-known/odohconfigs).
+	Paths *config.ODoHPaths
 	// Relay is the relay role's forwarding policy (relay/dual modes;
 	// nil = the defaults: 443-only targets, public only, verified TLS) —
 	// the shared RelayPolicy vocabulary with the anonymized DNSCrypt

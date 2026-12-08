@@ -161,6 +161,11 @@ func resolveFamily(proto, name string, c *Family) (*familyState, error) {
 		}
 		return p
 	}
+	// The endpoint paths resolve from the grouped block (nil = defaults).
+	var targetPath, relayPath, configsPath string
+	if c.Paths != nil {
+		targetPath, relayPath, configsPath = c.Paths.TargetPath, c.Paths.RelayPath, c.Paths.ConfigsPath
+	}
 	relayAllowPrivate := false
 	relaySkipTLSVerify := false
 	ports := config.DefaultODoHRelayAllowPorts
@@ -186,9 +191,9 @@ func resolveFamily(proto, name string, c *Family) (*familyState, error) {
 		port:                c.Port,
 		viaDOH:              c.ViaDOH,
 		mode:                cmp.Or(c.Mode, config.ODoHModeTarget),
-		targetPath:          normalize(c.TargetPath, config.DefaultODoHTargetPath),
-		relayPath:           normalize(c.RelayPath, config.DefaultODoHRelayPath),
-		configsPath:         normalize(c.ConfigsPath, config.DefaultODoHConfigsPath),
+		targetPath:          normalize(targetPath, config.DefaultODoHTargetPath),
+		relayPath:           normalize(relayPath, config.DefaultODoHRelayPath),
+		configsPath:         normalize(configsPath, config.DefaultODoHConfigsPath),
 		relayAllowPrivate:   relayAllowPrivate,
 		relaySkipTLSVerify:  relaySkipTLSVerify,
 		relayPorts:          relayPorts,

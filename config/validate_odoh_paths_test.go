@@ -30,15 +30,15 @@ func TestValidateODoHSites(t *testing.T) {
 		}, true},
 		{"standalone relay collides with target", func(cfg *ServerConfig) {
 			cfg.Server.Listeners = append(cfg.Server.Listeners,
-				ListenerConfig{Proto: ProtoODOH, Port: "8443", RelayPath: "/dns-query"})
+				ListenerConfig{Proto: ProtoODOH, Port: "8443", Paths: &ODoHPaths{RelayPath: "/dns-query"}})
 		}, false},
 		{"standalone relay collides with configs", func(cfg *ServerConfig) {
 			cfg.Server.Listeners = append(cfg.Server.Listeners,
-				ListenerConfig{Proto: ProtoODOH, Port: "8443", RelayPath: DefaultODoHConfigsPath})
+				ListenerConfig{Proto: ProtoODOH, Port: "8443", Paths: &ODoHPaths{RelayPath: DefaultODoHConfigsPath}})
 		}, false},
 		{"standalone target collides with configs", func(cfg *ServerConfig) {
 			cfg.Server.Listeners = append(cfg.Server.Listeners,
-				ListenerConfig{Proto: ProtoODOH, Port: "8443", TargetPath: "/keys", ConfigsPath: "/keys"})
+				ListenerConfig{Proto: ProtoODOH, Port: "8443", Paths: &ODoHPaths{TargetPath: "/keys", ConfigsPath: "/keys"}})
 		}, false},
 		{"standalone on the doh port conflicts", func(cfg *ServerConfig) {
 			cfg.Server.Listeners = append(cfg.Server.Listeners, ListenerConfig{Proto: ProtoODOH, Port: "443"})
@@ -49,15 +49,15 @@ func TestValidateODoHSites(t *testing.T) {
 		}, true},
 		{"rider target may equal ridden path", func(cfg *ServerConfig) {
 			l := cfg.Listener(ProtoHTTPS)
-			l.Riders = []RiderMount{{Name: "odoh", TargetPath: DefaultQueryPath, RelayPath: DefaultODoHRelayPath}}
+			l.Riders = []RiderMount{{Name: "odoh", Paths: &ODoHPaths{TargetPath: DefaultQueryPath, RelayPath: DefaultODoHRelayPath}}}
 		}, true},
 		{"rider relay shadows ridden path", func(cfg *ServerConfig) {
 			l := cfg.Listener(ProtoHTTPS)
-			l.Riders = []RiderMount{{Name: "odoh", TargetPath: "/odoh", RelayPath: DefaultQueryPath}}
+			l.Riders = []RiderMount{{Name: "odoh", Paths: &ODoHPaths{TargetPath: "/odoh", RelayPath: DefaultQueryPath}}}
 		}, false},
 		{"rider configs shadow ridden path", func(cfg *ServerConfig) {
 			l := cfg.Listener(ProtoHTTPS)
-			l.Riders = []RiderMount{{Name: "odoh", TargetPath: "/odoh", ConfigsPath: DefaultQueryPath}}
+			l.Riders = []RiderMount{{Name: "odoh", Paths: &ODoHPaths{TargetPath: "/odoh", ConfigsPath: DefaultQueryPath}}}
 		}, false},
 		{"rider on a non-HTTP listener", func(cfg *ServerConfig) {
 			l := cfg.Listener(ProtoUDP)

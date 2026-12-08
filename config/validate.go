@@ -294,13 +294,13 @@ func validateODoHSite(field string, odoh *ODoHPolicy, riddenPath string) error {
 		}
 		return p
 	}
-	target := normalize(odoh.TargetPath, DefaultODoHTargetPath)
-	relay := normalize(odoh.RelayPath, DefaultODoHRelayPath)
-	configs := normalize(odoh.ConfigsPath, DefaultODoHConfigsPath)
+	target := normalize(odoh.targetPath(), "")
+	relay := normalize(odoh.relayPath(), "")
+	configs := normalize(odoh.configsPath(), "")
 	paths := []struct{ path, field string }{
-		{target, field + ".target_path"},
-		{relay, field + ".relay_path"},
-		{configs, field + ".configs_path"},
+		{target, field + ".paths.target"},
+		{relay, field + ".paths.relay"},
+		{configs, field + ".paths.configs"},
 	}
 	for i := range paths {
 		for j := i + 1; j < len(paths); j++ {

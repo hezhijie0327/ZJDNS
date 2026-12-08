@@ -480,13 +480,14 @@ func odohRiderFamily(cfg *config.ServerConfig, l *config.ListenerConfig) odoh.Fa
 // HTTP handlers route it (inherent for riders).  relay is the mount's (or
 // the standalone entry's) shared relay policy; nil = relay defaults.
 func odohFamilyConfig(port string, pol *config.ODoHPolicy, relay *config.RelayPolicy, viaDOH bool) odoh.Family {
-	return odoh.Family{
-		Port:        port,
-		Mode:        pol.Mode,
-		TargetPath:  pol.TargetPath,
-		RelayPath:   pol.RelayPath,
-		ConfigsPath: pol.ConfigsPath,
-		Relay:       relay,
-		ViaDOH:      viaDOH,
+	f := odoh.Family{
+		Port:   port,
+		Mode:   pol.Mode,
+		Relay:  relay,
+		ViaDOH: viaDOH,
 	}
+	if pol.Paths != nil {
+		f.Paths = pol.Paths
+	}
+	return f
 }

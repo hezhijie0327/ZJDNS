@@ -91,22 +91,10 @@ type RiderMount struct {
 // entry or a rider mount; the HPKE key identity is shared by all sites and
 // lives in certificate.odoh.  Flattened into its parent JSON.
 type ODoHPolicy struct {
-	// TargetPath is the oDoH target query path (default /dns-query) — the
-	// "targetpath" the relay template carries (RFC 9230 §4.1).
-	TargetPath string `json:"target_path,omitzero"`
-	// RelayPath is the relay endpoint path (default /proxy, matching the
-	// folbricht/routedns reference).  Relay stamps advertise the path
-	// their operator chose, so override it to match whichever stamp you
-	// publish.  It must not shadow the target, configs, or the ridden
-	// listener's DoH path — the relay is matched by path before the
-	// media-type dispatch.
-	RelayPath string `json:"relay_path,omitzero"`
-	// ConfigsPath is the key-config discovery path (default
-	// /.well-known/odohconfigs): RFC 9230 §5 leaves discovery out of
-	// scope, the default is the de-facto odoh-go/routedns convention —
-	// override only when your clients fetch elsewhere.  Like relay_path,
-	// it must not shadow the family's shared-port DoH path.
-	ConfigsPath string `json:"configs_path,omitzero"`
+	// Paths groups the family's three endpoint paths — one vocabulary,
+	// the shape mirroring the relay{} policy block beside it.  (Plural:
+	// the listener's own "path" key is the HTTP query path.)
+	Paths *ODoHPaths `json:"paths,omitzero"`
 	// Mode is one of "target" (default), "relay", or "dual".  A relay
 	// forwards oblivious queries to targethost/targetpath without reading
 	// them; dual serves both roles plus the key-config endpoint.
@@ -115,6 +103,25 @@ type ODoHPolicy struct {
 	// pointer = relay serving enabled, project pattern).  Shared with the
 	// anonymized DNSCrypt rider — one RelayPolicy vocabulary.
 	Relay *RelayPolicy `json:"relay,omitzero"`
+}
+
+// ODoHPaths are the oDoH family's three endpoint paths.  Defaults: target
+// /dns-query, relay /proxy (the folbricht/routedns reference — relay
+// stamps advertise the operator's path, so override to match), configs
+// /.well-known/odohconfigs (RFC 9230 §5 leaves discovery out of scope;
+// the default is the de-facto odoh-go/routedns convention).
+type ODoHPaths struct {
+	// TargetPath is the oDoH target query path — the "targetpath" the
+	// relay template carries (RFC 9230 §4.1).  It is matched by media
+	// type and may equal a shared-port DoH path.
+	TargetPath string `json:"target,omitzero"`
+	// RelayPath is the relay endpoint path.  It must not shadow the
+	// target, configs, or the ridden listener's DoH path — the relay is
+	// matched by path before the media-type dispatch.
+	RelayPath string `json:"relay,omitzero"`
+	// ConfigsPath is the key-config discovery path.  Like relay_path, it
+	// must not shadow the family's shared-port DoH path.
+	ConfigsPath string `json:"configs,omitzero"`
 }
 
 // RelayPolicy is the shared relay forwarding policy: what a relay may
@@ -404,6 +411,30 @@ const (
 const DNSCryptV2Prefix = "2.dnscrypt-cert."
 
 // AggressiveNSECEnabled resolves the RFC 8198 toggle (default true).
+// targetPath returns the target endpoint path (the default applied).
+func (p *ODoHPolicy) targetPath() string {
+	if p.Paths == nil || p.Paths.TargetPath == "" {
+		return DefaultODoHTargetPath
+	}
+	return p.Paths.TargetPath
+}
+
+// relayPath returns the relay endpoint path (the default applied).
+func (p *ODoHPolicy) relayPath() string {
+	if p.Paths == nil || p.Paths.RelayPath == "" {
+		return DefaultODoHRelayPath
+	}
+	return p.Paths.RelayPath
+}
+
+// configsPath returns the key-config discovery path (the default applied).
+func (p *ODoHPolicy) configsPath() string {
+	if p.Paths == nil || p.Paths.ConfigsPath == "" {
+		return DefaultODoHConfigsPath
+	}
+	return p.Paths.ConfigsPath
+}
+
 func (c *CacheSettings) AggressiveNSECEnabled() bool {
 	return c.AggressiveNSEC == nil || *c.AggressiveNSEC
 }
