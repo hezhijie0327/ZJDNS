@@ -141,7 +141,7 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT         # DNSCrypt 证书
       { "proto": "dtlcp", "port": "853" },
       { "proto": "dnscrypt", "port": "443",
         "riders": [ { "name": "anonymized", "mode": "dual",
-          "relay": { "allow_ports": [443, 53], "blacklisted_ips": ["100.64.0.0/10"],
+          "relay": { "allow_ports": [443, 53], "blacklisted_ips": ["10.0.0.0/8"],
                      "allow_private_targets": false } } ] }
     ],
     "certificate": {

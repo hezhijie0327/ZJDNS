@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -57,6 +58,10 @@ type familyState struct {
 	relaySkipTLSVerify bool
 	// relayPorts is the resolved target-port allowlist (fail-closed).
 	relayPorts map[int]struct{}
+	// relayBlacklist is the compiled blacklisted_ips deny list — checked
+	// against every candidate target address, never relaxed by the
+	// private-targets opt-in.
+	relayBlacklist []netip.Prefix
 	// relayAllNonReserved admits every target port >= 1024 on top of the
 	// allowlist (RelayPolicy.AllowNonReservedPorts).
 	relayAllNonReserved bool
@@ -168,8 +173,9 @@ func resolveFamily(proto, name string, c *Family) (*familyState, error) {
 	}
 	relayAllowPrivate := false
 	relaySkipTLSVerify := false
-	ports := config.DefaultODoHRelayAllowPorts
+	ports := config.DefaultRelayAllowPorts
 	allNonReserved := false
+	var relayBlacklist []netip.Prefix
 	if c.Relay != nil {
 		relayAllowPrivate = c.Relay.AllowPrivateTargets
 		relaySkipTLSVerify = c.Relay.SkipTLSVerify
@@ -180,6 +186,17 @@ func resolveFamily(proto, name string, c *Family) (*familyState, error) {
 			ports = c.Relay.AllowPorts
 		}
 		allNonReserved = c.Relay.AllowNonReservedPorts
+		for _, raw := range c.Relay.BlacklistedIPs {
+			pfx, err := netip.ParsePrefix(raw)
+			if err != nil {
+				if ip, ipErr := netip.ParseAddr(raw); ipErr == nil {
+					pfx = netip.PrefixFrom(ip, ip.BitLen())
+				} else {
+					return nil, fmt.Errorf("parsing relay blacklisted_ips entry %q: %w", raw, err)
+				}
+			}
+			relayBlacklist = append(relayBlacklist, pfx)
+		}
 	}
 	relayPorts := make(map[int]struct{}, len(ports))
 	for _, p := range ports {
@@ -198,6 +215,7 @@ func resolveFamily(proto, name string, c *Family) (*familyState, error) {
 		relaySkipTLSVerify:  relaySkipTLSVerify,
 		relayPorts:          relayPorts,
 		relayAllNonReserved: allNonReserved,
+		relayBlacklist:      relayBlacklist,
 	}, nil
 }
 

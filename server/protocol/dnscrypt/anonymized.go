@@ -137,31 +137,6 @@ var quicV1Magic = [8]byte{0, 0, 0, 0, 0, 0, 0, 1}
 // delimiter).  Computed once — the runtime check is a size+prefix test.
 var relayMinResponseSize = dnscryptcrypto.MinResponseOverhead(dnscryptcrypto.XChacha20Poly1305) + dns.MsgHeaderSize
 
-// relayForbiddenTargetPrefixes are the IANA special-use ranges §10.3 names
-// explicitly ("documentation, benchmarking, and other special-use
-// addresses").  They are enforced ALWAYS — including under the
-// allow_private_targets opt-in — because they are unroutable as real
-// destinations, unlike the RFC 1918 / ULA lab nets that opt-in re-admits.
-var relayForbiddenTargetPrefixes = []netip.Prefix{
-	// RFC 6761-registry and IANA special-purpose ranges the draft names
-	// explicitly ("documentation, benchmarking, and other special-use
-	// addresses"), completed with the remaining non-globally-routable
-	// assignments.
-	netip.MustParsePrefix("0.0.0.0/8"),       // this network (0.0.0.0 itself is caught by IsUnspecified)
-	netip.MustParsePrefix("192.0.2.0/24"),    // documentation TEST-NET-1 (RFC 5737 §3.1)
-	netip.MustParsePrefix("198.51.100.0/24"), // documentation TEST-NET-2 (RFC 5737 §3.2)
-	netip.MustParsePrefix("203.0.113.0/24"),  // documentation TEST-NET-3 (RFC 5737 §3.3)
-	netip.MustParsePrefix("2001:db8::/32"),   // documentation (RFC 3849 §2)
-	netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking (RFC 2544 Appendix C.2.2)
-	netip.MustParsePrefix("2001:2::/48"),     // benchmarking (RFC 5180 §8)
-	netip.MustParsePrefix("100.64.0.0/10"),   // shared address space / CGN (RFC 6598 §7)
-	netip.MustParsePrefix("240.0.0.0/4"),     // reserved, formerly class E (RFC 1112 §4)
-	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments (RFC 6890 registry)
-	netip.MustParsePrefix("192.88.99.0/24"),  // deprecated 6to4 relay anycast (RFC 7526)
-	netip.MustParsePrefix("192.175.48.0/24"), // AS112 anycast service (RFC 7534)
-	netip.MustParsePrefix("2002::/16"),       // 6to4, deprecated (RFC 7526)
-}
-
 // newRelayConfig compiles the anonymized rider's RelayPolicy into the
 // runtime relay policy.  Returns nil when the relay is not mounted.
 func newRelayConfig(cfg *config.RelayPolicy, port string) (*relayConfig, error) {
@@ -573,31 +548,16 @@ func relayAddrFromBytes(b []byte) netip.Addr {
 // Rust registry-based check — see the HANDOVER relay design; this gate is
 // now aligned with §10.3.)
 func isGlobalTarget(ip netip.Addr) bool {
-	// IsLoopback is explicit: netip's IsPrivate covers RFC 1918/ULA only,
-	// so without this check the default gate would admit loopback.
-	return !ip.IsLoopback() && isRelayableTarget(ip) && !ip.IsPrivate()
+	return config.CheckRelayTarget(ip, false) == nil
 }
 
-// isRelayableTarget is the allow_private_targets gate: the explicit opt-in
-// admits loopback and RFC 1918 / ULA lab nets alike (mirroring the oDoH
-// relay's relay_allow_private — loopback included), which is what makes
-// single-box interop (dnscrypt-proxy → relay → local target) testable;
-// but link-local, unspecified, multicast and the §10.3 special-use table
-// stay rejected — unroutable by definition, not merely private.
+// isRelayableTarget is the allow_private_targets gate: the shared
+// destination policy (config.CheckRelayTarget) with the private opt-in —
+// loopback and RFC 1918 / ULA lab nets admitted, while link-local,
+// unspecified, multicast and the §10.3 special-use table stay rejected
+// (unroutable by definition, not merely private).
 func isRelayableTarget(ip netip.Addr) bool {
-	return ip.IsValid() && (ip.IsLoopback() || ip.IsGlobalUnicast()) && !ip.IsLinkLocalUnicast() && !isSpecialUseTarget(ip)
-}
-
-// isSpecialUseTarget reports whether ip falls inside one of the §10.3
-// special-use ranges (documentation, benchmarking, shared address space,
-// reserved) — always rejected, regardless of the private-targets opt-in.
-func isSpecialUseTarget(ip netip.Addr) bool {
-	for _, pfx := range relayForbiddenTargetPrefixes {
-		if pfx.Contains(ip) {
-			return true
-		}
-	}
-	return false
+	return config.CheckRelayTarget(ip, true) == nil
 }
 
 // relayFromIsTarget reports whether the datagram's source address equals the
