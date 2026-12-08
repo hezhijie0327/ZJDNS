@@ -342,6 +342,16 @@ func validateLogLevel(cfg *ServerConfig) error {
 		levelStr = log.DefaultLevel
 	}
 
+	// Return an error for truly invalid level strings BEFORE mutating the
+	// global logger: an invalid level must fail startup with the logger
+	// untouched (side-effect-before-validation).
+	baseLevel, _, _ := strings.Cut(strings.ToLower(levelStr), ":")
+	switch baseLevel {
+	case "error", "warn", "info", "debug":
+	default:
+		return fmt.Errorf("invalid log level: %q", cfg.Server.LogLevel)
+	}
+
 	// ParseLevelFilter supports both plain levels ("debug") and
 	// component-filtered levels ("debug:upstream,recursion").
 	lvl, components := log.ParseLevelFilter(levelStr, log.Info)
@@ -352,16 +362,7 @@ func validateLogLevel(cfg *ServerConfig) error {
 	} else {
 		log.Infof("CONFIG: log level set to %s", lvl.String())
 	}
-
-	// Return an error for truly invalid level strings so validation
-	// fails startup instead of silently defaulting.
-	baseLevel, _, _ := strings.Cut(strings.ToLower(levelStr), ":")
-	switch baseLevel {
-	case "error", "warn", "info", "debug":
-		return nil
-	default:
-		return fmt.Errorf("invalid log level: %q", cfg.Server.LogLevel)
-	}
+	return nil
 }
 
 func validateRuleSets(cfg *ServerConfig) (map[string]bool, error) {
