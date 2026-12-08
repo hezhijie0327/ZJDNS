@@ -131,11 +131,18 @@ func isDomainInRange(name, lower, upper string) bool {
 // §5.3.3 — a key must never be trusted past the expiration of the signature
 // that authenticated it.
 func (c *CryptoValidator) CacheZoneKeys(zone string, keys []*dns.DNSKEY, sigs []*dns.RRSIG) {
-	if c == nil || c.cache == nil || len(keys) == 0 {
+	c.CacheZoneKeysWithCap(zone, keys, sigs, ^uint32(0))
+}
+
+// CacheZoneKeysWithCap stores verified DNSKEYs with an additional upper TTL
+// cap (e.g. the authenticating parent DS RRset TTL per RFC 4035 §5.3.3).
+func (c *CryptoValidator) CacheZoneKeysWithCap(zone string, keys []*dns.DNSKEY, sigs []*dns.RRSIG, extraCap uint32) {
+	if c == nil || len(keys) == 0 {
 		return
 	}
 	zone = dnsutil.Canonical(zone)
 
+	sigCap := SigValidityCap(sigs)
 	// The keys are shared read-only — clone with the capped TTL for storage
 	// only; the zoneKeyMemo keeps the originals for in-memory verification.
 	rrKeys := make([]dns.RR, 0, len(keys))
@@ -144,10 +151,7 @@ func (c *CryptoValidator) CacheZoneKeys(zone string, keys []*dns.DNSKEY, sigs []
 		if k == nil {
 			continue
 		}
-		ttl := k.Hdr.TTL
-		if t := SigValidityCap(sigs); t < ttl {
-			ttl = t
-		}
+		ttl := min(k.Hdr.TTL, sigCap, extraCap)
 		stored := *k
 		stored.Hdr.TTL = ttl
 		rrKeys = append(rrKeys, &stored)
@@ -155,7 +159,9 @@ func (c *CryptoValidator) CacheZoneKeys(zone string, keys []*dns.DNSKEY, sigs []
 			minTTL = int(ttl)
 		}
 	}
-	c.cache.Set(zone, dns.TypeDNSKEY, dns.ClassINET, nil, rrKeys, nil, nil, true, 0)
+	if c.cache != nil && len(rrKeys) > 0 {
+		c.cache.Set(zone, dns.TypeDNSKEY, dns.ClassINET, nil, rrKeys, nil, nil, true, 0)
+	}
 	// Memoise the unpacked form alongside the raw cache entry so hits skip
 	// the Unpack + filter round trip entirely — bounded by the same capped
 	// TTL as the cache entry.
@@ -178,6 +184,9 @@ func SigValidityCap(sigs []*dns.RRSIG) uint32 {
 		if serialLess(remaining, 1<<31) && remaining < minRemaining { //nolint:gosec // G115: RFC 1982 arithmetic
 			minRemaining = remaining
 		}
+		if sig.OrigTTL > 0 && sig.OrigTTL < minRemaining {
+			minRemaining = sig.OrigTTL
+		}
 	}
 	if minRemaining == ^uint32(0) {
 		return ^uint32(0)
@@ -190,7 +199,7 @@ func SigValidityCap(sigs []*dns.RRSIG) uint32 {
 // and re-filtered the RR set on every call (per delegation change, per walk).
 // The returned keys are SHARED read-only: callers must not mutate them.
 func (c *CryptoValidator) ZoneKeys(zone string) []*dns.DNSKEY {
-	if c == nil || c.cache == nil {
+	if c == nil {
 		return nil
 	}
 	zone = dnsutil.Canonical(zone)
@@ -202,6 +211,9 @@ func (c *CryptoValidator) ZoneKeys(zone string) []*dns.DNSKEY {
 			}
 			c.zoneKeyMemo.Delete(zone)
 		}
+	}
+	if c.cache == nil {
+		return nil
 	}
 
 	cachedEntry, found, expired := c.cache.Get(zone, dns.TypeDNSKEY, dns.ClassINET, nil)

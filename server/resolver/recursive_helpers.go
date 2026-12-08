@@ -330,7 +330,7 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 		// stripped form an on-path interferer produces — serving it would
 		// make dnssec_enforce ineffective exactly where interception
 		// happens.
-		if r.resolver.DNSSECEnforce && !question.CD {
+		if r.dnssecEnforce && !question.CD {
 			pool.DefaultMessage.Put(response)
 			return &QueryResult{
 				Cacheable: true,

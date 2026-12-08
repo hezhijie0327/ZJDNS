@@ -10,8 +10,11 @@ import (
 	"math/big"
 	"time"
 	"zjdns/cache"
+	"zjdns/config"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	"zjdns/internal/lrumap"
+	"zjdns/internal/pending"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -19,14 +22,12 @@ import (
 	"github.com/cloudflare/circl/sign/ed448"
 	"github.com/emmansun/gmsm/sm2"
 	"github.com/emmansun/gmsm/sm3"
-
-	zdnsutil "zjdns/internal/dnsutil"
 )
 
 // CryptoValidator performs cryptographic DNSSEC validation using the
 // miekg/dns RRSIG.Verify() and DNSKEY.ToDS() primitives. It is always active;
-// the dnssec_enforce config option controls error behavior, not whether
-// validation runs.
+// per-upstream dnssec_enforce controls error behavior, not whether validation
+// runs.
 type CryptoValidator struct {
 	rootKeys []*dns.DNSKEY
 	cache    cache.Store
@@ -37,6 +38,16 @@ type CryptoValidator struct {
 	// read-only — callers must not mutate them (verification only reads
 	// flags/algorithm/key material).
 	zoneKeyMemo *lrumap.Map[string, zoneKeyMemoEntry]
+
+	// dsCache memoises cryptographically verified DS sets and authenticated
+	// no-DS proofs (insecure delegations / non-cuts) for forward chain
+	// validation, bounded by TTL and RRSIG validity.
+	dsCache *lrumap.Map[string, dsCacheEntry]
+
+	// keyFlight and dsFlight deduplicate concurrent DNSKEY/DS upstream lookups
+	// per (scope, zone) during forward chain validation.
+	keyFlight *pending.ResultGroup[string, []*dns.DNSKEY]
+	dsFlight  *pending.ResultGroup[string, dsLookupResult]
 }
 
 // zoneKeyMemoEntry is one memoised zone-key set with its expiry (cache
@@ -44,6 +55,33 @@ type CryptoValidator struct {
 type zoneKeyMemoEntry struct {
 	keys   []*dns.DNSKEY
 	expiry int64 // log.NowUnix()
+}
+
+// dsCacheEntry caches one cryptographically verified DS lookup outcome for a
+// zone cut (or proven non-cut).
+type dsCacheEntry struct {
+	ds       []*dns.DS
+	insecure bool
+	expiry   int64 // log.NowUnix()
+}
+
+// dsLookupResult is the flight-shared result of a DS lookup.
+type dsLookupResult struct {
+	ds       []*dns.DS
+	insecure bool
+}
+
+// workBudget bounds cryptographic operations and upstream lookups performed
+// during a single response's validation (CVE-2023-50387, CVE-2023-50868).
+type workBudget struct {
+	lookups   int
+	cryptoOps int
+	hashes    map[nsec3HashKey]string
+}
+
+type nsec3HashKey struct {
+	name, salt string
+	iterations uint16
 }
 
 type rrsetKey struct {
@@ -87,6 +125,11 @@ var (
 	ErrUnsupportedDigest    = errors.New("unsupported DS digest type")
 	ErrNoZoneKeyBit         = errors.New("DNSKEY lacks the Zone Key flag")
 	ErrMissingNSEC          = errors.New("no valid NSEC/NSEC3 denial-of-existence proof")
+	ErrInsecureDelegation   = errors.New("insecure delegation")
+	ErrSignerOutOfBailiwick = errors.New("RRSIG signer name out of bailiwick")
+	ErrWildcardUnproven     = errors.New("wildcard expansion lacks closest-encloser proof")
+	ErrLimitExceeded        = errors.New("validation work limit exceeded")
+	ErrNoTrustAnchor        = errors.New("no DNSSEC trust anchor configured")
 )
 
 // sigBufPool is the shared buffer pool for RRSIG signature verification.
@@ -97,41 +140,108 @@ var sigBufPool = dnspool.New(8192)
 
 // NewCryptoValidator creates a CryptoValidator for DNSSEC validation. The
 // cache store is used to persist verified zone DNSKEYs. Call LoadTrustAnchors
-// to populate root trust anchors when recursive resolution is needed.
+// to populate root trust anchors before chain validation.
 func NewCryptoValidator(store cache.Store) *CryptoValidator {
-	return &CryptoValidator{cache: store, zoneKeyMemo: lrumap.New[string, zoneKeyMemoEntry](512)}
+	return &CryptoValidator{
+		cache:       store,
+		zoneKeyMemo: lrumap.New[string, zoneKeyMemoEntry](512),
+		dsCache:     lrumap.New[string, dsCacheEntry](config.DefaultDSCacheMaxEntries),
+		keyFlight:   pending.NewResultGroup[string, []*dns.DNSKEY](),
+		dsFlight:    pending.NewResultGroup[string, dsLookupResult](),
+	}
 }
 
-// LoadTrustAnchors loads the IANA root trust anchors from file. Only needed
-// for recursive resolution; upstream-only deployments can skip this call.
+func newWorkBudget() *workBudget {
+	return &workBudget{
+		lookups:   config.DefaultMaxDNSSECLookups,
+		cryptoOps: config.DefaultMaxDNSSECCryptoOps,
+		hashes:    make(map[nsec3HashKey]string),
+	}
+}
+
+func (b *workBudget) spendCrypto() error {
+	if b == nil {
+		return nil
+	}
+	if b.cryptoOps <= 0 {
+		return ErrLimitExceeded
+	}
+	b.cryptoOps--
+	return nil
+}
+
+func (b *workBudget) spendLookup() error {
+	if b == nil {
+		return nil
+	}
+	if b.lookups <= 0 {
+		return ErrLimitExceeded
+	}
+	b.lookups--
+	return nil
+}
+
+// LoadTrustAnchors loads the IANA root trust anchors from root-anchors.xml,
+// falling back to the embedded IANA KSKs if the file cannot be read or fetched.
 func (c *CryptoValidator) LoadTrustAnchors() {
 	path := zdnsutil.ResolveDataFile(trustAnchorFileName, trustAnchorURL)
-	if path == "" {
-		log.Errorf("SECURITY: trust anchor path determination failed — no root trust anchors loaded")
-		return
+	if path != "" {
+		keys, err := loadTrustAnchorsFromFile(path)
+		if err == nil && len(keys) > 0 {
+			c.rootKeys = keys
+			log.Infof("SECURITY: loaded %d root trust anchor(s) from %s", len(keys), path)
+			return
+		}
+		log.Warnf("SECURITY: loading root trust anchors from %s failed: %v — falling back to embedded anchors", path, err)
+	} else {
+		log.Warnf("SECURITY: trust anchor file unavailable — falling back to embedded anchors")
 	}
-	keys, err := loadTrustAnchorsFromFile(path)
-	if err != nil {
-		log.Errorf("SECURITY: loading root trust anchors from %s failed: %v", path, err)
-		return
-	}
-	c.rootKeys = keys
-	log.Infof("SECURITY: loaded %d root trust anchor(s) from %s", len(keys), path)
+	c.rootKeys = defaultRootKeys()
+	log.Infof("SECURITY: loaded %d embedded root trust anchor(s)", len(c.rootKeys))
 }
 
-// ContainsRootKey reports whether any KSK in dnskeys matches a loaded trust
-// anchor. Required before trusting self-verified root DNSKEYs.
-func (c *CryptoValidator) ContainsRootKey(dnskeys []*dns.DNSKEY) bool {
-	for _, rk := range c.rootKeys {
-		for _, k := range dnskeys {
+// HasTrustAnchors reports whether the validator has at least one root trust
+// anchor loaded.
+func (c *CryptoValidator) HasTrustAnchors() bool {
+	return c != nil && len(c.rootKeys) > 0
+}
+
+// SetRootKeys replaces the loaded root trust anchors (intended for tests).
+func (c *CryptoValidator) SetRootKeys(keys []*dns.DNSKEY) {
+	c.rootKeys = keys
+}
+
+// MatchingRootKeys returns the subset of usable zone keys in dnskeys that
+// match a loaded root trust anchor (RFC 5011 revoked keys and non-zone keys
+// are excluded).
+func (c *CryptoValidator) MatchingRootKeys(dnskeys []*dns.DNSKEY) []*dns.DNSKEY {
+	var matched []*dns.DNSKEY
+	for _, k := range dnskeys {
+		if !isUsableZoneKey(k) {
+			continue
+		}
+		for _, rk := range c.rootKeys {
 			if k.Algorithm == rk.Algorithm &&
 				k.KeyTag() == rk.KeyTag() &&
 				k.PublicKey == rk.PublicKey {
-				return true
+				matched = append(matched, k)
+				break
 			}
 		}
 	}
-	return false
+	return matched
+}
+
+// ContainsRootKey reports whether any usable KSK in dnskeys matches a loaded
+// trust anchor.
+func (c *CryptoValidator) ContainsRootKey(dnskeys []*dns.DNSKEY) bool {
+	return len(c.MatchingRootKeys(dnskeys)) > 0
+}
+
+// isUsableZoneKey reports whether k has the Zone Key flag set and is not
+// revoked per RFC 4034 §2.1.1 and RFC 5011 §2.1.
+func isUsableZoneKey(k *dns.DNSKEY) bool {
+	return k != nil && k.Flags&dns.FlagZONE != 0 && k.Flags&dnsFlagRevoke == 0
 }
 
 // VerifyRRset verifies an RRSIG over an RRset using the given DNSKEY.
@@ -147,6 +257,13 @@ func (c *CryptoValidator) VerifyRRset(rrset []dns.RR, rrsig *dns.RRSIG, dnskey *
 	// Validate the RRset structure before verification (RFC 2181).
 	if !dnsutil.IsRRset(rrset) {
 		return fmt.Errorf("%w: not a valid RRset (type/name/class mismatch)", ErrBogusSignature)
+	}
+
+	// RFC 4035 §5.3.1: the RRSIG Signer's Name MUST be the zone containing the
+	// RRset (equal to or an ancestor of the RRset owner name).
+	if !isSubDomain(rrsig.SignerName, rrset[0].Header().Name) {
+		return fmt.Errorf("%w: signer %s cannot sign %s",
+			ErrSignerOutOfBailiwick, rrsig.SignerName, rrset[0].Header().Name)
 	}
 
 	// RFC 4034 §3.1.7: the RRSIG signer name must be the DNSKEY's owner name.
@@ -193,8 +310,24 @@ func (c *CryptoValidator) VerifyRRset(rrset []dns.RR, rrsig *dns.RRSIG, dnskey *
 }
 
 // VerifyDelegationDS verifies that a child zone's DNSKEY matches the parent
-// zone's DS record. Returns the matching DNSKEY on success.
+// zone's DS record. Returns the first matching usable zone DNSKEY on success.
 func (c *CryptoValidator) VerifyDelegationDS(dsRecords []*dns.DS, childDNSKEYs []*dns.DNSKEY) (*dns.DNSKEY, error) {
+	matched, err := c.verifyDelegationDSAll(dsRecords, childDNSKEYs, nil)
+	if err != nil {
+		return nil, err
+	}
+	return matched[0], nil
+}
+
+// VerifyDelegationDSAll returns all usable child DNSKEYs (ZONE set, REVOKE
+// clear) matching at least one parent DS record. Collecting all matches handles
+// key rollovers where multiple DS records exist and only one matching KSK
+// signs the current DNSKEY RRset.
+func (c *CryptoValidator) VerifyDelegationDSAll(dsRecords []*dns.DS, childDNSKEYs []*dns.DNSKEY) ([]*dns.DNSKEY, error) {
+	return c.verifyDelegationDSAll(dsRecords, childDNSKEYs, nil)
+}
+
+func (c *CryptoValidator) verifyDelegationDSAll(dsRecords []*dns.DS, childDNSKEYs []*dns.DNSKEY, budget *workBudget) ([]*dns.DNSKEY, error) {
 	if len(dsRecords) == 0 {
 		return nil, ErrNoDS
 	}
@@ -202,13 +335,31 @@ func (c *CryptoValidator) VerifyDelegationDS(dsRecords []*dns.DS, childDNSKEYs [
 		return nil, ErrNoDNSKEY
 	}
 
+	var matched []*dns.DNSKEY
 	var unsupportedDigest, noZoneKeyBit bool
-	for _, ds := range dsRecords {
-		for _, dnskey := range childDNSKEYs {
+	for _, dnskey := range childDNSKEYs {
+		if dnskey == nil || dnskey.Flags&dnsFlagRevoke != 0 {
+			continue
+		}
+		tag := dnskey.KeyTag()
+		for _, ds := range dsRecords {
+			if ds == nil {
+				continue
+			}
+			// Fast pre-filter before paying digest computation — also bounds
+			// KeyTrap DS×DNSKEY amplification under the work budget.
+			if ds.KeyTag != tag || ds.Algorithm != dnskey.Algorithm {
+				if ds.DigestType != dns.SHA1 && ds.DigestType != dns.SHA256 && ds.DigestType != dns.SHA384 && ds.DigestType != dns.SM3 {
+					unsupportedDigest = true
+				}
+				continue
+			}
+			if err := budget.spendCrypto(); err != nil {
+				return nil, err
+			}
 			// The SEP bit is a deployment convention (RFC 4034 §2.1.1), not a
 			// validation requirement: RFC 4034/4035 do not require the key
-			// referenced by a DS to have SEP set. Try every key; a digest
-			// match is exact regardless of flags.
+			// referenced by a DS to have SEP set.
 			computedDS := dnskey.ToDS(ds.DigestType)
 			if computedDS == nil && ds.DigestType == dns.SM3 {
 				// RFC 9563 digest type 6: ToDS computes SHA-1/256/384
@@ -216,16 +367,13 @@ func (c *CryptoValidator) VerifyDelegationDS(dsRecords []*dns.DS, childDNSKEYs [
 				computedDS = sm3DS(dnskey)
 			}
 			if computedDS == nil {
-				// ToDS returns nil for digest types it cannot compute
-				// (e.g. GOST) — remember for EDE 2 (Unsupported DS Digest
-				// Type) if no DS matches after the loop.
 				unsupportedDigest = true
 				continue
 			}
 			if computedDS.KeyTag == ds.KeyTag &&
 				computedDS.Algorithm == ds.Algorithm &&
 				computedDS.DigestType == ds.DigestType &&
-				computedDS.Digest == ds.Digest {
+				stringsEqualHex(computedDS.Digest, ds.Digest) {
 				// RFC 4034 §2.1.1: the Zone Key flag MUST be set on keys
 				// used to sign zone data (EDE 11). Do not short-circuit —
 				// during key rollover the DS set may still carry a DS for a
@@ -238,11 +386,15 @@ func (c *CryptoValidator) VerifyDelegationDS(dsRecords []*dns.DS, childDNSKEYs [
 				if log.IsDebug() {
 					log.Debugf("SECURITY: DS matched DNSKEY (key_tag=%d, alg=%s)", ds.KeyTag, dns.AlgorithmToString[ds.Algorithm])
 				}
-				return dnskey, nil
+				matched = append(matched, dnskey)
+				break
 			}
 		}
 	}
 
+	if len(matched) > 0 {
+		return matched, nil
+	}
 	// A digest matched a key that cannot sign zone data — the most precise
 	// diagnosis; unsupported digest type next, generic mismatch last.
 	if noZoneKeyBit {
@@ -252,6 +404,42 @@ func (c *CryptoValidator) VerifyDelegationDS(dsRecords []*dns.DS, childDNSKEYs [
 		return nil, ErrUnsupportedDigest
 	}
 	return nil, fmt.Errorf("%w: no DNSKEY matches the provided DS records", ErrDSMismatch)
+}
+
+// isSupportedDS reports whether this validator supports both the digest type
+// and the DNSKEY algorithm referenced by ds (RFC 4035 §5.2).
+func isSupportedDS(ds *dns.DS) bool {
+	if ds == nil {
+		return false
+	}
+	switch ds.DigestType {
+	case dns.SHA1, dns.SHA256, dns.SHA384, dns.SM3:
+	default:
+		return false
+	}
+	return nativelyVerified(ds.Algorithm) || delegatedVerified(ds.Algorithm)
+}
+
+func stringsEqualHex(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		ca, cb := a[i], b[i]
+		if ca == cb {
+			continue
+		}
+		if ca >= 'A' && ca <= 'F' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'F' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
 }
 
 // dsDigestInput builds the RFC 4034 §5.1.4 digest input: the canonical
@@ -389,45 +577,61 @@ func verifyED448(k *dns.DNSKEY, message, sig []byte) bool {
 	return ed448.Verify(pub, message, sig, "")
 }
 
-// SelfVerifyDNSKEY verifies that a zone's DNSKEY RRset is self-signed by the
-// zone's KSK. This confirms that the DNSKEY records are authentic.
+// SelfVerifyDNSKEY verifies that a zone's DNSKEY RRset is self-signed by a
+// usable zone key in the RRset (ZONE set, REVOKE clear).
 func (c *CryptoValidator) SelfVerifyDNSKEY(dnskeys []*dns.DNSKEY, dnskeyRRSIGs []*dns.RRSIG) error {
-	if len(dnskeys) == 0 {
+	return c.verifyDNSKEYSetWithBudget(dnskeys, dnskeys, dnskeyRRSIGs, newWorkBudget())
+}
+
+// VerifyDNSKEYWithTrusted verifies that a zone's full DNSKEY RRset is signed
+// by at least one key in trusted (e.g. root trust anchors or parent-DS-matched
+// KSKs) per RFC 4035 §5.2.
+func (c *CryptoValidator) VerifyDNSKEYWithTrusted(dnskeys, trusted []*dns.DNSKEY, dnskeyRRSIGs []*dns.RRSIG) error {
+	return c.verifyDNSKEYSetWithBudget(dnskeys, trusted, dnskeyRRSIGs, newWorkBudget())
+}
+
+func (c *CryptoValidator) verifyDNSKEYSetWithBudget(dnskeys, trusted []*dns.DNSKEY, dnskeyRRSIGs []*dns.RRSIG, budget *workBudget) error {
+	if len(dnskeys) == 0 || len(trusted) == 0 {
 		return ErrNoDNSKEY
 	}
+	if len(dnskeyRRSIGs) == 0 {
+		return ErrNoRRSIG
+	}
 
-	// Convert []*dns.DNSKEY to []dns.RR for Verify
 	rrset := make([]dns.RR, len(dnskeys))
 	for i, k := range dnskeys {
 		rrset[i] = k
 	}
 
-	// The zone key self-signs the DNSKEY RRset. Try verifying with each key;
-	// SEP is a convention, not a requirement (RFC 4034 §2.1.1).
-	var verified bool
-	kskTags := KeyTags(dnskeys)
+	trustedTags := KeyTags(trusted)
+	var lastErr error
 	for _, rrsig := range dnskeyRRSIGs {
-		for i, ksk := range dnskeys {
-			if kskTags[i] != rrsig.KeyTag {
+		if rrsig == nil || isWildcardExpansion(rrsig) {
+			continue
+		}
+		for i, key := range trusted {
+			if !isUsableZoneKey(key) || trustedTags[i] != rrsig.KeyTag || key.Algorithm != rrsig.Algorithm {
 				continue
 			}
-			if err := c.VerifyRRset(rrset, rrsig, ksk); err == nil {
-				verified = true
-				if log.IsDebug() {
-					log.Debugf("SECURITY: self-verified zone DNSKEY (key_tag=%d)", kskTags[i])
-				}
-				break
+			if err := budget.spendCrypto(); err != nil {
+				return err
 			}
-		}
-		if verified {
-			break
+			if err := c.VerifyRRset(rrset, rrsig, key); err == nil {
+				if log.IsDebug() {
+					log.Debugf("SECURITY: verified zone DNSKEY RRset (key_tag=%d)", trustedTags[i])
+				}
+				return nil
+			} else {
+				lastErr = err
+			}
 		}
 	}
 
-	if !verified {
-		return fmt.Errorf("%w: DNSKEY self-signature verification failed", ErrBogusSignature)
+	if errors.Is(lastErr, ErrSignatureExpired) || errors.Is(lastErr, ErrSignatureNotYet) ||
+		errors.Is(lastErr, ErrUnsupportedAlgorithm) || errors.Is(lastErr, ErrLimitExceeded) {
+		return lastErr
 	}
-	return nil
+	return fmt.Errorf("%w: DNSKEY signature verification failed", ErrBogusSignature)
 }
 
 // IsResponseValid performs full cryptographic DNSSEC validation of a
@@ -439,7 +643,7 @@ func (c *CryptoValidator) SelfVerifyDNSKEY(dnskeys []*dns.DNSKEY, dnskeyRRSIGs [
 // eligible for the AD bit despite that — an NSEC3 Opt-Out proof (RFC 5155
 // §9.2) or a skipped cross-zone RRset (RFC 4035 §3.2.3) — so a response
 // builder MUST NOT assert AD. proof carries the RRSIG-verified NSEC/NSEC3
-// records behind a validated denial (nil for positive answers) — the input
+// records behind a validated denial (or wildcard expansion) — the input
 // RFC 8198 aggressive negative caching needs, since the raw authority section
 // may hold unverified extras.
 func (c *CryptoValidator) IsResponseValid(response *dns.Msg, zonename string, verifiedDNSKEYs []*dns.DNSKEY) (validated, adSuppressed bool, proof []dns.RR, err error) {
@@ -447,19 +651,33 @@ func (c *CryptoValidator) IsResponseValid(response *dns.Msg, zonename string, ve
 		return false, false, nil, nil
 	}
 
-	// For NOERROR/NXDOMAIN responses, validate the RRSIGs on answer records
+	budget := newWorkBudget()
 	rcode := response.Rcode
 	if rcode == dns.RcodeSuccess && len(response.Answer) > 0 {
-		v, s, err := c.isAnswerSectionValid(response.Answer, response.Extra, verifiedDNSKEYs)
+		v, s, verifiedSigs, err := c.isAnswerSectionValidWithBudget(response.Answer, response.Extra, verifiedDNSKEYs, budget)
 		if !v {
 			return v, s, nil, err
 		}
-		// RFC 8198 §5.3: a validated answer's authority may carry the signed
-		// denial proofs a wildcard expansion ships with (RFC 4035 §3.1.3) —
-		// harvest the signature-verified subset so the aggressive-negative
-		// index learns the range for later syntheses (the covering rules are
-		// re-applied against each future query name at synthesis time).
-		return v, s, c.harvestDenialProof(response, verifiedDNSKEYs), err
+		// Harvest signature-verified NSEC/NSEC3 from Authority once: used both
+		// for RFC 4035 §5.3.4 / RFC 5155 §8.8 wildcard expansion proofs and
+		// RFC 8198 §5.3 aggressive negative caching.
+		verifiedNSEC, verifiedNSEC3 := c.harvestVerifiedDenials(response, verifiedDNSKEYs, budget)
+		for _, sig := range verifiedSigs {
+			if !isWildcardExpansion(sig) {
+				continue
+			}
+			optOut, ok := provesWildcardExpansion(sig, verifiedNSEC, verifiedNSEC3, budget)
+			if !ok {
+				if budget.cryptoOps <= 0 {
+					return false, false, nil, ErrLimitExceeded
+				}
+				return false, false, nil, fmt.Errorf("%w: %s", ErrWildcardUnproven, sig.Header().Name)
+			}
+			if optOut {
+				s = true
+			}
+		}
+		return v, s, mergeProofRRs(verifiedNSEC, verifiedNSEC3), err
 	}
 
 	// Extract the queried name and type for denial-of-existence validation.
@@ -472,34 +690,37 @@ func (c *CryptoValidator) IsResponseValid(response *dns.Msg, zonename string, ve
 	}
 
 	if rcode == dns.RcodeNameError {
-		return c.isNXDOMAINValid(response, qname, qtype, verifiedDNSKEYs)
+		return c.isDenialOfExistenceValid(response, qname, qtype, verifiedDNSKEYs, "NXDOMAIN", budget)
 	}
 
 	// NODATA (NOERROR with no answer and NSEC)
 	if rcode == dns.RcodeSuccess && len(response.Answer) == 0 {
-		return c.isNODATAValid(response, qname, qtype, verifiedDNSKEYs)
+		return c.isDenialOfExistenceValid(response, qname, qtype, verifiedDNSKEYs, "NODATA", budget)
 	}
 
 	return false, false, nil, nil
 }
 
 func (c *CryptoValidator) isAnswerSectionValid(answer, extra []dns.RR, verifiedDNSKEYs []*dns.DNSKEY) (validated, adSuppressed bool, err error) {
-	// Group records by owner name and type
+	v, s, _, err := c.isAnswerSectionValidWithBudget(answer, extra, verifiedDNSKEYs, newWorkBudget())
+	return v, s, err
+}
+
+func (c *CryptoValidator) isAnswerSectionValidWithBudget(answer, extra []dns.RR, verifiedDNSKEYs []*dns.DNSKEY, budget *workBudget) (validated, adSuppressed bool, verifiedSigs []*dns.RRSIG, err error) {
+	// Group records by owner name and type.
 	groups := groupRRset(answer)
 	allRRSIGs := CollectRRSIGs(answer, extra)
+	synthesizedCNAMEs := findSynthesizedCNAMEs(groups)
 
 	// RFC 6840 §4.1: the response is authenticated only if EVERY answer
 	// RRset validates; a single valid RRset does not authenticate the rest.
-	// First count signed RRsets: an unsigned RRset in an otherwise signed
-	// response fails the whole response. RRSIG records are the signatures
-	// themselves — they are never validated as an RRset.
-	// One pass: count signed groups with the same FindRRSIGs results the
-	// validation loop below reuses (a pre-count used to re-scan every group).
+	// DNAME-synthesized CNAMEs carry no RRSIG (RFC 6672 §5.3.1) and are
+	// authenticated via their covering DNAME RRset.
 	type groupKey = rrsetKey
 	sigsPerGroup := make(map[groupKey][]*dns.RRSIG, len(groups))
 	signedCount := 0
 	for key, group := range groups {
-		if len(group) == 0 || dns.RRToType(group[0]) == dns.TypeRRSIG {
+		if len(group) == 0 || dns.RRToType(group[0]) == dns.TypeRRSIG || synthesizedCNAMEs[key] {
 			continue
 		}
 		sigs := FindRRSIGs(allRRSIGs, group[0].Header().Name, dns.RRToType(group[0]))
@@ -509,17 +730,18 @@ func (c *CryptoValidator) isAnswerSectionValid(answer, extra []dns.RR, verifiedD
 		}
 	}
 	if signedCount == 0 {
-		return false, false, ErrMissingRRSIG
+		return false, false, nil, ErrMissingRRSIG
 	}
 
-	// Key tags are memoised once per validation: miekg's KeyTag() computes
-	// the RFC 4034 App. B digest on every call, and the sig×key loop below
-	// re-derived it for every pair (s signatures × k keys per RRset group,
-	// per level, per query — dominating the verify setup cost for
-	// ECDSA/Ed25519 zones).
-	keyTagIdx := make(map[uint16]int, len(verifiedDNSKEYs))
-	for i, key := range verifiedDNSKEYs {
-		keyTagIdx[key.KeyTag()] = i
+	// Index usable zone keys by key tag (slice per tag so RFC 4034 App. B
+	// 16-bit key-tag collisions never overwrite an earlier key).
+	keyTagIdx := make(map[uint16][]*dns.DNSKEY, len(verifiedDNSKEYs))
+	for _, key := range verifiedDNSKEYs {
+		if !isUsableZoneKey(key) {
+			continue
+		}
+		tag := key.KeyTag()
+		keyTagIdx[tag] = append(keyTagIdx[tag], key)
 	}
 
 	var anyValidated, crossZoneSkipped bool
@@ -528,36 +750,43 @@ func (c *CryptoValidator) isAnswerSectionValid(answer, extra []dns.RR, verifiedD
 			continue
 		}
 		header := group[0].Header()
-		if dns.RRToType(group[0]) == dns.TypeRRSIG {
-			continue // signature records are not validated as an RRset
+		if dns.RRToType(group[0]) == dns.TypeRRSIG || synthesizedCNAMEs[key] {
+			continue
 		}
 		sigs := sigsPerGroup[key]
 		if len(sigs) == 0 {
 			if log.IsDebug() {
 				log.Debugf("SECURITY: unsigned RRset %s/%s in signed response", header.Name, dns.TypeToString[dns.RRToType(group[0])])
 			}
-			return false, false, fmt.Errorf("%w: unsigned RRset %s/%s in signed response", ErrBogusSignature, header.Name, dns.TypeToString[dns.RRToType(group[0])])
+			return false, false, nil, fmt.Errorf("%w: unsigned RRset %s/%s in signed response", ErrBogusSignature, header.Name, dns.TypeToString[dns.RRToType(group[0])])
 		}
 
 		var groupValidated bool
-		var unsupportedAlgErr error
+		var unsupportedAlgErr, timingErr error
 		for _, sig := range sigs {
-			keyIdx, tagMatch := keyTagIdx[sig.KeyTag]
-			if tagMatch {
-				key := verifiedDNSKEYs[keyIdx]
+			for _, key := range keyTagIdx[sig.KeyTag] {
+				if key.Algorithm != sig.Algorithm {
+					continue
+				}
+				if err := budget.spendCrypto(); err != nil {
+					return false, false, nil, err
+				}
 				if err := c.VerifyRRset(group, sig, key); err == nil {
 					anyValidated = true
 					groupValidated = true
+					verifiedSigs = append(verifiedSigs, sig)
 					if log.IsDebug() {
 						log.Debugf("SECURITY: validated %s/%s with key_tag=%d", header.Name, dns.TypeToString[dns.RRToType(group[0])], sig.KeyTag)
 					}
 					break
 				} else if errors.Is(err, ErrUnsupportedAlgorithm) {
-					// Remember ANY unsupported-algorithm failure — the
-					// classification must not depend on RRSIG iteration
-					// order when an RRset carries multiple signatures.
 					unsupportedAlgErr = err
+				} else if errors.Is(err, ErrSignatureExpired) || errors.Is(err, ErrSignatureNotYet) {
+					timingErr = err
 				}
+			}
+			if groupValidated {
+				break
 			}
 		}
 
@@ -565,13 +794,6 @@ func (c *CryptoValidator) isAnswerSectionValid(answer, extra []dns.RR, verifiedD
 		// indicates either a bogus signature, a zone cut (child zone keys),
 		// or a cross-zone CNAME target (e.g. an A record signed by a CDN
 		// zone's keys that is completely unrelated to the current zone).
-		// For cross-zone records (signer not in any verified DNSKEY zone), skip
-		// the RRset rather than rejecting it. The CNAME resolver will validate
-		// them against their own zone's DNSKEYs.
-		// SECURITY NOTE: in mixed RRsets (verified + cross-zone), cross-zone
-		// records pass unverified when any other RRset validates successfully.
-		// For cross-zone records, skip the RRset — the CNAME resolver will
-		// validate them against their own zone's DNSKEYs.
 		if !groupValidated {
 			crossZone := true
 			for _, sig := range sigs {
@@ -597,20 +819,61 @@ func (c *CryptoValidator) isAnswerSectionValid(answer, extra []dns.RR, verifiedD
 				}
 				continue
 			}
-			// EDE 1: every attempted verification failed on an unsupported
-			// algorithm — report that rather than the generic bogus.
 			if unsupportedAlgErr != nil {
-				return false, false, unsupportedAlgErr
+				return false, false, nil, unsupportedAlgErr
 			}
-			return false, false, fmt.Errorf("%w: no matching DNSKEY for RRSIG over %s/%s (key tags in RRSIGs do not match verified zone keys)",
+			if timingErr != nil {
+				return false, false, nil, timingErr
+			}
+			return false, false, nil, fmt.Errorf("%w: no matching DNSKEY for RRSIG over %s/%s (key tags in RRSIGs do not match verified zone keys)",
 				ErrBogusSignature, header.Name, dns.TypeToString[dns.RRToType(group[0])])
 		}
 	}
 
 	if !anyValidated {
-		return false, false, fmt.Errorf("%w: no answer RRset could be cryptographically verified", ErrBogusSignature)
+		return false, false, nil, fmt.Errorf("%w: no answer RRset could be cryptographically verified", ErrBogusSignature)
 	}
-	return true, crossZoneSkipped, nil
+	return true, crossZoneSkipped, verifiedSigs, nil
+}
+
+// findSynthesizedCNAMEs identifies CNAME RRsets in groups that match a DNAME
+// substitution present in the same answer section (RFC 6672 §5.3.1: synthesized
+// CNAMEs are not signed; the covering DNAME RRset is).
+func findSynthesizedCNAMEs(groups map[rrsetKey][]dns.RR) map[rrsetKey]bool {
+	var synth map[rrsetKey]bool
+	for key, group := range groups {
+		if key.rrtype != dns.TypeCNAME || len(group) != 1 {
+			continue
+		}
+		cname, ok := group[0].(*dns.CNAME)
+		if !ok {
+			continue
+		}
+		if target, matched := dnameSubstitutionTarget(groups, key.name); matched &&
+			dnsutil.Canonical(cname.Target) == target {
+			if synth == nil {
+				synth = make(map[rrsetKey]bool)
+			}
+			synth[key] = true
+		}
+	}
+	return synth
+}
+
+// dnameSubstitutionTarget returns the RFC 6672 §2.2 redirected target for name
+// if groups contains a DNAME at a proper ancestor of name.
+func dnameSubstitutionTarget(groups map[rrsetKey][]dns.RR, name string) (string, bool) {
+	name = dnsutil.Canonical(name)
+	for n := countLabels(name) - 1; n > 0; n-- {
+		owner := lastNLabels(name, n)
+		if dnameSet := groups[rrsetKey{name: owner, rrtype: dns.TypeDNAME}]; len(dnameSet) > 0 {
+			if d, ok := dnameSet[0].(*dns.DNAME); ok {
+				prefix := name[:len(name)-len(owner)]
+				return dnsutil.Canonical(prefix + dnsutil.Fqdn(d.Target)), true
+			}
+		}
+	}
+	return "", false
 }
 
 // serialLess reports whether a precedes b in RFC 1982 §2 serial-number

@@ -86,6 +86,13 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 
 	baseMsg := r.resolver.buildMsg(question, ecs, false, false)
 	baseMsg.UDPSize = pool.RecursiveUDPBufferSize
+	// RFC 6840 §5.9: recursive resolution validates independently.
+	baseMsg.CheckingDisabled = true
+	// RFC 6975 §4.2.2: relay the downstream client's DAU/DHU/N3U options only
+	// when enforcement is off (§4.2.1 validating resolvers never advertise).
+	if !r.dnssecEnforce {
+		edns.AttachAlgoSignal(baseMsg, question.Algo)
+	}
 	// RFC 10029: bundle the configured types (minus the primary QTYPE).
 	attachMQType(baseMsg, r.mqtype, question.Qtype)
 	// Per-server UpstreamServer structs share one backing array per launch

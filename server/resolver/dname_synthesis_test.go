@@ -340,7 +340,7 @@ func TestResolveInner_DNAMEOverflowYXDOMAIN(t *testing.T) {
 // cache (resolver.DNSSECCacheable).
 func TestProcessAnswerWithDNSSEC_CDBitServesBogus(t *testing.T) {
 	r := newPrefetchTestRecursive(&fakeNSClient{handlers: map[string]nsScriptHandler{}})
-	r.resolver.DNSSECEnforce = true
+	r.dnssecEnforce = true
 
 	// A chain that claims a secure delegation (childDS) whose answer never
 	// validates: isDNSSECValid fails with the DNSBogus EDE.

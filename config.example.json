@@ -80,7 +80,6 @@
       "dns64": {
         "prefix": "64:ff9b::/96"
       },
-      "dnssec_enforce": true,
       "ecs_subnet": {
         "ipv4": "auto",
         "ipv6": "auto"
@@ -348,6 +347,7 @@
       "proto": "tcp"
     },
     {
+      "dnssec_enforce": true,
       "proto": "recursive"
     },
     {

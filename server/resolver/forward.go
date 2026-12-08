@@ -168,12 +168,22 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 			needPlain = true
 		}
 	}
+	validateForward := r.forwardDNSSECEnabled()
 	var basePlain, baseSecure *dns.Msg
 	if needPlain {
 		basePlain = r.buildMsg(question, ecs, true, false)
+		if validateForward {
+			// RFC 6840 §5.9: set CD=1 when validating locally so upstreams
+			// return full DNSSEC proofs (and non-validating caches such as
+			// 223.5.5.5 preserve RRSIGs).
+			basePlain.CheckingDisabled = true
+		}
 	}
 	if needSecure {
 		baseSecure = r.buildMsg(question, ecs, true, true)
+		if validateForward {
+			baseSecure.CheckingDisabled = true
+		}
 	}
 
 	for i := range servers {
@@ -253,6 +263,12 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 				msg.CompactAnswers = base.CompactAnswers
 				msg.UDPSize = base.UDPSize
 				msg.Pseudo = append(msg.Pseudo, base.Pseudo...)
+				// RFC 6975 §4.2.2: relay downstream DAU/DHU/N3U options only
+				// when enforcement is off on this upstream (§4.2.1 validating
+				// resolvers never advertise).
+				if !server.DNSSECEnforce {
+					edns.AttachAlgoSignal(msg, question.Algo)
+				}
 				// RFC 10029: attach the configured list minus the primary
 				// QTYPE.  Client MQTYPE-Query options are never forwarded —
 				// the server-side MQTYPE middleware merges locally.
@@ -306,7 +322,7 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 				pool.DefaultMessage.Put(msg)
 
 				if queryResult.Error == nil && queryResult.Response != nil {
-					if handled := r.processUpstreamResponse(queryResult, server, question, resultChan, &nxdomainResult, &nxdomainVotes, nxdomainCh, &activeConnections, cancel, groupCtx, &cidrFilterRefused, &lastUpstreamEDE, coord); handled {
+					if handled := r.processUpstreamResponse(execCtx, queryResult, server, question, resultChan, &nxdomainResult, &nxdomainVotes, nxdomainCh, &activeConnections, cancel, groupCtx, &cidrFilterRefused, &lastUpstreamEDE, coord, &dnssecFailure); handled {
 						return nil
 					}
 				}
@@ -488,6 +504,17 @@ waitLoop:
 			if opt := lastUpstreamEDE.Load(); opt != nil {
 				return QueryResult{Err: dnssecEDEError(uint64(opt.InfoCode)), UpstreamEDE: opt}
 			}
+			if captured := dnssecFailure.Load(); captured != nil && captured.ede != 0 {
+				return QueryResult{
+					Err: &DNSSECError{
+						EDECode: captured.ede,
+						Message: fmt.Sprintf("DNSSEC validation failed for %s (%s)", question.Name, dns.ExtendedErrorToString[captured.ede]),
+					},
+					DNSSECEDE:    captured.ede,
+					DNSSECSigner: captured.signer,
+					DNSSECKeyTag: captured.keyTag,
+				}
+			}
 			return QueryResult{Err: queryCtx.Err()}
 		}
 	}
@@ -505,8 +532,9 @@ waitLoop:
 			return *fb
 		}
 	}
-	// RFC 6840 §3.1: a recursive walk's DNSSEC failure identity rides the
-	// all-failed result so recordFailure keys the bad cache by (zone, key).
+	// RFC 6840 §3.1: a DNSSEC validation failure identity (recursive or
+	// enforced forward) rides the all-failed result so recordFailure keys the
+	// bad cache by (zone, key).
 	captured := dnssecFailure.Load()
 	// Propagate any EDE code captured from upstream SERVFAIL.
 	if opt := lastUpstreamEDE.Load(); opt != nil {
@@ -519,12 +547,22 @@ waitLoop:
 		}
 		return qr
 	}
+	if captured != nil && captured.ede != 0 {
+		if log.IsDebug() {
+			log.Debugf("SECURITY: all %d servers failed DNSSEC validation for %s (ede=%d)", len(servers), question.Name, captured.ede)
+		}
+		return QueryResult{
+			Err: &DNSSECError{
+				EDECode: captured.ede,
+				Message: fmt.Sprintf("DNSSEC validation failed for %s (%s)", question.Name, dns.ExtendedErrorToString[captured.ede]),
+			},
+			DNSSECEDE:    captured.ede,
+			DNSSECSigner: captured.signer,
+			DNSSECKeyTag: captured.keyTag,
+		}
+	}
 	if log.IsDebug() {
 		log.Debugf("UPSTREAM: all %d servers failed for %s", len(servers), question.Name)
 	}
-	qr := QueryResult{Err: errors.New("all upstream queries failed")}
-	if captured != nil {
-		qr.DNSSECEDE, qr.DNSSECSigner, qr.DNSSECKeyTag = captured.ede, captured.signer, captured.keyTag
-	}
-	return qr
+	return QueryResult{Err: errors.New("all upstream queries failed")}
 }

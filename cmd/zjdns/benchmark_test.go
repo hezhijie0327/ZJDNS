@@ -90,8 +90,7 @@ func buildBenchServer(b *testing.B) *server.Server {
 			LogLevel:  "error",
 			Listeners: []config.ListenerConfig{{Proto: config.ProtoUDP, Port: "15353"}, {Proto: config.ProtoTCP, Port: "15353"}, {Proto: config.ProtoTLS, Port: "853"}},
 			Features: config.FeatureFlags{
-				DNSSECEnforce: false,
-				Cache:         config.CacheSettings{},
+				Cache: config.CacheSettings{},
 			},
 		},
 		Zone: []config.ZoneRule{

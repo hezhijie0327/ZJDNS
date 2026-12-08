@@ -42,7 +42,6 @@ func initResolver(
 		CIDRMatcher:          cidrMatcher,
 		BuildMsg:             buildMsg,
 		Cache:                cacheStore,
-		DNSSECEnforce:        cfg.Server.Features.DNSSECEnforce,
 		AddressFamily:        cfg.Server.Features.AddressFamily,
 		DelegationMaxEntries: cfg.Server.Features.Cache.Delegation.Limit.Mem,
 		StateStore:           delegationNS,

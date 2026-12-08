@@ -45,14 +45,13 @@ func newAlgoRelayResolver(t *testing.T, dnssecEnforce bool, client UpstreamClien
 		BuildMsg: func(q Question, ecs *edns.ECSOption, rd, secure bool) *dns.Msg {
 			return dnsutil.SetQuestion(new(dns.Msg), dnsutil.Fqdn(q.Name), q.Qtype)
 		},
-		Cache:         cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil),
-		DNSSECEnforce: dnssecEnforce,
+		Cache: cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil),
 	})
 	if err != nil {
 		t.Fatalf("resolver: %v", err)
 	}
 	t.Cleanup(func() { _ = r.cache.Close() })
-	r.ConfigureServers([]config.UpstreamServer{{Address: "10.0.0.1:53", Protocol: config.ProtoUDP}})
+	r.ConfigureServers([]config.UpstreamServer{{Address: "10.0.0.1:53", Protocol: config.ProtoUDP, DNSSECEnforce: dnssecEnforce}})
 	return r
 }
 

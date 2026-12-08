@@ -105,9 +105,13 @@ func isRecursiveMode(cfg *config.ServerConfig) bool {
 func (s *Server) initDNSResolver(cfg *config.ServerConfig, queryClient *transport.Stack, ednsH *edns.Handler, cacheStore cache.Store, rulesetEngine *ruleset.Engine) (*resolver.Resolver, error) {
 	cryptoValidator := dnssec.NewCryptoValidator(cacheStore)
 
-	// Load root files only when recursive resolution is configured.
-	if isRecursiveMode(cfg) {
+	// Load root trust anchors whenever any upstream is configured (both
+	// forward and recursive upstreams run cryptographic DNSSEC validation);
+	// root hints are only needed for built-in recursion.
+	if len(cfg.Upstream) > 0 {
 		cryptoValidator.LoadTrustAnchors()
+	}
+	if isRecursiveMode(cfg) {
 		resolver.LoadRootHints()
 	}
 

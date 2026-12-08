@@ -1,8 +1,7 @@
 {
   "server": {
     "features": {
-      "cache": {},
-      "dnssec_enforce": true
+      "cache": {}
     },
     "listeners": [
       {
@@ -18,7 +17,8 @@
   },
   "upstream": [
     {
-      "proto": "recursive"
+      "proto": "recursive",
+      "dnssec_enforce": true
     }
   ]
 }

@@ -132,23 +132,20 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 			}
 		}
 
-		// Verify using self-signature (root zone only -- embedded trust anchors
-		// provide the root of trust; self-signed keys from any other zone are
-		// not trustworthy without a DS chain from a verified parent).
+		// Verify using self-signature against embedded root trust anchors:
+		// the root DNSKEY RRset must be signed by a key matching a loaded
+		// trust anchor (RFC 4035 §5.2), not merely contain one.
 		if currentDomain == config.DNSRootZone {
-			if err := crypto.SelfVerifyDNSKEY(dnskeyRecords, dnskeyRRSIGs); err != nil {
+			trustedRoot := crypto.MatchingRootKeys(dnskeyRecords)
+			if len(trustedRoot) == 0 {
 				if log.IsDebug() {
-					log.Debugf("SECURITY: root DNSKEY self-verification failed: %v", err)
+					log.Debugf("SECURITY: root DNSKEY set does not match embedded trust anchors")
 				}
 				return false
 			}
-			// The self-signature only proves internal consistency — a MITM
-			// can trivially generate a self-signed key set. The embedded
-			// trust anchors (RFC 7958) prove it is the real root; without
-			// this cross-check the whole chain of trust can be forged.
-			if !crypto.ContainsRootKey(dnskeyRecords) {
+			if err := crypto.VerifyDNSKEYWithTrusted(dnskeyRecords, trustedRoot, dnskeyRRSIGs); err != nil {
 				if log.IsDebug() {
-					log.Debugf("SECURITY: root DNSKEY set does not match embedded trust anchors")
+					log.Debugf("SECURITY: root DNSKEY trust-anchor verification failed: %v", err)
 				}
 				return false
 			}
@@ -282,18 +279,7 @@ func (r *Recursive) validateOrRetry(ctx context.Context, response *dns.Msg, name
 			return false
 		}
 
-		switch {
-		case errors.Is(err, dnssec.ErrSignatureExpired):
-			chain.lastEDECode = dns.ExtendedErrorSignatureExpired // EDE 7
-		case errors.Is(err, dnssec.ErrSignatureNotYet):
-			chain.lastEDECode = dns.ExtendedErrorSignatureNotYetValid // EDE 8
-		case errors.Is(err, dnssec.ErrUnsupportedAlgorithm):
-			chain.lastEDECode = dns.ExtendedErrorUnsupportedDNSKEYAlgorithm // EDE 1
-		case errors.Is(err, dnssec.ErrMissingNSEC):
-			chain.lastEDECode = dns.ExtendedErrorNSECMissing // EDE 12
-		default:
-			chain.lastEDECode = dns.ExtendedErrorDNSBogus // EDE 6
-		}
+		chain.lastEDECode = dnssec.ErrorToEDE(err)
 		if r.isZoneCut(response, currentDomain) {
 			if log.IsDebug() {
 				log.Debugf("SECURITY: zone cut detected for %s — RRSIG signer differs from %s", question.Name, currentDomain)
@@ -361,7 +347,7 @@ func (r *Recursive) recordDNSSECFailure(chain *dnssecChain, validated, cd bool, 
 	if len(chain.childDS) == 0 || validated {
 		return nil
 	}
-	if !r.resolver.DNSSECEnforce || cd {
+	if !r.dnssecEnforce || cd {
 		return nil
 	}
 	return &DNSSECError{EDECode: chain.lastEDECode, Message: msg}

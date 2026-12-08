@@ -867,7 +867,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 ### 我们的实现
 
 - **不广告（§4.2.1，有意不做）**：验证递归解析器的广告只是 **MAY**——不广告从不是合规缺口；且实测部分权威（如腾讯 qq.com/tencent-cloud.net NS）会**静默丢弃**同时携带未知 EDNS 选项（如 MQTYPE-Query）与 RFC 6975 选项的查询。ZJDNS 支持 DAU 列表 {8,10,13,14,15}（ED448 刻意排除）内的全部算法，权威按默认算法签名即可验证，无功能损失
-- **透传（§4.2.2 MUST）**：`dnssec_enforce: false`（非验证解析器）时，客户端查询携带的 DAU/DHU/N3U 被复制到出站查询——`edns.ParseAlgoSignal`（EDNS 中间件解析存 `qctx.AlgoSignal`）→ `Question.Algo` 贯穿解析链 → `resolver.New` 在非验证模式下包装 `buildMsg` 附加（`edns.AttachAlgoSignal`）；验证模式永不广告/透传（§4.2.1，避免兼容性回归）。singleflight 下共享解析结果取 leader 的列表（多下游的合理近似）
+- **透传（§4.2.2 MUST）**：按上游 `upstream[].dnssec_enforce: false`（非强制验证模式）时，客户端查询携带的 DAU/DHU/N3U 被复制到该上游出站查询——`edns.ParseAlgoSignal`（EDNS 中间件解析存 `qctx.AlgoSignal`）→ `Question.Algo` 贯穿解析链 → `forward.go` / `ns_concurrent.go` 按上游 `dnssec_enforce` 状态附加（`edns.AttachAlgoSignal`）；`dnssec_enforce: true` 的上游永不广告/透传（§4.2.1，避免兼容性回归）。singleflight 下共享解析结果取 leader 的列表（多下游的合理近似）
 - 不带选项的查询出站不带任何信号；响应侧永不设置这些选项（§4.2.1/§4.2.2 MUST NOT）
 - 回归 `edns/algo_signal_test.go`、`server/resolver/algo_relay_test.go`、`server/handler/middleware/edns_algo_test.go`
 

@@ -235,8 +235,7 @@ type DNSCryptCertificate struct {
 // FeatureFlags enables optional features: KTLS, DDR, ECS,
 // cache, latency probes, and stats.
 type FeatureFlags struct {
-	KTLS          *KTLSSettings `json:"ktls,omitzero"`
-	DNSSECEnforce bool          `json:"dnssec_enforce,omitzero"`
+	KTLS *KTLSSettings `json:"ktls,omitzero"`
 	// AddressFamily restricts recursive fan-out to one address family:
 	// "dual" (default, empty) keeps both, "ipv4" drops IPv6 addresses,
 	// "ipv6" drops IPv4 addresses.  Explicit operator choice — no runtime
@@ -317,6 +316,11 @@ type UpstreamServer struct {
 	SkipTLSVerify  bool   `json:"skip_tls_verify,omitzero"`
 	PrivacyProfile string `json:"privacy_profile,omitzero"` // "strict" (RFC 8310 §6) or "opportunistic" (§5)
 	SkipCache      bool   `json:"skip_cache,omitzero"`
+	// DNSSECEnforce fails closed (drops bogus responses / returns SERVFAIL with
+	// RFC 8914 EDE) when cryptographic DNSSEC validation fails on this upstream
+	// (both forward and recursive upstreams validate unconditionally; this knob
+	// controls only whether bogus responses are rejected or served unvalidated).
+	DNSSECEnforce bool `json:"dnssec_enforce,omitzero"`
 	// Fallback marks the server as a fallback upstream: it races every
 	// primary at t=0 but its result is only adopted when no primary has
 	// answered within DefaultFallbackTimeout.  Fallback results are never

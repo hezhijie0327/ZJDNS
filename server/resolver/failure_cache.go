@@ -119,6 +119,12 @@ func (r *Resolver) lookupCachedFailure(question Question) *QueryResult {
 	if !ok || !e.fresh() {
 		return nil
 	}
+	// RFC 4035 §5.5: a cached DNSSEC validation failure must not short-circuit
+	// a Checking-Disabled (CD=1) query — the client explicitly asked for the
+	// full unvalidated response.
+	if question.CD && e.ede != 0 {
+		return nil
+	}
 	// RFC 6840 §3.1: a DNSSEC bad-cache entry applies only within the
 	// (zone, key) context that failed — a changed trust context re-resolves.
 	if !r.failureContextMatches(e) {

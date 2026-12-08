@@ -72,12 +72,10 @@ type QueryResult struct {
 	// negative caching indexes exactly these records — the raw authority
 	// section may hold unverified extras that must never drive synthesis.
 	DenialProof []dns.RR
-	// CryptoValidated reports that Validated rests on cryptographic
-	// verification (the recursive walk's chain of trust), never on the
-	// forwarding AD-flag heuristic (dnssec.IsResponseValid).  RFC 8198
-	// wildcard indexing may only consume results validated this way — a
-	// forwarded AD=1 answer is not authenticated data, and synthesizing
-	// positives from it would assert a trust it never had.
+	// CryptoValidated reports that Validated rests on fresh cryptographic
+	// verification (recursive walk or forward chain-of-trust validation) rather
+	// than a provenance-free cache reuse (such as a cached CNAME hop). RFC 8198
+	// wildcard indexing only consumes results validated this way.
 	CryptoValidated bool
 	// CompactRestored marks an NXDOMAIN result whose rcode was restored
 	// from a compact answer's NXNAME signal (RFC 9824 §5.1).  Downstream
@@ -108,16 +106,15 @@ type upstreamSet struct {
 // Resolver handles DNS query resolution by dispatching to upstream servers or
 // built-in recursive resolution with CNAME chasing and DNSSEC validation.
 type Resolver struct {
-	queryClient   UpstreamClient
-	edns          *edns.Handler
-	crd           CIDRMatcher
-	buildMsg      BuildQueryFunc
-	upstream      *upstreamSet
-	recursive     *Recursive
-	cname         *CNAME
-	validator     *Validator
-	DNSSECEnforce bool
-	cache         cache.Store // DNS response cache for NS A/AAAA lookups
+	queryClient UpstreamClient
+	edns        *edns.Handler
+	crd         CIDRMatcher
+	buildMsg    BuildQueryFunc
+	upstream    *upstreamSet
+	recursive   *Recursive
+	cname       *CNAME
+	validator   *Validator
+	cache       cache.Store // DNS response cache for NS A/AAAA lookups
 
 	// failures is the RFC 9520 negative cache of resolution failures
 	// (qname/qtype/qclass → short-TTL SERVFAIL with EDE).
@@ -131,8 +128,7 @@ type Resolver struct {
 }
 
 // Validator holds the DNSSEC and poison detection components for response
-// validation. Lightweight record-presence checking is provided by the
-// package-level dnssec.IsResponseValid function.
+// validation.
 type Validator struct {
 	Crypto      *dnssec.CryptoValidator // Full cryptographic DNSSEC validation
 	Poisonguard PoisonDetector          // DNS poison detection seam (defense.Detector in production)
@@ -153,7 +149,6 @@ type Config struct {
 	CIDRMatcher    CIDRMatcher
 	BuildMsg       BuildQueryFunc
 	Cache          cache.Store
-	DNSSECEnforce  bool
 	// AddressFamily restricts recursive fan-out to one address family
 	// ("dual" | "ipv4" | "ipv6" — from server.features.address_family).
 	AddressFamily string
@@ -211,27 +206,11 @@ func New(cfg *Config) (*Resolver, error) {
 	if cfg.Cache == nil {
 		return nil, errors.New("cache is required")
 	}
-	// RFC 6975 §4.2.2: a recursive resolver that does not do validation MUST
-	// copy the downstream client's DAU/DHU/N3U options onto its outgoing
-	// queries — they represent the wishes of the validating downstream
-	// resolver.  A validating resolver (dnssec_enforce on) follows §4.2.1
-	// instead, whose advertisement is only a MAY: ZJDNS never advertises —
-	// authorities were observed silently dropping queries carrying the
-	// options together with unknown EDNS options.
-	if !cfg.DNSSECEnforce {
-		inner := cfg.BuildMsg
-		cfg.BuildMsg = func(q Question, ecs *edns.ECSOption, rd, secure bool) *dns.Msg {
-			msg := inner(q, ecs, rd, secure)
-			edns.AttachAlgoSignal(msg, q.Algo)
-			return msg
-		}
-	}
 	r := &Resolver{
 		queryClient:     cfg.QueryClient,
 		edns:            cfg.EDNS,
 		crd:             cfg.CIDRMatcher,
 		buildMsg:        cfg.BuildMsg,
-		DNSSECEnforce:   cfg.DNSSECEnforce,
 		upstream:        &upstreamSet{},
 		cache:           cfg.Cache,
 		failures:        newFailureLRU(),
@@ -291,6 +270,7 @@ func (r *Resolver) ConfigureServers(servers []config.UpstreamServer) {
 			if s.Proxy != "" {
 				r.recursiveProxyURL = s.Proxy
 			}
+			r.recursive.dnssecEnforce = r.recursive.dnssecEnforce || s.DNSSECEnforce
 			r.recursive.spoofguard = r.recursive.spoofguard || s.HasDefense(config.DefenseSpoofguard)
 			r.recursive.splitguard = r.recursive.splitguard || s.HasDefense(config.DefenseSplitguard)
 			r.recursive.poisonguard = r.recursive.poisonguard || s.HasDefense(config.DefensePoisonguard)

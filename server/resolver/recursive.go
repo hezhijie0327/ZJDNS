@@ -65,12 +65,13 @@ type Recursive struct {
 	// lookupDelegation on the recursive hot path.
 	spillW *statestore.Writer
 
-	spoofguard  bool     // from protocol=recursive upstream
-	splitguard  bool     // from protocol=recursive upstream
-	poisonguard bool     // from protocol=recursive upstream
-	hopguard    bool     // from protocol=recursive upstream
-	capsguard   bool     // from protocol=recursive upstream
-	mqtype      []uint16 // RFC 10029 MQTYPE-Query types (from protocol=recursive upstream)
+	dnssecEnforce bool     // from protocol=recursive upstream
+	spoofguard    bool     // from protocol=recursive upstream
+	splitguard    bool     // from protocol=recursive upstream
+	poisonguard   bool     // from protocol=recursive upstream
+	hopguard      bool     // from protocol=recursive upstream
+	capsguard     bool     // from protocol=recursive upstream
+	mqtype        []uint16 // RFC 10029 MQTYPE-Query types (from protocol=recursive upstream)
 	// addressFamily restricts fan-out to one family ("dual"|"ipv4"|"ipv6",
 	// from server.features.address_family — explicit operator choice).
 	addressFamily string
@@ -519,7 +520,7 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		// the next level's DNSKEY prefetch.
 		referralHasDS := len(dnssec.FindDS(response.Ns)) > 0 || len(dnssec.FindDS(response.Answer)) > 0
 		var nsResult resolvedNSAddrs
-		if !referralHasDS && r.resolver.DNSSECEnforce && r.resolver.validator.Crypto != nil {
+		if !referralHasDS && r.dnssecEnforce && r.resolver.validator.Crypto != nil {
 			nsDone := make(chan struct{})
 			go func() {
 				defer zdnsutil.HandlePanic("Resolve NS addresses")

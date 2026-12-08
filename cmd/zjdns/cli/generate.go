@@ -164,7 +164,6 @@ func generateExampleConfig() (string, error) {
 	// the optional RFC 9606 diagnostic page.
 	cfg.Server.Features.DDR = config.DDRSettings{IPv4: "192.168.1.1", IPv6: "fd00::1", InfoURL: "https://dns.example.com/resolver-info"}
 	cfg.Server.Features.AddressFamily = "dual"
-	cfg.Server.Features.DNSSECEnforce = true
 	cfg.Server.Features.ECS = config.ECSConfig{IPv4: "auto", IPv6: "auto"}
 	cfg.Server.Features.LatencyProbe = []config.LatencyProbeStep{
 		{Protocol: config.ProtoPing, Timeout: int(config.DefaultLatencyProbeTimeout.Milliseconds())},
@@ -236,7 +235,7 @@ func generateExampleConfig() (string, error) {
 		},
 		{Address: "203.0.113.10:53", Protocol: config.ProtoTCP, Defense: []string{config.DefenseSplitguard}},
 		// Built-in recursion: resolve from the root hints, no upstream.
-		{Protocol: config.ProtoRecursive},
+		{Protocol: config.ProtoRecursive, DNSSECEnforce: true},
 		// Fallback upstream: results adopted only after DefaultFallbackTimeout
 		// (or when every primary has exited without a result) — EDE 65280
 		// marks fallback-served answers, which are never cached.

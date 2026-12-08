@@ -1460,8 +1460,6 @@ For interactive debugging, create `config.debug.json` (not committed):
       { "proto": "tcp", "port": "15353" }
     ],
     "features": {
-      "dnssec_enforce": true,
-
       "latency_probe": [
         { "proto": "ping", "timeout": 200 },
         { "proto": "tcp", "port": 443, "timeout": 200 }
@@ -1469,7 +1467,7 @@ For interactive debugging, create `config.debug.json` (not committed):
     }
   },
   "upstream": [
-    { "proto": "recursive", "defense": ["poisonguard", "splitguard"] }
+    { "proto": "recursive", "dnssec_enforce": true, "defense": ["poisonguard", "splitguard"] }
   ]
 }
 ```

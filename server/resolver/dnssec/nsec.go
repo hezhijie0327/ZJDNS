@@ -19,27 +19,24 @@ const nsec3OptOutFlag = 0x01
 // proves the non-existence of the queried name or type.  The RRSIG-verified
 // subset is returned alongside the verdict — RFC 8198 aggressive negative
 // caching may only index individually verified NSEC records.
-func (c *CryptoValidator) verifyNSEC(authSigs []*dns.RRSIG, nsecs []*dns.NSEC, verifiedDNSKEYs []*dns.DNSKEY, normalizedQname string, qtype uint16, denialType string) ([]*dns.NSEC, bool) {
+func (c *CryptoValidator) verifyNSEC(authSigs []*dns.RRSIG, nsecs []*dns.NSEC, verifiedDNSKEYs []*dns.DNSKEY, normalizedQname string, qtype uint16, denialType string, budget *workBudget) ([]*dns.NSEC, bool) {
 	// Verify signatures once and collect the whole verified set — the
 	// NXDOMAIN verdict is set-level: RFC 4035 §5.4's wildcard proof may be
 	// carried by a different NSEC than the one covering the qname.
 	verified := make([]*dns.NSEC, 0, len(nsecs))
 	for _, nsec := range nsecs {
+		if budget != nil && budget.cryptoOps <= 0 {
+			return verified, false
+		}
 		// RFC 6840 §4.1: ancestor delegation NSEC MUST NOT prove non-existence
 		// below that zone cut.  However, an NSEC whose owner matches the
 		// queried name proves NODATA AT the delegation point itself (e.g. no
 		// DS for an insecure delegation — RFC 4035 §5.2), which is valid.
-		// Only filter when the NSEC is from an ancestor proving below-cut
-		// non-existence — i.e. the owner does not match the query name.
-		// Case-insensitive compare: NSEC owner names come from zone files
-		// that may store mixed case (legal per RFC 4343), while
-		// normalizedQname is lowercased — a byte compare would wrongly
-		// filter the ancestor delegation NSEC or fail the NODATA match.
 		if isAncestorDelegation(nsec, authSigs) && !dns.EqualName(nsec.Header().Name, normalizedQname) {
 			continue
 		}
 		rrsigs := FindRRSIGs(authSigs, nsec.Header().Name, dns.TypeNSEC)
-		if !c.verifyNSECsig(nsec, rrsigs, verifiedDNSKEYs) {
+		if !c.verifyNSECsig(nsec, rrsigs, verifiedDNSKEYs, budget) {
 			continue
 		}
 		verified = append(verified, nsec)
@@ -52,12 +49,27 @@ func (c *CryptoValidator) verifyNSEC(authSigs []*dns.RRSIG, nsecs []*dns.NSEC, v
 
 // nsecProvesNODATA implements the RFC 4035 §5.4 NODATA checks over the whole
 // verified NSEC set: an NSEC matching the qname whose bitmap lacks QTYPE (§5.4
-// first bullet), or the wildcard-expanded form — the "*.ancestor" record whose
-// bitmap lacks QTYPE/CNAME AND an NSEC covering the literal qname, since the
-// wildcard record alone says nothing about whether qname itself exists (§5.4
+// first bullet), an empty non-terminal proven by a covering NSEC whose next
+// domain is below qname, or the wildcard-expanded form — the "*.ce" record
+// whose bitmap lacks QTYPE/CNAME AND an NSEC covering the literal qname (§5.4
 // second bullet: both parts of the proof MUST be validated).
 func nsecProvesNODATA(verified []*dns.NSEC, normalizedQname string, qtype uint16) bool {
 	for _, nsec := range verified {
+		if dns.EqualName(nsec.Header().Name, normalizedQname) {
+			if isAncestorDelegationBitmap(nsec) {
+				if qtype == dns.TypeDS && !slices.Contains(nsec.TypeBitMap, dns.TypeDS) {
+					return true
+				}
+				continue
+			}
+			if !bitmapHasType(nsec.TypeBitMap, qtype) {
+				return true
+			}
+			continue
+		}
+		if !nsecDeniesNothingBelow(nsec, normalizedQname) && nsecProvesENT(nsec, normalizedQname) {
+			return true
+		}
 		if !matchesNSECDenial(nsec, normalizedQname, qtype, "NODATA") {
 			continue
 		}
@@ -106,24 +118,32 @@ func hasNSECCovering(verified []*dns.NSEC, qname string, skip *dns.NSEC) bool {
 }
 
 // nsecProvesNXDOMAIN implements RFC 4035 §5.4 over the whole verified NSEC
-// set: (1) an NSEC covering the qname proves it does not exist, and (2) an
-// NSEC covering "*."+closest-encloser proves no wildcard could have matched
-// — without (2), a replayed covering NSEC from a zone that DOES have a
-// matching wildcard would wrongly validate NXDOMAIN. The closest encloser
-// is the longest common ancestor of the covering interval's endpoints; when
-// the covering NSEC also spans the wildcard it serves as its own proof.
+// set: (1) an NSEC covering the qname (and not proving it an empty
+// non-terminal) proves it does not exist, and (2) an NSEC covering
+// "*."+closest-encloser proves no wildcard could have matched (and no exact
+// wildcard NSEC contradicts NXDOMAIN).
 func nsecProvesNXDOMAIN(verified []*dns.NSEC, qname string) bool {
 	for _, nsec := range verified {
 		owner, next := nsec.Header().Name, nsec.NextDomain
 		if !isDomainInRange(qname, owner, next) {
 			continue
 		}
+		// An empty non-terminal exists without records; it is NODATA, never NXDOMAIN.
+		if nsecProvesENT(nsec, qname) {
+			return false
+		}
 		// RFC 6840 §4.1: a DNAME at the covering record's owner occludes
 		// everything below it — this NSEC proves nothing about qname.
 		if nsecDeniesNothingBelow(nsec, qname) {
 			continue
 		}
-		wildcard := wildcardAtEncloser(commonAncestor(owner, next))
+		wildcard := wildcardAtEncloser(nsecClosestEncloser(qname, nsec))
+		// An exact wildcard match contradicts NXDOMAIN.
+		for _, other := range verified {
+			if dns.EqualName(other.Header().Name, wildcard) {
+				return false
+			}
+		}
 		// The same DNAME bar applies when the covering NSEC spans the
 		// wildcard: the wildcard name is a subdomain of its owner.
 		if isDomainInRange(wildcard, owner, next) && !nsecDeniesNothingBelow(nsec, wildcard) {
@@ -141,54 +161,171 @@ func nsecProvesNXDOMAIN(verified []*dns.NSEC, qname string) bool {
 	return false
 }
 
-// wildcardAtEncloser returns the wildcard name at the closest encloser —
-// the root encloser yields "*." ("*.." would be malformed and never fall
-// inside any NSEC interval).
+// nsecProvesENT reports whether the NSEC proves name is an empty non-terminal
+// (covered by the interval, while NextDomain is a proper descendant of name).
+func nsecProvesENT(nsec *dns.NSEC, name string) bool {
+	return isDomainInRange(name, nsec.Header().Name, nsec.NextDomain) &&
+		isSubDomain(name, nsec.NextDomain)
+}
+
+// nsecClosestEncloser returns the closest encloser of qname implied by a
+// covering NSEC: the longest ancestor of qname shared with either the owner
+// or next-domain name (RFC 4035 §5.4 / RFC 4592).
+func nsecClosestEncloser(qname string, nsec *dns.NSEC) string {
+	labels := max(sharedRightLabels(qname, nsec.Header().Name), sharedRightLabels(qname, nsec.NextDomain))
+	return lastNLabels(qname, labels)
+}
+
+// wildcardAtEncloser returns the name of the wildcard directly below encloser
+// ("*." for the root encloser, never "*..").
 func wildcardAtEncloser(encloser string) string {
+	encloser = dnsutil.Canonical(encloser)
 	if encloser == "." {
 		return "*."
 	}
 	return "*." + encloser
 }
 
-// commonAncestor returns the longest common suffix (label-wise) of two
-// domain names, canonicalized — for a covering NSEC interval this is the
-// closest encloser of everything inside the gap.
-func commonAncestor(a, b string) string {
-	la := dnsutil.Split(dnsutil.Canonical(a))
-	lb := dnsutil.Split(dnsutil.Canonical(b))
-	i, j := len(la)-1, len(lb)-1
+// isWildcardExpansion reports whether sig covers an RRset expanded from a
+// wildcard (owner has more labels than sig.Labels, excluding a literal "*."
+// label per RFC 4035 §5.3.4).
+func isWildcardExpansion(sig *dns.RRSIG) bool {
+	if sig == nil {
+		return false
+	}
+	name := dnsutil.Canonical(sig.Header().Name)
+	labels := countLabels(name)
+	if strings.HasPrefix(name, "*.") {
+		labels--
+	}
+	return int(sig.Labels) < labels
+}
+
+// provesWildcardExpansion verifies RFC 4035 §5.3.4 / RFC 5155 §8.8: for a
+// wildcard-expanded RRset, the authority section must prove no closer match
+// exists for the expanded owner name than the wildcard at sig.Labels.
+func provesWildcardExpansion(sig *dns.RRSIG, verifiedNSEC []*dns.NSEC, verifiedNSEC3 []*dns.NSEC3, budget *workBudget) (optOut, ok bool) {
+	owner := dnsutil.Canonical(sig.Header().Name)
+	ce := lastNLabels(owner, int(sig.Labels))
+	nextCloser := lastNLabels(owner, int(sig.Labels)+1)
+
+	for _, n := range verifiedNSEC {
+		if nsecDeniesNothingBelow(n, owner) {
+			continue
+		}
+		if isDomainInRange(owner, n.Header().Name, n.NextDomain) && nsecClosestEncloser(owner, n) == ce {
+			return false, true
+		}
+	}
+	if len(verifiedNSEC3) > 0 && nsec3ParamsConsistent(verifiedNSEC3) {
+		p := verifiedNSEC3[0]
+		h := nsec3HashNameWithBudget(nextCloser, p.Hash, p.Iterations, p.Salt, budget)
+		if h != "" {
+			for _, n := range verifiedNSEC3 {
+				nOwner := nsec3HashLabel(n.Header().Name)
+				nNext := strings.ToLower(n.NextDomain)
+				if isDomainInRange(h, nOwner, nNext) {
+					return n.Flags&nsec3OptOutFlag != 0, true
+				}
+			}
+		}
+	}
+	return false, false
+}
+
+// bitmapHasType reports whether an NSEC/NSEC3 type bitmap indicates records
+// that answer a query for qtype (including CNAME, and handling ANY per RFC 4035).
+func bitmapHasType(bitmap []uint16, qtype uint16) bool {
+	if qtype == dns.TypeANY {
+		return slices.ContainsFunc(bitmap, func(t uint16) bool {
+			return t != dns.TypeRRSIG && t != dns.TypeNSEC && t != dns.TypeNXNAME
+		})
+	}
+	return slices.Contains(bitmap, qtype) || slices.Contains(bitmap, dns.TypeCNAME)
+}
+
+// bitmapCanDeny reports whether an NSEC/NSEC3 at owner (which is qname or an
+// ancestor) is authoritative on the right side of any zone cut or DNAME
+// (RFC 6840 §4.1, RFC 4035 §5.2).
+func bitmapCanDeny(bitmap []uint16, owner, qname string, qtype uint16) bool {
+	apex := slices.Contains(bitmap, dns.TypeSOA)
+	delegation := slices.Contains(bitmap, dns.TypeNS) && !apex
+	if owner != qname {
+		return !delegation && !slices.Contains(bitmap, dns.TypeDNAME)
+	}
+	if qtype == dns.TypeDS {
+		return !apex || qname == "."
+	}
+	return !delegation
+}
+
+// isSubDomain reports whether child is equal to or below parent.
+func isSubDomain(parent, child string) bool {
+	parent = dnsutil.Canonical(parent)
+	child = dnsutil.Canonical(child)
+	if parent == "." || parent == child {
+		return true
+	}
+	return dnsutil.IsBelow(parent, child)
+}
+
+func countLabels(name string) int {
+	name = dnsutil.Canonical(name)
+	if name == "." {
+		return 0
+	}
+	return dnsutil.Labels(name)
+}
+
+func lastNLabels(name string, n int) string {
+	name = dnsutil.Canonical(name)
+	if n <= 0 || name == "." {
+		return "."
+	}
+	labels := dnsutil.Split(name)
+	if n >= len(labels) {
+		return name
+	}
+	return dnsutil.Fqdn(strings.Join(labels[len(labels)-n:], "."))
+}
+
+func sharedRightLabels(a, b string) int {
+	a = dnsutil.Canonical(a)
+	b = dnsutil.Canonical(b)
+	if a == "." || b == "." {
+		return 0
+	}
+	la := dnsutil.Split(a)
+	lb := dnsutil.Split(b)
+	i, j, shared := len(la)-1, len(lb)-1, 0
 	for i >= 0 && j >= 0 && la[i] == lb[j] {
+		shared++
 		i--
 		j--
 	}
-	// No shared label at all (cross-zone garbage) — the root.
-	suffix := la[i+1:]
-	if len(suffix) == 0 {
-		return "."
-	}
-	var sb strings.Builder
-	for _, l := range suffix {
-		sb.WriteString(l)
-		sb.WriteByte('.')
-	}
-	return sb.String()
+	return shared
 }
 
 // verifyNSECsig cryptographically verifies a single NSEC RRset against the
 // zone keys — deliberately match-free: for NXDOMAIN the covering record and
 // the wildcard proof may be different NSECs, so membership in the verified
 // set must not depend on matching the queried name.
-func (c *CryptoValidator) verifyNSECsig(nsec *dns.NSEC, rrsigs []*dns.RRSIG, verifiedDNSKEYs []*dns.DNSKEY) bool {
+func (c *CryptoValidator) verifyNSECsig(nsec *dns.NSEC, rrsigs []*dns.RRSIG, verifiedDNSKEYs []*dns.DNSKEY, budget *workBudget) bool {
 	if len(rrsigs) == 0 {
 		return false
 	}
 	rrset := []dns.RR{nsec}
 	keyTags := KeyTags(verifiedDNSKEYs)
 	for _, sig := range rrsigs {
+		if sig == nil || isWildcardExpansion(sig) {
+			continue
+		}
 		for i, key := range verifiedDNSKEYs {
-			if keyTags[i] != sig.KeyTag {
+			if !isUsableZoneKey(key) || keyTags[i] != sig.KeyTag || key.Algorithm != sig.Algorithm {
 				continue
+			}
+			if err := budget.spendCrypto(); err != nil {
+				return false
 			}
 			if err := c.VerifyRRset(rrset, sig, key); err == nil {
 				return true
@@ -287,10 +424,7 @@ func matchesNSECDenial(nsec *dns.NSEC, normalizedQname string, qtype uint16, den
 		if slices.Contains(nsec.TypeBitMap, dns.TypeDNAME) {
 			return false
 		}
-		if slices.Contains(nsec.TypeBitMap, dns.TypeCNAME) {
-			return false
-		}
-		return !slices.Contains(nsec.TypeBitMap, qtype)
+		return !bitmapHasType(nsec.TypeBitMap, qtype)
 	}
 	return false
 }
@@ -346,17 +480,20 @@ func nsec3CoveringHasOptOut(verified []*dns.NSEC3, hash string) bool {
 // proof carries the RRSIG-verified NSEC/NSEC3 records the denial rests on —
 // RFC 8198 aggressive negative caching indexes only these, never the raw
 // authority section (which may hold unverified extras).
-func (c *CryptoValidator) isDenialOfExistenceValid(response *dns.Msg, qname string, qtype uint16, verifiedDNSKEYs []*dns.DNSKEY, denialType string) (validated, adSuppressed bool, proof []dns.RR, err error) {
+func (c *CryptoValidator) isDenialOfExistenceValid(response *dns.Msg, qname string, qtype uint16, verifiedDNSKEYs []*dns.DNSKEY, denialType string, budget *workBudget) (validated, adSuppressed bool, proof []dns.RR, err error) {
 	authSigs := CollectRRSIGs(response.Ns, response.Extra)
 	normalizedQname := strings.ToLower(qname)
 
-	verifiedNSEC, valid := c.verifyNSEC(authSigs, findNSEC(response.Ns), verifiedDNSKEYs, normalizedQname, qtype, denialType)
+	verifiedNSEC, valid := c.verifyNSEC(authSigs, findNSEC(response.Ns), verifiedDNSKEYs, normalizedQname, qtype, denialType, budget)
 	if valid {
 		return true, false, asProofRRs(verifiedNSEC), nil
 	}
+	if budget != nil && budget.cryptoOps <= 0 {
+		return false, false, nil, ErrLimitExceeded
+	}
 
 	nsec3s := findNSEC3(response.Ns)
-	verifiedNSEC3, valid := c.verifyNSEC3(authSigs, nsec3s, verifiedDNSKEYs, normalizedQname, qtype, denialType)
+	verifiedNSEC3, valid := c.verifyNSEC3(authSigs, nsec3s, verifiedDNSKEYs, normalizedQname, qtype, denialType, budget)
 	if valid {
 		// RFC 5155 §9.2: an Opt-Out proof is cryptographically valid — the
 		// validator SHOULD NOT set the AD bit for such a response. The
@@ -371,6 +508,9 @@ func (c *CryptoValidator) isDenialOfExistenceValid(response *dns.Msg, qname stri
 		}
 		return true, false, asProofRRs(verifiedNSEC3), nil
 	}
+	if budget != nil && budget.cryptoOps <= 0 {
+		return false, false, nil, ErrLimitExceeded
+	}
 	if len(nsec3s) > 0 {
 		return false, false, nil, fmt.Errorf("%w: NSEC3 records present but do not prove %s of %s (type=%s)", ErrMissingNSEC, denialType, qname, dns.TypeToString[qtype])
 	}
@@ -378,26 +518,23 @@ func (c *CryptoValidator) isDenialOfExistenceValid(response *dns.Msg, qname stri
 	return false, false, nil, fmt.Errorf("%w: no signed NSEC/NSEC3 for %s", ErrMissingNSEC, denialType)
 }
 
-func (c *CryptoValidator) isNXDOMAINValid(response *dns.Msg, qname string, qtype uint16, verifiedDNSKEYs []*dns.DNSKEY) (validated, adSuppressed bool, proof []dns.RR, err error) {
-	return c.isDenialOfExistenceValid(response, qname, qtype, verifiedDNSKEYs, "NXDOMAIN")
-}
-
 func (c *CryptoValidator) isNODATAValid(response *dns.Msg, qname string, qtype uint16, verifiedDNSKEYs []*dns.DNSKEY) (validated, adSuppressed bool, proof []dns.RR, err error) {
-	return c.isDenialOfExistenceValid(response, qname, qtype, verifiedDNSKEYs, "NODATA")
+	return c.isDenialOfExistenceValid(response, qname, qtype, verifiedDNSKEYs, "NODATA", newWorkBudget())
 }
 
-// harvestDenialProof returns the signature-verified NSEC/NSEC3 records in a
-// validated response's authority section — the RFC 8198 §5.3 input for the
-// aggressive-negative index when the answer itself is positive (e.g. the
-// covering proof a wildcard expansion ships with).  Match-level rules are NOT
-// applied: synthesis re-applies them against each future query name.
-func (c *CryptoValidator) harvestDenialProof(response *dns.Msg, verifiedDNSKEYs []*dns.DNSKEY) []dns.RR {
+// harvestVerifiedDenials returns the signature-verified NSEC and NSEC3 records
+// from a response's authority section (used for wildcard expansion proofs and
+// RFC 8198 §5.3 aggressive negative caching).
+func (c *CryptoValidator) harvestVerifiedDenials(response *dns.Msg, verifiedDNSKEYs []*dns.DNSKEY, budget *workBudget) ([]*dns.NSEC, []*dns.NSEC3) {
 	authSigs := CollectRRSIGs(response.Ns, response.Extra)
-	verifiedNSEC, _ := c.verifyNSEC(authSigs, findNSEC(response.Ns), verifiedDNSKEYs, "", 0, "")    // _ = error: harvest is best-effort — a failed verify yields no proof
-	verifiedNSEC3, _ := c.verifyNSEC3(authSigs, findNSEC3(response.Ns), verifiedDNSKEYs, "", 0, "") // _ = error: harvest is best-effort — a failed verify yields no proof
+	verifiedNSEC, _ := c.verifyNSEC(authSigs, findNSEC(response.Ns), verifiedDNSKEYs, "", 0, "", budget)    // _ = bool: harvest collects verified records only
+	verifiedNSEC3, _ := c.verifyNSEC3(authSigs, findNSEC3(response.Ns), verifiedDNSKEYs, "", 0, "", budget) // _ = bool: harvest collects verified records only
+	return verifiedNSEC, verifiedNSEC3
+}
 
-	nsecProof := asProofRRs(verifiedNSEC)
-	nsec3Proof := asProofRRs(verifiedNSEC3)
+func mergeProofRRs(nsecs []*dns.NSEC, nsec3s []*dns.NSEC3) []dns.RR {
+	nsecProof := asProofRRs(nsecs)
+	nsec3Proof := asProofRRs(nsec3s)
 	if len(nsecProof) == 0 {
 		return nsec3Proof
 	}
@@ -504,6 +641,17 @@ func CapValidatedTTL(answer, authority, additional []dns.RR) {
 		rrsigMap := map[string][]*dns.RRSIG{}
 		for _, rr := range sections {
 			if sig, ok := rr.(*dns.RRSIG); ok {
+				// RFC 4035 §5.3.3: cap the RRSIG's own TTL as well so
+				// inflated RRSIG header TTLs cannot outlive OrigTTL or
+				// signature expiration.
+				if sig.OrigTTL > 0 && sig.OrigTTL < sig.Hdr.TTL {
+					sig.Hdr.TTL = sig.OrigTTL
+				}
+				if serialLess(now, sig.Expiration) {
+					if r := sig.Expiration - now; r < sig.Hdr.TTL {
+						sig.Hdr.TTL = r
+					}
+				}
 				k := nsecRRsetKey(canon(sig.Header().Name), sig.TypeCovered)
 				rrsigMap[k] = append(rrsigMap[k], sig)
 			}

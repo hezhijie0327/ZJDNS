@@ -60,13 +60,25 @@ func BenchmarkCryptoValidator_VerifyDelegationDS(b *testing.B) {
 
 func BenchmarkIsResponseValid(b *testing.B) {
 	log.Default.SetLevel(log.Error)
-	msg := &dns.Msg{}
-	msg.AuthenticatedData = true
-	msg.Answer = []dns.RR{
-		&dns.RRSIG{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}},
+	cv := NewCryptoValidator(nil)
+	zone := "bench.example.com"
+	ksk, priv := benchGenKey(zone, dns.FlagSEP|dns.FlagZONE)
+	a := &dns.A{
+		Hdr:  dns.Header{Name: dnsutil.Fqdn(zone), Class: dns.ClassINET, TTL: 300},
+		Addr: netip.MustParseAddr("192.0.2.1"),
 	}
+	rrsig := &dns.RRSIG{
+		Hdr:         dns.Header{Name: dnsutil.Fqdn(zone), Class: dns.ClassINET, TTL: 300},
+		TypeCovered: dns.TypeA, Algorithm: dns.ECDSAP256SHA256, Labels: 3, OrigTTL: 300,
+		Expiration: uint32(time.Now().Add(24 * time.Hour).Unix()), //nolint:gosec // G115: DNS TTL — protocol-bounded uint32
+		Inception:  uint32(time.Now().Add(-1 * time.Hour).Unix()), //nolint:gosec // G115: DNS TTL — protocol-bounded uint32
+		KeyTag:     ksk.KeyTag(), SignerName: dnsutil.Fqdn(zone),
+	}
+	_ = rrsig.Sign(priv, []dns.RR{a}, &dns.SignOption{})
+	msg := &dns.Msg{Rcode: dns.RcodeSuccess, Answer: []dns.RR{a, rrsig}}
+	keys := []*dns.DNSKEY{ksk}
 	b.ResetTimer()
 	for b.Loop() {
-		_ = IsResponseValid(msg, true)
+		_, _, _, _ = cv.IsResponseValid(msg, zone, keys)
 	}
 }

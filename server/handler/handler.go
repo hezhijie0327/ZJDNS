@@ -196,10 +196,11 @@ func BuildQueryMsg(ednsH *edns.Handler, question Question, ecs *edns.ECSOption, 
 
 	zdnsutil.SetQuestionAny(msg, question.Name, question.Qtype, question.Qclass)
 	msg.RecursionDesired = recursionDesired
-	// RFC 6840 §5.9: a validating resolver SHOULD set CD on every
-	// upstream query so the upstream returns DNSSEC proofs even for
-	// bogus data, letting us validate independently.
-	msg.CheckingDisabled = true
+	// RFC 4035 §3.2.2: propagate the client's CD bit by default; paths that
+	// run local cryptographic validation (forward with trust anchors, or
+	// recursive) set CD=1 per RFC 6840 §5.9 so upstreams return full DNSSEC
+	// proofs without prematurely hiding bogus responses.
+	msg.CheckingDisabled = question.CD
 
 	if ednsH != nil {
 		ednsH.ApplyToMessage(msg, edns.MessageOptions{

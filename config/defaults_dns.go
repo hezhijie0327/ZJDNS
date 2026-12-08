@@ -421,6 +421,18 @@ const (
 const (
 	DefaultMaxNSEC3Iterations = 150 // NSEC3 iteration cap (RFC 5155 §10.3)
 
+	// DefaultMaxDNSSECLookups and DefaultMaxDNSSECCryptoOps bound per-response
+	// validation work to mitigate KeyTrap and NSEC3 CPU exhaustion
+	// (CVE-2023-50387, CVE-2023-50868).
+	DefaultMaxDNSSECLookups   = 100
+	DefaultMaxDNSSECCryptoOps = 256
+
+	// DefaultDSCacheMaxEntries and DefaultDSCacheMaxTTL bound the in-memory
+	// verified DS / no-DS delegation cache used by forward DNSSEC chain
+	// validation.
+	DefaultDSCacheMaxEntries = 2048
+	DefaultDSCacheMaxTTL     = 600 // seconds
+
 	DefaultCACertValidity     = 45 * 24 * time.Hour // CA self-signed certificate lifetime
 	DefaultServerCertValidity = 45 * 24 * time.Hour // server certificate lifetime
 	DefaultCertExpiryWarnDays = 14                  // days before expiry to emit warning

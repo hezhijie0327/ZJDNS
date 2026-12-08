@@ -54,9 +54,8 @@ func LoadConfig(configFile string) (*ServerConfig, error) {
 
 	addChaosRecord(cfg)
 
-	log.Debugf("CONFIG: upstream=%d recursive=%t dnssec_enforce=%t cache_entries_mem=%d cache_entries_disk=%d log_level=%s",
+	log.Debugf("CONFIG: upstream=%d recursive=%t cache_entries_mem=%d cache_entries_disk=%d log_level=%s",
 		len(cfg.Upstream), len(cfg.Upstream) == 0,
-		cfg.Server.Features.DNSSECEnforce,
 		cfg.Server.Features.Cache.Entries.Limit.Mem,
 		cfg.Server.Features.Cache.Entries.Limit.Disk, cfg.Server.LogLevel)
 	log.Infof("CONFIG: configuration loaded successfully")
@@ -74,9 +73,8 @@ func NewDefaultServerConfig() *ServerConfig {
 	}
 
 	cfg.Server.Features.ECS = ECSConfig{IPv4: "auto", IPv6: "auto"}
-	cfg.Server.Features.DNSSECEnforce = true
 
-	cfg.Upstream = []UpstreamServer{{Protocol: ProtoRecursive}}
+	cfg.Upstream = []UpstreamServer{{Protocol: ProtoRecursive, DNSSECEnforce: true}}
 
 	return cfg
 }

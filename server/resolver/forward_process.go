@@ -17,7 +17,18 @@ import (
 	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/dnsutil"
 )
+
+type forwardDNSSECOutcome struct {
+	validated       bool
+	cryptoValidated bool
+	denialProof     []dns.RR
+	edeCode         uint16
+	signer          string
+	keyTag          uint16
+	rejected        bool
+}
 
 // captureUpstreamEDE extracts the EDE option from an upstream response for
 // passthrough to downstream clients. Upstream resolvers attach EDE codes
@@ -133,13 +144,106 @@ func (r *Resolver) filterRecordsByCIDR(records []dns.RR, matchTags []string) ([]
 	return filtered, false
 }
 
+// forwardDNSSECEnabled reports whether forwarding upstreams run full local
+// cryptographic DNSSEC chain validation (trust anchors loaded).
+func (r *Resolver) forwardDNSSECEnabled() bool {
+	return r.validator != nil && r.validator.Crypto != nil && r.validator.Crypto.HasTrustAnchors()
+}
+
+// validateForwardResponse validates a forwarding upstream's response against
+// the root trust anchors by issuing auxiliary DO=1, CD=1 DS/DNSKEY lookups
+// through the same upstream server.
+func (r *Resolver) validateForwardResponse(ctx context.Context, resp *dns.Msg, server *config.UpstreamServer) dnssec.ChainResult {
+	lookup := func(lctx context.Context, name string, qtype uint16) (*dns.Msg, error) {
+		qctx, cancel := context.WithTimeout(lctx, config.DefaultDNSQueryTimeout)
+		defer cancel()
+		q := pool.DefaultMessage.Get()
+		defer pool.DefaultMessage.Put(q)
+		dnsutil.SetQuestion(q, dnsutil.Fqdn(name), qtype)
+		q.RecursionDesired = true
+		q.CheckingDisabled = true
+		q.Security = true
+		q.UDPSize = pool.UDPBufferSize
+
+		res := r.queryClient.ExecuteQuery(qctx, q, server)
+		if res.Error != nil {
+			return nil, res.Error
+		}
+		if res.Response == nil {
+			return nil, errors.New("empty response")
+		}
+		defer pool.DefaultMessage.Put(res.Response)
+		// Detach RR slices from the pooled message before returning it to the
+		// pool so the validator never reads a recycled msg header.
+		return &dns.Msg{
+			Rcode: res.Response.Rcode, Truncated: res.Response.Truncated,
+			Question: append([]dns.RR(nil), res.Response.Question...),
+			Answer:   append([]dns.RR(nil), res.Response.Answer...),
+			Ns:       append([]dns.RR(nil), res.Response.Ns...),
+			Extra:    append([]dns.RR(nil), res.Response.Extra...),
+		}, nil
+	}
+	return r.validator.Crypto.ValidateResponse(ctx, resp, server.Address, lookup)
+}
+
+func (r *Resolver) checkForwardDNSSEC(ctx context.Context, resp *dns.Msg, server *config.UpstreamServer, question Question, dnssecFailure *atomic.Pointer[dnssecFailureCapture]) forwardDNSSECOutcome {
+	if !r.forwardDNSSECEnabled() {
+		// Without local trust anchors (e.g. minimal unit-test resolvers), never
+		// trust an upstream's AD flag — leave the response unvalidated.
+		return forwardDNSSECOutcome{}
+	}
+
+	chainRes := r.validateForwardResponse(ctx, resp, server)
+	switch chainRes.Status {
+	case dnssec.ChainSecure:
+		ok := !chainRes.ADSuppressed
+		if log.IsDebug() {
+			log.Debugf("SECURITY: forward DNSSEC validated %s via %s (ad=%t)", question.Name, server.Address, ok)
+		}
+		return forwardDNSSECOutcome{
+			validated:       ok,
+			cryptoValidated: ok,
+			denialProof:     chainRes.DenialProof,
+		}
+	case dnssec.ChainInsecure:
+		if log.IsDebug() {
+			log.Debugf("SECURITY: forward DNSSEC insecure delegation for %s via %s: %v", question.Name, server.Address, chainRes.Err)
+		}
+		return forwardDNSSECOutcome{}
+	case dnssec.ChainSkipped:
+		return forwardDNSSECOutcome{}
+	default:
+		if server.DNSSECEnforce && !question.CD {
+			dnssecFailure.Store(&dnssecFailureCapture{
+				ede:    chainRes.EDECode,
+				signer: chainRes.Signer,
+				keyTag: chainRes.KeyTag,
+			})
+			if log.IsDebug() {
+				log.Debugf("SECURITY: forward DNSSEC validation failed for %s via %s (ede=%d) — rejecting: %v",
+					question.Name, server.Address, chainRes.EDECode, chainRes.Err)
+			}
+			return forwardDNSSECOutcome{rejected: true}
+		}
+		if log.IsDebug() {
+			log.Debugf("SECURITY: forward DNSSEC validation failed for %s via %s (ede=%d, enforce=%t, cd=%t) — serving unvalidated: %v",
+				question.Name, server.Address, chainRes.EDECode, server.DNSSECEnforce, question.CD, chainRes.Err)
+		}
+		return forwardDNSSECOutcome{
+			edeCode: chainRes.EDECode,
+			signer:  chainRes.Signer,
+			keyTag:  chainRes.KeyTag,
+		}
+	}
+}
+
 // processUpstreamResponse handles the response from a forwarding upstream server.
 //
 // RFC 8767 §4 note: the AA-bit check for stale refresh applies only to authoritative
 // answers. ZJDNS in forwarding mode queries recursive resolvers (always AA=0), so the
 // check is intentionally skipped — it would incorrectly reject all recursive responses.
 // Returns true if the goroutine should return (result sent or handled).
-func (r *Resolver) processUpstreamResponse(queryResult *transport.Result, server *config.UpstreamServer, question Question, resultChan chan<- QueryResult, nxdomainResult *atomic.Pointer[QueryResult], nxdomainVotes *atomic.Int32, nxdomainCh chan<- struct{}, activeConnections *atomic.Int32, cancel context.CancelCauseFunc, groupCtx context.Context, cidrFilterRefused *atomic.Bool, lastEDE *atomic.Pointer[dns.EDE], coord *fallbackCoord) bool {
+func (r *Resolver) processUpstreamResponse(execCtx context.Context, queryResult *transport.Result, server *config.UpstreamServer, question Question, resultChan chan<- QueryResult, nxdomainResult *atomic.Pointer[QueryResult], nxdomainVotes *atomic.Int32, nxdomainCh chan<- struct{}, activeConnections *atomic.Int32, cancel context.CancelCauseFunc, groupCtx context.Context, cidrFilterRefused *atomic.Bool, lastEDE *atomic.Pointer[dns.EDE], coord *fallbackCoord, dnssecFailure *atomic.Pointer[dnssecFailureCapture]) bool {
 	// RFC 5452 §9.3: reject responses that do not echo the query's question.
 	// The forwarding path already checks the response ID (spoofguard); the
 	// question echo closes the cross-name replay variant.
@@ -171,6 +275,14 @@ func (r *Resolver) processUpstreamResponse(queryResult *transport.Result, server
 
 	switch rcode {
 	case dns.RcodeSuccess:
+		// Cryptographic DNSSEC validation runs BEFORE CIDR filtering and MQTYPE
+		// stripping — mutating an RRset would invalidate its covering RRSIG.
+		sec := r.checkForwardDNSSEC(execCtx, queryResult.Response, server, question, dnssecFailure)
+		if sec.rejected {
+			pool.DefaultMessage.Put(queryResult.Response)
+			return false
+		}
+
 		if len(server.Match) > 0 {
 			filteredAnswer, shouldRefuse := r.filterRecordsByCIDR(queryResult.Response.Answer, server.Match)
 			if shouldRefuse {
@@ -181,24 +293,22 @@ func (r *Resolver) processUpstreamResponse(queryResult *transport.Result, server
 			queryResult.Response.Answer = filteredAnswer
 		}
 
-		queryResult.Validated = dnssec.IsResponseValid(queryResult.Response, true)
+		queryResult.Validated = sec.validated
 		if log.IsDebug() {
 			log.Debugf("UPSTREAM: DNSSEC validation result=%t for %s via %s", queryResult.Validated, question.Name, server.Address)
 		}
 		ecsResponse := r.edns.ParseFromDNS(queryResult.Response)
 
-		// RFC 9824 §5.1: the upstream may answer with a compact NODATA
-		// (NOERROR + NSEC/NSEC3 NXNAME signal) for a nonexistent name — we
-		// set the CO bit on upstream queries, so restore the NXDOMAIN
-		// semantic before serving.  CompactRestored rides on the result so
-		// the cache honours the CO-bit contract when serving the entry.
-		rcode := uint16(dns.RcodeSuccess)
+		// RFC 9824 §5.1: restore NXDOMAIN from a compact NODATA carrying the
+		// NXNAME signal (under local validation, only when cryptographically
+		// authenticated, mirroring the recursive path).
+		resRcode := uint16(dns.RcodeSuccess)
 		compactRestored := false
-		if dnssec.HasCompactNXNAME(queryResult.Response) {
+		if dnssec.HasCompactNXNAME(queryResult.Response) && (!r.forwardDNSSECEnabled() || sec.validated) {
 			if log.IsDebug() {
 				log.Debugf("UPSTREAM: compact NODATA with NXNAME signal for %s via %s — restoring NXDOMAIN", question.Name, server.Address)
 			}
-			rcode = dns.RcodeNameError
+			resRcode = dns.RcodeNameError
 			compactRestored = true
 		}
 
@@ -210,14 +320,19 @@ func (r *Resolver) processUpstreamResponse(queryResult *transport.Result, server
 				Answer:          queryResult.Response.Answer,
 				Authority:       queryResult.Response.Ns,
 				Additional:      queryResult.Response.Extra,
-				Validated:       queryResult.Validated,
+				Validated:       sec.validated,
+				CryptoValidated: sec.cryptoValidated,
+				DenialProof:     sec.denialProof,
 				Authoritative:   queryResult.Response.Authoritative,
 				Cacheable:       false,
 				ECS:             ecsResponse,
 				Server:          server.Address,
 				UpstreamEDE:     fallbackMarkEDE(),
+				DNSSECEDE:       sec.edeCode,
+				DNSSECSigner:    sec.signer,
+				DNSSECKeyTag:    sec.keyTag,
 				Truncated:       queryResult.Response.Truncated,
-				Rcode:           rcode,
+				Rcode:           resRcode,
 				CompactRestored: compactRestored,
 			})
 			pool.DefaultMessage.Put(queryResult.Response)
@@ -226,14 +341,32 @@ func (r *Resolver) processUpstreamResponse(queryResult *transport.Result, server
 
 		// RFC 10029: warm the merged types and strip them from the answer —
 		// the strip uses the completed list, never server.MQType, which
-		// would remove the primary records.  A fallback-marked response
-		// (65280 from a cascaded ZJDNS) must not warm the cache either.
-		if len(server.MQType) > 0 && mqr != nil && !mqInvalid && r.cache != nil && !server.SkipCache && !fallbackMarked {
-			r.warmFromMQResponse(queryResult.Response, question.Name, question.Qclass, mqr, ecsResponse, queryResult.Validated)
+		// would remove the primary records.  Bogus and fallback-marked
+		// responses must not warm the cache.
+		if len(server.MQType) > 0 && mqr != nil && !mqInvalid && r.cache != nil && !server.SkipCache && !fallbackMarked && sec.edeCode == 0 {
+			r.warmFromMQResponse(queryResult.Response, question.Name, question.Qclass, mqr, ecsResponse, sec.validated)
 			queryResult.Response.Answer = stripMQBundled(queryResult.Response.Answer, mqr.Types)
 		}
 
-		res := QueryResult{Answer: queryResult.Response.Answer, Authority: queryResult.Response.Ns, Additional: queryResult.Response.Extra, Validated: queryResult.Validated, Authoritative: queryResult.Response.Authoritative, Cacheable: !server.SkipCache && !fallbackMarked, ECS: ecsResponse, Server: server.Address, UpstreamEDE: noCacheEDE, Truncated: queryResult.Response.Truncated, Rcode: rcode, CompactRestored: compactRestored}
+		res := QueryResult{
+			Answer:          queryResult.Response.Answer,
+			Authority:       queryResult.Response.Ns,
+			Additional:      queryResult.Response.Extra,
+			Validated:       sec.validated,
+			CryptoValidated: sec.cryptoValidated,
+			DenialProof:     sec.denialProof,
+			Authoritative:   queryResult.Response.Authoritative,
+			Cacheable:       !server.SkipCache && !fallbackMarked,
+			ECS:             ecsResponse,
+			Server:          server.Address,
+			UpstreamEDE:     noCacheEDE,
+			DNSSECEDE:       sec.edeCode,
+			DNSSECSigner:    sec.signer,
+			DNSSECKeyTag:    sec.keyTag,
+			Truncated:       queryResult.Response.Truncated,
+			Rcode:           resRcode,
+			CompactRestored: compactRestored,
+		}
 		select {
 		case resultChan <- res:
 			remaining := activeConnections.Load() - 1
@@ -254,36 +387,51 @@ func (r *Resolver) processUpstreamResponse(queryResult *transport.Result, server
 			return true
 		}
 	case dns.RcodeNameError:
+		sec := r.checkForwardDNSSEC(execCtx, queryResult.Response, server, question, dnssecFailure)
+		if sec.rejected {
+			pool.DefaultMessage.Put(queryResult.Response)
+			return false
+		}
 		// Fallback NXDOMAIN is stashed like a fallback NOERROR — adopted
 		// only after the timeout, never cached, and it must not arm the
 		// NXDOMAIN deferral window (that machinery is primary-only).
 		if server.Fallback {
 			coord.stash(&QueryResult{
-				Answer:        queryResult.Response.Answer,
-				Authority:     queryResult.Response.Ns,
-				Additional:    queryResult.Response.Extra,
-				Validated:     false,
-				Authoritative: queryResult.Response.Authoritative,
-				Cacheable:     false,
-				Rcode:         dns.RcodeNameError,
-				ECS:           r.edns.ParseFromDNS(queryResult.Response),
-				Server:        server.Address,
-				UpstreamEDE:   fallbackMarkEDE(),
+				Answer:          queryResult.Response.Answer,
+				Authority:       queryResult.Response.Ns,
+				Additional:      queryResult.Response.Extra,
+				Validated:       sec.validated,
+				CryptoValidated: sec.cryptoValidated,
+				DenialProof:     sec.denialProof,
+				Authoritative:   queryResult.Response.Authoritative,
+				Cacheable:       false,
+				Rcode:           dns.RcodeNameError,
+				ECS:             r.edns.ParseFromDNS(queryResult.Response),
+				Server:          server.Address,
+				UpstreamEDE:     fallbackMarkEDE(),
+				DNSSECEDE:       sec.edeCode,
+				DNSSECSigner:    sec.signer,
+				DNSSECKeyTag:    sec.keyTag,
 			})
 			pool.DefaultMessage.Put(queryResult.Response)
 			return true
 		}
 		nxRes := QueryResult{
-			Answer:        queryResult.Response.Answer,
-			Authority:     queryResult.Response.Ns,
-			Additional:    queryResult.Response.Extra,
-			Validated:     false,
-			Authoritative: queryResult.Response.Authoritative,
-			Cacheable:     !server.SkipCache && !fallbackMarked,
-			Rcode:         dns.RcodeNameError,
-			ECS:           r.edns.ParseFromDNS(queryResult.Response),
-			Server:        server.Address,
-			UpstreamEDE:   noCacheEDE,
+			Answer:          queryResult.Response.Answer,
+			Authority:       queryResult.Response.Ns,
+			Additional:      queryResult.Response.Extra,
+			Validated:       sec.validated,
+			CryptoValidated: sec.cryptoValidated,
+			DenialProof:     sec.denialProof,
+			Authoritative:   queryResult.Response.Authoritative,
+			Cacheable:       !server.SkipCache && !fallbackMarked,
+			Rcode:           dns.RcodeNameError,
+			ECS:             r.edns.ParseFromDNS(queryResult.Response),
+			Server:          server.Address,
+			UpstreamEDE:     noCacheEDE,
+			DNSSECEDE:       sec.edeCode,
+			DNSSECSigner:    sec.signer,
+			DNSSECKeyTag:    sec.keyTag,
 		}
 		// Every vote wakes the wait loop: the first arms the deferral window,
 		// a corroborating vote (DefaultNXDOMAINCorroborationVotes) serves the

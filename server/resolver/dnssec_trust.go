@@ -29,23 +29,14 @@ import (
 // is preserved for EDE classification, and errDNSKEYSelfSign is returned
 // when no RRSIG from the matched key covers the RRset.
 func verifyDNSKEYWithDS(crypto *dnssec.CryptoValidator, childDS []*dns.DS, dnskeyRecords []*dns.DNSKEY, dnskeyRRSIGs []*dns.RRSIG) (*dns.DNSKEY, error) {
-	matchedKey, err := crypto.VerifyDelegationDS(childDS, dnskeyRecords)
-	if err != nil || matchedKey == nil {
+	matchedKeys, err := crypto.VerifyDelegationDSAll(childDS, dnskeyRecords)
+	if err != nil || len(matchedKeys) == 0 {
 		return nil, err
 	}
-	rrset := make([]dns.RR, len(dnskeyRecords))
-	for i, k := range dnskeyRecords {
-		rrset[i] = k
+	if err := crypto.VerifyDNSKEYWithTrusted(dnskeyRecords, matchedKeys, dnskeyRRSIGs); err != nil {
+		return nil, fmt.Errorf("%w: key_tag=%d", errDNSKEYSelfSign, matchedKeys[0].KeyTag())
 	}
-	for _, rrsig := range dnskeyRRSIGs {
-		if rrsig.KeyTag != matchedKey.KeyTag() {
-			continue
-		}
-		if err := crypto.VerifyRRset(rrset, rrsig, matchedKey); err == nil {
-			return matchedKey, nil
-		}
-	}
-	return nil, fmt.Errorf("%w: key_tag=%d", errDNSKEYSelfSign, matchedKey.KeyTag())
+	return matchedKeys[0], nil
 }
 
 func (r *Recursive) updateDNSSECChain(ctx context.Context, response *dns.Msg, currentDomain, childZone string, nameservers []string, chain *dnssecChain) {
@@ -86,7 +77,7 @@ func (r *Recursive) updateDNSSECChain(ctx context.Context, response *dns.Msg, cu
 		// §5.2). Unverifiable delegations are treated as bogus, never as
 		// insecure. When the parent has no verifiable DNSKEYs (a genuinely
 		// unsigned parent), the delegation is insecure.
-		if !r.resolver.DNSSECEnforce {
+		if !r.dnssecEnforce {
 			// Enforcement off: the no-DS denial only gates bogus
 			// classification, which enforcement never reaches — a missing
 			// DS means insecure outright.  Skipping the DS + DNSKEY
@@ -351,28 +342,26 @@ func (r *Recursive) fetchZoneDNSKEYs(ctx context.Context, nameservers []string, 
 		return
 	}
 
-	// For root zone, verify via self-signature against embedded trust anchors.
+	// For root zone, verify that a key matching an embedded trust anchor
+	// signs the full root DNSKEY RRset (RFC 4035 §5.2).
 	if zone == config.DNSRootZone {
-		if err := crypto.SelfVerifyDNSKEY(dnskeyRecords, dnskeyRRSIGs); err != nil {
+		trustedRoot := crypto.MatchingRootKeys(dnskeyRecords)
+		if len(trustedRoot) == 0 {
 			if log.IsDebug() {
-				log.Debugf("SECURITY: root DNSKEY self-verification failed: %v", err)
+				log.Debugf("SECURITY: root DNSKEY set does not match embedded trust anchors")
 			}
 			return
 		}
-		// The self-signature proves the set is internally consistent; the
-		// embedded trust anchors (RFC 7958) prove it is the real root.
-		// Without this cross-check, a MITM of the root DNSKEY query could
-		// inject a self-signed key set and forge the whole chain of trust.
-		if !crypto.ContainsRootKey(dnskeyRecords) {
+		if err := crypto.VerifyDNSKEYWithTrusted(dnskeyRecords, trustedRoot, dnskeyRRSIGs); err != nil {
 			if log.IsDebug() {
-				log.Debugf("SECURITY: root DNSKEY set does not match embedded trust anchors")
+				log.Debugf("SECURITY: root DNSKEY trust-anchor verification failed: %v", err)
 			}
 			return
 		}
 		chain.zoneDNSKEYs = dnskeyRecords
 		crypto.CacheZoneKeys(zone, dnskeyRecords, dnskeyRRSIGs)
 		if log.IsDebug() {
-			log.Debugf("SECURITY: self-verified root DNSKEY (matches trust anchors)")
+			log.Debugf("SECURITY: verified root DNSKEY against trust anchors")
 		}
 		return
 	}

@@ -126,10 +126,8 @@ func StoreIfCacheable(store cache.Store, qname string, qtype, qclass uint16, ecs
 	}
 	// RFC 8198 §5.3: a validated positive answer's wildcard expansions
 	// (RFC 4035 §5.3.4, owner labels > RRSIG Labels) feed the wildcard cache
-	// — but only from cryptographic validation (qr.CryptoValidated, the
-	// recursive chain of trust).  A forwarded response with the AD flag set
-	// is only a heuristic (dnssec.IsResponseValid), not authenticated data:
-	// synthesized positives built from it would assert a trust it never had.
+	// — only from fresh cryptographic validation (qr.CryptoValidated, recursive
+	// or forward chain-of-trust), never from provenance-free cache hops.
 	if qr.CryptoValidated && len(qr.Answer) > 0 {
 		store.IndexWildcard(qname, qclass, qr.Answer, qr.Authority)
 	}

@@ -46,7 +46,7 @@ func enforceRRSIGChain(zone string) *dnssecChain {
 func TestProcessAnswerWithDNSSEC_EnforceInterceptsMissingRRSIG(t *testing.T) {
 	rr := newTestRecursive()
 	rr.resolver.queryClient = enforceStubClient()
-	rr.resolver.DNSSECEnforce = true
+	rr.dnssecEnforce = true
 
 	zone := "stripped.example.com"
 	a := aRec("www."+zone, "192.0.2.1")
@@ -105,7 +105,7 @@ func TestProcessAnswerWithDNSSEC_MissingRRSIGWithoutEnforce(t *testing.T) {
 func TestProcessAnswerWithDNSSEC_MissingRRSIGCDServed(t *testing.T) {
 	rr := newTestRecursive()
 	rr.resolver.queryClient = enforceStubClient()
-	rr.resolver.DNSSECEnforce = true
+	rr.dnssecEnforce = true
 
 	zone := "stripped.example.com"
 	a := aRec("www."+zone, "192.0.2.1")
