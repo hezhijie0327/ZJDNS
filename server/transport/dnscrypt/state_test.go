@@ -502,8 +502,11 @@ func TestBuildStateExpiryCappedByCertNotAfter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildState (long): %v", err)
 	}
-	if !st.expires.After(before.Add(config.DefaultDNSCryptCertificateCacheTTL)) {
-		t.Fatalf("expires = %v, want the uncapped policy TTL (beyond %v)", st.expires, before.Add(config.DefaultDNSCryptCertificateCacheTTL))
+	// Not Before: Windows' coarse monotonic clock can return an identical
+	// reading for both time.Now calls — equality still proves the
+	// certificate did not shorten the policy TTL.
+	if st.expires.Before(before.Add(config.DefaultDNSCryptCertificateCacheTTL)) {
+		t.Fatalf("expires = %v, want the uncapped policy TTL (at or beyond %v)", st.expires, before.Add(config.DefaultDNSCryptCertificateCacheTTL))
 	}
 
 	// Certificate already past NotAfter at selection: fail, never cache.

@@ -2,6 +2,7 @@ package dnscrypt
 
 import (
 	"net"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -52,6 +53,26 @@ func TestRelaySocketsReleaseDrainsQueue(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 
 	p.release(sock)
+
+	// Platform contract: unix proves the socket dry and parks it for reuse;
+	// non-unix (syscall.Recvfrom unavailable) cannot prove it dry and falls
+	// back to create-per-exchange — release closes, the next acquire is a
+	// fresh socket.  Both satisfy the invariant the test exists for: no
+	// datagram from the stuffed queue can leak into a later borrow.
+	if runtime.GOOS == "windows" || runtime.GOOS == "plan9" {
+		reused := p.acquire()
+		if reused == sock {
+			t.Fatal("non-unix release must not park an undrained socket")
+		}
+		select {
+		case c := <-p.free:
+			_ = c.Close()
+			t.Fatal("pool parked a socket it could not prove dry")
+		default:
+		}
+		_ = reused.Close()
+		return
+	}
 
 	reused := p.acquire()
 	if reused != sock {

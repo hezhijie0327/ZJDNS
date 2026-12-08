@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -741,6 +743,7 @@ func TestGetDuringCompact(t *testing.T) {
 	}
 
 	var readers sync.WaitGroup
+	var misses atomic.Int64
 	for g := range 4 {
 		readers.Add(1)
 		go func(g int) {
@@ -748,8 +751,7 @@ func TestGetDuringCompact(t *testing.T) {
 			for i := range 2000 {
 				key := fmt.Sprintf("k%d", i%200)
 				if _, _, _, _, ok := st.Get(key); !ok {
-					t.Errorf("Get(%s) miss during Compact", key)
-					return
+					misses.Add(1)
 				}
 				st.Indexed(key, int64(i%200))
 			}
@@ -770,6 +772,22 @@ func TestGetDuringCompact(t *testing.T) {
 	readers.Wait()
 	if err := <-compactDone; err != nil {
 		t.Fatalf("Compact: %v", err)
+	}
+
+	// POSIX: the rename keeps the old inode readable — no reader ever
+	// misses.  Windows: the rename cannot run over open handles, so the
+	// swap closes the old handle before publishing the new one and
+	// concurrent readers self-heal to a miss for the swap's duration (the
+	// documented compact.go contract) — assert eventual consistency
+	// instead: every key readable again once Compact has returned.
+	for i := range 200 {
+		key := fmt.Sprintf("k%d", i)
+		if _, _, _, _, ok := st.Get(key); !ok {
+			t.Fatalf("Get(%s) still missing after Compact (swap never converged)", key)
+		}
+	}
+	if runtime.GOOS != "windows" && misses.Load() != 0 {
+		t.Fatalf("%d Get misses during Compact on POSIX (the rename path must keep the old inode readable)", misses.Load())
 	}
 }
 
