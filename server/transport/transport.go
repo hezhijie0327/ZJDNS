@@ -1,0 +1,90 @@
+// The outbound side of the unified exchange model: every upstream line is a
+// Transport, and every cross-cutting behaviour around one — defense guards,
+// cross-protocol fallbacks, case randomization — is a Middleware composed
+// onto it.  The registry (registry.go) maps protocol names to transport
+// factories; the wiring builds the Stack once and the dispatcher resolves
+// each upstream's line through it.
+
+package transport
+
+import (
+	"context"
+	stdtls "crypto/tls"
+	"slices"
+	"time"
+	"zjdns/config"
+	"zjdns/internal/lrumap"
+	"zjdns/server/proxy"
+	"zjdns/server/upstream/pool"
+
+	"codeberg.org/miekg/dns"
+	eTLS "gitlab.com/go-extension/tls"
+)
+
+// Query is one outbound exchange request.  Msg is caller-owned: transports
+// pack it, middlewares may transiently rewrite it (0x20 case) but must
+// restore it before returning — the fan-out callers re-send the same Msg to
+// other lines.
+type Query struct {
+	Msg    *dns.Msg
+	Server *config.UpstreamServer
+}
+
+// Response is one outbound exchange outcome.  Protocol names the line that
+// actually served the query — a fallback Middleware rewrites it when the
+// answer arrived over the fallback line; Verified carries the per-query
+// defense verdict (positive datagram collect discipline, or the
+// deterministic stream truth).
+type Response struct {
+	Msg      *dns.Msg
+	Protocol string
+	Verified bool
+}
+
+// Transport performs one DNS exchange over one line.
+type Transport interface {
+	Exchange(ctx context.Context, q *Query) (*Response, error)
+}
+
+// Deps carries the shared resources every transport factory consumes; the
+// wiring builds it once per process (mirror of the query pipeline's
+// middleware.Dependencies).  Pools and caches are shared across lines on
+// purpose — a DoT connection and a fallback TCP connection fight for the
+// same global budget.
+type Deps struct {
+	// Timeout is the per-exchange budget transports apply when the caller
+	// carries no tighter deadline.
+	Timeout time.Duration
+	// ProxyFor resolves the outbound Dialer for an upstream (nil = direct
+	// dial).  Implementations cache dialers per proxy URL.
+	ProxyFor func(*config.UpstreamServer) proxy.Dialer
+
+	// TCPPool serves plain-TCP lines (and the UDP→TCP fallback); DOTPool
+	// serves DoT.  QUICPool serves DoQ and DoH3.
+	TCPPool  *pool.ConnPool
+	DOTPool  *pool.ConnPool
+	QUICPool *pool.QUIC
+
+	// Session caches: eTLS for DoT/DoH, stdtls for QUIC lines, DTLS
+	// session store for DTLS.
+	TLSSessions  eTLS.ClientSessionCache
+	QUICSessions stdtls.ClientSessionCache
+	DTLSSessions *lrumap.DTLSSessionStore
+}
+
+// Middleware composes behaviour around a Transport.  Middlewares are pure
+// wrappers: they see the exchange in and out and never own per-line
+// resources — pooled sockets, session caches and the like live in the
+// transports behind them, built once by the factories.
+type Middleware func(Transport) Transport
+
+// Chain composes middlewares outermost-first: the first argument wraps
+// everything that follows.
+func Chain(outermost ...Middleware) Middleware {
+	return func(next Transport) Transport {
+		for _, o := range slices.Backward(outermost) {
+			next = o(next)
+		}
+		return next
+	}
+}
