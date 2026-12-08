@@ -3,14 +3,14 @@ module zjdns
 go 1.27.0
 
 require (
-	codeberg.org/miekg/dns v0.6.154-0.20261205120219-92fcf1bcdc6b
+	codeberg.org/miekg/dns v0.6.154-0.20261207105714-2886c3efcbef
 	gitee.com/Trisia/gotlcp v1.6.3
 	github.com/cloudflare/circl v1.6.6-0.20261116231535-31be93db4772
 	github.com/emmansun/gmsm v0.45.5
-	github.com/klauspost/compress v1.20.6-0.20261204100246-fbd9b9834f8c
-	github.com/pion/dtls/v4 v4.0.3-0.20261202055351-aaa6c7c45d5e
-	github.com/quic-go/quic-go v0.66.1-0.20261205115915-b211cd762bf6
-	gitlab.com/go-extension/tls v0.0.0-20261204223101-c4341100dd99
+	github.com/klauspost/compress v1.20.6-0.20261207170759-47aca017e714
+	github.com/pion/dtls/v4 v4.0.3-0.20261206115242-353c578401d4
+	github.com/quic-go/quic-go v0.66.1-0.20261206071657-ec52ba479e7a
+	gitlab.com/go-extension/tls v0.0.0-20261208070423-94c4d2400f17
 	golang.org/x/crypto v0.60.0
 	golang.org/x/net v0.63.0
 	golang.org/x/sync v0.25.0
@@ -39,4 +39,5 @@ require (
 )
 
 replace gitlab.com/go-extension/tls => ./.patched/etls
+
 replace gitee.com/Trisia/gotlcp => ./.patched/gotlcp

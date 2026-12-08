@@ -1,7 +1,5 @@
-codeberg.org/miekg/dns v0.6.154-0.20261205120219-92fcf1bcdc6b h1:ncvTNulKkSUykol+9oDzdnhW0QjHH6nCWMGyJcyt5Do=
-codeberg.org/miekg/dns v0.6.154-0.20261205120219-92fcf1bcdc6b/go.mod h1:GZQYwBsgLFxE+NImBtNZH/eph/CHD8oHuFVGOLHuaos=
-gitee.com/Trisia/gotlcp v1.6.3 h1:a6g00fWcl/sivWqFHU4KLykgFGpDAgbcqVsaFm4YpNw=
-gitee.com/Trisia/gotlcp v1.6.3/go.mod h1:cDmQKRcGK7dB3d4sEZ+RGkY/5iY2ngQwfOj4eE1hiRM=
+codeberg.org/miekg/dns v0.6.154-0.20261207105714-2886c3efcbef h1:k5Vw4TiYX8ZpXr2t9TPrFltlbzuQmUt3lxuCICM7+mk=
+codeberg.org/miekg/dns v0.6.154-0.20261207105714-2886c3efcbef/go.mod h1:GZQYwBsgLFxE+NImBtNZH/eph/CHD8oHuFVGOLHuaos=
 github.com/RyuaNerin/go-krypto v1.3.0 h1:smavTzSMAx8iuVlGb4pEwl9MD2qicqMzuXR2QWp2/Pg=
 github.com/RyuaNerin/go-krypto v1.3.0/go.mod h1:9R9TU936laAIqAmjcHo/LsaXYOZlymudOAxjaBf62UM=
 github.com/RyuaNerin/testingutil v0.1.0 h1:IYT6JL57RV3U2ml3dLHZsVtPOP6yNK7WUVdzzlpNrss=
@@ -16,12 +14,12 @@ github.com/dgryski/go-camellia v0.0.0-20191119043421-69a8a13fb23d h1:CPqTNIigGwe
 github.com/dgryski/go-camellia v0.0.0-20191119043421-69a8a13fb23d/go.mod h1:QX5ZVULjAfZJux/W62Y91HvCh9hyW6enAwcrrv/sLj0=
 github.com/emmansun/gmsm v0.45.5 h1:Y7sM6hcQgppGKNvWGHcGXPI0xKxU98ktxvPJ7h6XSRc=
 github.com/emmansun/gmsm v0.45.5/go.mod h1:1wuVNp9NKEbJxv9bwHFgQdhv62ztAnUIiDqR8uvMau4=
-github.com/klauspost/compress v1.20.6-0.20261204100246-fbd9b9834f8c h1:qCJ94OUW6jJ0a5OR5UgNH7bWZxwdiJVxAfH/0E6n5Fk=
-github.com/klauspost/compress v1.20.6-0.20261204100246-fbd9b9834f8c/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+github.com/klauspost/compress v1.20.6-0.20261207170759-47aca017e714 h1:BNX5pOitlhTX2zVCqyKyN3weAnurkQFnrtG9I6cENxk=
+github.com/klauspost/compress v1.20.6-0.20261207170759-47aca017e714/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/molecule-man/go-brrr v1.3.1 h1:EwaJUzRIlp/dFmIpzq4J17CA5Zi5OHo2vOGmu09hF1w=
 github.com/molecule-man/go-brrr v1.3.1/go.mod h1:7ybW6/7gA3oKY45jOfVNjSJDtrr6ea4tzbsTkjmQDC4=
-github.com/pion/dtls/v4 v4.0.3-0.20261202055351-aaa6c7c45d5e h1:jiIs96LwSEIhHv/IbXyQotR5Iw9RGPYnpAvYxDIWMxE=
-github.com/pion/dtls/v4 v4.0.3-0.20261202055351-aaa6c7c45d5e/go.mod h1:IjY9kBnxuLa5h4ONAb+uf7fkFe108xwiwyaP1qsLVeQ=
+github.com/pion/dtls/v4 v4.0.3-0.20261206115242-353c578401d4 h1:Mdfl1n0ynvLK29wnN/R8g1jd1fLQ1DZo9qUSJJfpQOs=
+github.com/pion/dtls/v4 v4.0.3-0.20261206115242-353c578401d4/go.mod h1:IjY9kBnxuLa5h4ONAb+uf7fkFe108xwiwyaP1qsLVeQ=
 github.com/pion/logging v0.2.4 h1:tTew+7cmQ+Mc1pTBLKH2puKsOvhm32dROumOZ655zB8=
 github.com/pion/logging v0.2.4/go.mod h1:DffhXTKYdNZU+KtJ5pyQDjvOAh/GsNSyv1lbkFbe3so=
 github.com/pion/transport/v5 v5.1.6 h1:UX28ez9Hn1kwiDEfUd4dB5RC7Ufjv/zhZ6PB0EkxEU4=
@@ -32,8 +30,8 @@ github.com/quic-go/go-ossfuzz-seeds v0.1.0 h1:APacT+iIaNF6fd8AGEiN3bT/Jtkd2jz4v4
 github.com/quic-go/go-ossfuzz-seeds v0.1.0/go.mod h1:3IOHRbJIc+L6YKMwfDtJAM9Vj9k0YY4muhuyUYk5tbk=
 github.com/quic-go/qpack v0.6.0 h1:g7W+BMYynC1LbYLSqRt8PBg5Tgwxn214ZZR34VIOjz8=
 github.com/quic-go/qpack v0.6.0/go.mod h1:lUpLKChi8njB4ty2bFLX2x4gzDqXwUpaO1DP9qMDZII=
-github.com/quic-go/quic-go v0.66.1-0.20261205115915-b211cd762bf6 h1:J7q2lMuoAlDdfXyBD7ww6Wm9zyCKAK8+x73OXCrnMaQ=
-github.com/quic-go/quic-go v0.66.1-0.20261205115915-b211cd762bf6/go.mod h1:QyaO5ksEzxyWvUOUJNjuPOeCHrvC+hk7y+b7a8cb/8U=
+github.com/quic-go/quic-go v0.66.1-0.20261206071657-ec52ba479e7a h1:CBz1qocitMLmDF3dBm6ahJTXpXFlGLqMP+1taFlqzF0=
+github.com/quic-go/quic-go v0.66.1-0.20261206071657-ec52ba479e7a/go.mod h1:QyaO5ksEzxyWvUOUJNjuPOeCHrvC+hk7y+b7a8cb/8U=
 github.com/rogpeppe/go-internal v1.15.0 h1:D0RCU5rMAp+SpgkiNdrjfJ+LX4J1M32V2NeCY7EJ6hc=
 github.com/rogpeppe/go-internal v1.15.0/go.mod h1:DrUVZyrJU+txYW5/1kwtXQSMFio52ZOxX7yM1VHvnxs=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
