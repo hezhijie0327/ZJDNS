@@ -141,7 +141,9 @@ func New(handler edns.DNSHandler, trustedProxies []*net.IPNet, cfg *Config) (*Se
 		if f == nil || (f.mode != config.ODoHModeRelay && f.mode != config.ODoHModeDual) {
 			continue
 		}
-		log.Infof("TLS: oDoH (%s) relay target ports: %v", f.name, f.allowPortList())
+		if log.IsDebug() {
+			log.Debugf("TLS: oDoH (%s) relay target ports: %v", f.name, f.allowPortList())
+		}
 		f.relayClient = s.newRelayClient(f)
 		if f.relayAllowPrivate {
 			log.Warnf("TLS: oDoH (%s) relay allows private targets (relay_allow_private) — reachable by any client", f.name)

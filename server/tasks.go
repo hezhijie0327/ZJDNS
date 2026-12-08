@@ -114,7 +114,7 @@ func (s *Server) refreshECSOnce() {
 	}
 	for _, ecs := range ecsList {
 		if ecs != nil {
-			log.Infof("EDNS: refreshed default ECS (RFC 7871): %s/%d", ecs.Address, ecs.SourcePrefix)
+			log.Debugf("EDNS: refreshed default ECS (RFC 7871): %s/%d", ecs.Address, ecs.SourcePrefix)
 		}
 	}
 }

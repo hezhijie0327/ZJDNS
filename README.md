@@ -35,7 +35,7 @@
 | DTLS | 853 | UDP + DTLS 1.2+ | [RFC 8094](docs/rfc/rfc8094.txt) |
 | DTLCP | 853 | UDP + SM2/SM3/SM4 | GM/T 0128-2023 |
 
-端口全部可配；同一端口多协议共享（TCP 443 = DoH + DoH-TLCP + DNSCrypt，UDP 443 = DoH3，TCP 853 = DoT + TLCP DoT，UDP 853 = DoQ + DTLS + DTLCP），可共享组合由描述符表的 demux 拓扑静态判定，校验器拒绝非法组合。oDoH 服务端是三个独立站点，在 `server.listeners[]` 里声明：`odoh` 条目（端口独立时绑独立 TLS 监听）或 `odoh` rider 挂到 `https` / `http3` / `http-tlcp` 监听上——搭车在 schema 里显式声明，不做端口相等推断。各站点独立控制启停与 mode/路径/relay 策略；三家族共享一份 HPKE 身份（`certificate.odoh`）。
+端口全部可配；同一端口多协议共享（TCP 443 = DoH + DoH-TLCP + DNSCrypt，UDP 443 = DoH3，TCP 853 = DoT + TLCP DoT，UDP 853 = DoQ + DTLS + DTLCP），可共享组合由描述符表的 demux 拓扑静态判定，校验器拒绝非法组合。oDoH 服务端是三个独立站点，在 `server.listeners[]` 里声明：`odoh` 条目（端口独立时绑独立 TLS 监听）或 `odoh` rider 挂到 `https` / `http3` / `http-tlcp` 监听上——搭车在 schema 里显式声明，不做端口相等推断。各站点独立控制启停与 mode/`paths{}`/`relay{}` 策略；三家族共享一份 HPKE 身份（`certificate.odoh`）。匿名 DNSCrypt 的服务端 relay 同样是 rider：`anonymized` 挂到 `dnscrypt` 监听（`mode: dual` 与解析并存，`mode: relay` 为纯 relay）。
 
 ### 隐私与匿名
 
@@ -90,7 +90,7 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT         # DNSCrypt 证书
 
 ### 服务端监听（listeners[]）
 
-每个条目 = 一个监听器：`proto` 选协议（描述符表见 `config/protocol.go`——它是校验与装配的唯一协议知识源）、`port` 缺省取协议默认、HTTP 族可配 `path`。两个监听器可共享一个端口（描述符 `Shares` 拓扑判定，如 TCP 443 的 DoH 锚定组）；rider 以 `riders[]` 显式挂载（oDoH 挂上 `https` / `http3` / `http-tlcp` 即服务对应家族，无需端口推断）。
+每个条目 = 一个监听器：`proto` 选协议（描述符表见 `config/protocol.go`——它是校验与装配的唯一协议知识源）、`port` 缺省取协议默认、HTTP 族可配 `path`。两个监听器可共享一个端口（描述符 `Shares` 拓扑判定，如 TCP 443 的 DoH 锚定组）；rider 以 `riders[]` 显式挂载（oDoH 挂上 `https` / `http3` / `http-tlcp` 即服务对应家族；`anonymized` 挂上 `dnscrypt` 即启用匿名 relay——省略 `relay{}` 块 = 默认策略：443-only 目标、仅公网；无需端口推断）。
 
 ```json
 { "proto": "https", "port": "443", "path": "/dns-query",
@@ -110,7 +110,6 @@ dig @127.0.0.1 -p 443 2.dnscrypt-cert.example.com TXT         # DNSCrypt 证书
 | `server_name` | TLS SNI / DNSCrypt provider name（安全协议必填） |
 | `public_key` | DNSCrypt 公钥（hex；stamp 形式自动填充） |
 | `pqdnscrypt` / `ephemeral_keys` | PQ 严格模式（`true` = 拒绝 Classical 回退，§11.9；默认 `false`） / 每查询 X25519 前向安全（默认 `true`） |
-| `relay` | oDoH relay URI 模板（`{?targethost,targetpath}`） |
 | `relay` | 上游 relay 跳：oDoH relay URI 模板（`{?targethost,targetpath}`）或匿名 DNSCrypt relay（`IP:port` / `host:port` / `sdns://` relay stamp）——两协议同名字段 |
 | `proxy` | SOCKS5：`socks5://[user:pass@]host:port` |
 | `fallback` | 兜底上游（见特性） |

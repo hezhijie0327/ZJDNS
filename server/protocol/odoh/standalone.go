@@ -99,7 +99,7 @@ func (s *Standalone) Start(ctx context.Context) error {
 			return nil
 		})
 	}
-	log.Infof("TLS: oDoH standalone listener started on %v", addrs)
+	log.Infof("TLS: oDoH server started on %v", addrs)
 	select {
 	case <-ctx.Done():
 	case <-s.ctx.Done():
@@ -109,7 +109,7 @@ func (s *Standalone) Start(ctx context.Context) error {
 
 // Shutdown drains the HTTP servers and closes the listeners.
 func (s *Standalone) Shutdown(_ context.Context) error {
-	s.cancel(errors.New("oDoH standalone listener shutdown"))
+	s.cancel(errors.New("oDoH server shutdown"))
 	s.mu.Lock()
 	listeners := append([]net.Listener(nil), s.listeners...)
 	servers := append([]*http.Server(nil), s.servers...)
@@ -120,8 +120,8 @@ func (s *Standalone) Shutdown(_ context.Context) error {
 		cancel()
 	}
 	for _, l := range listeners {
-		zdnsutil.CloseWithLog(l, "oDoH standalone listener", "TLS")
+		zdnsutil.CloseWithLog(l, "oDoH server", "TLS")
 	}
-	log.Infof("TLS: oDoH standalone listener shut down")
+	log.Infof("TLS: oDoH server shut down")
 	return nil
 }

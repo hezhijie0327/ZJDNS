@@ -8,8 +8,6 @@ import (
 	_ "net/http/pprof" //nolint:gosec // G108: pprof is off unless configured
 	"slices"
 	"sort"
-	"strconv"
-	"strings"
 	"time"
 	"zjdns/config"
 	"zjdns/internal/log"
@@ -225,7 +223,7 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 			log.Infof("TLS: oDoH served on the DoH listener (port %s, mode %s, target %s)", st.Port, st.Mode, st.TargetPath)
 		}
 		if st := s.odoh.QUICStatus(); st.Enabled {
-			log.Infof("TLS: oDoH3 served on the DoH3 listener (mode %s, target %s)", st.Mode, st.TargetPath)
+			log.Infof("TLS: oDoH3 served on the DoH3 listener (port %s, mode %s, target %s)", st.Port, st.Mode, st.TargetPath)
 		}
 		tlsSrv, err := tls.New(h, &tlsCfg)
 		if err != nil {
@@ -294,9 +292,9 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 			}
 			relayMode = m.Mode
 			if m.Mode == "relay" {
-				log.Infof("DNSCRYPT: anonymized relay on port %s (pure relay mode — regular queries refused)", cfg.ListenerPort(config.ProtoDNSCrypt))
+				log.Infof("DNSCRYPT: anonymized relay served on the dnscrypt listener (port %s, mode relay) — regular queries refused", cfg.ListenerPort(config.ProtoDNSCrypt))
 			} else {
-				log.Infof("DNSCRYPT: anonymized relay on port %s (mode dual — target ports %s)", cfg.ListenerPort(config.ProtoDNSCrypt), relayPortSummary(relayPolicy))
+				log.Infof("DNSCRYPT: anonymized relay served on the dnscrypt listener (port %s, mode dual, target ports %v)", cfg.ListenerPort(config.ProtoDNSCrypt), relayPortList(relayPolicy))
 			}
 		}
 		dnscryptSrv, err := serverdnscrypt.New(&cfg.Server.Certificate.DNSCrypt, relayPolicy, relayMode, cfg.ListenerPort(config.ProtoDNSCrypt), providerName, s.stateNS.dnscrypt)
@@ -448,17 +446,13 @@ func odohRotationPeriod(v string) time.Duration {
 	return d
 }
 
-// relayPortSummary renders the relay target-port allowlist for the
-// startup log: the explicit entries, or the 443 default.
-func relayPortSummary(p *config.RelayPolicy) string {
+// relayPortList renders the resolved relay target-port allowlist for the
+// startup log: the explicit entries, or the shared 443 default.
+func relayPortList(p *config.RelayPolicy) []int {
 	if p == nil || len(p.AllowPorts) == 0 {
-		return "443 (default)"
+		return config.DefaultRelayAllowPorts
 	}
-	parts := make([]string, 0, len(p.AllowPorts))
-	for _, port := range p.AllowPorts {
-		parts = append(parts, strconv.Itoa(port))
-	}
-	return strings.Join(parts, ",")
+	return p.AllowPorts
 }
 
 // listenerEndpoint returns the HTTP query path of an HTTP-family listener
