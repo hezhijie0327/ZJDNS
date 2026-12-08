@@ -33,6 +33,12 @@ import (
 	zdnsutil "zjdns/internal/dnsutil"
 	transport "zjdns/server/transport"
 
+	_ "zjdns/server/transport/dnscrypt"
+	_ "zjdns/server/transport/odoh"
+	_ "zjdns/server/transport/plain"
+	_ "zjdns/server/transport/tlcp"
+	_ "zjdns/server/transport/tls"
+
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
 )

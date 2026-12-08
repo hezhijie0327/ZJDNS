@@ -469,3 +469,20 @@ func (l *ListenerConfig) Rider(name string) *RiderMount {
 	}
 	return nil
 }
+
+// ListenerPort returns the effective bind port for proto — the descriptor
+// default applied when the entry omits port, "" when the listener is
+// absent.  Nil-safe for call sites that check enablement by emptiness.
+func (c *ServerConfig) ListenerPort(proto string) string {
+	l := c.Listener(proto)
+	if l == nil {
+		return ""
+	}
+	if l.Port != "" {
+		return l.Port
+	}
+	if d, ok := Protocol(proto); ok {
+		return d.DefaultPort
+	}
+	return ""
+}

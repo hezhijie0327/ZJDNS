@@ -38,7 +38,7 @@ func New(cfg *config.ServerConfig) *Server {
 // Start binds UDP and TCP sockets and starts DNS listeners.  UDP runs on the
 // miekg/dns listener; TCP uses the hand-rolled pipelining loop (tcp.go).
 func (s *Server) Start(g Group, ctx context.Context, udpHandler dns.Handler, tcpHandler edns.DNSHandler) error {
-	log.Debugf("PLAIN: starting listeners (UDP=%s TCP=%s)", s.config.Listener("udp").Port, s.config.Listener("tcp").Port)
+	log.Debugf("PLAIN: starting listeners (UDP=%s TCP=%s)", s.config.ListenerPort(config.ProtoUDP), s.config.ListenerPort(config.ProtoTCP))
 	if err := s.startUDP(g, ctx, udpHandler); err != nil {
 		return err
 	}

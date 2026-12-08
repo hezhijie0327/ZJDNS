@@ -16,11 +16,11 @@ import (
 // the shared RFC 7766 stream loop (pooled frame buffers, a dedicated writer
 // goroutine, bounded per-query workers).
 func (s *Server) startTCP(g Group, ctx context.Context, handler edns.DNSHandler) error {
-	if s.config.Listener("tcp").Port == "" {
+	if s.config.ListenerPort(config.ProtoTCP) == "" {
 		return nil
 	}
 
-	addrs, err := zdnsutil.ResolveBindAddrs("tcp", s.config.Listener("tcp").Port)
+	addrs, err := zdnsutil.ResolveBindAddrs("tcp", s.config.ListenerPort(config.ProtoTCP))
 	if err != nil {
 		return fmt.Errorf("TCP address resolution: %w", err)
 	}
