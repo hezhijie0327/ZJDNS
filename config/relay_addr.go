@@ -1,17 +1,22 @@
-// The shared relay target-address gate: ONE implementation consumed by
+// The shared relay target-address floor: ONE implementation consumed by
 // both relay roles (the Anonymized DNSCrypt relay, draft-denis-dprive-
-// dnscrypt §10.3, and the oDoH relay, RFC 9230) so their destination
-// policies cannot drift.  The semantics follow the draft's relay MUST
-// list — the stricter of the two roles' historical behaviors:
+// dnscrypt §10.3, and the oDoH relay, RFC 9230) through
+// CompiledRelayPolicy, so their destination policies cannot drift.  The
+// semantics follow the draft's relay MUST list, applied to the DEFAULT
+// posture (no allow entry matched the target — an explicit
+// addresses.allow entry admits its addresses outright, ACL allow-wins):
 //
-//   - always rejected: invalid, unspecified, multicast, link-local, and
-//     the §10.3 special-use table (documentation, benchmarking, shared
-//     address space, reserved, IETF protocol assignments, deprecated
-//     6to4, AS112) — unroutable or locally-ranged by definition, NOT
-//     merely private, so the private-targets opt-in never admits them;
-//   - rejected unless allow_private_targets: loopback and RFC 1918 / ULA
-//     lab nets (the explicit opt-in — loopback included, which is what
-//     makes single-host interop loops testable).
+//   - always rejected by the default posture: invalid, unspecified,
+//     multicast, link-local, and the §10.3 special-use table
+//     (documentation, benchmarking, shared address space, reserved,
+//     IETF protocol assignments, deprecated 6to4, AS112) — unroutable
+//     or locally-ranged by definition; an explicit allow entry admits
+//     such an address outright (the operator's declared risk
+//     acceptance), and there is no blanket experiment switch;
+//   - rejected by the default posture unless the target allowlist
+//     admits them: loopback and RFC 1918 / ULA lab nets
+//     (relay.addresses.allow entries — the explicit opt-in; loopback
+//     inclusion is what makes single-host interop loops testable).
 
 package config
 
@@ -27,8 +32,9 @@ type relayTargetDeniedError struct {
 }
 
 // relaySpecialUseTargetPrefixes is the §10.3 special-use table: always
-// rejected, regardless of the private-targets opt-in.  Mirrored from the
-// anonymized DNSCrypt relay's reference behavior.
+// rejected for a relay target, regardless of any allowlist entry or the
+// lifted only by an explicit allow entry.  Mirrored from the anonymized DNSCrypt
+// relay's reference behavior.
 var relaySpecialUseTargetPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),       // this network (0.0.0.0 itself is caught by IsUnspecified)
 	netip.MustParsePrefix("192.0.2.0/24"),    // documentation TEST-NET-1 (RFC 5737 §3.1)
@@ -50,8 +56,8 @@ func (e relayTargetDeniedError) Error() string {
 }
 
 // IsSpecialUseRelayTarget reports whether ip falls inside one of the
-// §10.3 special-use ranges — always rejected for a relay target,
-// regardless of the private-targets opt-in.
+// §10.3 special-use ranges — always rejected for a relay target until
+// the any_target switch lifts the floor entirely.
 func IsSpecialUseRelayTarget(ip netip.Addr) bool {
 	for _, pfx := range relaySpecialUseTargetPrefixes {
 		if pfx.Contains(ip.Unmap()) {
@@ -61,23 +67,17 @@ func IsSpecialUseRelayTarget(ip netip.Addr) bool {
 	return false
 }
 
-// CheckRelayTarget applies the shared relay destination policy to one
-// candidate address.  A nil error admits the dial; the error text is the
-// gate's reason for the relay's own logging.  nil policy = the defaults
-// (public unicast only, outside the §10.3 table).
-func CheckRelayTarget(ip netip.Addr, policy *RelayPolicy) error {
-	allowPrivate := policy != nil && policy.AllowPrivateTargets
-	allowAny := policy != nil && policy.AllowAnyTarget
-	if !allowAny {
-		if !ip.IsValid() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
-			return relayTargetDeniedError{ip: ip, reason: "not a routable unicast address"}
-		}
-		if IsSpecialUseRelayTarget(ip) {
-			return relayTargetDeniedError{ip: ip, reason: "special-use range (draft §10.3)"}
-		}
+// checkRelayFloor applies the always-rejected address floor of the
+// default posture to one candidate target: invalid, unspecified,
+// multicast, link-local and the §10.3 special-use table.  A nil error
+// sends the candidate on to the private/loopback half of the default
+// posture (CompiledRelayPolicy.CheckAddress).
+func checkRelayFloor(ip netip.Addr) error {
+	if !ip.IsValid() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
+		return relayTargetDeniedError{ip: ip, reason: "not a routable unicast address"}
 	}
-	if !allowPrivate && !allowAny && (ip.IsLoopback() || ip.IsPrivate()) {
-		return relayTargetDeniedError{ip: ip, reason: "private address (allow_private_targets opts in)"}
+	if IsSpecialUseRelayTarget(ip) {
+		return relayTargetDeniedError{ip: ip, reason: "special-use range (draft §10.3)"}
 	}
 	return nil
 }

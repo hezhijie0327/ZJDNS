@@ -2,9 +2,12 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"slices"
+	"strconv"
+	"strings"
 
 	zdnsutil "zjdns/internal/dnsutil"
 )
@@ -125,41 +128,73 @@ type ODoHPaths struct {
 }
 
 // RelayPolicy is the shared relay forwarding policy: what a relay may
-// forward to and under which relaxation.  oDoH (RFC 9230) and the
-// Anonymized DNSCrypt relay (draft-denis-dprive-dnscrypt §10) consume the
-// same vocabulary — the gates differ only by transport: skip_tls_verify
-// applies to the oDoH relay's HTTPS hop (the DNSCrypt hop is plain UDP and
-// ignores it), the remaining gates are transport-neutral.
+// forward to.  oDoH (RFC 9230) and the Anonymized DNSCrypt relay
+// (draft-denis-dprive-dnscrypt §10) consume the same vocabulary — the
+// gates differ only by transport: skip_tls_verify applies to the oDoH
+// relay's HTTPS hop (the DNSCrypt hop is plain UDP and ignores it), the
+// remaining gates are transport-neutral.  Both the vocabulary AND the
+// conflict semantics are the ACL's (config.ACLSettings): allow wins —
+// an allow entry admits its targets outright, deny entries shape the
+// default posture but cannot veto an explicit allow entry.  The one
+// deliberate divergence from the ACL: the DEFAULT posture (no list
+// matched) stays fail-closed — public global unicast only, the §10.3
+// special-use table and private/loopback ranges rejected, 443 only — an
+// unconfigured relay must not become a public-internet port prober.
+// The experiment posture is simply a wide allow entry ("0.0.0.0/0",
+// "::/0") — visible in the list instead of hidden in a boolean.
 type RelayPolicy struct {
-	// AllowPorts is the explicit target-port allowlist.  Empty means the
-	// default (443 only): an unrestricted relay doubles as a
-	// public-internet port prober.  Explicit entries replace the default
-	// (fail-closed).
-	AllowPorts []int `json:"allow_ports,omitzero"`
-	// AllowNonReservedPorts admits any target port >= 1024 (coarser than
-	// AllowPorts; both are honored when both are set).
-	AllowNonReservedPorts bool `json:"allow_non_reserved_ports,omitzero"`
-	// AllowPrivateTargets lifts the public-address requirement for relay
-	// targets — loopback, RFC 1918 and IPv6 ULA lab nets become reachable
-	// through the relay.  For tests and lab topologies; a production
-	// relay must not forward into private networks (SSRF-style
-	// reachability).
-	AllowPrivateTargets bool `json:"allow_private_targets,omitzero"`
-	// AllowAnyTarget lifts EVERY target restriction: CGN / shared-address
-	// space (RFC 6598 — the Cloudflare WARP range), link-local, reserved
-	// and the other §10.3 special-use ranges all become forwardable, and
-	// the port gate opens to every port.  Strictly an experiment switch —
-	// the draft names these ranges as relay MUST-rejects — and
-	// blacklisted_ips still wins: the deny list applies on top of every
-	// relaxation.
-	AllowAnyTarget bool `json:"allow_any_target,omitzero"`
-	// BlacklistedIPs are never accepted as relay targets (CIDR prefix or
-	// bare IP), even under AllowPrivateTargets.
-	BlacklistedIPs []string `json:"blacklisted_ips,omitzero"`
+	// Ports is the target-port policy: allow wins over deny (ACL-style);
+	// an empty allow list compiles the fail-closed 443 default.
+	Ports *RelayPorts `json:"ports,omitzero"`
+	// Addresses is the target-address policy: allow wins over deny
+	// (ACL-style) — a listed prefix admits its addresses outright,
+	// including private, loopback, CGN and the other §10.3 special-use
+	// ranges (an explicit allow entry is an explicit risk acceptance).
+	// An empty allow list means the default posture: public global
+	// unicast only (private and loopback ranges stay denied until
+	// listed — the former allow_private_targets opt-in, now an explicit
+	// prefix).
+	Addresses *RelayAddresses `json:"addresses,omitzero"`
 	// SkipTLSVerify disables target certificate verification on the relay
 	// hop (oDoH only).  Client privacy is unaffected either way — the
 	// relay only ever carries HPKE ciphertext.
 	SkipTLSVerify bool `json:"skip_tls_verify,omitzero"`
+}
+
+// RelayPorts is the relay target-port policy block.
+type RelayPorts struct {
+	// Allow is the explicit target-port allowlist.  Empty means the
+	// default (443 only): an unrestricted relay doubles as a
+	// public-internet port prober.  Explicit entries replace the default
+	// (fail-closed) and win over deny entries (ACL allow-wins); the
+	// widest legal entry "1-65535" opens every port deliberately.
+	Allow []RelayPort `json:"allow,omitzero"`
+	// Deny is the target-port denylist: it refuses ports under the
+	// default posture, but an explicit allow entry overrides it.
+	Deny []RelayPort `json:"deny,omitzero"`
+}
+
+// RelayPort is one target-port allow/deny entry: a single port (a JSON
+// number, or its string form) or an inclusive range string ("1000-2000").
+// Both bounds must be real port numbers (1-65535) and lo <= hi — "1-65535"
+// is the widest legal entry.
+type RelayPort struct {
+	Lo uint16 `json:"-"`
+	Hi uint16 `json:"-"`
+}
+
+// RelayAddresses is the relay target-address policy block.  Entries are
+// CIDR prefixes or bare IPs.
+type RelayAddresses struct {
+	// Allow is the target-address allowlist: a listed prefix admits its
+	// addresses outright (ACL allow-wins) — private, loopback, CGN and
+	// the other §10.3 special-use ranges included.  A non-empty list
+	// also default-denies every unlisted address.
+	Allow []string `json:"allow,omitzero"`
+	// Deny is the target-address denylist (the former blacklisted_ips):
+	// it refuses addresses under the default posture, but an explicit
+	// allow entry overrides it (ACL allow-wins).
+	Deny []string `json:"deny,omitzero"`
 }
 
 // CertificateSettings holds the unified TLS, TLCP, and DNSCrypt certificate and key
@@ -425,6 +460,60 @@ const (
 )
 
 const DNSCryptV2Prefix = "2.dnscrypt-cert."
+
+// UnmarshalJSON parses a number or a "N" / "N-M" string entry.
+func (p *RelayPort) UnmarshalJSON(data []byte) error {
+	text := strings.TrimSpace(string(data))
+	text = strings.Trim(text, `"`)
+	if text == "" {
+		return errors.New("relay port entry is empty")
+	}
+	loStr, hiStr, isRange := strings.Cut(text, "-")
+	lo, err := parseRelayPortNumber(strings.TrimSpace(loStr))
+	if err != nil {
+		return err
+	}
+	hi := lo
+	if isRange {
+		if hi, err = parseRelayPortNumber(strings.TrimSpace(hiStr)); err != nil {
+			return err
+		}
+		if hi < lo {
+			return fmt.Errorf("relay port range %q: upper bound below lower bound", text)
+		}
+	}
+	p.Lo, p.Hi = lo, hi
+	return nil
+}
+
+// MarshalJSON renders a single port as a JSON number, a range as a
+// "lo-hi" string.
+func (p RelayPort) MarshalJSON() ([]byte, error) {
+	if p.Lo == p.Hi {
+		return []byte(strconv.Itoa(int(p.Lo))), nil
+	}
+	return []byte(fmt.Sprintf(`"%d-%d"`, p.Lo, p.Hi)), nil
+}
+
+// String renders the entry for logs: "443" or "1000-2000".
+func (p RelayPort) String() string {
+	if p.Lo == p.Hi {
+		return strconv.Itoa(int(p.Lo))
+	}
+	return fmt.Sprintf("%d-%d", p.Lo, p.Hi)
+}
+
+// parseRelayPortNumber parses one port number (1-65535).
+func parseRelayPortNumber(text string) (uint16, error) {
+	n, err := strconv.Atoi(text)
+	if err != nil {
+		return 0, fmt.Errorf("relay port entry %q is not a port number", text)
+	}
+	if n < 1 || n > 65535 {
+		return 0, fmt.Errorf("relay port entry %d is not a port number (1-65535)", n)
+	}
+	return uint16(n), nil
+}
 
 // AggressiveNSECEnabled resolves the RFC 8198 toggle (default true).
 // targetPath returns the target endpoint path (the default applied).

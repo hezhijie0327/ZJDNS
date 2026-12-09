@@ -39,7 +39,11 @@ func odohTestRoots(servers ...*httptest.Server) *x509.CertPool {
 // keeps the system trust store, so self-signed targets fail verification.
 func newODoHRelayTestServer(t *testing.T, roots *x509.CertPool, allowPrivate, skipVerify bool) *Service {
 	t.Helper()
-	targets, err := (&config.RelayPolicy{AllowPrivateTargets: allowPrivate}).Compile()
+	policy := &config.RelayPolicy{}
+	if allowPrivate {
+		policy.Addresses = &config.RelayAddresses{Allow: []string{"127.0.0.0/8", "::1"}}
+	}
+	targets, err := policy.Compile()
 	if err != nil {
 		t.Fatalf("relay policy: %v", err)
 	}
@@ -74,7 +78,15 @@ func odohTestAllowTargetPort(t *testing.T, s *Service, allowPrivate bool, hopHos
 	}
 	ports := append([]int(nil), config.DefaultRelayAllowPorts...)
 	ports = append(ports, n)
-	targets, err := (&config.RelayPolicy{AllowPrivateTargets: allowPrivate, AllowPorts: ports}).Compile()
+	allow := make([]config.RelayPort, len(ports))
+	for i, v := range ports {
+		allow[i] = config.RelayPort{Lo: uint16(v), Hi: uint16(v)} //nolint:gosec // G115: SplitHostPort/Atoi-bounded ports
+	}
+	policy := &config.RelayPolicy{Ports: &config.RelayPorts{Allow: allow}}
+	if allowPrivate {
+		policy.Addresses = &config.RelayAddresses{Allow: []string{"127.0.0.0/8", "::1"}}
+	}
+	targets, err := policy.Compile()
 	if err != nil {
 		t.Fatalf("relay policy: %v", err)
 	}
@@ -224,9 +236,19 @@ func TestOdohParseHopHost(t *testing.T) {
 }
 
 // TestOdohCheckHopAddr pins the shared relay destination policy address by
-// address — through the same gate (config.CheckRelayTarget) the DNSCrypt
-// relay runs, including the TEST-NET and CGN entries of the §10.3 table.
+// address — through the same compiled gate (config.CompiledRelayPolicy)
+// the DNSCrypt relay runs, including the TEST-NET and CGN entries of the
+// §10.3 table.
 func TestOdohCheckHopAddr(t *testing.T) {
+	gate := func(t *testing.T, p *config.RelayPolicy) *config.CompiledRelayPolicy {
+		t.Helper()
+		c, err := p.Compile()
+		if err != nil {
+			t.Fatalf("compile: %v", err)
+		}
+		return c
+	}
+	def := gate(t, &config.RelayPolicy{})
 	denied := []string{
 		"127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "0.0.0.0",
 		"224.0.0.1", "255.255.255.255", "100.64.0.1", "100.100.100.200", "100.127.255.254",
@@ -234,35 +256,49 @@ func TestOdohCheckHopAddr(t *testing.T) {
 		"::1", "::", "fd00::1", "fe80::1", "ff02::1", "::ffff:127.0.0.1", "::ffff:100.100.100.200",
 	}
 	for _, s := range denied {
-		if err := config.CheckRelayTarget(netip.MustParseAddr(s), nil); err == nil {
-			t.Errorf("CheckRelayTarget(%s) = nil, want denied", s)
+		if err := def.CheckAddress(netip.MustParseAddr(s)); err == nil {
+			t.Errorf("CheckAddress(%s) = nil, want denied", s)
 		}
 	}
 	allowed := []string{"1.1.1.1", "8.8.8.8", "100.63.255.255", "100.128.0.1", "2606:4700::1111", "::ffff:1.1.1.1"}
 	for _, s := range allowed {
-		if err := config.CheckRelayTarget(netip.MustParseAddr(s), nil); err != nil {
-			t.Errorf("CheckRelayTarget(%s) = %v, want allowed", s, err)
+		if err := def.CheckAddress(netip.MustParseAddr(s)); err != nil {
+			t.Errorf("CheckAddress(%s) = %v, want allowed", s, err)
 		}
 	}
-	// The opt-ins: allow_private_targets admits the lab nets and loopback
-	// (never link-local or the special-use table); allow_any_target lifts
-	// everything — the WARP range included.
-	anyPolicy := &config.RelayPolicy{AllowAnyTarget: true}
+	// The opt-ins: the address allowlist admits the lab nets and loopback
+	// by listing them (never link-local or the special-use floor); a wide
+	// allow entry (/0) lifts everything — the WARP range included.
+	wide := gate(t, &config.RelayPolicy{Addresses: &config.RelayAddresses{
+		Allow: []string{"0.0.0.0/0", "::/0"},
+	}})
 	for _, s := range []string{"100.64.0.1", "169.254.169.254", "192.0.2.1", "127.0.0.1"} {
-		if err := config.CheckRelayTarget(netip.MustParseAddr(s), anyPolicy); err != nil {
-			t.Errorf("CheckRelayTarget(%s, any) = %v, want allowed", s, err)
+		if err := wide.CheckAddress(netip.MustParseAddr(s)); err != nil {
+			t.Errorf("CheckAddress(%s, /0 allow) = %v, want allowed", s, err)
 		}
 	}
-	private := &config.RelayPolicy{AllowPrivateTargets: true}
+	lab := gate(t, &config.RelayPolicy{Addresses: &config.RelayAddresses{
+		Allow: []string{"127.0.0.0/8", "10.0.0.0/8"},
+	}})
 	for _, s := range []string{"127.0.0.1", "10.0.0.1"} {
-		if err := config.CheckRelayTarget(netip.MustParseAddr(s), private); err != nil {
-			t.Errorf("CheckRelayTarget(%s, private) = %v, want allowed", s, err)
+		if err := lab.CheckAddress(netip.MustParseAddr(s)); err != nil {
+			t.Errorf("CheckAddress(%s, allow) = %v, want allowed", s, err)
 		}
 	}
+	// Unlisted addresses default-deny under a non-empty allow list.
 	for _, s := range []string{"100.64.0.1", "169.254.169.254", "192.0.2.1"} {
-		if err := config.CheckRelayTarget(netip.MustParseAddr(s), private); err == nil {
-			t.Errorf("CheckRelayTarget(%s, private) = nil, want denied", s)
+		if err := lab.CheckAddress(netip.MustParseAddr(s)); err == nil {
+			t.Errorf("CheckAddress(%s, allow) = nil, want denied", s)
 		}
+	}
+	// An explicit allow entry admits its addresses outright — the CGN /
+	// WARP range included (the operator declaring it reachable declares
+	// it for every relay client).
+	cgnAllow := gate(t, &config.RelayPolicy{Addresses: &config.RelayAddresses{
+		Allow: []string{"100.64.0.0/10"},
+	}})
+	if err := cgnAllow.CheckAddress(netip.MustParseAddr("100.100.100.200")); err != nil {
+		t.Errorf("CheckAddress(100.100.100.200, cgn allow) = %v, want allowed", err)
 	}
 }
 

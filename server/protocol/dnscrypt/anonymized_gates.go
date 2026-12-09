@@ -30,15 +30,12 @@ type relayGate struct {
 // defaultRelayGates builds the standard chain.
 func defaultRelayGates() []relayGate {
 	return []relayGate{
-		{"global-address", func(c *relayCheck) string {
+		{"target-address", func(c *relayCheck) string {
+			// The shared compiled gate: deny list, the always-rejected
+			// §10.3 floor, and the target allowlist — the error IS the
+			// reason (denied-by-deny-list vs special-use vs not-in-allow).
 			if err := c.r.policy.CheckAddress(c.target); err != nil {
 				return fmt.Sprintf("target denied by the destination policy: %v", err)
-			}
-			return ""
-		}},
-		{"blacklist", func(c *relayCheck) string {
-			if c.r.policy.IsBlacklisted(c.target) {
-				return fmt.Sprintf("target %s blacklisted", c.target)
 			}
 			return ""
 		}},

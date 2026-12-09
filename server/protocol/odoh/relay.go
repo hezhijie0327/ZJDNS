@@ -303,11 +303,10 @@ func (s *Service) resolveTarget(ctx context.Context, name string, f *familyState
 		return netip.Addr{}, fmt.Errorf("%w: empty target host", errTargetDenied)
 	}
 	if ip, err := netip.ParseAddr(name); err == nil {
+		// One gate: deny list, §10.3 floor, allowlist — the error carries
+		// which half rejected.
 		if err := f.relayTargets.CheckAddress(ip.Unmap()); err != nil {
 			return netip.Addr{}, errors.Join(errTargetDenied, err)
-		}
-		if f.relayTargets.IsBlacklisted(ip.Unmap()) {
-			return netip.Addr{}, fmt.Errorf("%w: %s is blacklisted", errTargetDenied, ip)
 		}
 		return ip, nil
 	}
@@ -320,9 +319,8 @@ func (s *Service) resolveTarget(ctx context.Context, name string, f *familyState
 	}
 	for _, ip := range ips {
 		a, _ := netip.AddrFromSlice(ip)
-		// blacklisted_ips applies to every candidate — the shared deny
-		// list, never relaxed by the private-targets opt-in.
-		if f.relayTargets.CheckAddress(a.Unmap()) != nil || f.relayTargets.IsBlacklisted(a.Unmap()) {
+		// One gate per candidate: deny list, §10.3 floor, allowlist.
+		if f.relayTargets.CheckAddress(a.Unmap()) != nil {
 			continue
 		}
 		return a, nil

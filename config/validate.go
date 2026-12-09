@@ -246,12 +246,32 @@ func validateListeners(cfg *ServerConfig) error {
 	return nil
 }
 
-// validateRelayPolicy checks the shared relay forwarding policy: the
-// blacklist entries must parse as CIDR prefixes or bare IPs.
+// validateRelayPolicy checks the shared relay forwarding policy: port
+// entries must be port numbers, address entries must parse as CIDR
+// prefixes or bare IPs.
 func validateRelayPolicy(field string, p *RelayPolicy) error {
-	for _, b := range p.BlacklistedIPs {
-		if _, _, err := net.ParseCIDR(b); err != nil && net.ParseIP(b) == nil {
-			return fmt.Errorf("%s.blacklisted_ips: %q is neither a CIDR prefix nor an IP", field, b)
+	if p.Ports != nil {
+		for _, list := range []struct {
+			name  string
+			ports []RelayPort
+		}{{"allow", p.Ports.Allow}, {"deny", p.Ports.Deny}} {
+			for _, r := range list.ports {
+				if r.Lo < 1 || r.Lo > r.Hi {
+					return fmt.Errorf("%s.ports.%s: %s is not a valid port entry (1-65535, lo <= hi)", field, list.name, r.String())
+				}
+			}
+		}
+	}
+	if p.Addresses != nil {
+		for _, list := range []struct {
+			name    string
+			entries []string
+		}{{"allow", p.Addresses.Allow}, {"deny", p.Addresses.Deny}} {
+			for _, entry := range list.entries {
+				if _, _, err := net.ParseCIDR(entry); err != nil && net.ParseIP(entry) == nil {
+					return fmt.Errorf("%s.addresses.%s: %q is neither a CIDR prefix nor an IP", field, list.name, entry)
+				}
+			}
 		}
 	}
 	return nil

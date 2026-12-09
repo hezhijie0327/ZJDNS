@@ -168,12 +168,16 @@
         "port": "10445",
         "proto": "odoh",
         "relay": {
-          "allow_ports": [
-            443
-          ],
-          "blacklisted_ips": [
-            "100.64.0.0/10"
-          ]
+          "addresses": {
+            "deny": [
+              "100.64.0.0/10"
+            ]
+          },
+          "ports": {
+            "allow": [
+              443
+            ]
+          }
         }
       },
       {
@@ -207,13 +211,17 @@
             "mode": "dual",
             "name": "anonymized",
             "relay": {
-              "allow_ports": [
-                443,
-                53
-              ],
-              "blacklisted_ips": [
-                "100.64.0.0/10"
-              ]
+              "addresses": {
+                "deny": [
+                  "100.64.0.0/10"
+                ]
+              },
+              "ports": {
+                "allow": [
+                  443,
+                  53
+                ]
+              }
             }
           }
         ]

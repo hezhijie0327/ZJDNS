@@ -87,7 +87,7 @@ func relayClient(t *testing.T) *net.UDPConn {
 // and an unknown mode is a construction error.
 func TestNew_AnonymizedMode(t *testing.T) {
 	certCfg := testCfg()
-	policy := &config.RelayPolicy{AllowNonReservedPorts: true}
+	policy := &config.RelayPolicy{}
 	if _, err := New(certCfg, policy, "", "0", "2.dnscrypt-cert.example.com", nil); err != nil {
 		t.Errorf("empty mode must default to dual: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestNew_AnonymizedMode(t *testing.T) {
 // branch still works (covered by the shared-path tests above).
 func TestPureRelayRefusesRegularQueries(t *testing.T) {
 	certCfg := testCfg()
-	srv, err := New(certCfg, &config.RelayPolicy{AllowNonReservedPorts: true}, "relay", "0", "2.dnscrypt-cert.example.com", nil)
+	srv, err := New(certCfg, &config.RelayPolicy{}, "relay", "0", "2.dnscrypt-cert.example.com", nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -137,6 +137,24 @@ func TestPureRelayRefusesRegularQueries(t *testing.T) {
 	wire := msg.Data
 	dgram := wire[dns.MsgPrefixSize:]
 	srv.handleUDPPacket(t.Context(), dgram, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 55555}, nil)
+}
+
+// relayLoopbackPolicy is the common lab policy: loopback mock targets
+// admitted through the production allow list (the explicit lab opt-in —
+// dev/CI hosts bind the mock target on 127.0.0.1) and the mock target's
+// port(s) allow-listed explicitly.
+func relayLoopbackPolicy(ports ...uint16) *config.RelayPolicy {
+	p := &config.RelayPolicy{
+		Addresses: &config.RelayAddresses{Allow: []string{"127.0.0.0/8", "::1"}},
+	}
+	if len(ports) > 0 {
+		allow := make([]config.RelayPort, len(ports))
+		for i, port := range ports {
+			allow[i] = config.RelayPort{Lo: port, Hi: port}
+		}
+		p.Ports = &config.RelayPorts{Allow: allow}
+	}
+	return p
 }
 
 // relayServer builds a Server with the given anonymized relay settings.
@@ -236,7 +254,7 @@ func TestRelayEndToEnd(t *testing.T) {
 	target := startRelayTarget(t, func(query []byte) [][]byte {
 		return [][]byte{encryptedResp(len(query) - 16)}
 	})
-	srv := relayServer(t, &config.RelayPolicy{AllowPrivateTargets: true, AllowNonReservedPorts: true})
+	srv := relayServer(t, relayLoopbackPolicy(target.addr.Port()))
 	client := relayClient(t)
 
 	inner := opaqueInner(128)
@@ -260,7 +278,7 @@ func TestRelayAntiAmplification(t *testing.T) {
 		// First an over-amplifying answer (dropped), then a fitting one.
 		return [][]byte{encryptedResp(innerLen + 100), encryptedResp(64)}
 	})
-	srv := relayServer(t, &config.RelayPolicy{AllowPrivateTargets: true, AllowNonReservedPorts: true})
+	srv := relayServer(t, relayLoopbackPolicy(target.addr.Port()))
 	client := relayClient(t)
 
 	resp := sendRelayQuery(t, srv, client, relayPacket(target.addr.Addr(), target.addr.Port(), opaqueInner(innerLen)))
@@ -278,7 +296,7 @@ func TestRelayAntiAmplification(t *testing.T) {
 // TestRelayRejectsNonGlobalTargets verifies loopback and private targets are
 // refused before any forwarding happens.
 func TestRelayRejectsNonGlobalTargets(t *testing.T) {
-	srv := relayServer(t, &config.RelayPolicy{AllowNonReservedPorts: true})
+	srv := relayServer(t, &config.RelayPolicy{})
 	client := relayClient(t)
 	for _, tc := range []struct {
 		ip     string
@@ -305,8 +323,8 @@ func TestRelayRejectsNonGlobalTargets(t *testing.T) {
 // so both entries here are belt-and-braces.)
 func TestRelayRejectsBlacklistedIP(t *testing.T) {
 	srv := relayServer(t, &config.RelayPolicy{
-		AllowNonReservedPorts: true,
-		BlacklistedIPs:        []string{"198.51.100.0/24", "2001:db8::/32"},
+		Ports:     &config.RelayPorts{Allow: []config.RelayPort{{Lo: 20000, Hi: 20000}}},
+		Addresses: &config.RelayAddresses{Deny: []string{"198.51.100.0/24", "2001:db8::/32"}},
 	})
 	client := relayClient(t)
 	for _, ip := range []string{"198.51.100.7", "2001:db8::1"} {
@@ -319,13 +337,13 @@ func TestRelayRejectsBlacklistedIP(t *testing.T) {
 }
 
 // TestRelayPortPolicy verifies the reserved-port gate and the allowlist.
-// allow_private_targets admits the loopback target so it reaches the port
+// The loopback allow entry admits the mock target so it reaches the port
 // gate instead of the address-class rejection — the port gate is exercised
 // in isolation from the address gate.
 func TestRelayPortPolicy(t *testing.T) {
 	srv := relayServer(t, &config.RelayPolicy{
-		AllowPorts:          []int{20000},
-		AllowPrivateTargets: true,
+		Ports:     &config.RelayPorts{Allow: []config.RelayPort{{Lo: 20000, Hi: 20000}}},
+		Addresses: &config.RelayAddresses{Allow: []string{"127.0.0.0/8", "::1"}},
 	})
 	client := relayClient(t)
 
@@ -347,9 +365,9 @@ func TestRelayPortPolicy(t *testing.T) {
 // one of the host's addresses is refused (would relay to self).  Loopback is
 // used because it is always an interface address.
 func TestRelayRejectsSelfForward(t *testing.T) {
-	// allow_private_targets admits the loopback target, isolating the self
+	// The loopback allow entry admits the mock target, isolating the self
 	// gate from the address gate.
-	srv := relayServer(t, &config.RelayPolicy{AllowPrivateTargets: true, AllowNonReservedPorts: true})
+	srv := relayServer(t, relayLoopbackPolicy(44000))
 	srv.relay.ownPort = 44000
 	client := relayClient(t)
 
@@ -370,7 +388,7 @@ func TestRelayRejectsSelfForward(t *testing.T) {
 // TestRelayRejectsQUICConfusion verifies the QUIC-v1 colliding prefix inside
 // the encapsulated query is refused.
 func TestRelayRejectsQUICConfusion(t *testing.T) {
-	srv := relayServer(t, &config.RelayPolicy{AllowNonReservedPorts: true})
+	srv := relayServer(t, &config.RelayPolicy{})
 	client := relayClient(t)
 
 	inner := opaqueInner(64)
@@ -385,7 +403,7 @@ func TestRelayRejectsQUICConfusion(t *testing.T) {
 // TestRelayRejectsNestedRelay verifies a nested relay magic (forwarding
 // loop) inside the encapsulated query is refused.
 func TestRelayRejectsNestedRelay(t *testing.T) {
-	srv := relayServer(t, &config.RelayPolicy{AllowNonReservedPorts: true})
+	srv := relayServer(t, &config.RelayPolicy{})
 	client := relayClient(t)
 
 	inner := opaqueInner(64)
@@ -422,10 +440,7 @@ func TestRelayCertCache(t *testing.T) {
 		}
 		return [][]byte{resp}
 	})
-	srv := relayServer(t, &config.RelayPolicy{
-		AllowPrivateTargets:   true,
-		AllowNonReservedPorts: true,
-	})
+	srv := relayServer(t, relayLoopbackPolicy(target.addr.Port()))
 	client := relayClient(t)
 
 	paddedCertQuery := func(tid uint16, size int) []byte {
@@ -495,7 +510,7 @@ func TestRelayTruncatedCertNotCached(t *testing.T) {
 		}
 		return [][]byte{resp}
 	})
-	srv := relayServer(t, &config.RelayPolicy{AllowPrivateTargets: true, AllowNonReservedPorts: true})
+	srv := relayServer(t, relayLoopbackPolicy(target.addr.Port()))
 	client := relayClient(t)
 
 	mkInner := func(tid uint16) []byte { return certPacket(tid, false, certName, dns.TypeTXT) }
@@ -611,30 +626,29 @@ func TestNewRelayConfig(t *testing.T) {
 		t.Fatalf("no relay block: want nil config, got (%v, %v)", r, err)
 	}
 	if _, err := newRelayConfig(&config.RelayPolicy{
-		BlacklistedIPs: []string{"not-an-ip"},
+		Addresses: &config.RelayAddresses{Deny: []string{"not-an-ip"}},
 	}, "443"); err == nil {
-		t.Fatal("invalid blacklisted_ips entry: want error, got nil")
+		t.Fatal("invalid addresses.deny entry: want error, got nil")
 	}
 	if _, err := newRelayConfig(&config.RelayPolicy{
-		AllowPorts:     []int{53, 5353},
-		BlacklistedIPs: []string{"10.0.0.0/8", "192.0.2.1"},
+		Ports:     &config.RelayPorts{Allow: []config.RelayPort{{Lo: 53, Hi: 53}, {Lo: 5353, Hi: 5353}}},
+		Addresses: &config.RelayAddresses{Deny: []string{"10.0.0.0/8", "192.0.2.1"}},
 	}, "443"); err != nil {
 		t.Fatalf("valid relay config: %v", err)
 	}
 
 	srv := relayServer(t, &config.RelayPolicy{
-		AllowNonReservedPorts: true,
+		Ports: &config.RelayPorts{Allow: []config.RelayPort{{Lo: 20000, Hi: 20000}}},
 	})
 	r := srv.relay
 	if !r.policy.PortAllowed(20000) {
-		t.Error("port 20000: want allowed (non-reserved)")
+		t.Error("port 20000: want allowed (allow-listed)")
 	}
 	if r.policy.PortAllowed(53) {
-		t.Error("port 53: want refused (reserved)")
+		t.Error("port 53: want refused (default posture)")
 	}
-	if r.policy.IsBlacklisted(netip.MustParseAddr("10.1.2.3")) {
-		t.Error("10.1.2.3: want not blacklisted (empty list)")
-	}
+	// The deny-list behavior itself is pinned by TestCompiledRelayPolicyGates
+	// (config) and end-to-end by TestRelayRejectsBlacklistedIP below.
 }
 
 // TestRelaySpecialUseTargets verifies the §10.3 special-use table: targets
@@ -647,9 +661,11 @@ func TestRelaySpecialUseTargets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("default policy: %v", err)
 	}
-	priv, err := (&config.RelayPolicy{AllowPrivateTargets: true}).Compile()
+	lab, err := (&config.RelayPolicy{Addresses: &config.RelayAddresses{
+		Allow: []string{"127.0.0.0/8", "10.0.0.0/8"},
+	}}).Compile()
 	if err != nil {
-		t.Fatalf("private-targets policy: %v", err)
+		t.Fatalf("lab-allow policy: %v", err)
 	}
 	for _, a := range []string{
 		"192.0.2.1",       // documentation TEST-NET-1 (RFC 5737 §3.1)
@@ -672,20 +688,19 @@ func TestRelaySpecialUseTargets(t *testing.T) {
 		if def.CheckAddress(ip) == nil {
 			t.Errorf("%s: the default gate accepted a special-use target", a)
 		}
-		if priv.CheckAddress(ip) == nil {
-			t.Errorf("%s: allow_private_targets accepted a special-use target", a)
+		if lab.CheckAddress(ip) == nil {
+			t.Errorf("%s: the target allowlist accepted a special-use target", a)
 		}
 	}
 
-	// The opt-in admits what it exists for — RFC 1918 lab nets AND loopback
-	// (the oDoH allow_private_targets precedent; loopback is what makes
-	// single-box interop testable) — while the default gate keeps refusing
-	// both.
-	if priv.CheckAddress(netip.MustParseAddr("10.0.0.1")) != nil {
-		t.Error("allow_private_targets gate must admit RFC 1918 addresses")
+	// The allow list admits what it exists for — RFC 1918 lab nets AND
+	// loopback (loopback is what makes single-box interop testable) —
+	// while the default gate keeps refusing both.
+	if lab.CheckAddress(netip.MustParseAddr("10.0.0.1")) != nil {
+		t.Error("the target allowlist must admit RFC 1918 addresses")
 	}
-	if priv.CheckAddress(netip.MustParseAddr("127.0.0.1")) != nil {
-		t.Error("allow_private_targets gate must admit loopback (oDoH parity)")
+	if lab.CheckAddress(netip.MustParseAddr("127.0.0.1")) != nil {
+		t.Error("the target allowlist must admit loopback (oDoH parity)")
 	}
 	if def.CheckAddress(netip.MustParseAddr("10.0.0.1")) == nil {
 		t.Error("default gate must reject RFC 1918 addresses")
@@ -699,10 +714,7 @@ func TestRelaySpecialUseTargets(t *testing.T) {
 	target := startRelayTarget(t, func(query []byte) [][]byte {
 		return [][]byte{encryptedResp(64)}
 	})
-	srv := relayServer(t, &config.RelayPolicy{
-		AllowPrivateTargets:   true,
-		AllowNonReservedPorts: true,
-	})
+	srv := relayServer(t, relayLoopbackPolicy(target.addr.Port()))
 	client := relayClient(t)
 	resp := sendRelayQuery(t, srv, client,
 		relayPacket(netip.MustParseAddr("192.0.2.1"), 20000, opaqueInner(64)))

@@ -51,12 +51,15 @@ func generateExampleConfig() (string, error) {
 			},
 			Relay: &config.RelayPolicy{
 				// Relay/dual mode forwarding policy (shared with the
-				// anonymized DNSCrypt rider).
-				AllowPorts:            []int{443},                // empty = 443 only
-				AllowNonReservedPorts: false,                     // admit any target port >= 1024
-				AllowPrivateTargets:   false,                     // lab opt-in: loopback/RFC1918 targets
-				BlacklistedIPs:        []string{"100.64.0.0/10"}, // never forward here
-				SkipTLSVerify:         false,                     // oDoH only: skip target cert verification
+				// anonymized DNSCrypt rider).  deny wins over allow; the
+				// allow lists never lift the §10.3 special-use floor.
+				Ports: &config.RelayPorts{
+					Allow: []config.RelayPort{{Lo: 443, Hi: 443}}, // empty = 443 only
+				},
+				Addresses: &config.RelayAddresses{
+					Deny: []string{"100.64.0.0/10"}, // never forward here
+				},
+				SkipTLSVerify: false, // oDoH only: skip target cert verification
 			},
 		},
 		config.ListenerConfig{Proto: config.ProtoDTLS, Port: config.DefaultDTLSPort},
@@ -76,10 +79,12 @@ func generateExampleConfig() (string, error) {
 				// "relay" would serve ONLY this role (regular queries are
 				// refused — §10.3 gives the relay no decrypting duty).
 				Relay: &config.RelayPolicy{
-					AllowPorts:            []int{443, 53},
-					AllowNonReservedPorts: false,
-					BlacklistedIPs:        []string{"100.64.0.0/10"},
-					AllowPrivateTargets:   false, // lab opt-in: also allow private/loopback targets
+					Ports: &config.RelayPorts{
+						Allow: []config.RelayPort{{Lo: 443, Hi: 443}, {Lo: 53, Hi: 53}},
+					},
+					Addresses: &config.RelayAddresses{
+						Deny: []string{"100.64.0.0/10"},
+					},
 				},
 			}},
 		},

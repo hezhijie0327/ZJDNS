@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 	"zjdns/config"
@@ -172,14 +173,19 @@ func resolveFamily(proto, name string, c *Family) (*familyState, error) {
 	mode := cmp.Or(c.Mode, config.ODoHModeTarget)
 	if mode == config.ODoHModeRelay || mode == config.ODoHModeDual {
 		if log.IsDebug() {
-			ports := relayCfg.AllowPorts
+			ports := []config.RelayPort(nil)
+			if relayCfg.Ports != nil {
+				ports = relayCfg.Ports.Allow
+			}
 			if len(ports) == 0 {
-				ports = config.DefaultRelayAllowPorts
+				for _, p := range config.DefaultRelayAllowPorts {
+					ports = append(ports, config.RelayPort{Lo: uint16(p), Hi: uint16(p)}) //nolint:gosec // G115: the package default (443)
+				}
 			}
 			log.Debugf("TLS: oDoH (%s) relay target ports: %v", name, ports)
 		}
-		if relayCfg.AllowPrivateTargets {
-			log.Warnf("TLS: oDoH (%s) relay allows private targets (allow_private_targets) — reachable by any client", name)
+		if relayAdmitsPrivate(relayCfg) {
+			log.Warnf("TLS: oDoH (%s) relay allows private targets (addresses.allow lists a private or loopback prefix) — reachable by any client", name)
 		}
 		if relayCfg.SkipTLSVerify {
 			log.Warnf("TLS: oDoH (%s) relay skips target certificate verification (skip_tls_verify)", name)
@@ -197,6 +203,31 @@ func resolveFamily(proto, name string, c *Family) (*familyState, error) {
 		relayTargets:       targets,
 		relaySkipTLSVerify: relayCfg.SkipTLSVerify,
 	}, nil
+}
+
+// relayAdmitsPrivate reports whether the policy's target allowlist
+// admits private or loopback space — the warning-worthy relaxation (a
+// relay is reachable by any client, so a listed lab prefix is a door
+// into the operator's own network).  Entries parse — Compile ran above.
+func relayAdmitsPrivate(p *config.RelayPolicy) bool {
+	if p.Addresses == nil {
+		return false
+	}
+	for _, raw := range p.Addresses.Allow {
+		a, err := netip.ParseAddr(raw)
+		if err == nil {
+			if a.IsLoopback() || a.IsPrivate() {
+				return true
+			}
+			continue
+		}
+		if pfx, pfxErr := netip.ParsePrefix(raw); pfxErr == nil {
+			if a := pfx.Addr(); a.IsLoopback() || a.IsPrivate() {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // keySeed decodes the configured hex HPKE key seed, or generates a random

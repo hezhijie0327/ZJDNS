@@ -2098,8 +2098,8 @@ BinaryStamp = [protocol:1][props:8][addr_len:1][addr:N][hashes...][path...]
 - §5.4.7 TCP 4096 字节限制 ✓
 - 证书 TC + Classical 保留 ✓
 - TCP 一次事务一连接（§5.4.4 draft-11 原文）✓
-- Anonymized 中继 UDP + TCP（§10.3-1）✓；special-use 目标段内置拒绝
-  （§10.3 MUST，`allow_private_targets` 不可绕过）✓
+- Anonymized 中继 UDP + TCP（§10.3-1）✓；special-use 目标段默认姿态内置拒绝
+  （§10.3 MUST；显式 `addresses.allow` 条目按 ACL allow-wins 放行——记入下方偏离表；宽 allow 条目 `"0.0.0.0/0"` 即实验姿态）✓
 - 客户端证书查询填充 3200B（直连 + 中继两路，§11.3）✓
 - EWMA 自适应 sizing ✓（SimpleEWMA decay 2/31；均值 < 预算一半 → 减半 ≥512；TC 翻倍 + EWMA 重置）
 - TC → 立即 TCP（§5.4.2）✓；经中继 1232B → TCP（§11.6）✓
@@ -2227,7 +2227,7 @@ Client ⇄ 数据透传 ⇄ Target
 | DNSCrypt 查询缺少 ResolverMagic 前缀 | DNSCrypt §5.2 | 低 — 服务端用 ClientMagic 识别，查询中冗余 | 与 dnscrypt-proxy 一致；响应仍包含 ResolverMagic |
 | DNSCrypt PQ 种子派生有意偏离参考 encrypted-dns-server：`pq_seed = SHA-256("DNSCrypt-PQ-seed-v2" ‖ provider_signing_seed ‖ ts_start)`，而非其 `SHA-256(... ‖ resolver_sk)` 便捷派生 | draft-denis-dprive-dnscrypt §11.4（仅规定 shared-key 派生；附录 `resolver-seed` 为不透明输入，未强制种子来源） | 无 — wire format 字节不变，仅密钥输入源改变 | GHSA-9fq2-m73w-c83w 发现 2：原派生使经典 X25519 失效即 PQ 全失，违背混合体初衷；改绑定签名钥+窗口起点，独立性、重启一致性兼得 |
 | DNSCrypt 服务端 replay cache（同一 (magic,nonce,client-pk[:8]) 10s 窗口内第 4 次起丢弃，allow=3） | DNSCrypt（草案无此要求；§5.4.6 要求接受任意 client nonce） | 低 — 长超时多重传的客户端在 10s 内重传 >3 次会被吞 | 草案外的本地反重放策略（对齐参考实现的披露性立场）；UDPRE 重传场景由 allow=3 覆盖 |
-| `allow_private_targets: true` 显式解除中继目标的私网/环回拒绝 | DNSCrypt §10.3 MUST | 高（仅当启用）— 生产部署开启即违反 MUST | 刻意的实验室选项（RFC 1918/ULA/环回/链路本地可经其放行；special-use 段仍恒拒）；默认关闭，生产禁开 |
+| `relay.addresses.allow` 条目按 ACL allow-wins 直接放行其地址——含私网/环回段，也含 CGN（RFC 6598，100.64.0.0/10，WARP 段）与其它 §10.3 special-use 段 | DNSCrypt §10.3 MUST（special-use 段 MUST-reject） | 高（仅当启用）— 生产部署把此类段放进 allow 列表即违反 MUST | 与 ACL 语义同步的刻意偏离（allow-wins；两表未命中的默认姿态仍完整执行 §10.3 拒绝 + 私网拒绝 + 仅 443，未配置即合规）；deny 不能否决 allow 条目——例外须在 allow 内切分；宽 allow 条目（`"0.0.0.0/0"` + `::/0`、`"1-65535"`）即整体解除的实验姿态，在列表中可见而非藏在布尔开关后；默认关闭，生产禁开 |
 | oDoH 客户端接受草案版 0xff06 配置版本字节为别名 | RFC 9230 §5（客户端 MUST 忽略不支持版本） | 低 — 对 RFC 合规目标无互通影响 | odoh-go 生态兼容（服务器侧恒发布 0x0001）；2026-12 审计记录 |
 | oDoH 非 443 端口时 targethost 携带 host:port | RFC 9230 §4.1（"hostname"，未定义非默认端口传递方式） | 低 — 仅影响非 443 目标 + 第三方中继组合 | routedns 只发主机名、无法表达非 443 目标；ZJDNS 自家中继可解析该形式 |
 | oDoH 中继转发 URL 的 host 使用解析后 IP 而非 targethost 字面量 | RFC 9230 §4.1（描述性句子，非 2119 关键字） | 低 — 依赖 Host 头虚拟主机路由的目标可见差异 | DNS-rebinding/SSRF 钉扎加固；SNI 与证书验证仍绑定 targethost |

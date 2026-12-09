@@ -106,6 +106,10 @@ func New(cfg *config.ServerConfig) (srv *Server, err error) {
 		backgroundCtx:   backgroundCtx,
 	}
 
+	// Relay policy diagnostics: allow entries that silently override deny
+	// under the allow-wins semantics (the ACL's startup warning twin).
+	warnRelayOverlaps(cfg)
+
 	// Unified multi-namespace state (features.state_file): opened before the
 	// module constructions so the disk tiers warm from the namespaces.
 	s.initUnifiedState(cfg)

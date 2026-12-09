@@ -8,6 +8,7 @@ import (
 	_ "net/http/pprof" //nolint:gosec // G108: pprof is off unless configured
 	"slices"
 	"sort"
+	"strings"
 	"time"
 	"zjdns/config"
 	"zjdns/internal/log"
@@ -446,13 +447,36 @@ func odohRotationPeriod(v string) time.Duration {
 	return d
 }
 
+// warnRelayOverlaps surfaces relay policies whose allow entries silently
+// override deny entries under the allow-wins semantics (the ACL's
+// startup warning, relay-side twin) — one line per carrying listener.
+func warnRelayOverlaps(cfg *config.ServerConfig) {
+	for i := range cfg.Server.Listeners {
+		l := &cfg.Server.Listeners[i]
+		for _, r := range l.Riders {
+			if overlaps := config.RelayOverlapEntries(r.Relay); len(overlaps) > 0 {
+				log.Warnf("CONFIG: relay (%s %s, %s rider) allow entries override deny (allow wins): %s",
+					l.Proto, cfg.ListenerPort(l.Proto), r.Name, strings.Join(overlaps, ", "))
+			}
+		}
+		if overlaps := config.RelayOverlapEntries(l.Relay); len(overlaps) > 0 {
+			log.Warnf("CONFIG: relay (%s %s) allow entries override deny (allow wins): %s",
+				l.Proto, cfg.ListenerPort(l.Proto), strings.Join(overlaps, ", "))
+		}
+	}
+}
+
 // relayPortList renders the resolved relay target-port allowlist for the
 // startup log: the explicit entries, or the shared 443 default.
-func relayPortList(p *config.RelayPolicy) []int {
-	if p == nil || len(p.AllowPorts) == 0 {
-		return config.DefaultRelayAllowPorts
+func relayPortList(p *config.RelayPolicy) []config.RelayPort {
+	if p == nil || p.Ports == nil || len(p.Ports.Allow) == 0 {
+		out := make([]config.RelayPort, 0, len(config.DefaultRelayAllowPorts))
+		for _, port := range config.DefaultRelayAllowPorts {
+			out = append(out, config.RelayPort{Lo: uint16(port), Hi: uint16(port)}) //nolint:gosec // G115: the shared fail-closed default (443)
+		}
+		return out
 	}
-	return p.AllowPorts
+	return p.Ports.Allow
 }
 
 // listenerEndpoint returns the HTTP query path of an HTTP-family listener

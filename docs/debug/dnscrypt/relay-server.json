@@ -23,8 +23,17 @@
             "name": "anonymized",
             "mode": "dual",
             "relay": {
-              "allow_non_reserved_ports": true,
-              "allow_private_targets": true
+              "ports": {
+                "allow": [
+                  "1-65535"
+                ]
+              },
+              "addresses": {
+                "allow": [
+                  "127.0.0.0/8",
+                  "::1"
+                ]
+              }
             }
           }
         ]

@@ -19,12 +19,19 @@
             "mode": "relay",
             "name": "odoh",
             "relay": {
-              "allow_private_targets": true,
-              "skip_tls_verify": true,
-              "allow_ports": [
-                10445,
-                20443
-              ]
+              "ports": {
+                "allow": [
+                  10445,
+                  20443
+                ]
+              },
+              "addresses": {
+                "allow": [
+                  "127.0.0.0/8",
+                  "::1"
+                ]
+              },
+              "skip_tls_verify": true
             }
           }
         ]
@@ -38,12 +45,19 @@
             "mode": "relay",
             "name": "odoh",
             "relay": {
-              "allow_private_targets": true,
-              "skip_tls_verify": true,
-              "allow_ports": [
-                10445,
-                20443
-              ]
+              "ports": {
+                "allow": [
+                  10445,
+                  20443
+                ]
+              },
+              "addresses": {
+                "allow": [
+                  "127.0.0.0/8",
+                  "::1"
+                ]
+              },
+              "skip_tls_verify": true
             }
           }
         ]

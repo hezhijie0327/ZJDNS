@@ -88,7 +88,7 @@ func TestRelayTCP_Roundtrip(t *testing.T) {
 	target := startRelayTarget(t, func(query []byte) [][]byte {
 		return [][]byte{encryptedResp(len(query) - 16)}
 	})
-	srv := relayServer(t, &config.RelayPolicy{AllowPrivateTargets: true, AllowNonReservedPorts: true})
+	srv := relayServer(t, relayLoopbackPolicy(target.addr.Port()))
 	addr := startTCPServer(t, srv)
 
 	conn, err := net.Dial("tcp", addr.String())
@@ -122,7 +122,7 @@ func TestRelayTCP_Roundtrip(t *testing.T) {
 // the TCP path: a private target is rejected with no response and the
 // connection closes.
 func TestRelayTCP_RejectsNonGlobalTarget(t *testing.T) {
-	srv := relayServer(t, &config.RelayPolicy{AllowNonReservedPorts: true})
+	srv := relayServer(t, &config.RelayPolicy{})
 	addr := startTCPServer(t, srv)
 
 	conn, err := net.Dial("tcp", addr.String())
@@ -149,7 +149,7 @@ func TestRelayTCP_AntiAmplification(t *testing.T) {
 		// First an over-amplifying answer (dropped), then a fitting one.
 		return [][]byte{encryptedResp(innerLen + 100), encryptedResp(64)}
 	})
-	srv := relayServer(t, &config.RelayPolicy{AllowPrivateTargets: true, AllowNonReservedPorts: true})
+	srv := relayServer(t, relayLoopbackPolicy(target.addr.Port()))
 	addr := startTCPServer(t, srv)
 
 	conn, err := net.Dial("tcp", addr.String())

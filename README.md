@@ -1,6 +1,6 @@
 # ZJDNS
 
-[![Version](https://img.shields.io/badge/Version-6.1.2-informational)](https://github.com/hezhijie0327/ZJDNS/releases)
+[![Version](https://img.shields.io/badge/Version-7.0.0-informational)](https://github.com/hezhijie0327/ZJDNS/releases)
 [![License](https://img.shields.io/badge/License-Apache%202.0--Commons%20Clause-blue)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go)](https://go.dev/)
 
@@ -122,7 +122,7 @@ go test -bench=. -short -benchmem ./...
   "riders": [ { "name": "odoh", "mode": "dual" } ] }
 ```
 
-oDoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）与匿名 DNSCrypt（`dnscrypt` listener 上的 `anonymized` rider，`mode: dual` 与解析并存 / `mode: relay` 纯 relay）共用同一 `relay{}` 策略词汇：`allow_ports` / `allow_non_reserved_ports` / `allow_private_targets` / `allow_any_target` / `blacklisted_ips`。空 `allow_ports` = 默认仅 443；`allow_any_target` 为实验开关放行一切地址与端口；`blacklisted_ips` 恒优先。
+oDoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）与匿名 DNSCrypt（`dnscrypt` listener 上的 `anonymized` rider，`mode: dual` 与解析并存 / `mode: relay` 纯 relay）共用同一 `relay{}` 目的策略，allow/deny 双列表与 ACL 同词同义：`ports: {allow, deny}`（端口或 `"1000-2000"` 范围）与 `addresses: {allow, deny}`（CIDR/IP）。**allow 恒优先**；两表均未命中时保持 fail-closed 默认（公网单播 + 仅 443）。语义细节见 [AGENTS.md](AGENTS.md)。
 
 ### 上游（upstream[]）
 
@@ -168,8 +168,8 @@ oDoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）�
       { "proto": "dtlcp", "port": "853" },
       { "proto": "dnscrypt", "port": "443",
         "riders": [ { "name": "anonymized", "mode": "dual",
-          "relay": { "allow_ports": [443, 53], "blacklisted_ips": ["10.0.0.0/8"],
-                     "allow_private_targets": false } } ] }
+          "relay": { "ports": { "allow": [443, 53] },
+                     "addresses": { "deny": ["10.0.0.0/8"] } } } ] }
     ],
     "certificate": {
       "domain": "dns.example.com",
