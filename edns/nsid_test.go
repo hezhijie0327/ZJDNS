@@ -52,8 +52,8 @@ func TestServerNSID(t *testing.T) {
 		t.Fatalf("NSID = %q, want the OS hostname %q", first, host)
 	}
 	if err != nil || host == "" {
-		if first != fallbackNSID {
-			t.Fatalf("unavailable hostname must fall back to %q, got %q", fallbackNSID, first)
+		if first != config.DefaultProjectName {
+			t.Fatalf("unavailable hostname must fall back to %q, got %q", config.DefaultProjectName, first)
 		}
 	}
 }

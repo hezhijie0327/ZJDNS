@@ -44,7 +44,7 @@ type fallbackCoord struct {
 // adopted from a fallback upstream.  Downstream ZJDNS instances refuse to
 // cache responses carrying it.
 func fallbackMarkEDE() *dns.EDE {
-	return &dns.EDE{InfoCode: edns.EDEZJDNSFallback, ExtraText: edns.FallbackEDEText}
+	return &dns.EDE{InfoCode: edns.EDEZJDNSFallback, ExtraText: edns.FallbackEDEText()}
 }
 
 // stash records the first fallback result and wakes the wait loop.  Later

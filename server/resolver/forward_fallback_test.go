@@ -318,7 +318,7 @@ func TestQueryUpstream_CascadedFallbackEDENotCached(t *testing.T) {
 			}}
 			res.Response.Pseudo = append(res.Response.Pseudo, &dns.EDE{
 				InfoCode:  edns.EDEZJDNSFallback,
-				ExtraText: edns.FallbackEDEText,
+				ExtraText: edns.FallbackEDEText(),
 			})
 			return res
 		},

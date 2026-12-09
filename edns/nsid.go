@@ -4,13 +4,10 @@ package edns
 import (
 	"os"
 	"sync"
+	"zjdns/config"
 
 	"codeberg.org/miekg/dns"
 )
-
-// fallbackNSID substitutes for an unavailable OS hostname in the NSID
-// payload (RFC 5001 §2.3: the payload is opaque — any identifying string).
-const fallbackNSID = "zjdns"
 
 // maxNSIDPayload caps the NSID payload length — a sanity bound, not a
 // protocol limit (RFC 5001 §2.3 leaves the payload opaque and unbounded).
@@ -23,13 +20,14 @@ var (
 
 // ServerNSID returns this server's NSID identifier (the RFC 5001 §2.3
 // payload): the OS hostname, resolved once at handler init, falling back to
-// the constant "zjdns" when the hostname is unavailable, truncated to the
-// 128-byte sanity cap.
+// config.DefaultProjectName when the hostname is unavailable (mirroring the
+// id.server/hostname.bind CHAOS fallback), truncated to the 128-byte sanity
+// cap.
 func ServerNSID() string {
 	nsidOnce.Do(func() {
 		host, err := os.Hostname()
 		if err != nil || host == "" {
-			host = fallbackNSID
+			host = config.DefaultProjectName
 		}
 		if len(host) > maxNSIDPayload {
 			host = host[:maxNSIDPayload]
