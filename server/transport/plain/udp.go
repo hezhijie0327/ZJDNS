@@ -242,7 +242,7 @@ func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *con
 	// targets, so a Validate-passing TTL also teaches the baseline once it
 	// is armed — but NOT during learning: this single-read path trusts its
 	// first ID-matching datagram with no collect discipline, so under
-	// injection that datagram is the forger's (R1: the DNSKEY sub-query
+	// injection that datagram is the forger's (the DNSKEY sub-query
 	// poisoning vector).  Armed traffic is Validate-gated and safe to
 	// calibrate with.
 	var hg *defense.HopGuard

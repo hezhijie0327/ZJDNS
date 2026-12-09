@@ -30,7 +30,7 @@ func TestSelfSignedSMCertWildcardSAN(t *testing.T) {
 	}
 }
 
-// TestSelfSignedSMCertIPSAN pins the Round 6 audit P8 fix: an IP-literal
+// TestSelfSignedSMCertIPSAN pins the fix: an IP-literal
 // domain must populate the iPAddress SAN (SM2 clients match IPs there), not
 // DNSNames — the pre-fix template stuffed the IP into DNSNames, so TLCP/
 // DTLCP certificate verification failed on IP deployments while the TLS

@@ -521,7 +521,7 @@ func TestLooksLikePlainDNSQuery_RejectsNoise(t *testing.T) {
 	}
 }
 
-// TestTCPDemuxListener_AcceptErrorsDoNotKillLoop pins the Round 6 audit P2
+// TestTCPDemuxListener_AcceptErrorsDoNotKillLoop pins the
 // fix: a non-temporary Accept error (EPERM, ENOMEM, EBADF, EINVAL) must not
 // silently and permanently kill the shared TCP port's only accept loop.
 // The pre-fix code returned on the first non-temporary error with no log,

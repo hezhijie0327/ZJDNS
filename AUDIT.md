@@ -1,11 +1,11 @@
 # AUDIT.md — ZJDNS audit playbook
 
-Reusable playbook for whole-repo ZJDNS audits, covering: parallel package-level audits, cross-dimension scans, Sprint fixes, adversarial fix-surface re-checks (Round C), all-protocol E2E regression, defense injection matrix, benchmark allocation contract.
-Execute the next round accordingly: baseline → Phase 1 parallel audit → fixes → Round C re-check → E2E → docs.
+Reusable playbook for whole-repo ZJDNS audits, covering: parallel package-level audits, cross-dimension scans, Sprint fixes, adversarial fix-surface re-checks, all-protocol E2E regression, defense injection matrix, benchmark allocation contract.
+Execute accordingly: baseline → Phase 1 parallel audit → fixes → adversarial re-check → E2E → docs.
 
-Goal: **audit round by round until a round produces no new findings.** Every fix carries a red→green regression test; each round lands new root-cause patterns in §5 (never audit the same mistake twice). No standalone round archives — lessons are backfilled in place into this file (§5 root-cause pattern table); historical fix details live in git log.
+Goal: **audit until two consecutive adversarial re-checks produce no new findings.** Every fix carries a red→green regression test; every audit lands new root-cause patterns in §5 (never audit the same mistake twice). No standalone audit archives — lessons are backfilled in place into this file (§5 root-cause pattern table); historical fix details live in git log.
 
-## 1. Baseline (start of every round)
+## 1. Baseline (start of every audit)
 
 ```sh
 sh scripts/prepare-patches.sh      # patched replacement dirs ready (once per clone)
@@ -15,14 +15,14 @@ golangci-lint run                   # zero warnings
 go test -bench=. -short -benchtime=500ms -benchmem ./...   # baseline numbers
 ```
 
-- Focus surface = the commit diff since the previous round (`git log <previous-round-baseline>..HEAD`) — review migration-type commits one by one (historical incidents in eTLS/protocol-stack migrations mostly sit at the seams we introduced ourselves).
-- Dependency upgrades don't ride along with an audit: commit them independently first (build+test green), then open the audit round.
+- Focus surface = the commit diff since the previous audit (`git log <previous-audit-baseline>..HEAD`) — review migration-type commits one by one (historical incidents in eTLS/protocol-stack migrations mostly sit at the seams we introduced ourselves).
+- Dependency upgrades don't ride along with an audit: commit them independently first (build+test green), then start the audit.
 
 ## 2. Audit architecture and dimensions
 
-Phase 1: 7 parallel read-only package-level audits (foundation=`internal/*`, domain=`config/cache/edns/zone/ruleset/spillfile`, protocol, upstream, resolver, handler, defense) — each agent reads the previous round's lessons first to avoid duplicate reports.
+Phase 1: 7 parallel read-only package-level audits (foundation=`internal/*`, domain=`config/cache/edns/zone/ruleset/spillfile`, protocol, upstream, resolver, handler, defense) — each agent reads the previous audit's lessons first to avoid duplicate reports.
 Phase 2: cross-dimension scan (locks, memory, panic, error wrapping %w, context propagation, goroutine owner, Close idempotence, parameter validation, dead code, performance, architecture layering, logging, doc consistency, constants vs RFC values, RFC reference validity, comment accuracy, declaration order, Go version features, flowchart coverage). Phase 2 additionally runs a dedicated **per-RFC compliance pass**: one RFC at a time against the `docs/rfc/` mirror (never from memory), every code claim carrying its section number, RFC-mandated behaviours live-verified (§4.2) — not a grep over RFC keywords, a read of each RFC's normative sections against the code that claims them.
-Phase 3: synthesis ranking → Sprint batches of fixes → **Round C adversarial re-check** (read diffs commit by commit, specifically hunting "regressions introduced by the fixes themselves" — wrap up only after two consecutive re-check rounds with no new findings). Every audit closes with a narrow **pattern-class tail sweep** for the P3 long tail — modes: dead guards (a condition an earlier return already covers), expensive-work-before-shape-validation, side-effect-before-validation — each finding must cite file:line evidence or it is dropped.
+Phase 3: synthesis ranking → Sprint batches of fixes → **adversarial re-check** (read diffs commit by commit, specifically hunting "regressions introduced by the fixes themselves" — wrap up only after two consecutive re-checks with no new findings). Every audit closes with a narrow **pattern-class tail sweep** for the P3 long tail — modes: dead guards (a condition an earlier return already covers), expensive-work-before-shape-validation, side-effect-before-validation — each finding must cite file:line evidence or it is dropped.
 
 The highest-yield entry points among the 20 audit dimensions (the grep command is the audit command):
 
@@ -71,7 +71,7 @@ go test -bench=. -short -benchtime=500ms -benchmem ./... \
 
 ### 4.2 E2E gate
 
-14 protocol-dedicated ports + 7 shared-port groups + MQTYPE (forwarding/recursive merge/FORMERR) + recursive real-network (DNSSEC + CNAME chains) + **EDNS-free TCP cache hit** (guards the blind spot of the direct-serve path) + 12-protocol load test (fail=0; environmental noise ruled out by reproducing the same signature with the pre-fix binary; the dnscrypt-tcp fail column is client-side ephemeral-port churn — see loadtest.md) + two load-test rounds with exactly matching memory + `-race` all green + full domain-list A/B resolution (diff of old vs new failure sets is empty) + **DNSSEC dual-mode live matrix** against real upstreams: forward with `dnssec_enforce` — signed→AD, tampered→SERVFAIL, unsigned-insecure→AD (insecurity is a proof outcome), NXDOMAIN→AD; recursive — walk AD, NSEC3 denial, CD=1 passes the full unvalidated response through (RFC 4035 §5.5), enforce→SERVFAIL. All-protocol methods in `docs/debug/debug.md` and `docs/benchmark/loadtest.md`.
+14 protocol-dedicated ports + 7 shared-port groups + MQTYPE (forwarding/recursive merge/FORMERR) + recursive real-network (DNSSEC + CNAME chains) + **EDNS-free TCP cache hit** (guards the blind spot of the direct-serve path) + 12-protocol load test (fail=0; environmental noise ruled out by reproducing the same signature with the pre-fix binary; the dnscrypt-tcp fail column is client-side ephemeral-port churn — see loadtest.md) + two load-test runs with exactly matching memory + `-race` all green + full domain-list A/B resolution (diff of old vs new failure sets is empty) + **DNSSEC dual-mode live matrix** against real upstreams: forward with `dnssec_enforce` — signed→AD, tampered→SERVFAIL, unsigned-insecure→AD (insecurity is a proof outcome), NXDOMAIN→AD; recursive — walk AD, NSEC3 denial, CD=1 passes the full unvalidated response through (RFC 4035 §5.5), enforce→SERVFAIL. All-protocol methods in `docs/debug/debug.md` and `docs/benchmark/loadtest.md`.
 
 ### 4.3 Defense injection matrix
 
@@ -79,9 +79,9 @@ Deterministic injection test rig (`docs/poc/interception`): scripted upstream in
 
 ### 4.4 pprof forensics
 
-allocs diff (sample once before and once after load, `-base` attribution in B/query) → CPU profile (healthy cache-hit path syscall/netpoll>90%, application stack in single digits) → goroutineleak must be empty → two load-test rounds with exactly matching memory. **Platform wall**: macOS loopback ~10⁵ qps hits the datagram stack wall — cross-machine QPS comparisons are invalid; what's comparable is allocations and CPU/query. For suspicious phenomena run discriminating experiments before attributing (swap pool implementation, tune GOGC, Little's-law check of QPS-vs-worker).
+allocs diff (sample once before and once after load, `-base` attribution in B/query) → CPU profile (healthy cache-hit path syscall/netpoll>90%, application stack in single digits) → goroutineleak must be empty → two load-test runs with exactly matching memory. **Platform wall**: macOS loopback ~10⁵ qps hits the datagram stack wall — cross-machine QPS comparisons are invalid; what's comparable is allocations and CPU/query. For suspicious phenomena run discriminating experiments before attributing (swap pool implementation, tune GOGC, Little's-law check of QPS-vs-worker).
 
-## 5. Root-cause patterns (backfilled across rounds — check against them before fixing)
+## 5. Root-cause patterns (backfilled across audits — check against them before fixing)
 
 | Pattern | Root cause | Prevention |
 |------|------|------|
@@ -113,7 +113,7 @@ allocs diff (sample once before and once after load, `-base` attribution in B/qu
 | **Error variable shadowing** | Inner `resp, err :=` shadows the outer → returns (nil, nil) | Different variable names for inner/outer scopes (acqErr/exErr) |
 | **Read after pool return** | ReleaseWire executes before field evaluation within the same statement | Read derived values into locals before returning |
 | **Context key misuse** | `http.ServerContextKey` stores a Server, not a Conn; non-stdlib TLS stacks need an explicit channel | Check the real type of the stdlib key before asserting; E2E verifies credentials non-empty |
-| **Fix-introduced regression** | Fix carries a new defect; verification only watches the original finding, not the diff | Round C: read diffs commit by commit + full tests + E2E re-verification of claimed behavior |
+| **Fix-introduced regression** | Fix carries a new defect; verification only watches the original finding, not the diff | adversarial re-check: read diffs commit by commit + full tests + E2E re-verification of claimed behavior |
 | **Injection rig fidelity** | Forged packets inadvertently carry real-traffic features (SetReply copies the DO bit → materializes OPT) | Bare GFW model sets `Security=false` explicitly; annotate each multi-threat-model switch |
 | **Rig state leakage** | Global warm-up counters leak across scenarios; leftover processes hold ports | Restart the rig per scenario; pgrep/lsof cleanup before running; spot-check logs to confirm defense paths actually execute |
 | **Solo-guard gap** | All-green combination tests mask solo-on gaps | Matrix includes "each guard solo-on × each threat model"; re-review acceptance logic of downgrade paths |
@@ -128,7 +128,7 @@ allocs diff (sample once before and once after load, `-base` attribution in B/qu
 | **Recovery-path sample capture** | Rejected samples fed back 1/N with no content gate/cap — N-times-rate packet floods win the mode competition | Separate histogram + merge capped by verified-traffic proportion (one-shot copy); rejection path doesn't drive the rebuild cadence; time-based rebuild prevents pure-drift lock-in |
 | **Multi-instance field last-wins** | Multiple shards at startup publish their own state into a shared field | Per-instance state goes through parameters; multi-instance startup paths enter E2E |
 | **Dependency-float alloc attribution** | After an upgrade, benches show consistent +N allocs across packages, misattributed to local changes | Worktree isolation (run the same-flag bench on the dependency-bump-only commit) for attribution |
-| **Background optimization tasks with no admission cap** | Per-key dedup + engine-internal semaphore don't constrain **queued callers** — a flood rotates distinct keys, each call spawns a goroutine blocked on the engine semaphore, unbounded growth (speed-test round: arbitrary distinct multi-A domains × bgGroup without SetLimit) | Best-effort optimization tasks get a round cap at the spawn point (non-blocking try-acquire, drop when full — dropping is the correct semantics); regression tests assert spawn count ≤ cap, not just functional correctness |
+| **Background optimization tasks with no admission cap** | Per-key dedup + engine-internal semaphore don't constrain **queued callers** — a flood rotates distinct keys, each call spawns a goroutine blocked on the engine semaphore, unbounded growth (speed-test run: arbitrary distinct multi-A domains × bgGroup without SetLimit) | Best-effort optimization tasks get a round cap at the spawn point (non-blocking try-acquire, drop when full — dropping is the correct semantics); regression tests assert spawn count ≤ cap, not just functional correctness |
 | **Truncation leaves stale frame envelope** | TruncateWire shrank the slice but not the 2-byte fork prefix; UDP strips the prefix on write (masked), DTLS/DTLCP send it on the wire — the peer waits forever for body bytes and the pipelined conn stalls to idle timeout | wire-level truncation tools must rewrite the envelope; E2E must run the RFC 9715 TC scenario over a DTLS upstream, not just UDP |
 | **Defense marks dropped at transform layers** | DNS64 propagated Validated but not UpstreamEDE — the transform made an uncertain answer cacheable | every layer that derives new records from another result must AND the no-cache mark like the cname.go aggregation |
 | **Pool seams have no test hook** | double-Put of a pooled *dns.Msg is unobservable without wrapping the concrete pool type | keep pointer-hygiene by exit-path enumeration as a named review step, or give internal/pool a test-only accounting wrapper |
@@ -176,5 +176,5 @@ allocs diff (sample once before and once after load, `-base` attribution in B/qu
 ## 7. Closing loop
 
 1. Fixes → full tests + lint zero warnings → bench baseline comparison (§4.1) → E2E gate (§4.2).
-2. Round C re-check with no new findings → refresh `docs/benchmark/benchmark-baseline.txt` and `loadtest-baseline.txt` → land new root-cause patterns in §5 → flowchart sync (`docs/flowcharts.md`) → AGENTS.md consistency check against code.
+2. Adversarial re-check with no new findings → refresh `docs/benchmark/benchmark-baseline.txt` and `loadtest-baseline.txt` → land new root-cause patterns in §5 → flowchart sync (`docs/flowcharts.md`) → AGENTS.md consistency check against code.
 3. Commit style: conventional granularity (`fix:`/`perf:`/`docs:`…), one commit per class of fix, docs separate from code; keep only one Co-authored-by line.

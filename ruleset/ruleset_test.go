@@ -93,7 +93,7 @@ func TestEngine_HasIPTag(t *testing.T) {
 	}
 }
 
-// TestLoadRules_DeepDomainRuleSkipped pins the Round 6 D4 fix: domain rules
+// TestLoadRules_DeepDomainRuleSkipped pins the fix: domain rules
 // with more than two labels can never equal the TLD+1 query key, so loading
 // warns and skips them instead of counting dead rules as loaded (silent
 // non-matching split/block config).
@@ -114,7 +114,7 @@ func TestLoadRules_DeepDomainRuleSkipped(t *testing.T) {
 	}
 }
 
-// TestEngine_MatchTags_NetIPDirect pins the Round 6 D5 path: MatchTags
+// TestEngine_MatchTags_NetIPDirect pins the fast path: MatchTags
 // consumes the client net.IP directly (no per-query String→ParseIP round
 // trip) and agrees with the string-based Match on both families; a nil IP
 // matches domain rules only.

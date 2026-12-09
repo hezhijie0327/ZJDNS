@@ -41,8 +41,7 @@ type dtlcpListener struct {
 	// loop (capacity aligned with the serverGroup limit).  Try-acquire,
 	// never blocking — mirrors the shared-port udpRuntime.admit drop
 	// semantics: a blocking errgroup.Go would freeze datagram dispatch for
-	// a full handshake-timeout window per spoofed-source flood wave
-	// (Round 6 audit P10).
+	// a full handshake-timeout window per spoofed-source flood wave.
 	admitSem chan struct{}
 	closed   atomic.Bool
 }

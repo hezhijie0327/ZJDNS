@@ -5,7 +5,7 @@ import (
 	"zjdns/config"
 )
 
-// TestDTLCPListenerAdmissionGate pins the Round 6 audit P10 fix: the
+// TestDTLCPListenerAdmissionGate pins the admission-gate fix: the
 // dedicated-port DTLCP accept loop admits new clients via try-acquire — a
 // full gate drops the datagram (never blocks the read loop, mirroring the
 // shared-port rt.admit() semantics), and a released slot is immediately

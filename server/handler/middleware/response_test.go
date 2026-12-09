@@ -103,7 +103,7 @@ func TestResponseMiddleware_PrePackedEDNSPath(t *testing.T) {
 	}
 }
 
-// TestResponseMiddleware_PrePackedUnpackFailure (Round 6 H4): when the
+// TestResponseMiddleware_PrePackedUnpackFailure: when the
 // pre-packed wire fails to unpack, Data must be cleared (releasing the wire)
 // so bridge.go's packSafe rebuilds a real SERVFAIL wire from the struct —
 // previously the unparseable wire was served verbatim while the stats

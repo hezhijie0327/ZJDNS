@@ -48,7 +48,7 @@ func TestAddrValidatorPolarity(t *testing.T) {
 }
 
 // TestPerShardAddrCacheIndependent pins the shared-port multi-shard contract
-// (Round 6 audit P1): each UDP dispatch shard owns its Retry-whitelist cache,
+// (shard isolation): each UDP dispatch shard owns its Retry-whitelist cache,
 // the mark sites (handleDOQConnections / handleHTTP3Connections) write the
 // shard-local cache they received as a parameter, and one shard's marks never
 // leak into (or get overwritten by) another's.  The pre-fix routing through a

@@ -7,7 +7,7 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
-// TestBuildRecord_BadContentDropped pins the Round 6 D6 fix: when dns.New
+// TestBuildRecord_BadContentDropped pins the fix: when dns.New
 // cannot parse a record, the RFC 3597 fallback only accepts content that can
 // actually pack — a typo'd address used to become an RFC3597 RR whose
 // serve-time pack failed on EVERY hit of the rule.  (Well-formed `\# <len>

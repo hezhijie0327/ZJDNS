@@ -90,7 +90,7 @@ dig @127.0.0.1 -p 10533 www.bench.test A +short   # should print 1.2.3.4
 > **Port conflicts**: before starting, confirm the ports are not held by another instance (`lsof -i :10533`).
 > When restarting repeatedly during testing, use `pkill -f zjdns-server` to clean up leftovers (stale instances
 > hold ports and skew results).  On macOS the sample `pprof: "6060"` collides with the system AirPlay
-> receiver (ports 6000-6065) — the bind silently fails and the listener never starts (2026-12 R1 audit
+> receiver (ports 6000-6065) — the bind silently fails and the listener never starts (2026-12 audit
 > note; use e.g. `16060` there, and note the pprof listener requires the `initPprof`-before-assembly
 > order pinned by `TestNewPprofAdapterWired`).  The DNSCrypt listener binds its own UDP port (10535 in
 > the sample above) — plain UDP and DNSCrypt do not share a port (descriptor Shares topology).
@@ -187,8 +187,8 @@ done
 > M4 Max). Every protocol is expected at **fail=0** with a `max` in the low
 > milliseconds at 32 workers, on a freshly started server (cold pools). A
 > non-zero fail count or a `max` equal to a timeout (9002 ms is the 9 s query
-> budget) is a regression to chase, not environmental noise: before Round 10
-> the cold-start dial window failed tcp/tls/quic/dtls/tlcp queries with
+> budget) is a regression to chase, not environmental noise: the cold-start dial
+> window has failed tcp/tls/quic/dtls/tlcp queries with
 > `pool: no available socket`, every DTLCP handshake stalled 1 s inside
 > gotlcp, and one DTLS/DTLCP query per cold start was dropped by the server
 > and waited out its whole budget. Absolute QPS depends on the machine state
@@ -201,7 +201,7 @@ done
 > key share) spans two Initial packets, and quic-go's server drains Retries
 > through an 8-slot queue that silently drops the overflow — a connection
 > losing both its Retries waits one PTO (200 ms before any RTT sample), then
-> proceeds. It predates Round 10 and shows with the old client binary as well,
+> proceeds. It is pre-existing — it shows with the old client binary as well,
 > so it is a handshake property of the address validation, not a pool or
 > pipeline regression. To attribute a latency outlier, cross the server and
 > client binaries (four combinations) before reading the diff.

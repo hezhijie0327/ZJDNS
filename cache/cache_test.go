@@ -799,7 +799,7 @@ func TestUpdateLatency(t *testing.T) {
 	}
 }
 
-// TestUpdateLatencyBatch_FlagOnlyAfterValidIP pins the Round 6 D8 fix: the
+// TestUpdateLatencyBatch_FlagOnlyAfterValidIP pins the fix: the
 // hasLatencyData sort gate is armed only after a valid IP actually lands in
 // the table — an all-invalid batch must leave it closed (matching the
 // UpdateLatency validation the batch loop's comment promised).

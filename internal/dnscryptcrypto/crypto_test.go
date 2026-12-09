@@ -214,7 +214,7 @@ func TestPadResponse_NoRoom(t *testing.T) {
 	}
 }
 
-// TestEncryptedQueryEncryptClassicalUDPBudget (Round 6 F1): the classical
+// TestEncryptedQueryEncryptClassicalUDPBudget: the classical
 // UDP query budget.  Pad re-rounds the plaintext up to a 64-byte boundary,
 // so from 3968 plaintext bytes on the padded length (4032) pushes the
 // sealed datagram past MaxDNSUDPPacketSize (4100 > 4096) — those must be

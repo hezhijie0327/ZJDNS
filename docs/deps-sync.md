@@ -82,7 +82,7 @@ golang.org/x/{crypto,net,sync,sys} track tags; no update from the proxy's `go li
   `https://codeberg.org/api/v1/repos/miekg/dns/commits?since=<ISO8601>&limit=50`
 - If upstream breaks the API after a pin bump, land the adaptation code in the same commit as the pin bump for easy tracing.
 
-## Inspection record: 2026-11-14 (Round 6, commit 7974576d)
+## Inspection record: 2026-11-14 (commit 7974576d)
 
 | Dependency | Pin change | Category | Notes |
 |------|----------|------|------|

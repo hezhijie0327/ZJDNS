@@ -353,7 +353,7 @@ All layers share a mutable `QueryContext`. Any layer may short-circuit by settin
 
 | Mechanism | Layer | Algorithm |
 |-----------|-------|-----------|
-| **Hopguard** | UDP upstream | IP TTL fingerprint: auto-learn baseline, reject responses with TTL outside ±2 range; learns ONLY from corroborated samples (armed baseline = Validate-gated traffic, identical-repeat, cross-round match) — the silence-confirm gates and the hopguard-only single-read path are Verify-gated out (R1: the DNSKEY sub-query poisoning vector); hopguard-only mode runs the spoofguard collect discipline until armed |
+| **Hopguard** | UDP upstream | IP TTL fingerprint: auto-learn baseline, reject responses with TTL outside ±2 range; learns ONLY from corroborated samples (armed baseline = Validate-gated traffic, identical-repeat, cross-round match) — the silence-confirm gates and the hopguard-only single-read path are Verify-gated out (the DNSKEY sub-query poisoning vector); hopguard-only mode runs the spoofguard collect discipline until armed |
 | **Spoofguard** | UDP upstream | Multi-read loop (adaptive window: 150ms single packet, 500ms multi-packet; identical repeats confirm immediately): fast-accept `AN>=2`/`NS>0`/`AD=1`; EDNS responses are candidates (richness tie-break); bare single-answer A/AAAA → collect — a lone response serves directly, ambiguity triggers re-query confirm (≤3 rounds) |
 | **Poisonguard** | Recursive | Zone-authority cross-validation on resolved answers |
 | **Splitguard** | TCP upstream | Random [1,4] payload segmentation (no time jitter) |

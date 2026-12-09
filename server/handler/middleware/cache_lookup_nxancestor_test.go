@@ -10,7 +10,7 @@ import (
 // nilSOAAncestorStore forces NegativeAncestor's SOA-less branch (nil SOA,
 // ok=true).  Unreachable through a real Store today — Set never caches a
 // negative without an SOA — but the branch is part of NegativeAncestor's
-// contract and must not panic the cut path if it ever fires (Round 6 D7).
+// contract and must not panic the cut path if it ever fires.
 type nilSOAAncestorStore struct {
 	cache.Store
 }

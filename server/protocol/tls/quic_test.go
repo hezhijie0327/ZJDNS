@@ -41,7 +41,7 @@ func (h *doqSlowCountingHandler) ServeDNS(req *dns.Msg, _ *edns.RequestMeta) *dn
 	return zdnsutil.SetReply(new(dns.Msg), req)
 }
 
-// TestDOQZombieConnectionDoesNotPinAdmission pins the Round 6 audit P11
+// TestDOQZombieConnectionDoesNotPinAdmission pins the admission
 // property: a zombie DoQ client — handshake complete, then silently vanished
 // without ever ACKing the server's CONNECTION_CLOSE — must not hold its
 // quicConnSem admission slot beyond the serving loop's exit.  The handler

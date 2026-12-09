@@ -113,7 +113,7 @@ func TestServeHTTPTrustedProxyClientIP(t *testing.T) {
 	}
 }
 
-// TestParseDOHRequestGETSizeGate pins the Round 6 audit P6 decode-free
+// TestParseDOHRequestGETSizeGate pins the decode-free
 // upper-bound gate: a GET dns parameter longer than the base64url encoded
 // form of DefaultDOHMaxRequestSize is rejected with 400 without ever
 // decoding (the old gate decoded every parameter just to measure it), a

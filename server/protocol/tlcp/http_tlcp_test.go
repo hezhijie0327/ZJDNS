@@ -95,7 +95,7 @@ func TestServeDOHTrustedProxyClientIP(t *testing.T) {
 	}
 }
 
-// TestServeDOHGETSizeGate pins the Round 6 audit P6 decode-free upper-bound
+// TestServeDOHGETSizeGate pins the decode-free upper-bound
 // gate on the HTTPTLCP copy of the DoH handler (mirrors tls/https.go): a
 // GET dns parameter whose encoded length exceeds the wire limit's encoded
 // form is rejected with 400 without decoding; a normal query still passes.
