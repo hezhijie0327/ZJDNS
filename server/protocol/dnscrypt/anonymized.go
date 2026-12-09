@@ -58,13 +58,12 @@ type relaySelfAddrs struct {
 // fall through to the regular handshake path and are dropped there (the
 // default — behavior is unchanged when the feature is off).
 type relayConfig struct {
-	allowNonReservedPorts bool
-	allowAnyTarget        bool
-	allowPrivateTargets   bool
-	allowedPorts          map[uint16]struct{}
-	blacklist             []netip.Prefix
-	ownPort               uint16
-	certCache             *lrumap.Map[string, certCacheEntry]
+	// policy is the shared compiled destination gate (config.RelayPolicy.
+	// Compile) — address classes, blacklisted_ips and the port allowlist,
+	// one vocabulary with the oDoH relay.
+	policy    *config.CompiledRelayPolicy
+	ownPort   uint16
+	certCache *lrumap.Map[string, certCacheEntry]
 	// ownAddrs snapshots the interface addresses isSelf matches against —
 	// refreshed at most every DefaultDNSCryptRelaySelfAddrRefresh, never
 	// per packet.
@@ -72,10 +71,6 @@ type relayConfig struct {
 	// sockets recycles the per-exchange forwarding sockets; nil (direct
 	// struct literals in tests) falls back to create-per-exchange.
 	sockets *relaySockets
-	// isGlobal is the target-address gate.  Indirection exists so tests can
-	// accept loopback targets — dev/CI hosts rarely hold a globally
-	// routable address to bind a mock target on.
-	isGlobal func(netip.Addr) bool
 	// gates is the ordered target gate chain (nil for struct-literal
 	// configs in tests — relayExchange falls back to the standard chain).
 	gates []relayGate
@@ -110,8 +105,6 @@ const (
 	// plus the DNS message header (ref: ANONYMIZED_DNSCRYPT_QUERY_MAGIC.len()
 	// + DNS_HEADER_SIZE).
 	relayMinInnerQuerySize = len(relayQueryMagic) + dns.MsgHeaderSize
-	// relayNonReservedPortFloor is the first non-reserved TCP/UDP port.
-	relayNonReservedPortFloor = 1024
 	// relayCertQueryMinSize is the smallest relayed certificate query or
 	// response: DNS header + provider-name prefix + qtype/qclass (ref:
 	// DNS_HEADER_SIZE + prefix.len() + 4).
@@ -142,55 +135,24 @@ var relayMinResponseSize = dnscryptcrypto.MinResponseOverhead(dnscryptcrypto.XCh
 // newRelayConfig compiles the anonymized rider's RelayPolicy into the
 // runtime relay policy.  Returns nil when the relay is not mounted.
 func newRelayConfig(cfg *config.RelayPolicy, port string) (*relayConfig, error) {
-	if cfg == nil {
+	policy, err := cfg.Compile()
+	if err != nil {
+		return nil, err
+	}
+	if policy == nil {
 		return nil, nil //nolint:nilnil // no relay mount: valid configuration, not an error
 	}
 	ownPort, err := strconv.ParseUint(port, 10, 16)
 	if err != nil {
 		return nil, fmt.Errorf("parsing dnscrypt port for the anonymized rider: %w", err)
 	}
-	ports := cfg.AllowPorts
-	if len(ports) == 0 {
-		// The shared RelayPolicy default: an empty allow_ports list means
-		// 443 only — the oDoH relay's default, mirrored here so both relay
-		// roles behave identically without configuration.
-		ports = config.DefaultRelayAllowPorts
-	}
-	r := &relayConfig{
-		allowNonReservedPorts: cfg.AllowNonReservedPorts,
-		allowAnyTarget:        cfg.AllowAnyTarget,
-		allowPrivateTargets:   cfg.AllowPrivateTargets,
-		allowedPorts:          make(map[uint16]struct{}, len(ports)),
-		ownPort:               uint16(ownPort), //nolint:gosec // G115: ParseUint(_, 10, 16) bounds the value
-		certCache:             lrumap.New[string, certCacheEntry](config.DefaultDNSCryptRelayCertCacheSize),
-		sockets:               newRelaySockets(config.DefaultDNSCryptRelaySocketPoolIdle),
-		isGlobal:              isGlobalTarget,
-		gates:                 defaultRelayGates(),
-	}
-	switch {
-	case cfg.AllowAnyTarget:
-		// The experiment switch: every address class and every port
-		// qualifies (blacklisted_ips still wins — the deny list applies
-		// on top of every relaxation).
-		r.isGlobal = isAnyTarget
-	case cfg.AllowPrivateTargets:
-		// Lab opt-in (the shared RelayPolicy AllowPrivateTargets): the
-		// global-address gate drops everything but private ranges, so the
-		// check becomes plain routability.  The §10.3 special-use table
-		// still applies — those ranges are unroutable, not merely private.
-		r.isGlobal = isRelayableTarget
-	}
-	for _, p := range ports {
-		r.allowedPorts[uint16(p)] = struct{}{} //nolint:gosec // G115: validated port range at config load
-	}
-	for _, raw := range cfg.BlacklistedIPs {
-		pfx, err := parseRelayCIDR(raw)
-		if err != nil {
-			return nil, fmt.Errorf("parsing relay blacklisted_ips entry %q: %w", raw, err)
-		}
-		r.blacklist = append(r.blacklist, pfx)
-	}
-	return r, nil
+	return &relayConfig{
+		policy:    policy,
+		ownPort:   uint16(ownPort), //nolint:gosec // G115: ParseUint(_, 10, 16) bounds the value
+		certCache: lrumap.New[string, certCacheEntry](config.DefaultDNSCryptRelayCertCacheSize),
+		sockets:   newRelaySockets(config.DefaultDNSCryptRelaySocketPoolIdle),
+		gates:     defaultRelayGates(),
+	}, nil
 }
 
 // startsRelayQuery reports whether b begins with the anonymized relay magic
@@ -546,65 +508,11 @@ func relayAddrFromBytes(b []byte) netip.Addr {
 	return netip.AddrFrom16(ip16).Unmap()
 }
 
-// isGlobalTarget is the default relay target gate (§10.3: "MUST reject
-// targets that are not globally routable, including unspecified, loopback,
-// link-local, multicast, private-use, unique-local, documentation,
-// benchmarking, and other special-use addresses"): global unicast only —
-// never loopback, private (RFC 1918 / IPv6 ULA), link-local unicast,
-// unspecified, multicast, the IPv4 limited-broadcast address, or any
-// relayForbiddenTargetPrefixes range.  (The previous narrow set without the
-// special-use table was an intentional-but-unregistered deviation from the
-// Rust registry-based check — see the HANDOVER relay design; this gate is
-// now aligned with §10.3.)
-func isGlobalTarget(ip netip.Addr) bool {
-	return config.CheckRelayTarget(ip, nil) == nil
-}
-
-// isAnyTarget is the allow_any_target gate: every address qualifies —
-// the port gate relaxes alongside it (portAllowed).
-func isAnyTarget(netip.Addr) bool { return true }
-
-// isRelayableTarget is the allow_private_targets gate: the shared
-// destination policy (config.CheckRelayTarget) with the private opt-in —
-// loopback and RFC 1918 / ULA lab nets admitted, while link-local,
-// unspecified, multicast and the §10.3 special-use table stay rejected
-// (unroutable by definition, not merely private).
-func isRelayableTarget(ip netip.Addr) bool {
-	return config.CheckRelayTarget(ip, &config.RelayPolicy{AllowPrivateTargets: true}) == nil
-}
-
 // relayFromIsTarget reports whether the datagram's source address equals the
 // relay target exactly (ref response_addr != upstream_address filter).
 func relayFromIsTarget(from *net.UDPAddr, target netip.Addr, port uint16) bool {
 	fromAddr, ok := netip.AddrFromSlice(from.IP)
 	return ok && fromAddr.Unmap() == target.Unmap() && from.Port == int(port)
-}
-
-// blacklisted reports whether ip falls inside any configured blacklisted
-// prefix (ref anonymized_dns_blacklisted_ips).
-func (r *relayConfig) blacklisted(ip netip.Addr) bool {
-	for _, pfx := range r.blacklist {
-		if pfx.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
-
-// portAllowed applies the target-port policy: every port under
-// allow_any_target, else any non-reserved port when
-// allow_non_reserved_ports is set, else the explicit allowed_ports list
-// (ref: the same two-term expression).  An empty list compiled in the
-// shared 443 default (config.DefaultRelayAllowPorts) — a relay without
-// explicit ports forwards 443 targets, identical to the oDoH relay.
-func (r *relayConfig) portAllowed(port uint16) bool {
-	if r.allowAnyTarget {
-		return true
-	}
-	if _, ok := r.allowedPorts[port]; ok {
-		return true
-	}
-	return r.allowNonReservedPorts && port >= relayNonReservedPortFloor
 }
 
 // isSelf reports whether the target is this machine's own DNSCrypt listener
@@ -709,16 +617,4 @@ func (p *relaySockets) closeAll() {
 			return
 		}
 	}
-}
-
-// parseRelayCIDR accepts a CIDR prefix or a bare IP (a single-host prefix).
-func parseRelayCIDR(raw string) (netip.Prefix, error) {
-	if pfx, err := netip.ParsePrefix(raw); err == nil {
-		return pfx.Masked(), nil
-	}
-	addr, err := netip.ParseAddr(raw)
-	if err != nil {
-		return netip.Prefix{}, fmt.Errorf("not an IP or CIDR prefix: %w", err)
-	}
-	return netip.PrefixFrom(addr, addr.BitLen()), nil
 }

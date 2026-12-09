@@ -102,9 +102,9 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 	// Target-port policy: the relay dials TLS to whatever port the client
 	// names, so an unrestricted list doubles as a public-internet port
 	// prober — the same gap the DNSCrypt anonymized relay closes with
-	// allowed_ports.  Fail-closed: DefaultODoHRelayAllowPorts (443) unless
-	// the operator configures relay_allow_ports.
-	if !f.allowsTargetPort(target.port) {
+	// allow_ports.  Fail-closed: the compiled default is 443 only unless
+	// the operator configures allow_ports.
+	if !f.relayTargets.PortAllowed(uint16(target.port)) { //nolint:gosec // G115: parseHopHost bounds the port to 1..65535
 		s.rejectRelay(w, http.StatusForbidden, proxyStatusRequestDenied, "target port denied by relay policy")
 		return
 	}
@@ -258,8 +258,7 @@ func (s *Service) newRelayClient(f *familyState) *http.Client {
 // public hostname resolving to a private address must not reach internal
 // services (the DNSCrypt anonymized-relay gate, applied at dial time).
 func (s *Service) dialRelay(f *familyState, ctx context.Context, network, addr string) (net.Conn, error) {
-	policy := &config.RelayPolicy{AllowPrivateTargets: f.relayAllowPrivate, AllowAnyTarget: f.relayAllowAny}
-	if err := denyNonPublic(ctx, addr, policy); err != nil {
+	if err := denyNonPublic(ctx, addr, f.relayTargets); err != nil {
 		return nil, err
 	}
 	return resolv.Default.DialContext(ctx, network, addr, relayDialer)
@@ -268,13 +267,13 @@ func (s *Service) dialRelay(f *familyState, ctx context.Context, network, addr s
 // denyNonPublic rejects addr when it is, or resolves to, a denied target:
 // the shared gate's always-on half (link-local, special-use) for every
 // dial, the private half additionally without the opt-in.
-func denyNonPublic(ctx context.Context, addr string, policy *config.RelayPolicy) error {
+func denyNonPublic(ctx context.Context, addr string, targets *config.CompiledRelayPolicy) error {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return err
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
-		if err := config.CheckRelayTarget(ip.Unmap(), policy); err != nil {
+		if err := targets.CheckAddress(ip.Unmap()); err != nil {
 			return errors.Join(errTargetDenied, err)
 		}
 		return nil
@@ -288,7 +287,7 @@ func denyNonPublic(ctx context.Context, addr string, policy *config.RelayPolicy)
 	}
 	for _, ip := range ips {
 		a, _ := netip.AddrFromSlice(ip) // an unparsable slice yields the invalid Addr, which is denied
-		if err := config.CheckRelayTarget(a.Unmap(), policy); err != nil {
+		if err := targets.CheckAddress(a.Unmap()); err != nil {
 			return errors.Join(errTargetDenied, err)
 		}
 	}
@@ -300,26 +299,14 @@ func denyNonPublic(ctx context.Context, addr string, policy *config.RelayPolicy)
 // opted in to private targets).  Returns the address the forward may dial.
 // name is the bare hostname — parseRelayTarget already stripped the port.
 func (s *Service) resolveTarget(ctx context.Context, name string, f *familyState) (netip.Addr, error) {
-	policy := &config.RelayPolicy{AllowPrivateTargets: f.relayAllowPrivate, AllowAnyTarget: f.relayAllowAny}
 	if name == "" {
 		return netip.Addr{}, fmt.Errorf("%w: empty target host", errTargetDenied)
 	}
-	// blacklisted applies the operator's deny list to every candidate —
-	// the shared RelayPolicy's blacklisted_ips, identical to the DNSCrypt
-	// relay's gate and never relaxed by the private-targets opt-in.
-	blacklisted := func(ip netip.Addr) bool {
-		for _, pfx := range f.relayBlacklist {
-			if pfx.Contains(ip.Unmap()) {
-				return true
-			}
-		}
-		return false
-	}
 	if ip, err := netip.ParseAddr(name); err == nil {
-		if err := config.CheckRelayTarget(ip.Unmap(), policy); err != nil {
+		if err := f.relayTargets.CheckAddress(ip.Unmap()); err != nil {
 			return netip.Addr{}, errors.Join(errTargetDenied, err)
 		}
-		if blacklisted(ip.Unmap()) {
+		if f.relayTargets.IsBlacklisted(ip.Unmap()) {
 			return netip.Addr{}, fmt.Errorf("%w: %s is blacklisted", errTargetDenied, ip)
 		}
 		return ip, nil
@@ -333,10 +320,9 @@ func (s *Service) resolveTarget(ctx context.Context, name string, f *familyState
 	}
 	for _, ip := range ips {
 		a, _ := netip.AddrFromSlice(ip)
-		if err := config.CheckRelayTarget(a.Unmap(), policy); err != nil {
-			continue
-		}
-		if blacklisted(a.Unmap()) {
+		// blacklisted_ips applies to every candidate — the shared deny
+		// list, never relaxed by the private-targets opt-in.
+		if f.relayTargets.CheckAddress(a.Unmap()) != nil || f.relayTargets.IsBlacklisted(a.Unmap()) {
 			continue
 		}
 		return a, nil

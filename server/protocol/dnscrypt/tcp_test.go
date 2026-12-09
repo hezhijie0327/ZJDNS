@@ -88,8 +88,7 @@ func TestRelayTCP_Roundtrip(t *testing.T) {
 	target := startRelayTarget(t, func(query []byte) [][]byte {
 		return [][]byte{encryptedResp(len(query) - 16)}
 	})
-	srv := relayServer(t, &config.RelayPolicy{AllowNonReservedPorts: true})
-	allowLoopbackTarget(srv)
+	srv := relayServer(t, &config.RelayPolicy{AllowPrivateTargets: true, AllowNonReservedPorts: true})
 	addr := startTCPServer(t, srv)
 
 	conn, err := net.Dial("tcp", addr.String())
@@ -150,8 +149,7 @@ func TestRelayTCP_AntiAmplification(t *testing.T) {
 		// First an over-amplifying answer (dropped), then a fitting one.
 		return [][]byte{encryptedResp(innerLen + 100), encryptedResp(64)}
 	})
-	srv := relayServer(t, &config.RelayPolicy{AllowNonReservedPorts: true})
-	allowLoopbackTarget(srv)
+	srv := relayServer(t, &config.RelayPolicy{AllowPrivateTargets: true, AllowNonReservedPorts: true})
 	addr := startTCPServer(t, srv)
 
 	conn, err := net.Dial("tcp", addr.String())

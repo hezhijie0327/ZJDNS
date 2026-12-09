@@ -157,12 +157,6 @@ func relayServer(t *testing.T, cfg *config.RelayPolicy) *Server {
 	return srv
 }
 
-// allowLoopbackTarget makes srv accept loopback targets: dev/CI hosts
-// rarely hold a globally routable address for the mock target to bind on.
-func allowLoopbackTarget(srv *Server) {
-	srv.relay.isGlobal = func(netip.Addr) bool { return true }
-}
-
 // sendRelayQuery submits one datagram through the UDP process path and waits
 // for the client response.  It returns the received datagram, or nil when
 // nothing arrived within relayTestTimeout (rejection cases).
@@ -242,8 +236,7 @@ func TestRelayEndToEnd(t *testing.T) {
 	target := startRelayTarget(t, func(query []byte) [][]byte {
 		return [][]byte{encryptedResp(len(query) - 16)}
 	})
-	srv := relayServer(t, &config.RelayPolicy{AllowNonReservedPorts: true})
-	allowLoopbackTarget(srv)
+	srv := relayServer(t, &config.RelayPolicy{AllowPrivateTargets: true, AllowNonReservedPorts: true})
 	client := relayClient(t)
 
 	inner := opaqueInner(128)
@@ -267,8 +260,7 @@ func TestRelayAntiAmplification(t *testing.T) {
 		// First an over-amplifying answer (dropped), then a fitting one.
 		return [][]byte{encryptedResp(innerLen + 100), encryptedResp(64)}
 	})
-	srv := relayServer(t, &config.RelayPolicy{AllowNonReservedPorts: true})
-	allowLoopbackTarget(srv)
+	srv := relayServer(t, &config.RelayPolicy{AllowPrivateTargets: true, AllowNonReservedPorts: true})
 	client := relayClient(t)
 
 	resp := sendRelayQuery(t, srv, client, relayPacket(target.addr.Addr(), target.addr.Port(), opaqueInner(innerLen)))
@@ -327,24 +319,25 @@ func TestRelayRejectsBlacklistedIP(t *testing.T) {
 }
 
 // TestRelayPortPolicy verifies the reserved-port gate and the allowlist.
-// The global-address gate is overridden so the 192.0.2.x documentation
-// targets reach the port gate instead of the §10.3 special-use rejection.
+// allow_private_targets admits the loopback target so it reaches the port
+// gate instead of the address-class rejection — the port gate is exercised
+// in isolation from the address gate.
 func TestRelayPortPolicy(t *testing.T) {
 	srv := relayServer(t, &config.RelayPolicy{
-		AllowPorts: []int{20000},
+		AllowPorts:          []int{20000},
+		AllowPrivateTargets: true,
 	})
-	allowLoopbackTarget(srv)
 	client := relayClient(t)
 
 	// Reserved port 53 without allow_non_reserved_ports: refused.
 	resp := sendRelayQuery(t, srv, client,
-		relayPacket(netip.MustParseAddr("192.0.2.1"), 53, opaqueInner(64)))
+		relayPacket(netip.MustParseAddr("127.0.0.1"), 53, opaqueInner(64)))
 	if resp != nil {
 		t.Error("port 53: rejected query got a response")
 	}
 	// A port outside the allowlist: refused.
 	resp = sendRelayQuery(t, srv, client,
-		relayPacket(netip.MustParseAddr("192.0.2.1"), 20001, opaqueInner(64)))
+		relayPacket(netip.MustParseAddr("127.0.0.1"), 20001, opaqueInner(64)))
 	if resp != nil {
 		t.Error("port 20001 (not in allowlist): rejected query got a response")
 	}
@@ -354,8 +347,9 @@ func TestRelayPortPolicy(t *testing.T) {
 // one of the host's addresses is refused (would relay to self).  Loopback is
 // used because it is always an interface address.
 func TestRelayRejectsSelfForward(t *testing.T) {
-	srv := relayServer(t, &config.RelayPolicy{AllowNonReservedPorts: true})
-	allowLoopbackTarget(srv) // isolate the self gate from the global gate
+	// allow_private_targets admits the loopback target, isolating the self
+	// gate from the address gate.
+	srv := relayServer(t, &config.RelayPolicy{AllowPrivateTargets: true, AllowNonReservedPorts: true})
 	srv.relay.ownPort = 44000
 	client := relayClient(t)
 
@@ -429,9 +423,9 @@ func TestRelayCertCache(t *testing.T) {
 		return [][]byte{resp}
 	})
 	srv := relayServer(t, &config.RelayPolicy{
+		AllowPrivateTargets:   true,
 		AllowNonReservedPorts: true,
 	})
-	allowLoopbackTarget(srv)
 	client := relayClient(t)
 
 	paddedCertQuery := func(tid uint16, size int) []byte {
@@ -501,8 +495,7 @@ func TestRelayTruncatedCertNotCached(t *testing.T) {
 		}
 		return [][]byte{resp}
 	})
-	srv := relayServer(t, &config.RelayPolicy{AllowNonReservedPorts: true})
-	allowLoopbackTarget(srv)
+	srv := relayServer(t, &config.RelayPolicy{AllowPrivateTargets: true, AllowNonReservedPorts: true})
 	client := relayClient(t)
 
 	mkInner := func(tid uint16) []byte { return certPacket(tid, false, certName, dns.TypeTXT) }
@@ -633,13 +626,13 @@ func TestNewRelayConfig(t *testing.T) {
 		AllowNonReservedPorts: true,
 	})
 	r := srv.relay
-	if !r.portAllowed(20000) {
+	if !r.policy.PortAllowed(20000) {
 		t.Error("port 20000: want allowed (non-reserved)")
 	}
-	if r.portAllowed(53) {
+	if r.policy.PortAllowed(53) {
 		t.Error("port 53: want refused (reserved)")
 	}
-	if r.blacklisted(netip.MustParseAddr("10.1.2.3")) {
+	if r.policy.IsBlacklisted(netip.MustParseAddr("10.1.2.3")) {
 		t.Error("10.1.2.3: want not blacklisted (empty list)")
 	}
 }
@@ -647,9 +640,17 @@ func TestNewRelayConfig(t *testing.T) {
 // TestRelaySpecialUseTargets verifies the §10.3 special-use table: targets
 // in documentation (RFC 5737/3849), benchmarking (RFC 2544/5180), shared
 // address space (RFC 6598) and reserved (RFC 1112 §4) ranges are rejected by
-// the default global gate AND by the allow_private_targets gate (they are
+// the default gate AND by the allow_private_targets gate (they are
 // unroutable special-use, not merely private).
 func TestRelaySpecialUseTargets(t *testing.T) {
+	def, err := (&config.RelayPolicy{}).Compile()
+	if err != nil {
+		t.Fatalf("default policy: %v", err)
+	}
+	priv, err := (&config.RelayPolicy{AllowPrivateTargets: true}).Compile()
+	if err != nil {
+		t.Fatalf("private-targets policy: %v", err)
+	}
 	for _, a := range []string{
 		"192.0.2.1",       // documentation TEST-NET-1 (RFC 5737 §3.1)
 		"198.51.100.7",    // documentation TEST-NET-2 (RFC 5737 §3.2)
@@ -668,28 +669,28 @@ func TestRelaySpecialUseTargets(t *testing.T) {
 		"2002::1",         // 6to4, deprecated (RFC 7526)
 	} {
 		ip := netip.MustParseAddr(a)
-		if isGlobalTarget(ip) {
-			t.Errorf("%s: isGlobalTarget accepted a special-use target", a)
+		if def.CheckAddress(ip) == nil {
+			t.Errorf("%s: the default gate accepted a special-use target", a)
 		}
-		if isRelayableTarget(ip) {
-			t.Errorf("%s: isRelayableTarget (allow_private_targets) accepted a special-use target", a)
+		if priv.CheckAddress(ip) == nil {
+			t.Errorf("%s: allow_private_targets accepted a special-use target", a)
 		}
 	}
 
 	// The opt-in admits what it exists for — RFC 1918 lab nets AND loopback
-	// (the oDoH relay_allow_private precedent; loopback is what makes
+	// (the oDoH allow_private_targets precedent; loopback is what makes
 	// single-box interop testable) — while the default gate keeps refusing
 	// both.
-	if !isRelayableTarget(netip.MustParseAddr("10.0.0.1")) {
+	if priv.CheckAddress(netip.MustParseAddr("10.0.0.1")) != nil {
 		t.Error("allow_private_targets gate must admit RFC 1918 addresses")
 	}
-	if !isRelayableTarget(netip.MustParseAddr("127.0.0.1")) {
-		t.Error("allow_private_targets gate must admit loopback (oDoH relay_allow_private parity)")
+	if priv.CheckAddress(netip.MustParseAddr("127.0.0.1")) != nil {
+		t.Error("allow_private_targets gate must admit loopback (oDoH parity)")
 	}
-	if isGlobalTarget(netip.MustParseAddr("10.0.0.1")) {
+	if def.CheckAddress(netip.MustParseAddr("10.0.0.1")) == nil {
 		t.Error("default gate must reject RFC 1918 addresses")
 	}
-	if isGlobalTarget(netip.MustParseAddr("127.0.0.1")) {
+	if def.CheckAddress(netip.MustParseAddr("127.0.0.1")) == nil {
 		t.Error("default gate must reject loopback addresses")
 	}
 

@@ -31,19 +31,19 @@ type relayGate struct {
 func defaultRelayGates() []relayGate {
 	return []relayGate{
 		{"global-address", func(c *relayCheck) string {
-			if !c.r.isGlobal(c.target) {
-				return fmt.Sprintf("target %s is not a global address", c.target)
+			if err := c.r.policy.CheckAddress(c.target); err != nil {
+				return fmt.Sprintf("target denied by the destination policy: %v", err)
 			}
 			return ""
 		}},
 		{"blacklist", func(c *relayCheck) string {
-			if c.r.blacklisted(c.target) {
+			if c.r.policy.IsBlacklisted(c.target) {
 				return fmt.Sprintf("target %s blacklisted", c.target)
 			}
 			return ""
 		}},
 		{"target-port", func(c *relayCheck) string {
-			if !c.r.portAllowed(c.port) {
+			if !c.r.policy.PortAllowed(c.port) {
 				return fmt.Sprintf("target port %d forbidden", c.port)
 			}
 			return ""

@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/netip"
-	"slices"
 	"strings"
 	"time"
 	"zjdns/config"
@@ -41,6 +39,9 @@ type Service struct {
 
 // familyState is one transport family's resolved endpoint: serving mode,
 // normalized paths, and the relay forwarding policy.  Read-only after New.
+// relayTargets is the family's compiled destination gate
+// (config.RelayPolicy.Compile) — address classes, blacklisted_ips and the
+// port allowlist, one vocabulary with the anonymized DNSCrypt relay.
 type familyState struct {
 	proto       string // config.ProtoODOH / ProtoODOH3 / ProtoODOHTLCP — RequestMeta tag
 	name        string // "odoh" / "odoh3" / "odoh_tlcp" — log identity
@@ -50,26 +51,15 @@ type familyState struct {
 	targetPath  string
 	relayPath   string
 	configsPath string
-	// relayAllowPrivate records the relay destination policy: false =
-	// only public targets (the dial-time gate in dialRelay).
-	relayAllowPrivate bool
+	// relayTargets is the family's compiled relay destination gate (nil on
+	// a target-only family, where nothing consults it): the address-class
+	// gate, the blacklisted_ips deny list and the fail-closed port
+	// allowlist in one shared compiled form.
+	relayTargets *config.CompiledRelayPolicy
 	// relaySkipTLSVerify disables target certificate verification on the
 	// relay-to-target hop (baked into relayClient's transport at New).
 	relaySkipTLSVerify bool
-	// relayPorts is the resolved target-port allowlist (fail-closed).
-	relayPorts map[int]struct{}
-	// relayBlacklist is the compiled blacklisted_ips deny list — checked
-	// against every candidate target address, never relaxed by the
-	// private-targets opt-in.
-	relayBlacklist []netip.Prefix
-	// relayAllNonReserved admits every target port >= 1024 on top of the
-	// allowlist (RelayPolicy.AllowNonReservedPorts).
-	relayAllNonReserved bool
-	// relayAllowAny lifts every address-class and port restriction
-	// (RelayPolicy.AllowAnyTarget — the experiment switch; the
-	// blacklisted_ips deny list still applies).
-	relayAllowAny bool
-	relayClient   *http.Client
+	relayClient        *http.Client
 }
 
 // keySeedSize is the minimum oDoH HPKE seed length (X25519 scalar).
@@ -133,30 +123,19 @@ func New(handler edns.DNSHandler, trustedProxies []*net.IPNet, cfg *Config) (*Se
 		log.Infof("TLS: oDoH target key ready (key_id %x)", kp.KeyID())
 		break // the identity is shared — build it once
 	}
-	// Per-family relay policy: a relay is reachable by any client, so the
-	// destination policy is strict by default (public targets only,
-	// private ones by explicit opt-in — otherwise a door into the
-	// operator's own network).
+	// Per-family relay forwarding clients (the destination-policy startup
+	// logs live in resolveFamily, next to the policy compilation).
 	for _, f := range []*familyState{s.dohFamily, s.h3Family, s.tlcpFamily} {
 		if f == nil || (f.mode != config.ODoHModeRelay && f.mode != config.ODoHModeDual) {
 			continue
 		}
-		if log.IsDebug() {
-			log.Debugf("TLS: oDoH (%s) relay target ports: %v", f.name, f.allowPortList())
-		}
 		f.relayClient = s.newRelayClient(f)
-		if f.relayAllowPrivate {
-			log.Warnf("TLS: oDoH (%s) relay allows private targets (relay_allow_private) — reachable by any client", f.name)
-		}
-		if f.relaySkipTLSVerify {
-			log.Warnf("TLS: oDoH (%s) relay skips target certificate verification (relay_skip_tls_verify)", f.name)
-		}
 	}
 	return s, nil
 }
 
-// resolveFamily resolves one transport family's block: serving mode and
-// normalized endpoint paths.
+// resolveFamily resolves one transport family's block: serving mode,
+// normalized endpoint paths, and the compiled relay destination policy.
 func resolveFamily(proto, name string, c *Family) (*familyState, error) {
 	switch c.Mode {
 	case "", config.ODoHModeTarget, config.ODoHModeRelay, config.ODoHModeDual:
@@ -177,79 +156,47 @@ func resolveFamily(proto, name string, c *Family) (*familyState, error) {
 	if c.Paths != nil {
 		targetPath, relayPath, configsPath = c.Paths.TargetPath, c.Paths.RelayPath, c.Paths.ConfigsPath
 	}
-	relayAllowPrivate := false
-	relaySkipTLSVerify := false
-	relayAllowAny := false
-	ports := config.DefaultRelayAllowPorts
-	allNonReserved := false
-	var relayBlacklist []netip.Prefix
-	if c.Relay != nil {
-		relayAllowPrivate = c.Relay.AllowPrivateTargets
-		relaySkipTLSVerify = c.Relay.SkipTLSVerify
-		relayAllowAny = c.Relay.AllowAnyTarget
-		// Explicit entries replace the default; the non-reserved switch
-		// admits everything >= 1024 on top (both honored when both set —
-		// the shared RelayPolicy semantics).
-		if len(c.Relay.AllowPorts) > 0 {
-			ports = c.Relay.AllowPorts
-		}
-		allNonReserved = c.Relay.AllowNonReservedPorts
-		for _, raw := range c.Relay.BlacklistedIPs {
-			pfx, err := netip.ParsePrefix(raw)
-			if err != nil {
-				if ip, ipErr := netip.ParseAddr(raw); ipErr == nil {
-					pfx = netip.PrefixFrom(ip, ip.BitLen())
-				} else {
-					return nil, fmt.Errorf("parsing relay blacklisted_ips entry %q: %w", raw, err)
-				}
-			}
-			relayBlacklist = append(relayBlacklist, pfx)
-		}
+	// The destination policy compiles from the family's relay block (nil
+	// block = the defaults).  A relay is reachable by any client, so the
+	// policy is strict by default: public targets only, 443 only —
+	// fail-closed — with private targets by explicit opt-in (otherwise
+	// the relay is a door into the operator's own network).
+	relayCfg := c.Relay
+	if relayCfg == nil {
+		relayCfg = &config.RelayPolicy{}
 	}
-	relayPorts := make(map[int]struct{}, len(ports))
-	for _, p := range ports {
-		relayPorts[p] = struct{}{}
+	targets, err := relayCfg.Compile()
+	if err != nil {
+		return nil, err
+	}
+	mode := cmp.Or(c.Mode, config.ODoHModeTarget)
+	if mode == config.ODoHModeRelay || mode == config.ODoHModeDual {
+		if log.IsDebug() {
+			ports := relayCfg.AllowPorts
+			if len(ports) == 0 {
+				ports = config.DefaultRelayAllowPorts
+			}
+			log.Debugf("TLS: oDoH (%s) relay target ports: %v", name, ports)
+		}
+		if relayCfg.AllowPrivateTargets {
+			log.Warnf("TLS: oDoH (%s) relay allows private targets (allow_private_targets) — reachable by any client", name)
+		}
+		if relayCfg.SkipTLSVerify {
+			log.Warnf("TLS: oDoH (%s) relay skips target certificate verification (skip_tls_verify)", name)
+		}
 	}
 	return &familyState{
-		proto:               proto,
-		name:                name,
-		port:                c.Port,
-		viaDOH:              c.ViaDOH,
-		mode:                cmp.Or(c.Mode, config.ODoHModeTarget),
-		targetPath:          normalize(targetPath, config.DefaultODoHTargetPath),
-		relayPath:           normalize(relayPath, config.DefaultODoHRelayPath),
-		configsPath:         normalize(configsPath, config.DefaultODoHConfigsPath),
-		relayAllowPrivate:   relayAllowPrivate,
-		relaySkipTLSVerify:  relaySkipTLSVerify,
-		relayPorts:          relayPorts,
-		relayAllNonReserved: allNonReserved,
-		relayAllowAny:       relayAllowAny,
-		relayBlacklist:      relayBlacklist,
+		proto:              proto,
+		name:               name,
+		port:               c.Port,
+		viaDOH:             c.ViaDOH,
+		mode:               mode,
+		targetPath:         normalize(targetPath, config.DefaultODoHTargetPath),
+		relayPath:          normalize(relayPath, config.DefaultODoHRelayPath),
+		configsPath:        normalize(configsPath, config.DefaultODoHConfigsPath),
+		relayTargets:       targets,
+		relaySkipTLSVerify: relayCfg.SkipTLSVerify,
 	}, nil
-}
-
-// allowsTargetPort reports whether the relay may forward to port p:
-// every port under allow_any_target, the explicit allowlist, or any
-// non-reserved port under the switch.
-func (f *familyState) allowsTargetPort(p int) bool {
-	if f.relayAllowAny {
-		return true
-	}
-	if _, allowed := f.relayPorts[p]; allowed {
-		return true
-	}
-	return f.relayAllNonReserved && p >= 1024
-}
-
-// allowPortList returns the family's target-port allowlist sorted for
-// stable logs.
-func (f *familyState) allowPortList() []int {
-	out := make([]int, 0, len(f.relayPorts))
-	for p := range f.relayPorts {
-		out = append(out, p)
-	}
-	slices.Sort(out)
-	return out
 }
 
 // keySeed decodes the configured hex HPKE key seed, or generates a random
