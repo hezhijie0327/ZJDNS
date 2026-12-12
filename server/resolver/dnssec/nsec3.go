@@ -4,10 +4,12 @@
 package dnssec
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
+	"zjdns/internal/log"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -277,4 +279,129 @@ func hasOptOutInProof(nsec3s []*dns.NSEC3) bool {
 		}
 	}
 	return false
+}
+
+// ── NSEC3 denial-of-existence ────────────────────────────────────────────────
+
+// matchNSEC3 returns the first NSEC3 whose owner hash label equals hash,
+// or nil if none matches.
+func matchNSEC3(verified []*dns.NSEC3, hash string) *dns.NSEC3 {
+	h := strings.ToLower(hash)
+	for _, n := range verified {
+		if nsec3HashLabel(n.Header().Name) == h {
+			return n
+		}
+	}
+	return nil
+}
+
+// hasNSEC3Covering reports whether any NSEC3 in the verified set covers hash
+// (i.e., hash falls inside the (owner, next) interval of that record).
+func hasNSEC3Covering(verified []*dns.NSEC3, hash string) bool {
+	for _, n := range verified {
+		owner := nsec3HashLabel(n.Header().Name)
+		next := strings.ToLower(n.NextDomain)
+		if isDomainInRange(hash, owner, next) {
+			return true
+		}
+	}
+	return false
+}
+
+// nsec3CoveringHasOptOut reports whether the NSEC3 covering hash carries the
+// Opt-Out flag (RFC 5155 §6.1 bit 0x01).  Used by covered-name NODATA
+// validation — only Opt-Out space may lack an exact-match NSEC3 for a name
+// that exists (RFC 5155 §8.6).
+func nsec3CoveringHasOptOut(verified []*dns.NSEC3, hash string) bool {
+	for _, n := range verified {
+		owner := nsec3HashLabel(n.Header().Name)
+		next := strings.ToLower(n.NextDomain)
+		if isDomainInRange(hash, owner, next) {
+			return n.Flags&nsec3OptOutFlag != 0
+		}
+	}
+	return false
+}
+
+// isDenialOfExistenceValid verifies signed NSEC/NSEC3 records against the
+// trusted DNSKEYs and checks that they cryptographically prove the non-existence
+// of the queried name (NXDOMAIN) or type (NODATA). This prevents an attacker
+// from satisfying validation with a validly-signed NSEC from the same zone
+// that covers a different name. (RFC 4035 section 5.4, RFC 6840 section 4.1)
+//
+// proof carries the RRSIG-verified NSEC/NSEC3 records the denial rests on —
+// RFC 8198 aggressive negative caching indexes only these, never the raw
+// authority section (which may hold unverified extras).
+func (c *CryptoValidator) isDenialOfExistenceValid(response *dns.Msg, qname string, qtype uint16, verifiedDNSKEYs []*dns.DNSKEY, denialType string, budget *workBudget) (validated, adSuppressed bool, proof []dns.RR, err error) {
+	authSigs := CollectRRSIGs(response.Ns, response.Extra)
+	normalizedQname := strings.ToLower(qname)
+
+	verifiedNSEC, valid := c.verifyNSEC(authSigs, findNSEC(response.Ns), verifiedDNSKEYs, normalizedQname, qtype, denialType, budget)
+	if valid {
+		return true, false, asProofRRs(verifiedNSEC), nil
+	}
+	if budget != nil && budget.cryptoOps <= 0 {
+		return false, false, nil, ErrLimitExceeded
+	}
+
+	nsec3s := findNSEC3(response.Ns)
+	verifiedNSEC3, valid := c.verifyNSEC3(authSigs, nsec3s, verifiedDNSKEYs, normalizedQname, qtype, denialType, budget)
+	if valid {
+		// RFC 5155 §9.2: an Opt-Out proof is cryptographically valid — the
+		// validator SHOULD NOT set the AD bit for such a response. The
+		// decision is based on exactly the records the proof relied upon
+		// (the RRSIG-verified subset), not on unrelated Opt-Out NSEC3s in
+		// the response.
+		if hasOptOutInProof(verifiedNSEC3) {
+			if log.IsDebug() {
+				log.Debugf("SECURITY: NSEC3 Opt-Out proof for %s of %s — AD suppressed (RFC 5155 §9.2)", denialType, qname)
+			}
+			return true, true, asProofRRs(verifiedNSEC3), nil
+		}
+		return true, false, asProofRRs(verifiedNSEC3), nil
+	}
+	if budget != nil && budget.cryptoOps <= 0 {
+		return false, false, nil, ErrLimitExceeded
+	}
+	if len(nsec3s) > 0 {
+		return false, false, nil, fmt.Errorf("%w: NSEC3 records present but do not prove %s of %s (type=%s)", ErrMissingNSEC, denialType, qname, dns.TypeToString[qtype])
+	}
+
+	return false, false, nil, fmt.Errorf("%w: no signed NSEC/NSEC3 for %s", ErrMissingNSEC, denialType)
+}
+
+func (c *CryptoValidator) isNODATAValid(response *dns.Msg, qname string, qtype uint16, verifiedDNSKEYs []*dns.DNSKEY) (validated, adSuppressed bool, proof []dns.RR, err error) {
+	return c.isDenialOfExistenceValid(response, qname, qtype, verifiedDNSKEYs, "NODATA", newWorkBudget())
+}
+
+// harvestVerifiedDenials returns the signature-verified NSEC and NSEC3 records
+// from a response's authority section (used for wildcard expansion proofs and
+// RFC 8198 §5.3 aggressive negative caching).
+func (c *CryptoValidator) harvestVerifiedDenials(response *dns.Msg, verifiedDNSKEYs []*dns.DNSKEY, budget *workBudget) ([]*dns.NSEC, []*dns.NSEC3) {
+	authSigs := CollectRRSIGs(response.Ns, response.Extra)
+	verifiedNSEC, _ := c.verifyNSEC(authSigs, findNSEC(response.Ns), verifiedDNSKEYs, "", 0, "", budget)    // _ = bool: harvest collects verified records only
+	verifiedNSEC3, _ := c.verifyNSEC3(authSigs, findNSEC3(response.Ns), verifiedDNSKEYs, "", 0, "", budget) // _ = bool: harvest collects verified records only
+	return verifiedNSEC, verifiedNSEC3
+}
+
+func mergeProofRRs(nsecs []*dns.NSEC, nsec3s []*dns.NSEC3) []dns.RR {
+	nsecProof := asProofRRs(nsecs)
+	nsec3Proof := asProofRRs(nsec3s)
+	if len(nsecProof) == 0 {
+		return nsec3Proof
+	}
+	return append(nsecProof, nsec3Proof...)
+}
+
+// asProofRRs widens a typed verified NSEC/NSEC3 slice to the record-slice
+// form carried on QueryResult.DenialProof.
+func asProofRRs[T dns.RR](verified []T) []dns.RR {
+	if len(verified) == 0 {
+		return nil
+	}
+	proof := make([]dns.RR, len(verified))
+	for i, rr := range verified {
+		proof[i] = rr
+	}
+	return proof
 }
