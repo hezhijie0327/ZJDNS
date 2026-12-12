@@ -190,9 +190,9 @@ func EnsureFullUnpack(req *dns.Msg) error {
 // additional records (ARCOUNT > 0) — the only section whose records can be
 // missed by a partial unpack that the chain needs (an OPT carries EDNS
 // state).  A listener that already fully parsed the message leaves Data set
-// with zero ARCOUNT for an ordinary query; re-unpacking it was a second
-// full parse per query (profile: the largest single allocation site by
-// question/unpack work).  Data starts with the 2-byte length prefix
+// with zero ARCOUNT for an ordinary query; re-unpacking it doubled the
+// unpack work that dominated the allocation profile (msg.unpackQuestions /
+// newRR were the top sites).  Data starts with the 2-byte length prefix
 // (dns.MsgPrefixSize), so ARCOUNT sits at prefix + 10.
 func wireHasAdditional(data []byte) bool {
 	off := dns.MsgPrefixSize + 10
