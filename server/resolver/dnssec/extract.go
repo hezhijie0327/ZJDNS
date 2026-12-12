@@ -11,6 +11,13 @@ import (
 
 // Record extraction helpers.
 
+// cacheTypeZoneKeys namespaces the internal zone-key memo in the shared
+// response cache.  It must never be a qtype a client can query: the memo
+// entry is a key set, not an answer, and storing it under the client-visible
+// (zone, TypeDNSKEY) key served DO=1 clients — and chained validators — a
+// bare key set with no RRSIG to verify.
+const cacheTypeZoneKeys uint16 = 65534 // TYPE65534, private use (RFC 6895 §4.1)
+
 // CollectRRSIGs collects all RRSIG records from multiple RR slices.
 func CollectRRSIGs(rrSets ...[]dns.RR) []*dns.RRSIG {
 	total := 0
@@ -160,7 +167,23 @@ func (c *CryptoValidator) CacheZoneKeysWithCap(zone string, keys []*dns.DNSKEY, 
 		}
 	}
 	if c.cache != nil && len(rrKeys) > 0 {
-		c.cache.Set(zone, dns.TypeDNSKEY, dns.ClassINET, nil, rrKeys, nil, nil, true, 0)
+		// The entry shares its cache key with a client's "<zone> DNSKEY"
+		// query, so it must be a verifiable answer — the key set plus the
+		// RRSIGs that authenticated it, under the same §5.3.3 caps.
+		// Storing the bare RRset served DO=1 clients (and chained
+		// validators) a key set no one could verify; without signatures
+		// at hand the entry stays a memory-only memo.
+		answer := make([]dns.RR, 0, len(rrKeys)+len(sigs))
+		answer = append(answer, rrKeys...)
+		for _, sig := range sigs {
+			if sig == nil {
+				continue
+			}
+			stored := *sig
+			stored.Hdr.TTL = min(sig.Hdr.TTL, sigCap, extraCap)
+			answer = append(answer, &stored)
+		}
+		c.cache.Set(zone, cacheTypeZoneKeys, dns.ClassINET, nil, answer, nil, nil, true, 0)
 	}
 	// Memoise the unpacked form alongside the raw cache entry so hits skip
 	// the Unpack + filter round trip entirely — bounded by the same capped
@@ -216,7 +239,7 @@ func (c *CryptoValidator) ZoneKeys(zone string) []*dns.DNSKEY {
 		return nil
 	}
 
-	cachedEntry, found, expired := c.cache.Get(zone, dns.TypeDNSKEY, dns.ClassINET, nil)
+	cachedEntry, found, expired := c.cache.Get(zone, cacheTypeZoneKeys, dns.ClassINET, nil)
 	if !found || cachedEntry == nil {
 		return nil
 	}
