@@ -400,7 +400,9 @@ graph TD
     CDS -->|No| BOGUS
     KEYFAIL -->|No| AUTH[Authoritative DNSKEY]
     AUTH --> RRSIG{RRSIG Valid?}
-    RRSIG -->|Yes| VALID[AD=1 · NOERROR]
+    RRSIG -->|Yes| SUPP{Opt-out / cross-zone proof?<br/>RFC 5155 §9.2 / RFC 4035 §3.2.3}
+    SUPP -->|No| VALID[AD=1 · NOERROR]
+    SUPP -->|Yes| VALIDNS[Validated · AD withheld · NOERROR]
     RRSIG -->|No| BOGUS
     BOGUS --> ENFORCE{dnssec_enforce?}
     ENFORCE -->|Yes| SERVFAIL[SERVFAIL + EDE 6]

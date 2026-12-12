@@ -51,13 +51,16 @@ func generateExampleConfig() (string, error) {
 			},
 			Relay: &config.RelayPolicy{
 				// Relay/dual mode forwarding policy (shared with the
-				// anonymized DNSCrypt rider).  deny wins over allow; the
-				// allow lists never lift the §10.3 special-use floor.
+				// anonymized DNSCrypt rider).  An explicit allow entry admits
+				// its targets outright — §10.3/CGN ranges included (an allow
+				// IS the risk acceptance; deny cannot veto it).  With no
+				// allow entry matched, the default posture stays fail-closed:
+				// public global unicast only, 443 only.
 				Ports: &config.RelayPorts{
 					Allow: []config.RelayPort{{Lo: 443, Hi: 443}}, // empty = 443 only
 				},
 				Addresses: &config.RelayAddresses{
-					Deny: []string{"100.64.0.0/10"}, // never forward here
+					Deny: []string{"100.64.0.0/10"}, // shapes the default posture
 				},
 				SkipTLSVerify: false, // oDoH only: skip target cert verification
 			},
