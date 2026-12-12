@@ -13,8 +13,8 @@ import (
 var fallbackSpecs = map[string]*FallbackSpec{
 	config.ProtoUDP: {
 		To: config.ProtoTCP, When: FallbackWhenErrorOrTruncated,
-		RewriteProto: true, SetVerified: true,
-		Label: "tcp fallback failed", LabelNoRoot: "tcp fallback after truncated response failed",
+		RewriteProto: true,
+		Label:        "tcp fallback failed", LabelNoRoot: "tcp fallback after truncated response failed",
 	},
 	config.ProtoDNSCrypt: {
 		To: config.ProtoDNSCryptTCP, When: FallbackWhenError,

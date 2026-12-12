@@ -52,10 +52,10 @@ func clientFor(deps *transport.Deps) *Client {
 func (t lineTransport) Exchange(ctx context.Context, q *transport.Query) (*transport.Response, error) {
 	if t.line == config.ProtoTCP {
 		resp, err := t.c.ExecuteTCP(ctx, q.Msg, q.Server)
-		return &transport.Response{Msg: resp, Protocol: config.ProtoTCP, Verified: true, Error: err}, err
+		return &transport.Response{Msg: resp, Protocol: config.ProtoTCP, Error: err}, err
 	}
-	resp, verified, err := t.c.ExecuteUDP(ctx, q.Msg, q.Server)
-	return &transport.Response{Msg: resp, Protocol: config.ProtoUDP, Verified: verified, Error: err}, err
+	resp, err := t.c.ExecuteUDP(ctx, q.Msg, q.Server)
+	return &transport.Response{Msg: resp, Protocol: config.ProtoUDP, Error: err}, err
 }
 
 func init() {

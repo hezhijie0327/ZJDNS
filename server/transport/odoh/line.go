@@ -62,7 +62,7 @@ func clientFor(deps *transport.Deps) *Client {
 func (t lineTransport) Exchange(ctx context.Context, q *transport.Query) (*transport.Response, error) {
 	if t.line != config.ProtoODOHTLCP {
 		resp, err := t.c.Execute(ctx, q.Msg, q.Server)
-		return &transport.Response{Msg: resp, Protocol: t.line, Verified: true, Error: err}, err
+		return &transport.Response{Msg: resp, Protocol: t.line, Error: err}, err
 	}
 	var newClient func(host, name string) *http.Client
 	if t.deps != nil && t.deps.ODOHTLCPHop != nil {
@@ -71,7 +71,7 @@ func (t lineTransport) Exchange(ctx context.Context, q *transport.Query) (*trans
 		}
 	}
 	resp, err := t.c.ExecuteWith(ctx, q.Msg, q.Server, newClient)
-	return &transport.Response{Msg: resp, Protocol: t.line, Verified: true, Error: err}, err
+	return &transport.Response{Msg: resp, Protocol: t.line, Error: err}, err
 }
 
 // WarmUp prefetches the target key configs.

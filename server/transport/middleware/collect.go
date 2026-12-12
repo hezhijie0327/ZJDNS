@@ -73,9 +73,9 @@ func (m *CollectGuard) Exchange(ctx context.Context, q *transport.Query) (*trans
 	if !collectApplies(q) {
 		return m.next.Exchange(ctx, q)
 	}
-	resp, verified, err := m.executeCollect(ctx, q.Msg, q.Server)
+	resp, err := m.executeCollect(ctx, q.Msg, q.Server)
 	if err == nil {
-		return &transport.Response{Msg: resp, Protocol: config.ProtoUDP, Verified: verified}, nil
+		return &transport.Response{Msg: resp, Protocol: config.ProtoUDP}, nil
 	}
 	// An ambiguity verdict must never reach the single-read pooled path —
 	// its first ID-matching datagram under injection is the spoof.  Surface
@@ -95,10 +95,10 @@ func (m *CollectGuard) Exchange(ctx context.Context, q *transport.Query) (*trans
 // the served datagram: the collect window/confirmation rules, minus the
 // carve-out that a TTL-less winner (capture miss) under an armed baseline
 // is not a positive verification.
-func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, bool, error) {
+func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
 	uc, err := m.dc.AcquireCollect(ctx, server)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 
 	// HopGuard: the pooled socket captured TTLs in readLoop — wire the
@@ -163,7 +163,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 				zpool.DefaultMessage.Put(previous)
 			}
 			drainPrevRounds()
-			return nil, false, packErr
+			return nil, packErr
 		}
 		if cap(msgData) != zpool.UDPBufferSize {
 			zpool.ReleasePackBuf(packBuf) // Pack grew past the class — recycle it, drop the grown buffer
@@ -182,7 +182,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 				zpool.DefaultMessage.Put(previous)
 			}
 			drainPrevRounds()
-			return nil, false, err
+			return nil, err
 		}
 
 		roundStart := time.Now()
@@ -194,12 +194,6 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 		// full collect window or 1s retransmit.
 		roundRetransmits := 0
 		hopRejected := 0
-		// winnerVerified carves out the TTL-less winner: under an armed
-		// baseline a datagram without captured TTL passed no fingerprint
-		// check, so serving it is not a positive per-query verification.
-		winnerVerified := func(ttl uint8) bool {
-			return hg == nil || !hg.Confident(server.Address) || ttl != 0
-		}
 	collect:
 		for {
 			select {
@@ -218,7 +212,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 				}
 				drainPrevRounds()
 				uc.ReleaseCollect(matchKey)
-				return nil, false, ctx.Err()
+				return nil, ctx.Err()
 			case pkt, ok := <-collectCh:
 				if !ok {
 					// The conn died mid-collect: return the other candidates
@@ -241,14 +235,14 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						// serving it here bypasses the cross-round check the
 						// live path enforces (fail-closed: TCP fallback).
 						sg.last.ID = originalID // tracking ID must not escape
-						return sg.last, winnerVerified(sg.lastTTL), nil
+						return sg.last, nil
 					}
 					// Fail-closed exit: the unverified candidate is dropped
 					// — back to the pool, or a pooled message is lost.
 					if sg.last != nil {
 						zpool.DefaultMessage.Put(sg.last)
 					}
-					return nil, false, ErrCollectClosed
+					return nil, ErrCollectClosed
 				}
 				// Gate on 12 bytes first — processPacket reads raw[8..11] (the
 				// header behind Msg.Data's 2-byte length prefix) for the
@@ -300,7 +294,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					}
 					resp.ID = originalID
 					uc.ReleaseCollect(matchKey)
-					return resp, winnerVerified(pkt.TTL), nil
+					return resp, nil
 				}
 			case <-pollTimer.C:
 				now := time.Now()
@@ -371,7 +365,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 								}
 								match.ID = originalID
 								uc.ReleaseCollect(matchKey)
-								return match, winnerVerified(matchTTL), nil
+								return match, nil
 							}
 							// No signature repeated across rounds — every
 							// candidate varied, so none is corroborated.
@@ -384,7 +378,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 							}
 							if !roundsLeft {
 								uc.ReleaseCollect(matchKey)
-								return nil, false, ErrAmbiguousNoConfirm
+								return nil, ErrAmbiguousNoConfirm
 							}
 							// The next round registers under a fresh matchKey —
 							// this round's registration must not outlive it.
@@ -397,7 +391,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 								zpool.DefaultMessage.Put(previous)
 							}
 							uc.ReleaseCollect(matchKey)
-							return nil, false, ErrAmbiguousNoConfirm
+							return nil, ErrAmbiguousNoConfirm
 						}
 						prevRoundSigs = sigs // ownership moves
 						if previous != nil {
@@ -429,7 +423,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					drainPrevRounds()
 					resp.ID = originalID
 					uc.ReleaseCollect(matchKey)
-					return resp, winnerVerified(respTTL), nil
+					return resp, nil
 				}
 				if sg.last == nil && sg.nonEDNS != nil && now.Sub(sg.lastRecv) > sg.collectWindow() {
 					resp, respTTL := sg.pickBest()
@@ -449,7 +443,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						}
 						drainPrevRounds()
 						resp.ID = originalID
-						return resp, winnerVerified(respTTL), nil
+						return resp, nil
 					}
 					// Ambiguous bare single-answer non-EDNS (even a lone
 					// packet — injectors do not always emit two copies per
@@ -462,7 +456,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						zpool.DefaultMessage.Put(previous)
 						drainPrevRounds()
 						resp.ID = originalID
-						return resp, winnerVerified(respTTL), nil
+						return resp, nil
 					}
 					if previous != nil {
 						zpool.DefaultMessage.Put(previous)
@@ -470,7 +464,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					previous = resp
 					if round+1 >= config.DefaultSpoofguardConfirmRounds || now.After(maxDeadline) {
 						zpool.DefaultMessage.Put(resp)
-						return nil, false, ErrAmbiguousNoConfirm
+						return nil, ErrAmbiguousNoConfirm
 					}
 					break collect // re-query in the next round
 				}
@@ -510,7 +504,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						}
 						drainPrevRounds()
 						uc.ReleaseCollect(matchKey)
-						return nil, false, rtErr
+						return nil, rtErr
 					}
 				}
 				if now.After(maxDeadline) {
@@ -528,7 +522,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						}
 						drainPrevRounds()
 						uc.ReleaseCollect(matchKey)
-						return nil, false, errNoResponse
+						return nil, errNoResponse
 					}
 					if safe {
 						// Same corroboration rule as the pickBest path: armed
@@ -543,7 +537,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						drainPrevRounds()
 						resp.ID = originalID
 						uc.ReleaseCollect(matchKey)
-						return resp, winnerVerified(respTTL), nil
+						return resp, nil
 					}
 					// Ambiguous at the deadline — never serve it.
 					zpool.DefaultMessage.Put(resp)
@@ -552,7 +546,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					}
 					drainPrevRounds()
 					uc.ReleaseCollect(matchKey)
-					return nil, false, ErrAmbiguous
+					return nil, ErrAmbiguous
 				}
 			}
 		}

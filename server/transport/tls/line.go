@@ -75,7 +75,7 @@ func (t lineTransport) Exchange(ctx context.Context, q *transport.Query) (*trans
 	default:
 		resp, err = t.c.ExecuteTLS(ctx, q.Msg, q.Server)
 	}
-	return &transport.Response{Msg: resp, Protocol: t.line, Verified: true, Error: err}, err
+	return &transport.Response{Msg: resp, Protocol: t.line, Error: err}, err
 }
 
 // WarmUp pre-establishes the line's transport connections.

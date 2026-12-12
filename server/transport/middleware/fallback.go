@@ -40,9 +40,6 @@ type FallbackSpec struct {
 	// RewriteProto labels a successful fallback answer with the fallback
 	// line (UDP→TCP and DNSCrypt→TCP do; DTLS→TLS keeps the primary label).
 	RewriteProto bool
-	// SetVerified marks the fallback answer positively verified (the UDP→TCP
-	// fallback: a stream answer is deterministic by definition).
-	SetVerified bool
 	// Label wraps the fallback error ("tcp fallback failed: …"); empty
 	// keeps the raw fallback error (the DNSCrypt branch).
 	Label string
@@ -169,11 +166,7 @@ func (t *fallbackTransport) Exchange(ctx context.Context, q *transport.Query) (*
 	if t.spec.RewriteProto {
 		proto = t.spec.To
 	}
-	verified := parent.Verified
-	if t.spec.SetVerified {
-		verified = true
-	}
-	return &transport.Response{Msg: fbResp.Msg, Protocol: proto, Verified: verified}, nil
+	return &transport.Response{Msg: fbResp.Msg, Protocol: proto}, nil
 }
 
 // ComposeStack wraps every Stack line in the defense pipeline: the

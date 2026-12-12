@@ -52,11 +52,6 @@ func (s *Stack) execute(ctx context.Context, msg *dns.Msg, server *config.Upstre
 		Response: resp.Msg,
 		Error:    err,
 	}
-	// Datagram lines carry the per-query defense verdict; the secure path
-	// keeps the legacy dispatcher's dropped-verified shape.
-	if !config.IsSecureProtocol(protocol) {
-		result.Verified = resp.Verified
-	}
 	return result
 }
 

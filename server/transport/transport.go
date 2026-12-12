@@ -33,13 +33,10 @@ type Query struct {
 
 // Response is one outbound exchange outcome.  Protocol names the line that
 // actually served the query — a fallback Middleware rewrites it when the
-// answer arrived over the fallback line; Verified carries the per-query
-// defense verdict (positive datagram collect discipline, or the
-// deterministic stream truth).
+// answer arrived over the fallback line.
 type Response struct {
 	Msg      *dns.Msg
 	Protocol string
-	Verified bool
 	Error    error
 }
 

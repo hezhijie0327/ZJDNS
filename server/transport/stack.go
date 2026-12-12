@@ -31,13 +31,6 @@ type Result struct {
 	Duration  time.Duration
 	Protocol  string
 	Validated bool
-	// Verified reports a positive per-query defense verification: the UDP
-	// response was accepted through the pooled collect discipline
-	// (multi-read with TTL capture), or the transport is a deterministic
-	// stream.  false marks a single-read UDP datagram accepted on ID match
-	// alone — never a positive verification, even with an armed hopguard
-	// baseline (the armed fingerprint is per-address, not per-datagram).
-	Verified bool
 }
 
 // Stack composes every registered line into one query facade: registry

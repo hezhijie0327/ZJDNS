@@ -45,7 +45,7 @@ func (t lineTransport) Exchange(ctx context.Context, q *transport.Query) (*trans
 		proto = config.ProtoDNSCryptTCP
 	}
 	resp, err := t.c.Execute(ctx, q.Msg, q.Server, t.useTCP)
-	return &transport.Response{Msg: resp, Protocol: proto, Verified: true, Error: err}, err
+	return &transport.Response{Msg: resp, Protocol: proto, Error: err}, err
 }
 
 // WarmUp prefetches the target's certificates.

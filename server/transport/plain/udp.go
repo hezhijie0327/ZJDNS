@@ -35,23 +35,22 @@ func matchQuestion(response, query *dns.Msg) bool {
 // server, optionally routing through a SOCKS5 proxy — the collect defense
 // (spoofguard multi-read + hopguard TTL gate) is the CollectGuard
 // middleware around this line; a query reaching here takes the plain
-// single-read discipline and reports verified=false (never a positive
-// per-query defense verification).
-func (c *Client) ExecuteUDP(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, bool, error) {
+// single-read discipline.
+func (c *Client) ExecuteUDP(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
 	if msg == nil {
-		return nil, false, errors.New("nil query message")
+		return nil, errors.New("nil query message")
 	}
 	if server == nil {
-		return nil, false, errors.New("nil server config")
+		return nil, errors.New("nil server config")
 	}
 	proxyDialer := c.getProxy(server)
 
 	// Pooled path: reuse connected UDP sockets, proxied ASSOCIATE relays
 	// included (see pool/udp.go).
 	if c.udpPool != nil {
-		resp, verified, err := c.executeUDPPooled(ctx, msg, server)
+		resp, err := c.executeUDPPooled(ctx, msg, server)
 		if err == nil {
-			return resp, verified, nil
+			return resp, nil
 		}
 		// A canceled/expired context can never succeed past this point,
 		// and the pool's saturation errors exist precisely to bound
@@ -63,18 +62,18 @@ func (c *Client) ExecuteUDP(ctx context.Context, msg *dns.Msg, server *config.Up
 			errors.Is(err, zpool.ErrNoAvailableSocket) ||
 			errors.Is(err, zpool.ErrMaxConnsReached) ||
 			errors.Is(err, zpool.ErrPoolShutdown) {
-			return nil, false, err
+			return nil, err
 		}
 	}
 
 	// Pool unavailable or failed — per-query dials.
 	if proxyDialer != nil {
 		resp, err := c.exchangeViaProxyUDP(ctx, msg, server.Address, proxyDialer)
-		return resp, false, err
+		return resp, err
 	}
 
 	resp, err := c.exchangeOneShotUDP(ctx, msg, server.Address)
-	return resp, false, err
+	return resp, err
 }
 
 // exchangeOneShotUDP is the per-query-dial fallback for pool failures a fresh
@@ -168,19 +167,16 @@ func (c *Client) acquireUDP(ctx context.Context, addr, proxyURL string, wantTTL 
 	})
 }
 
-// executeUDPPooled sends a query over a pooled UDP socket.  The query ID is
-// rewritten to a per-socket tracking ID (demultiplexing key); the response is
-// verified against the original question before being returned — a misrouted
-// datagram (ID collision after wrap-around, or a buggy server echoing a stale
-// reply) can never be served as this query's response.
 // executeUDPPooled serves a query over a pooled single-read socket.  The
-// verified flag reports per-datagram defense verification: an armed hopguard
-// baseline plus this datagram's captured TTL passing the fingerprint window —
-// an armed baseline alone never clears a datagram.
-func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, bool, error) {
+// query ID is rewritten to a per-socket tracking ID (demultiplexing key);
+// the response is verified against the original question before being
+// returned — a misrouted datagram (ID collision after wrap-around, or a
+// buggy server echoing a stale reply) can never be served as this query's
+// response.
+func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
 	uc, err := c.acquireUDP(ctx, server.Address, server.Proxy, server.HasDefense(config.DefenseHopguard), c.getProxy(server))
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 
 	originalID := msg.ID
@@ -198,7 +194,7 @@ func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *con
 		pool.ReleasePackBuf(packBuf)
 		msg.Data = nil
 		msg.ID = originalID
-		return nil, false, packErr
+		return nil, packErr
 	}
 	if cap(msgData) != pool.UDPBufferSize {
 		pool.ReleasePackBuf(packBuf) // Pack grew past the class — recycle it, drop the grown buffer
@@ -212,7 +208,7 @@ func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *con
 		if uc.IsDead() {
 			c.udpPool.Remove(uc)
 		}
-		return nil, false, err
+		return nil, err
 	}
 
 	response := pool.DefaultMessage.Get()
@@ -221,7 +217,7 @@ func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *con
 		// Return the pooled payload buffer.
 		zpool.ReleaseUDPPayload(payload)
 		pool.DefaultMessage.Put(response)
-		return nil, false, err
+		return nil, err
 	}
 	response.Data = nil
 	// Payload consumed (unpacked, no longer referenced) — return it.
@@ -233,7 +229,7 @@ func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *con
 	// different question.
 	if !transport.MatchQuestion(response, msg) {
 		pool.DefaultMessage.Put(response)
-		return nil, false, errQuestionMismatch
+		return nil, errQuestionMismatch
 	}
 	// Per-datagram hopguard verification for every qtype: the socket's TTL
 	// capture gates this exact datagram against the armed fingerprint.  TTL
@@ -251,12 +247,15 @@ func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *con
 	}
 	isAQtype := len(msg.Question) > 0 &&
 		(dns.RRToType(msg.Question[0]) == dns.TypeA || dns.RRToType(msg.Question[0]) == dns.TypeAAAA)
-	ttlOK := hg != nil && respTTL != 0 && hg.Validate(server.Address, respTTL)
-	if ttlOK && !isAQtype && hg.Confident(server.Address) {
+	if hg != nil && respTTL != 0 && hg.Validate(server.Address, respTTL) && !isAQtype && hg.Confident(server.Address) {
+		// Armed-baseline calibration: a Validate-passing TTL on a non-A/AAAA
+		// query teaches the armed baseline (not during learning — this
+		// single-read path trusts its first ID-matching datagram with no
+		// collect discipline, so under injection that datagram is the
+		// forger's; the DNSKEY sub-query poisoning vector).
 		hg.Feed(server.Address, respTTL)
 	}
-	verified := ttlOK && hg.Confident(server.Address)
-	return response, verified, nil
+	return response, nil
 }
 
 // exchangeViaProxyUDP sends a DNS query over UDP through a SOCKS5 proxy
