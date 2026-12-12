@@ -27,9 +27,11 @@ type datagram struct {
 // parseDatagram parses a SOCKS5 UDP datagram from raw bytes.  Returns the
 // source address and any validation error (RSV, FRAG, truncation).
 func parseDatagram(b []byte) (*datagram, *net.UDPAddr, error) {
-	// Only guarantee the ATYP byte is readable; per-ATYP bounds checks below
-	// handle truncation (a valid 1-byte domain datagram is only 8 bytes).
-	if len(b) < 4 {
+	// Guarantee the ATYP byte and — for the domain case — the length byte
+	// that immediately follows it are readable; the remaining per-ATYP
+	// bounds checks below handle the rest of the header (the smallest valid
+	// datagram, IPv4, is 10 bytes).
+	if len(b) < 5 {
 		return nil, nil, fmt.Errorf("datagram too short: %d bytes", len(b))
 	}
 	if b[0] != 0x00 || b[1] != 0x00 {
