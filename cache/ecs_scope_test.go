@@ -237,3 +237,55 @@ func TestSetWithMeta_CompactNotIndexed(t *testing.T) {
 		t.Fatal("plain NXDOMAIN lost its RFC 8020 cut")
 	}
 }
+
+// TestGet_SpillPromotionKeepsScope pins RFC 7871 §7.3.2 across the spill
+// round-trip: a case-3 entry (authoritative SCOPE finer than the keyed
+// bucket) must keep refusing coarser-bucket fallback hits after
+// eviction → spill → promotion.  A promotion that rebuilds the entry
+// without the scope byte records scope 0, which never blocks — the
+// restricted answer leaks across the subnet boundary on the first
+// post-eviction read.
+func TestGet_SpillPromotionKeepsScope(t *testing.T) {
+	store, entriesNS, _ := unifiedCacheStore(t)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
+		defer cancel()
+		if err := store.Close(ctx); err != nil {
+			t.Errorf("state store close: %v", err)
+		}
+	})
+	c := New(config.LimitSettings{Mem: 1, Disk: 0}, config.LimitSettings{}, entriesNS, nil)
+
+	name := "scoped-spill.example.com."
+	// Original query: source /16; the authoritative answers SCOPE /20 — the
+	// entry is restricted to that /20 inside the keyed /16 bucket.  (/16 is
+	// a fallback-reachable bucket: a finer source query probes it via the
+	// standard-prefix fallback chain, unlike the /24-capped exact keys.)
+	c.SetWithMeta(dnsutil.Canonical(name), dns.TypeA, dns.ClassINET, ecsV4(16),
+		aAnswer(name), nil, nil, false, 0, EntryMeta{Scope: 20})
+
+	// Resident behavior: a /20 query on the same address misses its exact
+	// key and falls back to the /16 bucket; scope 20 > bucket 16 must block.
+	if _, found, _ := c.Get(name, dns.TypeA, dns.ClassINET, ecsV4(20)); found {
+		t.Fatal("resident scoped entry served a fallback hit its scope does not cover")
+	}
+
+	// Mem=1 makes the eviction deterministic: the next insert spills the
+	// scoped entry.  Wait for the async writer.
+	c.Set("evict-a.example.com.", dns.TypeA, dns.ClassINET, nil,
+		aAnswer("evict-a.example.com."), nil, nil, false, 0)
+	waitNSCount(t, entriesNS, 1)
+
+	// The wire survives the round trip (exact hit always serves) — and the
+	// returned Entry carries the scope byte from the BLOB.
+	if entry, found, _ := c.Get(name, dns.TypeA, dns.ClassINET, ecsV4(16)); !found || entry.Scope != 20 {
+		t.Fatalf("promoted exact query found=%t scope=%d, want the round-tripped entry with scope 20", found, entry.Scope)
+	}
+
+	// The bucket gate must keep blocking: the promoted cacheEntry (the
+	// serve-tolerance check reads the struct field, not the wire) would
+	// serve with a lost scope byte.
+	if _, found, _ := c.Get(name, dns.TypeA, dns.ClassINET, ecsV4(20)); found {
+		t.Fatal("promoted entry lost the scope byte — a /20-restricted answer leaked to the /16 bucket fallback")
+	}
+}

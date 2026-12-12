@@ -31,7 +31,7 @@ func (s *Cache) loadEntriesNS(ns *statestore.Namespace, maxEntries int) {
 		if !ok {
 			continue
 		}
-		s.entries.Set(key, &cacheEntry{msgWire: w.Wire, ts: w.Ts, ttl: w.Ttl, validated: w.Validated})
+		s.entries.Set(key, &cacheEntry{msgWire: w.Wire, ts: w.Ts, ttl: w.Ttl, validated: w.Validated, scope: spillScope(w.Wire)})
 	}
 	// Spill-on-evict registers after the warm-up load (load-time evictions
 	// must not re-spill) and queues writes: OnEvict runs under the entries
@@ -43,6 +43,17 @@ func (s *Cache) loadEntriesNS(ns *statestore.Namespace, maxEntries int) {
 		}
 	})
 	log.Infof("CACHE: spill store ready: %d records on disk, %d loaded to memory", onDisk, len(warmed))
+}
+
+// spillScope extracts the RFC 7871 §7.3.1 scope byte from a spill BLOB —
+// the serve-tolerance gate reads the cacheEntry field, so a promotion that
+// skips it records scope 0 (which never blocks) and a restricted answer
+// leaks across the subnet boundary on the first post-eviction read.
+func spillScope(wire []byte) uint8 {
+	if len(wire) >= 3 && wire[0] == cacheFormatPrePacked {
+		return wire[1]
+	}
+	return 0
 }
 
 // getFromSpill reads a spill record by key and promotes it to memory.  An
@@ -58,7 +69,7 @@ func (s *Cache) getFromSpill(key cacheKey) (*cacheEntry, bool) {
 		s.spill.Delete(enc)
 		return nil, false
 	}
-	ce := &cacheEntry{msgWire: wire, ts: ts, ttl: entryTTL, validated: validated}
+	ce := &cacheEntry{msgWire: wire, ts: ts, ttl: entryTTL, validated: validated, scope: spillScope(wire)}
 	s.entries.Set(key, ce)
 	return ce, true
 }
