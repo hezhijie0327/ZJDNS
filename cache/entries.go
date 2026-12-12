@@ -177,6 +177,7 @@ func (s *Cache) buildEntry(ce *cacheEntry, ts int64, entryTTL int, validated boo
 	entryScope := msgWire[1]
 	entryCompact := msgWire[2]&blobFlagCompact != 0
 	entryHasDNSSEC := msgWire[2]&blobFlagDNSSEC != 0
+	entryADSuppressed := msgWire[2]&blobFlagADSuppressed != 0
 	numOffsets := int(binary.BigEndian.Uint16(msgWire[3:5]))
 	wireStart := 5 + numOffsets*2
 	if wireStart > len(msgWire) {
@@ -254,6 +255,7 @@ func (s *Cache) buildEntry(ce *cacheEntry, ts int64, entryTTL int, validated boo
 		Validated:       validated,
 		Scope:           entryScope,
 		CompactRestored: entryCompact,
+		ADSuppressed:    entryADSuppressed,
 		ResponseWire:    owned,
 		TTLOffsets:      offsets,
 	}
@@ -287,6 +289,7 @@ func (s *Cache) buildEntry(ce *cacheEntry, ts int64, entryTTL int, validated boo
 					Validated:       validated,
 					Scope:           entryScope,
 					CompactRestored: entryCompact,
+					ADSuppressed:    entryADSuppressed,
 					ResponseWire:    fastWire,
 					TTLOffsets:      clonePooledOffsets(blob.offsets),
 				}
@@ -490,6 +493,9 @@ func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSO
 	}
 	if hasDNSSEC {
 		flags |= blobFlagDNSSEC
+	}
+	if meta.ADSuppressed {
+		flags |= blobFlagADSuppressed
 	}
 	msgWire = append(msgWire, flags)
 	var lenBuf [2]byte

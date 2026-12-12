@@ -25,7 +25,7 @@ func TestUnmarshalBinaryPQAllOrNothing(t *testing.T) {
 	}
 
 	blob := append([]byte(nil), pristine...)
-	for i := 0; i < 7; i++ {
+	for i := range 7 {
 		blob[CertPQMagicOff+i] = 0 // seven zero bytes collide with QUIC
 	}
 

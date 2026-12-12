@@ -89,12 +89,15 @@ const (
 	// rejected as corrupt on read — single-version formats, never migrated.
 	cacheFormatPrePacked = 0x03
 
-	// blobFlagCompact / blobFlagDNSSEC are the flags byte of the 0x03 BLOB
-	// header: bit 7 marks an NXDOMAIN restored from a compact answer's
-	// NXNAME signal (RFC 9824 §5.1), bit 6 set when the wire carries DNSSEC
-	// record types (precomputed so the DO=0 serve gate skips the wire scan).
-	blobFlagCompact = 0x80
-	blobFlagDNSSEC  = 0x40
+	// blobFlagCompact / blobFlagDNSSEC / blobFlagADSuppressed are the flags
+	// byte of the 0x03 BLOB header: bit 7 marks an NXDOMAIN restored from a
+	// compact answer's NXNAME signal (RFC 9824 §5.1), bit 6 set when the
+	// wire carries DNSSEC record types (precomputed so the DO=0 serve gate
+	// skips the wire scan), bit 5 marks a validated entry whose RFC 5155
+	// §9.2 AD eligibility the proof denies (serving keeps the AD bit off).
+	blobFlagCompact      = 0x80
+	blobFlagDNSSEC       = 0x40
+	blobFlagADSuppressed = 0x20
 
 	// maxSortedWireCache bounds the per-entry latency-sorted wire cache:
 	// responses above this size skip caching (a second copy would double

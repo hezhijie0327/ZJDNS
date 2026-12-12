@@ -106,7 +106,9 @@ func buildFreshResponse(qctx *handler.QueryContext, qr *resolver.QueryResult, st
 		dnssecEDECode = qr.DNSSECEDE
 	}
 
-	if validated && handler.ClientUnderstandsAD(qctx.Req) {
+	// RFC 5155 §9.2 / RFC 4035 §3.2.3: an opt-out (or asterisk) proof
+	// denies the AD bit even though the walk validated.
+	if validated && !qr.DNSSECADSuppressed && handler.ClientUnderstandsAD(qctx.Req) {
 		// RFC 6840 §5.8: AD only for requesters that set DO or AD.
 		msg.AuthenticatedData = true
 	}

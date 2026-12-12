@@ -104,6 +104,12 @@ type Entry struct {
 	// the entry as NODATA (NOERROR), not NXDOMAIN.
 	CompactRestored bool `json:"compact_restored"`
 
+	// ADSuppressed marks a cryptographically validated entry whose RFC 5155
+	// §9.2 (opt-out) / RFC 4035 §3.2.3 (cross-zone skip) AD eligibility the
+	// proof denies — BuildPrePackedResponse must not set the AD bit (the
+	// Validated flag alone would set it on every hit).
+	ADSuppressed bool `json:"ad_suppressed"`
+
 	// Pre-packed response (format 0x03): complete DNS response message as
 	// wire format, with TTLs at their original values.  TTLOffsets contains
 	// the byte offsets of each TTL field within ResponseWire.
@@ -129,6 +135,11 @@ type EntryMeta struct {
 	// a compact answer's NXNAME signal (RFC 9824 §5.1); serving must give
 	// non-CO clients the entry as NODATA.
 	CompactRestored bool
+	// ADSuppressed marks a cryptographically validated entry whose RFC 5155
+	// §9.2 (opt-out) / RFC 4035 §3.2.3 (cross-zone skip) AD eligibility the
+	// proof denies — serving must keep the AD bit off (the validated flag
+	// alone would set it on every hit).
+	ADSuppressed bool
 }
 
 // Unpack populates Answer, Authority and Additional by unpacking the

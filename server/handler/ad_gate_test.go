@@ -79,6 +79,28 @@ func TestBuildPrePackedResponseADGate(t *testing.T) {
 	}
 }
 
+// TestBuildPrePackedResponseADSuppressed pins the RFC 5155 §9.2 side of the
+// cache-hit gate: an AD-suppressed entry (opt-out / cross-zone proof,
+// RFC 4035 §3.2.3) keeps the AD bit off even for a DO requester — the
+// Validated flag alone would assert AD on every hit.
+func TestBuildPrePackedResponseADSuppressed(t *testing.T) {
+	entry := &cache.Entry{
+		Timestamp:    time.Now().Unix(),
+		TTL:          300,
+		Validated:    true,
+		ADSuppressed: true,
+		ResponseWire: packedResponse(t),
+	}
+
+	doReq := new(dns.Msg)
+	dnsutil.SetQuestion(doReq, "example.com.", dns.TypeA)
+	doReq.Security = true
+	msg := BuildPrePackedResponse(doReq, entry, false)
+	if msg.AuthenticatedData {
+		t.Error("AD-suppressed entry must not assert AD (RFC 5155 §9.2)")
+	}
+}
+
 func packedResponse(t *testing.T) []byte {
 	t.Helper()
 	msg := new(dns.Msg)

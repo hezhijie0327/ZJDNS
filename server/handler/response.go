@@ -108,7 +108,9 @@ func BuildPrePackedResponse(req *dns.Msg, entry *cache.Entry, isExpired bool) *d
 	// Extended EDNS rcodes (>= 16) do not occur in cached responses.
 	msg.Rcode = uint16(wire[dns.MsgPrefixSize+3] & 0x0F) //nolint:gosec // G115: rcode < 16, wire format bounded
 
-	if entry.Validated && ClientUnderstandsAD(req) {
+	// RFC 5155 §9.2 / RFC 4035 §3.2.3: AD-ineligible entries keep the bit
+	// off across hits.
+	if entry.Validated && !entry.ADSuppressed && ClientUnderstandsAD(req) {
 		msg.AuthenticatedData = true
 	}
 

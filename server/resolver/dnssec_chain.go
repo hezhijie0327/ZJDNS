@@ -25,6 +25,11 @@ type dnssecChain struct {
 	// failure identity: the RRSIG signer zone and failing key tag of the most
 	// recent validation failure ("" / 0 when the failure had no RRSIG
 	// context).  Cleared together with lastEDECode on a clean validation.
+	// adSuppressed is sticky across the walk (RFC 5155 §9.2 / RFC 4035
+	// §3.2.3): any level whose proof verified but whose AD eligibility the
+	// RFC denies sets it — the QueryResult carries it to the response
+	// builders so the AD bit stays off while the walk stays validated.
+	adSuppressed           bool
 	lastSigner             string
 	lastKeyTag             uint16
 	zoneCutDetected        bool // set when answer RRSIGs are signed by a child zone's keys
@@ -43,10 +48,11 @@ type dnssecChain struct {
 
 // dnssecVerifyMemo is the per-level verification cache (see dnssecChain).
 type dnssecVerifyMemo struct {
-	response *dns.Msg
-	keys     []*dns.DNSKEY
-	valid    bool
-	err      error
+	response     *dns.Msg
+	keys         []*dns.DNSKEY
+	valid        bool
+	adSuppressed bool
+	err          error
 }
 
 // errDNSKEYSelfSign is returned by verifyDNSKEYWithDS when the child zone's
@@ -85,11 +91,14 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 
 	// If the response came from a zone with known DNSKEYs, verify the answer
 	if len(chain.zoneDNSKEYs) > 0 && len(response.Answer) > 0 {
-		validated, valErr := r.verifyResponseOnce(chain, response, currentDomain, chain.zoneDNSKEYs)
+		validated, adSuppressed, valErr := r.verifyResponseOnce(chain, response, currentDomain, chain.zoneDNSKEYs)
 		if validated {
 			// Clear any EDE a previous delegation level left behind.
 			chain.lastEDECode = 0
 			chain.lastSigner, chain.lastKeyTag = "", 0
+			if adSuppressed {
+				chain.adSuppressed = true // RFC 5155 §9.2
+			}
 			return true
 		}
 		if valErr != nil {
@@ -118,13 +127,13 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 				// Now verify the answer with the newly verified keys
 				if len(response.Answer) > 0 {
 					validated, adSuppressed, _, valErr := crypto.IsResponseValid(response, currentDomain, dnskeyRecords)
-					if adSuppressed {
-						validated = false // RFC 5155 §9.2 / RFC 4035 §3.2.3: proof holds, AD does not
-					}
 					if valErr != nil {
 						if log.IsDebug() {
 							log.Debugf("SECURITY: response validation failed for %s: %v", currentDomain, valErr)
 						}
+					}
+					if validated && adSuppressed {
+						chain.adSuppressed = true // RFC 5155 §9.2 — validated, AD-ineligible
 					}
 					return validated
 				}
@@ -155,13 +164,13 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 			// Now verify the answer with the newly verified keys
 			if len(response.Answer) > 0 {
 				validated, adSuppressed, _, valErr := crypto.IsResponseValid(response, currentDomain, dnskeyRecords)
-				if adSuppressed {
-					validated = false // RFC 5155 §9.2 / RFC 4035 §3.2.3: proof holds, AD does not
-				}
 				if valErr != nil {
 					if log.IsDebug() {
 						log.Debugf("SECURITY: response validation failed for %s: %v", currentDomain, valErr)
 					}
+				}
+				if validated && adSuppressed {
+					chain.adSuppressed = true // RFC 5155 §9.2 — validated, AD-ineligible
 				}
 				return validated
 			}
@@ -224,18 +233,19 @@ func (r *Recursive) isDNSSECValid(ctx context.Context, response *dns.Msg, namese
 // the level gate (isValidWithDNSSEC) and processAnswerWithDNSSEC share one
 // verification per response+keys pair instead of paying the full signature
 // pass twice on every signed delegation level.
-func (r *Recursive) verifyResponseOnce(chain *dnssecChain, response *dns.Msg, currentDomain string, keys []*dns.DNSKEY) (bool, error) {
+func (r *Recursive) verifyResponseOnce(chain *dnssecChain, response *dns.Msg, currentDomain string, keys []*dns.DNSKEY) (valid, adSuppressed bool, err error) {
 	if m := chain.verifyMemo; m.response == response && sameKeySlice(m.keys, keys) {
-		return m.valid, m.err
+		return m.valid, m.adSuppressed, m.err
 	}
-	valid, adSuppressed, _, err := r.resolver.validator.Crypto.IsResponseValid(response, currentDomain, keys)
-	if adSuppressed {
-		// RFC 5155 §9.2 / RFC 4035 §3.2.3: the proof holds but the response
-		// is not eligible for the AD bit.
-		valid = false
-	}
-	chain.verifyMemo = dnssecVerifyMemo{response: response, keys: keys, valid: valid, err: err}
-	return valid, err
+	cryptoValid, cryptoADSuppressed, _, cryptoErr := r.resolver.validator.Crypto.IsResponseValid(response, currentDomain, keys)
+	valid, adSuppressed, err = cryptoValid, cryptoADSuppressed, cryptoErr
+	// RFC 5155 §9.2 / RFC 4035 §3.2.3: adSuppressed leaves valid true — the
+	// proof verified; only the AD bit is ineligible (the response builder's
+	// gate owns that via QueryResult.DNSSECADSuppressed).  Folding it into
+	// valid=false here misclassified every opt-out denial as a validation
+	// failure (EDE 10, uncacheable) although the crypto succeeded.
+	chain.verifyMemo = dnssecVerifyMemo{response: response, keys: keys, valid: valid, adSuppressed: adSuppressed, err: err}
+	return valid, adSuppressed, err
 }
 
 // sameKeySlice reports identity equality — the memo is only valid for the
@@ -248,7 +258,7 @@ func sameKeySlice(a, b []*dns.DNSKEY) bool {
 }
 
 func (r *Recursive) validateOrRetry(ctx context.Context, response *dns.Msg, nameservers []string, question Question, currentDomain string, ecs *edns.ECSOption, forceTCP bool, chain *dnssecChain, verifiedKeys []*dns.DNSKEY) bool {
-	validated, err := r.verifyResponseOnce(chain, response, currentDomain, verifiedKeys)
+	validated, adSuppressed, err := r.verifyResponseOnce(chain, response, currentDomain, verifiedKeys)
 	// A previous delegation level may have left a non-zero lastEDECode
 	// (e.g. DNSBogus when the TLD's DNSKEYs were unreachable).  If THIS
 	// level validates cleanly, the stale EDE must not surface to the
@@ -267,7 +277,7 @@ func (r *Recursive) validateOrRetry(ctx context.Context, response *dns.Msg, name
 		chain.lastSigner, chain.lastKeyTag = dnssecFailureIdentity(response, question, currentDomain)
 
 		if errors.Is(err, dnssec.ErrMissingRRSIG) {
-			if r.tryRRSIGRetry(ctx, response, nameservers, question, currentDomain, ecs, forceTCP, verifiedKeys) {
+			if r.tryRRSIGRetry(ctx, response, nameservers, question, currentDomain, ecs, forceTCP, verifiedKeys, chain) {
 				// The retry rewrote response's RR sections in place — the
 				// memo verdict was computed over the pre-rewrite content and
 				// must not outlive its subject (nothing re-verifies this
@@ -291,14 +301,20 @@ func (r *Recursive) validateOrRetry(ctx context.Context, response *dns.Msg, name
 	if !validated {
 		chain.lastEDECode = dns.ExtendedErrorRRSIGsMissing
 		chain.lastSigner, chain.lastKeyTag = dnssecFailureIdentity(response, question, currentDomain)
+		return false
 	}
-	return validated
+	// RFC 5155 §9.2: an AD-suppressed level validated — the sticky chain
+	// mark keeps the client-facing AD bit off (the response builder's gate).
+	if adSuppressed {
+		chain.adSuppressed = true
+	}
+	return true
 }
 
 // tryRRSIGRetry re-queries the authoritative nameservers and validates the
 // response against the given verified keys.  Returns true if the retry
 // succeeds with valid RRSIGs.
-func (r *Recursive) tryRRSIGRetry(ctx context.Context, response *dns.Msg, nameservers []string, question Question, currentDomain string, ecs *edns.ECSOption, forceTCP bool, verifiedKeys []*dns.DNSKEY) bool {
+func (r *Recursive) tryRRSIGRetry(ctx context.Context, response *dns.Msg, nameservers []string, question Question, currentDomain string, ecs *edns.ECSOption, forceTCP bool, verifiedKeys []*dns.DNSKEY, chain *dnssecChain) bool {
 	retryCtx, retryCancel := context.WithTimeout(ctx, config.DefaultDNSQueryTimeout)
 	defer retryCancel()
 	retryResp, _, retryErr := r.queryNameserversConcurrent(retryCtx, nameservers, question, ecs, forceTCP, currentDomain, r.resolver.validator.Poisonguard, false)
@@ -315,9 +331,6 @@ func (r *Recursive) tryRRSIGRetry(ctx context.Context, response *dns.Msg, namese
 	defer pool.DefaultMessage.Put(retryResp)
 
 	retryValidated, retryADSuppressed, _, retryValErr := r.resolver.validator.Crypto.IsResponseValid(retryResp, currentDomain, verifiedKeys)
-	if retryADSuppressed {
-		retryValidated = false // RFC 5155 §9.2 / RFC 4035 §3.2.3
-	}
 	if retryValErr != nil || !retryValidated {
 		if log.IsDebug() {
 			if retryValErr != nil {
@@ -329,6 +342,9 @@ func (r *Recursive) tryRRSIGRetry(ctx context.Context, response *dns.Msg, namese
 		return false
 	}
 
+	if retryADSuppressed {
+		chain.adSuppressed = true // RFC 5155 §9.2 — validated, AD-ineligible
+	}
 	if log.IsDebug() {
 		log.Debugf("SECURITY: RRSIG retry succeeded for %s", question.Name)
 	}

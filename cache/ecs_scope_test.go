@@ -289,3 +289,47 @@ func TestGet_SpillPromotionKeepsScope(t *testing.T) {
 		t.Fatal("promoted entry lost the scope byte — a /20-restricted answer leaked to the /16 bucket fallback")
 	}
 }
+
+// TestSetWithMeta_ADSuppressedRoundTrip pins the RFC 5155 §9.2 flag across
+// the full vertical: SetWithMeta records the AD-suppressed mark in the BLOB
+// flags byte, Get decodes it back onto the Entry, and the spill BLOB (the
+// flags byte rides the wire verbatim) keeps it across promotion.
+func TestSetWithMeta_ADSuppressedRoundTrip(t *testing.T) {
+	store, entriesNS, _ := unifiedCacheStore(t)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
+		defer cancel()
+		if err := store.Close(ctx); err != nil {
+			t.Errorf("state store close: %v", err)
+		}
+	})
+	c := New(config.LimitSettings{Mem: 1, Disk: 0}, config.LimitSettings{}, entriesNS, nil)
+
+	name := "ad-suppressed.example.com."
+	c.SetWithMeta(dnsutil.Canonical(name), dns.TypeA, dns.ClassINET, nil,
+		aAnswer(name), nil, nil, true, 0, EntryMeta{ADSuppressed: true})
+
+	entry, found, _ := c.Get(name, dns.TypeA, dns.ClassINET, nil)
+	if !found || !entry.Validated {
+		t.Fatalf("entry found=%t validated=%t, want a validated entry", found, entry.Validated)
+	}
+	if !entry.ADSuppressed {
+		t.Fatal("AD-suppressed mark lost in the memory round trip")
+	}
+
+	// Evict → spill → promote: the flags byte rides the stored BLOB.
+	c.Set("evict.example.com.", dns.TypeA, dns.ClassINET, nil,
+		aAnswer("evict.example.com."), nil, nil, false, 0)
+	waitNSCount(t, entriesNS, 1)
+	entry, found, _ = c.Get(name, dns.TypeA, dns.ClassINET, nil)
+	if !found || !entry.ADSuppressed {
+		t.Fatalf("promoted entry found=%t adSuppressed=%t, want the mark preserved across spill", found, entry.ADSuppressed)
+	}
+
+	// Control: a plain validated entry carries no mark.
+	c.SetWithMeta("plain.example.com.", dns.TypeA, dns.ClassINET, nil,
+		aAnswer("plain.example.com."), nil, nil, true, 0, EntryMeta{})
+	if entry, found, _ = c.Get("plain.example.com.", dns.TypeA, dns.ClassINET, nil); !found || entry.ADSuppressed {
+		t.Fatalf("plain validated entry adSuppressed=%t, want false", entry.ADSuppressed)
+	}
+}

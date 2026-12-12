@@ -212,15 +212,20 @@ func (r *Recursive) validateNODATAWithNSEC(ctx context.Context, response *dns.Ms
 	}
 	if len(chain.zoneDNSKEYs) > 0 {
 		nsecValidated, nsecADSuppressed, proof, valErr := r.resolver.validator.Crypto.IsResponseValid(response, currentDomain, chain.zoneDNSKEYs)
-		if nsecADSuppressed {
-			nsecValidated = false // RFC 5155 §9.2 / RFC 4035 §3.2.3: proof holds, AD does not
-		}
 		if valErr != nil {
 			if log.IsDebug() {
 				log.Debugf("SECURITY: NSEC validation failed for %s: %v", currentDomain, valErr)
 			}
 		}
 		if nsecValidated {
+			if nsecADSuppressed {
+				// RFC 5155 §9.2: the proof verified, the AD bit is
+				// ineligible.  The denial validates for ordinary caching;
+				// the proof stays out of the RFC 8198 aggressive index —
+				// the forward path drops opt-out proofs the same way (§5.2).
+				chain.adSuppressed = true
+				return true, nil
+			}
 			return true, proof
 		}
 	}

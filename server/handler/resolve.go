@@ -143,6 +143,7 @@ func StoreIfCacheable(store cache.Store, qname string, qtype, qclass uint16, ecs
 		meta.Scope = qr.ECS.ScopePrefix
 	}
 	meta.CompactRestored = qr.CompactRestored
+	meta.ADSuppressed = qr.DNSSECADSuppressed
 	if mw, ok := store.(metaStore); ok {
 		mw.SetWithMeta(qname, qtype, qclass, ecsOpt, qr.Answer, qr.Authority, qr.Additional, qr.Validated, qr.Rcode, meta)
 	} else {

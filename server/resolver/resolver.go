@@ -60,6 +60,11 @@ type QueryResult struct {
 	Poisoned      bool
 	UpstreamEDE   *dns.EDE // EDE code captured from upstream response (per-query, no data race)
 	DNSSECEDE     uint16   // DNSSEC EDE from recursive validation (per-query, no cross-query race)
+	// DNSSECADSuppressed marks a walk that validated but whose RFC 5155
+	// §9.2 / RFC 4035 §3.2.3 AD eligibility an opt-out (or asterisk) proof
+	// denies: the response builders must not set the AD bit, and the cache
+	// stores the mark so hits keep it off (per-query, no cross-query race).
+	DNSSECADSuppressed bool
 	// DNSSECSigner / DNSSECKeyTag carry the RFC 6840 §3.1 bad-cache failure
 	// identity alongside DNSSECEDE — the signer zone (RRSIG Signer Name) and
 	// failing key tag that caused a DNSSEC validation failure (per-query, no
