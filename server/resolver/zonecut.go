@@ -308,14 +308,16 @@ func (r *Recursive) resolveZoneCut(ctx context.Context, response *dns.Msg, names
 
 	crypto.CacheZoneKeys(childZone, dnskeyRecords, dnskeyRRSIGs)
 
-	// RFC 5155 §9.2: an Opt-Out covering proof must NOT set AD — fold
-	// adSuppressed into validated=false like every other IsResponseValid
-	// call site.  The delegation still resolves (the walk's caller treats
-	// the insecure cut as resolvable), but a suppressed proof must not
-	// surface as a validated one.
+	// RFC 4035 §3.2.3 / RFC 5155 §9.2: a validated proof whose AD
+	// eligibility the record denies (cross-zone skip, opt-out) stays
+	// VALIDATED — the sticky chain mark travels to the terminals and the
+	// response builder's AD gate withholds the bit.  Folding it into
+	// validated=false here misclassified the answer as RRSIGsMissing
+	// (EDE 10, uncacheable, enforce-mode SERVFAIL) although the crypto
+	// succeeded.
 	validated, adSuppressed, _, valErr := crypto.IsResponseValid(response, dnskeyRecords)
 	if adSuppressed {
-		validated = false
+		chain.adSuppressed = true
 	}
 	if valErr != nil {
 		if log.IsDebug() {
@@ -330,6 +332,10 @@ func (r *Recursive) resolveZoneCut(ctx context.Context, response *dns.Msg, names
 		chain.lastSigner, chain.lastKeyTag = dnssecFailureIdentity(response, question, childZone)
 		return false, nil
 	}
+	// The cut validated — clear the EDE the parent-attempt signer mismatch
+	// left behind (the same stale-EDE rule as validateOrRetry's success).
+	chain.lastEDECode = 0
+	chain.lastSigner, chain.lastKeyTag = "", 0
 	return true, nil
 }
 

@@ -123,7 +123,7 @@ func (m *MQTYPE) merge(qctx *handler.QueryContext, mq *dns.MQQUERY, qtResults <-
 		// mismatch too — its records would ride the primary's AD assertion.
 		if qr.Rcode != primaryRcode || qr.Validated != primaryAD || (primaryAD && qr.DNSSECADSuppressed) || qr.Authoritative != primaryAA || edns.IsZJDNSNoCacheEDE(qr.UpstreamEDE) {
 			if log.IsDebug() {
-				log.Debugf("MQTYPE: skipping %s %s — RCODE/flags mismatch or no-cache mark (rcode=%d, validated=%t, aa=%t)", qname, dns.TypeToString[qt], qr.Rcode, qr.Validated, qr.Authoritative)
+				log.Debugf("MQTYPE: skipping %s %s — RCODE/flags mismatch, AD-suppressed QTx, or no-cache mark (rcode=%d, validated=%t, aa=%t, ad_suppressed=%t)", qname, dns.TypeToString[qt], qr.Rcode, qr.Validated, qr.Authoritative, qr.DNSSECADSuppressed)
 			}
 			continue
 		}

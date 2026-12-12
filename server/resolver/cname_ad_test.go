@@ -3,9 +3,11 @@ package resolver
 import (
 	"context"
 	"net/netip"
+	"strings"
 	"testing"
 	"zjdns/cache"
 	"zjdns/config"
+	"zjdns/internal/lrumap"
 
 	"codeberg.org/miekg/dns"
 )
@@ -40,5 +42,45 @@ func TestCNAMEChain_AggregatesADSuppression(t *testing.T) {
 	}
 	if !qr.DNSSECADSuppressed {
 		t.Error("chain lost the suppressed hop's mark — the aggregated result would assert AD over a suppressed hop")
+	}
+}
+
+// TestResolveInner_YXDOMAINCarriesADSuppression pins the YXDOMAIN exit of
+// the chain aggregation: the hop that triggers the RFC 6672 §2.4 overflow
+// contributes its suppression mark before the early return — the same
+// accumulator the final return carries, so deleting the field on either
+// exit alone fails this test.
+func TestResolveInner_YXDOMAINCarriesADSuppression(t *testing.T) {
+	longTarget := strings.Repeat("t", 63) + "." + strings.Repeat("u", 62) + "." + strings.Repeat("v", 62) + "." + strings.Repeat("w", 62) + "."
+	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	t.Cleanup(func() { _ = store.Close() })
+
+	r := &Resolver{
+		cache:     store,
+		recursive: &Recursive{delegations: lrumap.New[string, *delegationEntry](64), dnames: newDNAMECache()},
+	}
+	r.recursive.resolver = r
+
+	// Hop one: a validated, AD-suppressed cache hit with an empty answer —
+	// no CNAME, no target type, no yxdomain → the cached-DNAME branch runs.
+	store.SetWithMeta("a.b.example.test.", dns.TypeA, dns.ClassINET, nil,
+		nil,
+		[]dns.RR{&dns.SOA{Hdr: dns.Header{Name: "example.test.", Class: dns.ClassINET, TTL: 900}, Minttl: 60}},
+		nil, true, 0, cache.EntryMeta{ADSuppressed: true})
+
+	answer, _ := harvestAnswer(t, "b.example.test.", longTarget, "test.", 300)
+	r.recursive.harvestDNAMEs(answer, "test.", true)
+
+	c := &CNAME{resolver: r}
+	qr := c.resolveInner(context.Background(), Question{Name: "a.b.example.test.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil)
+
+	if qr.Err != nil {
+		t.Fatalf("YXDOMAIN is a chain result, not an error: %v", qr.Err)
+	}
+	if qr.Rcode != dns.RcodeYXDomain || !qr.Validated {
+		t.Fatalf("harness sanity: rcode=%s validated=%t, want YXDOMAIN validated", dns.RcodeToString[qr.Rcode], qr.Validated)
+	}
+	if !qr.DNSSECADSuppressed {
+		t.Error("the YXDOMAIN exit dropped the suppressed hop's mark")
 	}
 }
