@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"strings"
@@ -448,5 +449,37 @@ func TestCacheStore_MissRecordsRealRcode(t *testing.T) {
 	}
 	if !strings.Contains(journalLine, "example.com.=1") {
 		t.Errorf("top-rcode3 line = %q, want it to contain example.com.=1", journalLine)
+	}
+}
+
+// TestBuildError_EDETextCarriesUpstreamHint pins the diagnostic contract:
+// a forward validation failure carrying EDE 10 surfaces the actionable
+// "upstream strips RRSIGs" text on the response EDE, so an operator sees
+// the cause without reading debug logs.
+func TestBuildError_EDETextCarriesUpstreamHint(t *testing.T) {
+	store := testStore(t)
+	defer func() { _ = store.Close() }()
+	const hint = "upstream returned no RRSIGs — it likely strips DNSSEC records; use a DNSSEC-preserving upstream (RFC 4035 §3.2.2)"
+	qctx := initQuestion(&handler.QueryContext{
+		Req:    testQuery(t),
+		Qname:  "example.com.",
+		Qtype:  dns.TypeA,
+		Qclass: dns.ClassINET,
+		ResolutionResult: &resolver.QueryResult{
+			DNSSECEDE:     dns.ExtendedErrorRRSIGsMissing,
+			DNSSECEDEText: hint,
+			Err:           errors.New("dnssec: no RRSIG"),
+		},
+	})
+	m := &CacheStore{store: store}
+	_ = m.buildError(qctx)
+	if qctx.EDE == nil {
+		t.Fatal("buildError attached no EDE")
+	}
+	if qctx.EDE.InfoCode != dns.ExtendedErrorRRSIGsMissing {
+		t.Fatalf("EDE code = %d, want RRSIGsMissing", qctx.EDE.InfoCode)
+	}
+	if qctx.EDE.ExtraText != hint {
+		t.Fatalf("EDE text = %q, want the upstream hint", qctx.EDE.ExtraText)
 	}
 }

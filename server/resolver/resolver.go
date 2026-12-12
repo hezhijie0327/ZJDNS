@@ -60,6 +60,11 @@ type QueryResult struct {
 	Poisoned      bool
 	UpstreamEDE   *dns.EDE // EDE code captured from upstream response (per-query, no data race)
 	DNSSECEDE     uint16   // DNSSEC EDE from recursive validation (per-query, no cross-query race)
+	// DNSSECEDEText is the human-readable EDE extra text paired with
+	// DNSSECEDE (RFC 8914 §2.2) — empty when the code alone is enough.
+	// Forward validation failures use it to name the actionable cause (an
+	// upstream that strips RRSIGs), so the client's EDE is self-explanatory.
+	DNSSECEDEText string
 	// DNSSECADSuppressed marks a walk that validated but whose RFC 5155
 	// §9.2 / RFC 4035 §3.2.3 AD eligibility an opt-out (or asterisk) proof
 	// denies: the response builders must not set the AD bit, and the cache

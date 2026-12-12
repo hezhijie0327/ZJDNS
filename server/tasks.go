@@ -19,6 +19,7 @@ func (s *Server) startBackgroundTasks() {
 	s.startODOHKeyRotation()
 	s.startECSRefresh()
 	s.startPrefetchCooldownCleanup()
+	s.startDNSSECUpstreamProbe()
 	s.startPoolReap()
 	s.startStateMaintenance()
 	s.setupSignalHandling()
@@ -172,6 +173,20 @@ func (s *Server) startPrefetchCooldownCleanup() {
 	s.runBackgroundTicker("prefetch cooldown cleanup", config.DefaultPrefetchThrottleInterval*10, func() {
 		s.prefetchCooldown.Cleanup(log.NowUnixNano(), config.DefaultPrefetchThrottleInterval.Nanoseconds())
 	})
+}
+
+// startDNSSECUpstreamProbe warns about dnssec_enforce upstreams that strip
+// DNSSEC records: such an upstream can never satisfy local validation, so
+// every signed name fails closed with EDE 10.  The probe is a single root-
+// DNSKEY query per enforcing upstream, run once at startup — the warning
+// names the configuration problem before the first client query.
+func (s *Server) startDNSSECUpstreamProbe() {
+	go func() {
+		defer zdnsutil.HandlePanic("DNSSEC upstream probe")
+		for _, addr := range s.dnsResolver.ProbeDNSSECUpstreams(s.ctx) {
+			log.Warnf("SECURITY: upstream %s answered . DNSKEY without an RRSIG — it strips DNSSEC records; dnssec_enforce will fail closed with EDE 10 for signed names (use a DNSSEC-preserving upstream, RFC 4035 §3.2.2)", addr)
+		}
+	}()
 }
 
 func (s *Server) setupSignalHandling() {

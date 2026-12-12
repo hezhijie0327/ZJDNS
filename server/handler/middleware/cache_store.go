@@ -185,7 +185,7 @@ func buildFreshResponse(qctx *handler.QueryContext, qr *resolver.QueryResult, st
 
 	// Set EDE from DNSSEC or upstream.
 	if dnssecEDECode != 0 {
-		qctx.EDE = &dns.EDE{InfoCode: dnssecEDECode, ExtraText: ""}
+		qctx.EDE = &dns.EDE{InfoCode: dnssecEDECode, ExtraText: qr.DNSSECEDEText}
 	}
 	if qctx.EDE == nil && qr.UpstreamEDE != nil {
 		qctx.EDE = &dns.EDE{InfoCode: qr.UpstreamEDE.InfoCode, ExtraText: qr.UpstreamEDE.ExtraText}
@@ -265,7 +265,7 @@ func (m *CacheStore) buildError(qctx *handler.QueryContext) *dns.Msg {
 
 	qctx.Result = "error"
 
-	qctx.EDE = &dns.EDE{InfoCode: edeCode, ExtraText: ""}
+	qctx.EDE = &dns.EDE{InfoCode: edeCode, ExtraText: qr.DNSSECEDEText}
 	return msg
 }
 

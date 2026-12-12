@@ -28,6 +28,19 @@ type dnssecFailureCapture struct {
 	keyTag uint16
 }
 
+// dnssecFailureText returns the actionable EDE extra text for a forward
+// validation failure.  EDE 10 (RRSIGs Missing, RFC 8914 §4.10) from a
+// forwarding upstream almost always means the upstream strips DNSSEC
+// records: the zone proved signed but the response carried no signature to
+// verify.  Naming the cause and the fix keeps an operator from reading the
+// SERVFAIL as a resolver bug.
+func dnssecFailureText(ede uint16) string {
+	if ede == dns.ExtendedErrorRRSIGsMissing {
+		return "upstream returned no RRSIGs — it likely strips DNSSEC records; use a DNSSEC-preserving upstream (RFC 4035 §3.2.2)"
+	}
+	return ""
+}
+
 func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *edns.ECSOption, servers []*config.UpstreamServer) QueryResult {
 	if len(servers) == 0 {
 		return QueryResult{Err: errors.New("no upstream servers")}
@@ -510,9 +523,10 @@ waitLoop:
 						EDECode: captured.ede,
 						Message: fmt.Sprintf("DNSSEC validation failed for %s (%s)", question.Name, dns.ExtendedErrorToString[captured.ede]),
 					},
-					DNSSECEDE:    captured.ede,
-					DNSSECSigner: captured.signer,
-					DNSSECKeyTag: captured.keyTag,
+					DNSSECEDE:     captured.ede,
+					DNSSECEDEText: dnssecFailureText(captured.ede),
+					DNSSECSigner:  captured.signer,
+					DNSSECKeyTag:  captured.keyTag,
 				}
 			}
 			return QueryResult{Err: queryCtx.Err()}
@@ -544,6 +558,7 @@ waitLoop:
 		qr := QueryResult{Err: dnssecEDEError(uint64(opt.InfoCode)), UpstreamEDE: opt}
 		if captured != nil {
 			qr.DNSSECEDE, qr.DNSSECSigner, qr.DNSSECKeyTag = captured.ede, captured.signer, captured.keyTag
+			qr.DNSSECEDEText = dnssecFailureText(captured.ede)
 		}
 		return qr
 	}
@@ -556,9 +571,10 @@ waitLoop:
 				EDECode: captured.ede,
 				Message: fmt.Sprintf("DNSSEC validation failed for %s (%s)", question.Name, dns.ExtendedErrorToString[captured.ede]),
 			},
-			DNSSECEDE:    captured.ede,
-			DNSSECSigner: captured.signer,
-			DNSSECKeyTag: captured.keyTag,
+			DNSSECEDE:     captured.ede,
+			DNSSECEDEText: dnssecFailureText(captured.ede),
+			DNSSECSigner:  captured.signer,
+			DNSSECKeyTag:  captured.keyTag,
 		}
 	}
 	if log.IsDebug() {
