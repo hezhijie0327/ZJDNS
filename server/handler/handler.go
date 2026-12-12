@@ -99,9 +99,9 @@ func (h *Handler) ServeDNS(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg {
 	// version, flags).  No listener ever requests a question-only unpack
 	// (none sets MsgOptionUnpackQuestion), so a request that arrives with an
 	// OPT record was already fully parsed by its listener and is left
-	// untouched; a no-OPT legacy request (Pseudo empty, wire present) is
-	// fully re-parsed once here — one extra header+question parse, an
-	// accepted cost next to query processing.
+	// untouched; a wire carrying no additional records (ARCOUNT=0) has
+	// nothing the chain could be missing and is left untouched too — the
+	// second full parse it used to pay per no-EDNS query is gone.
 	if err := EnsureFullUnpack(req); err != nil {
 		if log.IsDebug() {
 			log.Debugf("QUERY: full unpack failed: %v", err)
@@ -174,9 +174,10 @@ func (h *Handler) ServeDNS(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg {
 // A request built from fields (Data == nil — direct ServeDNS calls,
 // benchmarks) has no wire to unpack and is left untouched; a message whose
 // Pseudo is already populated was fully unpacked by its listener.  A
-// wire-bearing request with an empty Pseudo (a no-EDNS legacy request) is
-// re-parsed even though its listener already fully unpacked it — the extra
-// header+question parse is the accepted cost of the Pseudo-based trigger.
+// wire-bearing request with an empty Pseudo is re-parsed only when its
+// ARCOUNT is non-zero (an OPT could be sitting unparsed); with ARCOUNT=0
+// every listener has already parsed everything the chain reads, so the
+// trigger costs nothing on the ordinary no-EDNS path.
 func EnsureFullUnpack(req *dns.Msg) error {
 	if len(req.Pseudo) == 0 && req.Data != nil && wireHasAdditional(req.Data) {
 		req.Options = 0
