@@ -81,8 +81,14 @@ func (r *Recursive) harvestDNAMEs(answer []dns.RR, zone string, validated bool) 
 			continue
 		}
 		paired := dnssec.FindRRSIGs(sigs, d.Header().Name, dns.TypeDNAME)
+		if len(paired) == 0 {
+			// RFC 4035 §5.3.3: no paired RRSIG — the signatures ride only in
+			// sections the strip never emits, so an entry here would cache
+			// unbounded by the signature validity window.
+			continue
+		}
 		// RFC 4035 §5.3.3: a cached record must never outlive the validity
-		// of the signature that authenticated it (unbounded without sigs).
+		// of the signature that authenticated it.
 		ttl := int(d.Header().TTL)
 		if sigCap := int(dnssec.SigValidityCap(paired)); sigCap < ttl {
 			ttl = sigCap

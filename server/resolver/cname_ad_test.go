@@ -84,3 +84,20 @@ func TestResolveInner_YXDOMAINCarriesADSuppression(t *testing.T) {
 		t.Error("the YXDOMAIN exit dropped the suppressed hop's mark")
 	}
 }
+
+// TestHarvestDNAMEs_RequiresPairedRRSIGs pins the RFC 4035 §5.3.3
+// discipline on the DNAME cache: a DNAME whose signatures ride only in the
+// Extra section passes validation and the strip (both collect sigs from
+// Answer+Extra) but the strip emits no sigs — harvesting it would cache an
+// entry at record TTL with a proof lacking its RRSIG, unbounded by the
+// signature validity window.
+func TestHarvestDNAMEs_RequiresPairedRRSIGs(t *testing.T) {
+	rr := &Recursive{dnames: newDNAMECache()}
+	d := &dns.DNAME{Hdr: dns.Header{Name: "cut.example.", Class: dns.ClassINET, TTL: 300}, Target: "alt.cut.example."}
+
+	rr.harvestDNAMEs([]dns.RR{d}, "example.", true) // no RRSIG alongside
+
+	if synth, _, _ := rr.cachedDNAMECNAME(Question{Name: "a.cut.example.", Qtype: dns.TypeA, Qclass: dns.ClassINET}); synth != nil {
+		t.Error("DNAME without paired RRSIGs entered the dnames cache — the entry outlives its signature discipline (RFC 4035 §5.3.3)")
+	}
+}
