@@ -262,13 +262,19 @@ func (c *Certificate) unmarshalPQ(b []byte) error {
 		return ErrPQInvalidProfileExt
 	}
 
+	// The whole buffer is validated before any field is populated (the
+	// UnmarshalBinary contract): the magic check reads the raw bytes, the
+	// field writes start only after every check has passed.
+	var magic [ClientMagicSize]byte
+	copy(magic[:], b[CertPQMagicOff:CertPQMagicOff+ClientMagicSize])
+	if !isClientMagicValid(magic) {
+		return ErrClientMagicQUIC
+	}
+
 	copy(c.Signature[:], b[CertSigOff:CertSigOff+CertSigLen])
 	c.PqPublicKey = make([]byte, CertPQPkLen)
 	copy(c.PqPublicKey, b[CertPQPkOff:CertPQPkOff+CertPQPkLen])
-	copy(c.ClientMagic[:], b[CertPQMagicOff:CertPQMagicOff+ClientMagicSize])
-	if !isClientMagicValid(c.ClientMagic) {
-		return ErrClientMagicQUIC
-	}
+	copy(c.ClientMagic[:], magic[:])
 
 	c.Serial = binary.BigEndian.Uint32(b[CertPQSerialOff : CertPQSerialOff+4])
 	c.NotBefore = binary.BigEndian.Uint32(b[CertPQTSOff : CertPQTSOff+4])
