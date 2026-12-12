@@ -122,7 +122,8 @@ func (s *Cache) Get(qname string, qtype, qclass uint16, ecs *config.ECSOption) (
 
 // GetTypes retrieves the entries for exactly two qtypes of one qname (NS
 // A/AAAA address lookups).  ECS is not supported — entries are matched on
-// the empty ECS candidate, and the caller must pass a canonical qname.
+// the empty ECS candidate — and the qname is canonicalized internally (the
+// same contract as Get; passing a canonical qname costs nothing).
 func (s *Cache) GetTypes(qname string, qclass uint16, qtypes [2]uint16) (entries [2]*Entry, found, expired [2]bool) {
 	// Canonicalize to match Set's key form (same contract as Get).
 	qname = dnsutil.Canonical(qname)

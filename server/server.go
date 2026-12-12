@@ -205,8 +205,8 @@ func (s *Server) Start() error {
 	defer serverCancel(errors.New("server startup completed"))
 	// The Supervisor owns the listener lifecycle: start in registration
 	// order, first fatal error tears everything down, shutdown walks the
-	s.displayInfo()
 	// explicit priority table (shared before tls — see protocol_adapters).
+	s.displayInfo()
 	s.supervisor = protocol.NewSupervisor(s.listeners, shutdownPriority)
 	if err := s.supervisor.Start(serverCtx); err != nil {
 		// A runtime listener error takes the same cleanup path as the

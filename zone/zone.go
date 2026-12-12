@@ -88,9 +88,8 @@ type zoneTable struct {
 	wildcardRules map[string][]*zoneRule
 }
 
-// Evaluator manages zone rules as an immutable snapshot.  Evaluate reads the
-// current table with a single atomic load — no lock on the query path.
-
+// Evaluator manages zone rules as an immutable snapshot.  Evaluate reads
+// the current table with a single atomic load — no lock on the query path.
 type Evaluator struct {
 	loadedAt  atomic.Int64
 	ruleCount atomic.Int64

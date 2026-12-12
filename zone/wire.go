@@ -88,8 +88,8 @@ func buildRecord(domain string, record *config.ZoneRecord) dns.RR {
 	// dns.New failed: the only packable fallback is RFC 3597 rdata, whose
 	// wire form is hex-decoded verbatim from the Data field.  Any other
 	// content (a typo'd address, a malformed rdata chunk) must be dropped
-	// here — the old blanket fallback silently accepted it and failed to
-	// pack on EVERY serve of the rule.
+	// here — an unparseable record that reached the serve path would fail
+	// to pack on EVERY serve of the rule.
 	data, bare, ok := rfc3597Rdata(record.Content)
 	if !ok {
 		log.Warnf("ZONE: dropping unparseable record for %s type %s: content %q is neither valid rdata nor RFC 3597 hex", domain, typeStr, record.Content)

@@ -52,10 +52,10 @@ type familyState struct {
 	targetPath  string
 	relayPath   string
 	configsPath string
-	// relayTargets is the family's compiled relay destination gate (nil on
-	// a target-only family, where nothing consults it): the address-class
-	// gate, the addresses.deny list and the fail-closed port
-	// allowlist in one shared compiled form.
+	// relayTargets is the family's compiled relay destination gate — always
+	// non-nil (resolveFamily defaults an empty relay block to the compiled
+	// fail-closed posture): the address-class gate, the addresses.deny list
+	// and the port allowlist in one shared compiled form.
 	relayTargets *config.CompiledRelayPolicy
 	// relaySkipTLSVerify disables target certificate verification on the
 	// relay-to-target hop (baked into relayClient's transport at New).

@@ -447,10 +447,9 @@ type LatencyProbeStep struct {
 	Timeout  int    `json:"timeout,omitzero"`
 }
 
-// DNSCryptV2Prefix is the provider name prefix for DNSCrypt v2 certificates.
 // Defense pipeline names for UpstreamServer.Defense — each entry is a
 // transport middleware (server/transport/middleware) composed in list
-// order around the upstream.s line.
+// order around the upstream's line.
 const (
 	DefensePoisonguard = "poisonguard"
 	DefenseSpoofguard  = "spoofguard"
@@ -459,6 +458,7 @@ const (
 	DefenseCapsguard   = "capsguard"
 )
 
+// DNSCryptV2Prefix is the provider name prefix for DNSCrypt v2 certificates.
 const DNSCryptV2Prefix = "2.dnscrypt-cert."
 
 // UnmarshalJSON parses a number or a "N" / "N-M" string entry.

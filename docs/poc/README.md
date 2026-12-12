@@ -35,7 +35,7 @@ threat models (`-fake-case blind`, `-fake-edns`).
 
 All programs clear the terminal and render color output. Run with `-h` for usage.
 
-### Runtime verification (2026-12-08, WSL2 linux/amd64, loopback)
+### Reference run (interception rig, loopback forwarder)
 
 All five visualization POCs run clean on Linux, and the interception rig
 pins the guard stack end to end through a real ZJDNS forwarder (the
@@ -119,7 +119,7 @@ Scenario C: anycast reroute (TTL 52→40) → REJECTING… sampled feeds rebuild
 ## Spoofguard — UDP Multi-Read GFW Detection
 
 **File:** `spoofguard/main.go`
-**Source:** `server/upstream/plain/spoofguard.go` (`processPacket`, `pickBest`) · `server/upstream/plain/udp.go` (`executeUDPCollect`)
+**Source:** `server/transport/middleware/spoof_state.go` (`processPacket`, `pickBest`) · `server/transport/middleware/collect.go` (`executeCollect`)
 
 ### Problem
 The GFW injects fake DNS responses over UDP. Measured pattern: **two** bare
@@ -258,7 +258,7 @@ TLD probe: injected A → force TCP  → true; legitimate referral → false
 ## CapsGuard — DNS 0x20 Question-Case Randomization
 
 **File:** `capsguard/main.go`
-**Source:** `server/defense/capsguard.go` (`RandomizeCase`) + `server/upstream/client.go` (`ExecuteQuery`)
+**Source:** `server/defense/capsguard.go` (`RandomizeCase`) + `server/transport/middleware/caps.go` (CapsGuard.Exchange)
 
 ### Problem
 DNS responses carry no transaction identity beyond the 16-bit ID. The GFW
@@ -308,10 +308,10 @@ These POC programs mirror the actual ZJDNS implementation:
 | POC | Source Package | Key Type/Function |
 |-----|---------------|-------------------|
 | HopGuard | `server/defense/` | `HopGuard.Validate()` / `HopGuard.Feed()` |
-| Spoofguard | `server/upstream/plain/` | `processPacket()` / `pickBest()` / `executeUDPCollect()` |
+| Spoofguard | `server/transport/middleware/` | `processPacket()` / `pickBest()` / `executeCollect()` |
 | Splitguard | `internal/dnsutil/` | `WriteTCPMsgSegmented()` |
 | Poisonguard | `server/defense/` | `Detector.Validate()` / `Detector.IsPoisonedByTLD()` |
-| Capsguard | `server/defense/` + `server/upstream/` | `RandomizeCase()` / `ExecuteQuery()` |
+| Capsguard | `server/defense/` + `server/transport/middleware/` | `RandomizeCase()` / CapsGuard.Exchange |
 
 All mechanisms are configurable per-upstream in `config.UpstreamServer`:
 

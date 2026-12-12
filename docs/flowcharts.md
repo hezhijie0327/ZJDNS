@@ -29,6 +29,8 @@
 - [Protocol Comparison: Standard Crypto vs GM](#protocol-comparison-standard-crypto-vs-gm)
 - [DNSCrypt Key Management](#dnscrypt-key-management)
 - [DNSCrypt Encryption Flow](#dnscrypt-encryption-flow)
+- [Anonymized DNSCrypt Relay (RelayPolicy)](#anonymized-dnscrypt-relay-relaypolicy)
+- [oDoH (RFC 9230) — Target and Relay](#odoh-rfc-9230--target-and-relay)
 - [Synchronous Statistics Recording](#synchronous-statistics-recording)
 
 ## Overall Architecture
@@ -961,10 +963,11 @@ graph LR
     class UP ext
 ```
 
-> Four pool types (`server/transport/pool/`): TCP/DoT/DTLS/TLCP/DTLCP use
-> **ConnPool**, UDP/DNSCrypt-UDP use **UDPPool**, DNSCrypt-TCP uses **RawPool**
-> (length-prefixed frame reuse, no DNS parsing, nonce-prefix routing), DoQ uses the **QUIC connection pool**,
-> DoH/DoH3/HTTP-TLCP use the HTTP transport cache.
+> Three pool types (`server/transport/pool/`): TCP/DoT/DTLS/TLCP/DTLCP use
+> **ConnPool**, UDP/DNSCrypt-UDP use **UDPPool** (nonce-prefix MatchKey routing),
+> DoQ uses the **QUIC connection pool** — DNSCrypt TCP is per-query
+> (draft §5.4.4), so no raw-frame pool remains; DoH/DoH3/HTTP-TLCP use the
+> HTTP transport cache.
 >
 > **Unified three-tier caps** (per pool instance): per-key 8 connections × per-conn 16 in-flight × **global 512
 > live connections** (`DefaultMaxPoolTotalConns`). When exceeded, `dialAndAdd` triggers
@@ -1197,6 +1200,75 @@ graph TD
 > `DefaultDNSCryptReplayWindow` (10s); repeated ciphertexts beyond `DefaultDNSCryptReplayAllow` (3)
 > occurrences are dropped outright — UDP retransmission is legitimate, flooding the same datagram is not.
 
+## Anonymized DNSCrypt Relay (RelayPolicy)
+
+```mermaid
+graph TD
+    PKT[Encrypted query with<br/>anon-magic prefix<br/>0xff×8 0x00 0x00 + 16B IP + 2B port] --> LEN[Length gate<br/>inner size ≤ encapsulated cap]
+    LEN --> GATES{Ordered relayGate chain<br/>slice order = precedence}
+    GATES -->|target address| ADDR["config.CompiledRelayPolicy.CheckAddress<br/>allow wins → deny → §10.3 floor<br/>→ private/loopback (default posture)"]
+    GATES -->|target port| PORT["PortAllowed: allow → deny<br/>→ default 443 posture"]
+    GATES -->|not self| SELF["isSelf: own-port + interface snapshot<br/>refresh 30s, failed refresh keeps the snapshot"]
+    GATES -->|QUIC confusion + nested relay| CONF[QUIC-v1 magic rejected ·<br/>nested anon-magic rejected]
+    ADDR -->|pass| FWD[relaySockets free list<br/>UDP hop to the validated target]
+    PORT -->|pass| FWD
+    SELF -->|pass| FWD
+    CONF -->|pass| FWD
+    ADDR -->|deny| DROP["Drop — per-gate Debug reason<br/>(no response to the sender)"]
+    PORT -->|deny| DROP
+    SELF -->|deny| DROP
+    CONF -->|deny| DROP
+    FWD --> RESP[Response only from the exact target source<br/>≤ the encapsulated query size<br/>anti-amplification]
+    RESP --> CERT[Relayed certificate responses cached<br/>1000 entries / 600s, tid re-stamped]
+    SAT[Saturated worker pool] -->|relay query| DROPQ[Drop — a full upstream round trip<br/>is never cheap work<br/>dedicated + shared-port paths alike]
+    classDef gate fill:#fef3c7,stroke:#f59e0b,color:#78350f
+    classDef pass fill:#d1fae5,stroke:#10b981,color:#064e3b
+    classDef drop fill:#fee2e2,stroke:#ef4444,color:#7f1d1d
+    class ADDR,PORT,SELF,CONF gate
+    class FWD,RESP,CERT pass
+    class DROP,DROPQ drop
+```
+
+> The `anonymized` rider on the dnscrypt listener forwards the encapsulated query opaquely — never decrypted,
+> never cached (draft-denis-dprive-dnscrypt §10).  The destination policy is ONE shared
+> `config.RelayPolicy` compiled once (`CompiledRelayPolicy`) and consumed by both relay roles (this one and
+> the oDoH relay): ACL vocabulary, allow-wins semantics, fail-closed default posture (public global unicast,
+> §10.3 floor, port 443).  TCP and UDP clients share the same validation core; the upstream hop is always UDP.
+
+## oDoH (RFC 9230) — Target and Relay
+
+```mermaid
+graph TD
+    subgraph Target["Target mode (the three families publish the same ObliviousDoHConfigs)"]
+        REQ["POST {paths.target}<br/>application/ohttp-message"] --> DEC["HPKE open (shared key identity:<br/>certificate.odoh mints ONE keypair/Rotator)"]
+        DEC -->|unknown key_id| E401[401 → client refetches configs]
+        DEC -->|ok| DNS[query → ServeDNS → answer]
+        DNS --> ENC["HPKE seal to the client's key<br/>2xx application/ohttp-message<br/>DNS failures stay inside the body"]
+    end
+    subgraph Relay["Relay mode (paths.relay)"]
+        RREQ["targethost + targetpath<br/>rebuilt into the next hop"] --> VAL["CompiledRelayPolicy — the SAME gate<br/>as the DNSCrypt relay"]
+        VAL -->|deny| E403[403 + Proxy-Status<br/>http_request_denied]
+        VAL -->|pass| FWD2["Fresh header set — no client header<br/>reaches the target (§4.5)"]
+        LOOP["target = this relay's own authority"] --> E508[508 Loop Detected]
+        FWD2 --> PASS["Status forwarded unmodified<br/>(+Proxy-Status received-status)<br/>2xx without the media type → 502"]
+    end
+    FAM["Three per-family sites, ONE target:<br/>odoh entry (TLS standalone or DoH rider) ·<br/>odoh rider on http3 · odoh rider on http-tlcp"]
+    FAM --> REQ
+    FAM --> RREQ
+    classDef http fill:#dbeafe,stroke:#3b82f6,color:#1e3a5f
+    classDef sec fill:#fef3c7,stroke:#f59e0b,color:#78350f
+    classDef drop fill:#fee2e2,stroke:#ef4444,color:#7f1d1d
+    class REQ,RREQ,FAM http
+    class DEC,ENC,DNS,VAL,FWD2,PASS sec
+    class E401,E403,E508 drop
+```
+
+> The server side is three independent per-transport-family sites declared in `server.listeners[]`, each with its
+> own mode (target/relay/dual), endpoint paths, and relay policy; the HPKE key identity is shared by all three
+> (`certificate.odoh`), so every transport publishes the same ObliviousDoHConfigs.  The upstream client
+> (`server/transport/odoh`) rides injected hop builders; each retry re-seals with a fresh HPKE nonce.
+> The relay destination gate is the shared `CompiledRelayPolicy` — the two relay roles cannot drift.
+
 ## Synchronous Statistics Recording
 
 ```mermaid
@@ -1216,5 +1288,5 @@ graph LR
 
 > Statistics are a purely synchronous in-memory implementation (`internal/stats/journal.go`): atomic counters + a mutex-protected topk journal;
 > no buffered channels, no batch flushes, no overload drops. Middleware only sets the `qctx.Result` classification (hit/miss/stale/
-> zone/any/badcookie/blocked/error); the `Stats` middleware (outermost) generates the single RequestRecord from it.
+> zone/special/any/badcookie/blocked/error); the `Stats` middleware (outermost) generates the single RequestRecord from it.
 > The clear endpoints `zjdns.stats.clear` / `zjdns.querylog.clear` are loopback-only.

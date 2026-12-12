@@ -494,7 +494,7 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ### 我们的实现
 
-- ✓ EDNS 请求携带 NSID 选项 → 响应回填本机标识（OS 主机名，sync.Once 缓存，≤128 字节，`edns/nsid.go`）；仅请求带 NSID 时回显（§6.1.3 门）；请求载荷按 §2.2 MUST-ignore 处理
+- ✓ EDNS 请求携带 NSID 选项 → 响应回填本机标识（OS 主机名，sync.Once 缓存，≤128 字节，`edns/nsid.go`）；仅请求带 NSID 时回显（§2.2 门）；请求载荷按 §2.2 MUST-ignore 处理
 - 备选保留：`id.server` CHAOS 查询（等价内省信息）
 
 ---
@@ -866,7 +866,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ### 我们的实现
 
-- **不广告（§4.2.1，有意不做）**：验证递归解析器的广告只是 **MAY**——不广告从不是合规缺口；且实测部分权威（如腾讯 qq.com/tencent-cloud.net NS）会**静默丢弃**同时携带未知 EDNS 选项（如 MQTYPE-Query）与 RFC 6975 选项的查询。ZJDNS 支持 DAU 列表 {8,10,13,14,15}（ED448 刻意排除）内的全部算法，权威按默认算法签名即可验证，无功能损失
+- **不广告（§4.2.1，有意不做）**：验证递归解析器在 stub **未** 信号 DAU/DHU/N3U 时的自发广告只是 **MAY**——不广告从不是合规缺口（stub 已信号时的出站并集才是 MUST，本项目作为纯递归不面向 stub 信号，故适用 MAY 一侧）；且实测部分权威（如腾讯 qq.com/tencent-cloud.net NS）会**静默丢弃**同时携带未知 EDNS 选项（如 MQTYPE-Query）与 RFC 6975 选项的查询。ZJDNS 支持 DAU 列表 {8,10,13,14,15}（ED448 刻意排除）内的全部算法，权威按默认算法签名即可验证，无功能损失
 - **透传（§4.2.2 MUST）**：按上游 `upstream[].dnssec_enforce: false`（非强制验证模式）时，客户端查询携带的 DAU/DHU/N3U 被复制到该上游出站查询——`edns.ParseAlgoSignal`（EDNS 中间件解析存 `qctx.AlgoSignal`）→ `Question.Algo` 贯穿解析链 → `forward.go` / `ns_concurrent.go` 按上游 `dnssec_enforce` 状态附加（`edns.AttachAlgoSignal`）；`dnssec_enforce: true` 的上游永不广告/透传（§4.2.1，避免兼容性回归）。singleflight 下共享解析结果取 leader 的列表（多下游的合理近似）
 - 不带选项的查询出站不带任何信号；响应侧永不设置这些选项（§4.2.1/§4.2.2 MUST NOT）
 - 回归 `edns/algo_signal_test.go`、`server/resolver/algo_relay_test.go`、`server/handler/middleware/edns_algo_test.go`

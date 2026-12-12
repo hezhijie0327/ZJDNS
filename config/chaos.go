@@ -74,7 +74,7 @@ func addChaosRecord(cfg *ServerConfig) {
 		if hasZoneRule(cfg, name) {
 			continue
 		}
-		// Placeholder Answer: this records only exists so the evaluator stores
+		// Placeholder Answer: this record only exists so the evaluator stores
 		// a type-filtered entry (TXT CHAOS).  At query time wireZoneDynamicContent
 		// replaces the static content with a live DynamicContent function.
 		cfg.Zone = append(cfg.Zone, ZoneRule{

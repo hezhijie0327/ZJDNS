@@ -329,10 +329,10 @@ func (s *Service) resolveTarget(ctx context.Context, name string, f *familyState
 }
 
 // parseRelayTarget validates the routing query of a relay request: exactly
-// the targethost and targetpath parameters, nothing else — repeated
-// parameters, unknown names, empty segments (a trailing "&"), and
-// percent-encoded parameter names are all rejected as the non-conforming
-// client they are (the template contract is {?targethost,targetpath}, RFC
+// the targethost and targetpath parameters — unknown names, empty segments
+// (a trailing "&"), and percent-encoded parameter names are rejected as the
+// non-conforming client they are; a REPEATED parameter passes with the last
+// value winning (deterministic, and the winner still passes parseHopHost) (the template contract is {?targethost,targetpath}, RFC
 // 9230 §4.1; url.ParseQuery's leniency toward malformed pairs is not
 // honored).  self is the authority the client used to reach this relay — a
 // request naming it again is a loop.  The routing is parsed once into the

@@ -9,18 +9,19 @@ the algorithm essentials and the code/UI conventions — **required reading befo
 | POC | Defense layer | Mirrored source | Key functions | `-real` upstream |
 |-----|--------|----------|----------|-------------|
 | **hopguard** | UDP upstream (IP TTL fingerprint) | `server/defense/hopguard.go` | `HopGuard.Validate` / `Feed` | 8.8.8.8:53 |
-| **spoofguard** | UDP upstream (multi-read injection detection) | `server/upstream/plain/spoofguard.go` + `udp.go` | `processPacket` / `pickBest` / `executeUDPCollect` | 8.8.8.8:53 |
+| **spoofguard** | UDP upstream (multi-read injection detection) | `server/transport/middleware/spoof_state.go` + `collect.go` | `processPacket` / `pickBest` / `executeCollect` | 8.8.8.8:53 |
 | **splitguard** | TCP upstream (DPI segmentation evasion) | `internal/dnsutil/tcpframe.go` | `WriteTCPMsgSegmented` | 8.8.8.8:53 |
 | **poisonguard** | Recursive (root/TLD hijack detection) | `server/defense/poisonguard.go` | `Detector.Validate` / `IsPoisonedByTLD` | root/TLD servers |
-| **capsguard** | All upstreams (DNS 0x20 randomization) | `server/defense/capsguard.go` + `server/upstream/client.go` | `RandomizeCase` / `ExecuteQuery` | 8.8.8.8:53 |
+| **capsguard** | All upstreams (DNS 0x20 randomization) | `server/defense/capsguard.go` + `server/transport/middleware/caps.go` | `RandomizeCase` / CapsGuard.Exchange | 8.8.8.8:53 |
 
 ## Algorithm essentials per POC
 
 ### HopGuard — IP TTL fingerprint
 - Arms after learning 32 samples: `threshold = max(mode_freq/4, 4)`; the mode always passes, neighbors must reach the threshold
 - Verdict: TTL within `trusted ± 2` passes, otherwise rejected; every 32 samples the history decays ×¾ (rebuilds on the same cycle once armed)
-- Recovery path: rejected TTLs are fed back into the histogram via **1/16 uniform sampling** — legitimate TTL drift
-  from anycast rerouting wins the mode contest at the next rebuild and re-arms (Scenario C demo); attacker TTLs are diluted 16× and can never win
+- Recovery path: rejected TTLs feed a SEPARATE histogram (1/16 uniform sampling) merged into the trusted set at ≤ ¼ of the
+  verified mode, and only the time-based rebuild consumes them — legitimate TTL drift from anycast rerouting re-arms on the
+  rebuild cadence (Scenario C demo); a rejected-flood drip can never out-count verified traffic nor accelerate the decay
 - All baselines fully decayed → auto-disarm back to the learning state
 - Lock-free read path (`hopView` immutable snapshot + `atomic.Pointer`, mainline v4.4.7)
 - `-real` reads each packet's IP-layer TTL via the x/net control-message API (`ipv4.FlagTTL` / `ipv6.FlagHopLimit`,
@@ -31,11 +32,13 @@ the algorithm essentials and the code/UI conventions — **required reading befo
 - Adaptive collection window: wait 150ms for a single packet; if a second packet appears (suspected injection), wait the full 500ms;
   the timer re-arms adaptively — with candidates present it wakes exactly at window expiry (no more fixed 100ms polling quantization, mainline v4.4.7)
 - Fast return: `AN≥2 | NS>0 | AD=1` serves directly; two **identical** EDNS responses are a deterministic confirmation
-- Ambiguity (single answer without EDNS): ≥2 responses → re-query to confirm (up to 3 rounds); serve only on a match
+- Ambiguity (bare single-answer non-EDNS): even a LONE packet re-queries to confirm (up to 3 rounds) — injectors do not always emit two copies; serve only on a matching repeat
 - `-real` runs real data through the same `sgState` rule engine; verdicts agree
 
 ### Splitguard — TCP segmentation
-- Each segment is a random `[1, segSize]` bytes (default 4); the first segment carries the 2-byte length prefix; `TCP_NODELAY`
+- Production segmentation (internal/dnsutil/tcpframe.go): SLD-positioned segments, at most 3 with ±1 jitter on the SLD
+  split point — the QNAME is what DPI matches; the random `[1, segSize]` fallback applies only to non-QNAME payload
+  (default 4); the first segment carries the 2-byte length prefix; `TCP_NODELAY`
 - No single segment contains a complete domain label → DPI cannot match
 - `-real` compares plain TCP vs segmented TCP on the same path (plain gets RST, segmented survives = empirical DPI evidence)
 

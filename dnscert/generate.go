@@ -42,9 +42,6 @@ type certProfile struct {
 	mint      func(rc *ResolverConfig, notBefore, notAfter uint32) (*dnscryptcrypto.Certificate, error)
 }
 
-// certProfiles is the minting registry — table order is irrelevant; the
-// pair assembles by ESVersion.  A future profile registers here (its
-// handshake/wire handling lands with the profile's own support work).
 // FullConfig is a complete ZJDNS configuration including both server-side
 // DNSCrypt settings and client-side upstream entries.  It marshals to a
 // single valid JSON config file.
@@ -56,6 +53,9 @@ type FullConfig struct {
 	Upstream []config.UpstreamServer `json:"upstream"`
 }
 
+// certProfiles is the minting registry — table order is irrelevant; the
+// pair assembles by ESVersion.  A future profile registers here (its
+// handshake/wire handling lands with the profile's own support work).
 var certProfiles = []certProfile{
 	{"classical-xchacha20", dnscryptcrypto.XChacha20Poly1305, (*ResolverConfig).NewCert},
 	{"pq-xwing", dnscryptcrypto.XWingPQ, (*ResolverConfig).NewPQCert},
@@ -176,8 +176,10 @@ func (rc *ResolverConfig) NewPQCert(notBefore, notAfter uint32) (cert *dnscryptc
 	return cert, nil
 }
 
-// NotAfter.  Timestamps are caller-provided so persisted windows can be
-// recreated exactly; the default window is now → now+DefaultDNSCryptCertificateTTL.
+// NewCertPair mints one certificate per registered profile (classical and
+// PQ) under the resolver identity.  Timestamps are caller-provided so
+// persisted windows can be recreated exactly; the default window is now →
+// now+DefaultDNSCryptCertificateTTL.
 func (rc *ResolverConfig) NewCertPair(notBefore, notAfter uint32) (*dnscryptcrypto.CertPair, error) {
 	pair := &dnscryptcrypto.CertPair{}
 	for _, p := range certProfiles {
