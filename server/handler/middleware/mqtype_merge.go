@@ -119,7 +119,9 @@ func (m *MQTYPE) merge(qctx *handler.QueryContext, mq *dns.MQQUERY, qtResults <-
 		// NOT be included.  A ZJDNS no-cache EDE (fallback provenance or
 		// defense-uncertain) is the same class of disqualifier: merging its
 		// records would propagate unverified data past the per-query mark.
-		if qr.Rcode != primaryRcode || qr.Validated != primaryAD || qr.Authoritative != primaryAA || edns.IsZJDNSNoCacheEDE(qr.UpstreamEDE) {
+		// An RFC 5155 §9.2-suppressed QTx under an AD=1 primary is a flags
+		// mismatch too — its records would ride the primary's AD assertion.
+		if qr.Rcode != primaryRcode || qr.Validated != primaryAD || (primaryAD && qr.DNSSECADSuppressed) || qr.Authoritative != primaryAA || edns.IsZJDNSNoCacheEDE(qr.UpstreamEDE) {
 			if log.IsDebug() {
 				log.Debugf("MQTYPE: skipping %s %s — RCODE/flags mismatch or no-cache mark (rcode=%d, validated=%t, aa=%t)", qname, dns.TypeToString[qt], qr.Rcode, qr.Validated, qr.Authoritative)
 			}

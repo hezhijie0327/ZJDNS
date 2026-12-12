@@ -397,7 +397,7 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 				if chain.levelValidationFailed {
 					warmEDE = dns.ExtendedErrorDNSBogus
 				}
-				r.resolver.warmFromMQResponse(response, queryQuestion.Name, queryQuestion.Qclass, mqr, ecsResponse, cryptoValidated, warmEDE)
+				r.resolver.warmFromMQResponse(response, queryQuestion.Name, queryQuestion.Qclass, mqr, ecsResponse, cryptoValidated, warmEDE, chain.adSuppressed)
 				response.Answer = stripMQBundled(response.Answer, mqr.Types)
 				// The strip mutates the answer the level-gate verdict was
 				// computed over — drop the memo so processAnswerWithDNSSEC

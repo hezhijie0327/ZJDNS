@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync/atomic"
+	"zjdns/cache"
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
@@ -117,8 +118,14 @@ func (r *Resolver) fillCacheFromResult(coord *fallbackCoord, res *QueryResult) {
 	if res.Validated {
 		dnssec.CapValidatedTTL(res.Answer, res.Authority, res.Additional)
 	}
-	r.cache.Set(coord.question.Name, coord.question.Qtype, coord.question.Qclass, coord.ecs,
-		res.Answer, res.Authority, res.Additional, res.Validated, res.Rcode)
+	if mc, ok := r.cache.(metaStore); ok {
+		mc.SetWithMeta(coord.question.Name, coord.question.Qtype, coord.question.Qclass, coord.ecs,
+			res.Answer, res.Authority, res.Additional, res.Validated, res.Rcode,
+			cache.EntryMeta{ADSuppressed: res.DNSSECADSuppressed})
+	} else {
+		r.cache.Set(coord.question.Name, coord.question.Qtype, coord.question.Qclass, coord.ecs,
+			res.Answer, res.Authority, res.Additional, res.Validated, res.Rcode)
+	}
 	if log.IsDebug() {
 		log.Debugf("UPSTREAM: fallback was served; background-filled cache for %s", coord.question.Name)
 	}

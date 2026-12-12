@@ -216,8 +216,11 @@ func (c *CNAME) cachedHopResult(question Question, ecs *edns.ECSOption) *QueryRe
 		// cache entry carries no cryptographic provenance, so the hop must
 		// not count toward RFC 8198 wildcard indexing.
 		CryptoValidated: false,
-		Cacheable:       true,
-		Server:          config.ProtoRecursive,
+		// The suppression mark only exists when crypto proved it (RFC 5155
+		// §9.2) — carry it so the chain aggregation stays AD-ineligible.
+		DNSSECADSuppressed: entry.ADSuppressed,
+		Cacheable:          true,
+		Server:             config.ProtoRecursive,
 	}
 }
 
@@ -317,6 +320,10 @@ func (c *CNAME) resolveInner(ctx context.Context, question Question, ecs *edns.E
 	var usedServer string
 	var poisonOccurred bool
 	allValidated := true
+	// RFC 5155 §9.2: one AD-ineligible (opt-out-suppressed) hop makes the
+	// whole chain AD-ineligible — sticky OR, the complement of the
+	// Validated fold below.
+	allADSuppressed := false
 	// CryptoValidated aggregates only hop-level cryptographic verdicts — a
 	// single heuristic-validated (or provenance-unknown hop-cache) hop
 	// clears it, so the chain result never feeds RFC 8198 wildcard indexing
@@ -420,6 +427,9 @@ func (c *CNAME) resolveInner(ctx context.Context, question Question, ecs *edns.E
 		if !qr.Validated {
 			allValidated = false
 		}
+		if qr.DNSSECADSuppressed {
+			allADSuppressed = true
+		}
 		if !qr.CryptoValidated {
 			allCryptoValidated = false
 		}
@@ -498,7 +508,7 @@ func (c *CNAME) resolveInner(ctx context.Context, question Question, ecs *edns.E
 			if len(proof) == 0 {
 				proof = cachedDNAMEProof // synthesis came from the cached DNAME
 			}
-			return QueryResult{Cacheable: false, Answer: proof, Authority: finalAuthority, Additional: finalAdditional, Rcode: dns.RcodeYXDomain, Validated: allValidated, CryptoValidated: allCryptoValidated, ECS: finalECSResponse, Server: usedServer, Poisoned: poisonOccurred, UpstreamEDE: noCacheEDE, DNSSECEDE: allDNSSECEDE, Truncated: truncated}
+			return QueryResult{Cacheable: false, Answer: proof, Authority: finalAuthority, Additional: finalAdditional, Rcode: dns.RcodeYXDomain, Validated: allValidated, CryptoValidated: allCryptoValidated, DNSSECADSuppressed: allADSuppressed, ECS: finalECSResponse, Server: usedServer, Poisoned: poisonOccurred, UpstreamEDE: noCacheEDE, DNSSECEDE: allDNSSECEDE, Truncated: truncated}
 		}
 
 		// RFC 6672 §3.4: a synthesized CNAME is client-visible — append it
@@ -530,5 +540,5 @@ func (c *CNAME) resolveInner(ctx context.Context, question Question, ecs *edns.E
 			log.Debugf("RECURSION: CNAME chain exhausted (max=%d) for %s", config.DefaultMaxCNAMEChain, zdnsutil.Canonical(question.Name))
 		}
 	}
-	return QueryResult{Cacheable: allCacheable, Answer: allAnswers, Authority: finalAuthority, Additional: finalAdditional, Rcode: finalRcode, Validated: allValidated, CryptoValidated: allCryptoValidated, ECS: finalECSResponse, Server: usedServer, Poisoned: poisonOccurred, UpstreamEDE: noCacheEDE, DNSSECEDE: allDNSSECEDE, DNSSECSigner: allDNSSECSigner, DNSSECKeyTag: allDNSSECKeyTag, Truncated: truncated, DenialProof: finalDenialProof, CompactRestored: chainCompactRestored}
+	return QueryResult{Cacheable: allCacheable, Answer: allAnswers, Authority: finalAuthority, Additional: finalAdditional, Rcode: finalRcode, Validated: allValidated, CryptoValidated: allCryptoValidated, DNSSECADSuppressed: allADSuppressed, ECS: finalECSResponse, Server: usedServer, Poisoned: poisonOccurred, UpstreamEDE: noCacheEDE, DNSSECEDE: allDNSSECEDE, DNSSECSigner: allDNSSECSigner, DNSSECKeyTag: allDNSSECKeyTag, Truncated: truncated, DenialProof: finalDenialProof, CompactRestored: chainCompactRestored}
 }

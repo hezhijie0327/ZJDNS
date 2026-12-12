@@ -314,7 +314,7 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 			Cacheable: true,
 			Answer:    answer,
 			Authority: auth, Additional: extra,
-			Validated: *validated, CryptoValidated: *validated, ECS: ecsResponse, Server: config.ProtoRecursive,
+			Validated: *validated, CryptoValidated: *validated, DNSSECADSuppressed: chain.adSuppressed, ECS: ecsResponse, Server: config.ProtoRecursive,
 			DNSSECEDE: chain.lastEDECode, DNSSECSigner: chain.lastSigner, DNSSECKeyTag: chain.lastKeyTag,
 		}
 	}
@@ -359,7 +359,7 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 		Cacheable: true,
 		Answer:    answer,
 		Authority: auth, Additional: extra,
-		Validated: *validated, CryptoValidated: *validated, ECS: ecsResponse, Server: config.ProtoRecursive,
+		Validated: *validated, CryptoValidated: *validated, DNSSECADSuppressed: chain.adSuppressed, ECS: ecsResponse, Server: config.ProtoRecursive,
 		DNSSECEDE: chain.lastEDECode, DNSSECSigner: chain.lastSigner, DNSSECKeyTag: chain.lastKeyTag,
 	}
 }

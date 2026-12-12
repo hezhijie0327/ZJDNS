@@ -77,7 +77,10 @@ func (s *Secondary) Lookup(ctx context.Context, qname string, qtype, qclass uint
 					Authority:  zdnsutil.ProcessRecords(entry.Authority, elapsed, true, true),
 					Additional: zdnsutil.ProcessRecords(entry.Additional, elapsed, true, true),
 					Validated:  entry.Validated, Rcode: rcode, Authoritative: authoritative,
-					Cacheable: false,
+					// The RFC 5155 §9.2 mark rides along: DNS64 and the CNAME
+					// aggregation fold the AD-ineligibility from here.
+					DNSSECADSuppressed: entry.ADSuppressed,
+					Cacheable:          false,
 				}
 			}
 		}

@@ -14,10 +14,13 @@ import (
 )
 
 // aOnlyResolver answers every query with one A record — the DNS64 secondary
-// A-lookup source.  The call counter proves which paths reached it.
+// A-lookup source.  The call counter proves which paths reached it; the
+// optional flags shape the A answer's DNSSEC verdict.
 type aOnlyResolver struct {
-	called int
-	ede    *dns.EDE // optional ZJDNS no-cache mark carried on the A answer
+	called       int
+	ede          *dns.EDE // optional ZJDNS no-cache mark carried on the A answer
+	validated    bool
+	adSuppressed bool
 }
 
 func (r *aOnlyResolver) Query(_ context.Context, _ handler.Question, _ *edns.ECSOption) *resolver.QueryResult {
@@ -25,10 +28,12 @@ func (r *aOnlyResolver) Query(_ context.Context, _ handler.Question, _ *edns.ECS
 	// A globally routable address — the RFC 6052 §3.1 WKP rule skips
 	// non-global IPv4 (documentation/bogon ranges) during synthesis.
 	return &resolver.QueryResult{
-		Answer:      []dns.RR{&dns.A{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 60}, Addr: netip.MustParseAddr("93.184.216.34")}},
-		Rcode:       dns.RcodeSuccess,
-		Cacheable:   true,
-		UpstreamEDE: r.ede,
+		Answer:             []dns.RR{&dns.A{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 60}, Addr: netip.MustParseAddr("93.184.216.34")}},
+		Rcode:              dns.RcodeSuccess,
+		Cacheable:          true,
+		Validated:          r.validated,
+		DNSSECADSuppressed: r.adSuppressed,
+		UpstreamEDE:        r.ede,
 	}
 }
 

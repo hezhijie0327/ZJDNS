@@ -105,6 +105,10 @@ func (m *DNS64) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			// response's AD assertion must not carry over to synthesized
 			// records (RFC 6147: synthesized data is not validated as-is).
 			qr.Validated = qr.Validated && aqr.Validated
+			// RFC 5155 §9.2: an AD-ineligible input (opt-out-suppressed
+			// validation) makes the synthesized result AD-ineligible —
+			// sticky OR, mirroring the resolver's CNAME aggregation.
+			qr.DNSSECADSuppressed = qr.DNSSECADSuppressed || aqr.DNSSECADSuppressed
 			// The ZJDNS fallback no-cache mark (EDE 65280) must propagate
 			// from EITHER input like the resolver's CNAME aggregation: an
 			// A or AAAA answer carrying it marks the synthesized result

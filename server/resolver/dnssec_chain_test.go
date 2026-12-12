@@ -67,6 +67,38 @@ func aRec(name, ip string) *dns.A {
 	}
 }
 
+// TestIsValidWithDNSSEC_RecoveryClearsLevelFailure pins the per-level
+// signal's lifecycle: a known-key verification failure followed by a
+// successful DS-verified recovery (the DNSKEY-rollover shape) must leave
+// levelValidationFailed clear on the success return — a stale flag would
+// refuse the MQTYPE warm funnel for a fully validated level.
+func TestIsValidWithDNSSEC_RecoveryClearsLevelFailure(t *testing.T) {
+	rr := newTestRecursive()
+	zone := "rollover.example.com"
+	key, priv := genTestKey(zone, 256)
+	ds := key.ToDS(dns.SHA256)
+	sig := signRRset([]dns.RR{key}, zone, priv, key.KeyTag())
+
+	// zoneDNSKEYs holds the stale pre-rollover key: verifying the response's
+	// signature against it fails (levelValidationFailed=true), then the DS
+	// match over the fresh key recovers the level.
+	chain := &dnssecChain{
+		childDS: []*dns.DS{ds},
+		zoneDNSKEYs: []*dns.DNSKEY{{
+			Hdr:   dns.Header{Name: dnsutil.Fqdn(zone), Class: dns.ClassINET, TTL: 300},
+			Flags: 256, Protocol: 3, Algorithm: dns.ECDSAP256SHA256,
+		}},
+	}
+	msg := &dns.Msg{Answer: []dns.RR{key, sig}}
+
+	if ok := rr.isValidWithDNSSEC(msg, zone, chain); !ok {
+		t.Fatalf("DS-verified fresh keys must recover the level, validated=false")
+	}
+	if chain.levelValidationFailed {
+		t.Error("levelValidationFailed left set on a success return — the MQTYPE warm gate would over-refuse a validated level")
+	}
+}
+
 // newTestRecursive creates a minimal Recursive for unit testing.
 func newTestRecursive() *Recursive {
 	ednsHandler, _ := edns.NewHandler(config.ECSConfig{})

@@ -99,6 +99,33 @@ func TestProcessAnswerWithDNSSEC_MissingRRSIGWithoutEnforce(t *testing.T) {
 	}
 }
 
+// TestProcessAnswerWithDNSSEC_PropagatesADSuppression pins the RFC 5155
+// §9.2 vertical's terminal contract: a chain whose level gate recorded AD
+// suppression hands the mark to the Answer-bearing terminal.  A terminal
+// without it lets a validated result assert AD over an opt-out-suppressed
+// answer — the fresh gate and the cache meta both read the flag from here.
+func TestProcessAnswerWithDNSSEC_PropagatesADSuppression(t *testing.T) {
+	rr := newTestRecursive()
+	rr.resolver.queryClient = enforceStubClient()
+
+	zone := "suppressed.example.com"
+	a := aRec("www."+zone, "192.0.2.1")
+	msg := &dns.Msg{Answer: []dns.RR{a}}
+	chain := enforceRRSIGChain(zone)
+	chain.adSuppressed = true // the level gate's RFC 5155 §9.2 mark (sticky)
+
+	q := Question{Name: dnsutil.Fqdn("www." + zone), Qtype: dns.TypeA, Qclass: dns.ClassINET}
+	var validated bool
+	term := rr.processAnswerWithDNSSEC(context.Background(), msg, []string{"stub:53"}, q, dnsutil.Fqdn(zone), nil, false, chain, &validated, nil, 0)
+
+	if term == nil || term.Err != nil {
+		t.Fatalf("without enforce the answer is served, got err=%v", term)
+	}
+	if !term.DNSSECADSuppressed {
+		t.Error("terminal dropped chain.adSuppressed — a validated result would assert AD over an opt-out-suppressed answer")
+	}
+}
+
 // TestProcessAnswerWithDNSSEC_MissingRRSIGCDServed pins the RFC 4035 §5.5
 // CD=1 switch: with CD the full response is served even under enforce — no
 // AD assertion, bogus-class EDE keeps it out of every cache.

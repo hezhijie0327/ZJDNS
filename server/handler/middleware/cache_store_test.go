@@ -64,6 +64,49 @@ func TestDNSSECCacheable(t *testing.T) {
 	}
 }
 
+// TestCacheStore_ADSuppressedFreshGate pins the fresh-path AD gate: a
+// validated result whose RFC 5155 §9.2 mark is set serves WITHOUT the AD
+// bit even to an AD-understanding client — the cache-hit gate
+// (BuildPrePackedResponse) carries the same contract.
+func TestCacheStore_ADSuppressedFreshGate(t *testing.T) {
+	store := testStore(t)
+	defer func() { _ = store.Close() }()
+
+	build := func(qr *resolver.QueryResult) *dns.Msg {
+		qctx := initQuestion(&handler.QueryContext{
+			Req:              testQuery(t),
+			Qname:            "example.com.",
+			Qtype:            dns.TypeA,
+			StartTime:        time.Now().Unix(),
+			Protocol:         "udp",
+			ResolutionResult: qr,
+		})
+		qctx.Req.AuthenticatedData = true // AD-understanding client
+		return buildFreshResponse(qctx, qr, store, nil)
+	}
+
+	control := build(&resolver.QueryResult{
+		Answer:    []dns.RR{testARecord("192.0.2.1")},
+		Rcode:     dns.RcodeSuccess,
+		Cacheable: true,
+		Validated: true,
+	})
+	if !control.AuthenticatedData {
+		t.Error("control: a validated clean result must assert AD on the fresh path")
+	}
+
+	suppressed := build(&resolver.QueryResult{
+		Answer:             []dns.RR{testARecord("192.0.2.1")},
+		Rcode:              dns.RcodeSuccess,
+		Cacheable:          true,
+		Validated:          true,
+		DNSSECADSuppressed: true,
+	})
+	if suppressed.AuthenticatedData {
+		t.Error("suppressed result must not assert AD on the fresh path (RFC 5155 §9.2)")
+	}
+}
+
 // TestCacheStore_BogusEDENotCached verifies that a resolution result with a
 // bogus-class DNSSEC EDE is never written to the cache: a dnssec_enforce
 // instance sharing the DB would otherwise serve the unauthenticated answer

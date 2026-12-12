@@ -249,6 +249,40 @@ func TestMQTYPE_Merge_SkipMismatch(t *testing.T) {
 	}
 }
 
+// TestMQTYPE_Merge_SkipADSuppressedQTx pins the §3.4 flags-mismatch class
+// for the AD vertical: a validated-but-AD-suppressed QTx (RFC 5155 §9.2)
+// must not merge under an AD=1 primary — the merged records would ride the
+// primary's AD assertion.
+func TestMQTYPE_Merge_SkipADSuppressedQTx(t *testing.T) {
+	store := mqTestStore(t)
+	defer func() { _ = store.Close() }()
+
+	fake := &fakeMQResolver{results: map[uint16]*resolver.QueryResult{
+		dns.TypeAAAA: {Answer: []dns.RR{aaaaRecord("2001:db8::1")}, Rcode: 0, Cacheable: true, Validated: true, DNSSECADSuppressed: true},
+	}}
+	m := &MQTYPE{store: store, secondary: handler.NewSecondary(store, fake, nil)}
+	chain := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
+		qctx.Res = handler.BuildResponseMsg(qctx.Req)
+		qctx.Res.Answer = []dns.RR{aRecord("192.0.2.1")}
+		qctx.Res.AuthenticatedData = true // AD=1 primary
+		return nil
+	}))
+
+	qctx := initQuestion(&handler.QueryContext{Req: mqQuery(t, dns.TypeAAAA)})
+	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(qctx.Res.Answer) != 1 {
+		t.Errorf("answer count = %d, want 1 — a suppressed QTx must not merge under an AD=1 primary", len(qctx.Res.Answer))
+	}
+	for _, rr := range qctx.Res.Pseudo {
+		if mqr, ok := rr.(*dns.MQRESPONSE); ok && len(mqr.Types) != 0 {
+			t.Errorf("MQRESPONSE types = %v, want empty", mqr.Types)
+		}
+	}
+}
+
 // TestMQTYPE_Merge_TruncatedPrimary verifies RFC 10029 §3.4: a truncated
 // (TC=1) primary response MUST NOT be extended — no additional types are
 // resolved, and the MQTYPE-Response option is still returned (empty list).

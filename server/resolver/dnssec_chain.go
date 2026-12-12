@@ -145,11 +145,13 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 					if validated && adSuppressed {
 						chain.adSuppressed = true // RFC 5155 §9.2 — validated, AD-ineligible
 					}
-					if !validated {
-						chain.levelValidationFailed = true
-					}
+					// The known-key attempt above may have failed before this
+					// DS-verified recovery (DNSKEY rollover) — the level
+					// ultimately validated, so clear the per-level signal.
+					chain.levelValidationFailed = !validated
 					return validated
 				}
+				chain.levelValidationFailed = false
 				return true
 			}
 		}
@@ -187,11 +189,12 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 				if validated && adSuppressed {
 					chain.adSuppressed = true // RFC 5155 §9.2 — validated, AD-ineligible
 				}
-				if !validated {
-					chain.levelValidationFailed = true
-				}
+				// Same rollover recovery as the DS path above — a validated
+				// level clears the earlier known-key failure.
+				chain.levelValidationFailed = !validated
 				return validated
 			}
+			chain.levelValidationFailed = false
 			return true
 		}
 	}
