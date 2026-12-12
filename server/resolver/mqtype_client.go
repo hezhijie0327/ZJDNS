@@ -77,9 +77,12 @@ func parseMQResponse(resp *dns.Msg) (mqr *dns.MQRESPONSE, invalid bool) {
 
 // warmFromMQResponse caches the merged records of the completed QTx types
 // (§3.5: a listed QTx was completely answered — positive records with their
-// RRSIGs, or a denial with SOA proofs).
-func (r *Resolver) warmFromMQResponse(resp *dns.Msg, qname string, qclass uint16, mqr *dns.MQRESPONSE, ecs *edns.ECSOption, validated bool) {
-	if r.cache == nil || resp == nil || mqr == nil || resp.Truncated || resp.Rcode == dns.RcodeServerFailure {
+// RRSIGs, or a denial with SOA proofs).  edeCode is the validation outcome
+// of the level the response came from — a bogus or RRSIGs-missing level
+// must not warm the cache (the gate the forwarding path stated in prose;
+// sunk here so both call sites share it).
+func (r *Resolver) warmFromMQResponse(resp *dns.Msg, qname string, qclass uint16, mqr *dns.MQRESPONSE, ecs *edns.ECSOption, validated bool, edeCode uint16) {
+	if r.cache == nil || resp == nil || mqr == nil || resp.Truncated || resp.Rcode == dns.RcodeServerFailure || edeCode != 0 {
 		return
 	}
 	qname = dnsutil.Canonical(qname)

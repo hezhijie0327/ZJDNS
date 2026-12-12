@@ -188,7 +188,7 @@ func TestWarmFromMQResponse_Positive(t *testing.T) {
 	resp := mqTestMsg()
 	resp.Answer = append(resp.Answer, mqA("192.0.2.1"), mqAAAA("2001:db8::1"), sig)
 	mqr := &dns.MQRESPONSE{Types: []uint16{dns.TypeAAAA}}
-	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, true)
+	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, true, 0)
 	entry, found, expired := r.cache.Get("example.com.", dns.TypeAAAA, dns.ClassINET, nil)
 	if !found || expired {
 		t.Fatalf("AAAA not warmed: found=%t expired=%t", found, expired)
@@ -208,7 +208,7 @@ func TestWarmFromMQResponse_Negative(t *testing.T) {
 	resp.Authoritative = true
 	resp.Ns = append(resp.Ns, &dns.SOA{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, Ns: "ns1.example.com.", Mbox: "hostmaster.example.com.", Serial: 1, Minttl: 300})
 	mqr := &dns.MQRESPONSE{Types: []uint16{dns.TypeAAAA}}
-	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, true)
+	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, true, 0)
 	entry, found, expired := r.cache.Get("example.com.", dns.TypeAAAA, dns.ClassINET, nil)
 	if !found || expired {
 		t.Fatalf("NODATA not warmed: found=%t expired=%t", found, expired)
@@ -228,7 +228,7 @@ func TestWarmFromMQResponse_Referral(t *testing.T) {
 	resp := mqTestMsg()
 	resp.Ns = append(resp.Ns, &dns.NS{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, Ns: "ns1.example.com."})
 	mqr := &dns.MQRESPONSE{Types: []uint16{dns.TypeAAAA}}
-	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, true)
+	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, true, 0)
 	if _, found, _ := r.cache.Get("example.com.", dns.TypeAAAA, dns.ClassINET, nil); found {
 		t.Fatal("referral warmed the cache")
 	}
@@ -241,7 +241,7 @@ func TestWarmFromMQResponse_Truncated(t *testing.T) {
 	resp.Truncated = true
 	resp.Answer = append(resp.Answer, mqAAAA("2001:db8::1"))
 	mqr := &dns.MQRESPONSE{Types: []uint16{dns.TypeAAAA}}
-	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, true)
+	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, true, 0)
 	if _, found, _ := r.cache.Get("example.com.", dns.TypeAAAA, dns.ClassINET, nil); found {
 		t.Fatal("truncated response warmed the cache")
 	}
@@ -272,5 +272,37 @@ func TestMQResponseInvalid(t *testing.T) {
 	dupQTx.Pseudo = append(dupQTx.Pseudo, &dns.MQRESPONSE{Types: []uint16{dns.TypeA}})
 	if !mqResponseInvalid(dupQTx) {
 		t.Error("QTx duplicating the primary QTYPE must be invalid (§3.5)")
+	}
+}
+
+// TestWarmFromMQResponse_BogusNotCached pins the bogus gate at the single
+// funnel: a level that failed DNSSEC validation (EDE DNSBogus / RRSIGs
+// missing) must not warm QTx records — the forwarding path gated its MQ
+// warm on edeCode == 0, and the recursive call site inherited only the
+// comment.  An EDE-free level still warms (the control half).
+func TestWarmFromMQResponse_BogusNotCached(t *testing.T) {
+	r := &Resolver{cache: cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)}
+	sig := &dns.RRSIG{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, TypeCovered: dns.TypeAAAA}
+	resp := mqTestMsg()
+	resp.Answer = append(resp.Answer, mqAAAA("2001:db8::1"), sig)
+	mqr := &dns.MQRESPONSE{Types: []uint16{dns.TypeAAAA}}
+
+	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, false, dns.ExtendedErrorDNSBogus)
+	if _, found, _ := r.cache.Get("example.com.", dns.TypeAAAA, dns.ClassINET, nil); found {
+		t.Fatal("a DNSSEC-bogus level warmed QTx records into the cache")
+	}
+
+	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, false, dns.ExtendedErrorRRSIGsMissing)
+	if _, found, _ := r.cache.Get("example.com.", dns.TypeAAAA, dns.ClassINET, nil); found {
+		t.Fatal("an RRSIGs-missing level warmed QTx records into the cache")
+	}
+
+	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, false, 0)
+	entry, found, _ := r.cache.Get("example.com.", dns.TypeAAAA, dns.ClassINET, nil)
+	if !found {
+		t.Fatal("an EDE-free level must still warm QTx records")
+	}
+	if err := entry.Unpack(); err != nil {
+		t.Fatalf("unpack warmed entry: %v", err)
 	}
 }

@@ -350,7 +350,7 @@ func (r *Resolver) processUpstreamResponse(execCtx context.Context, queryResult 
 		// would remove the primary records.  Bogus and fallback-marked
 		// responses must not warm the cache.
 		if len(server.MQType) > 0 && mqr != nil && !mqInvalid && r.cache != nil && !server.SkipCache && !fallbackMarked && sec.edeCode == 0 {
-			r.warmFromMQResponse(queryResult.Response, question.Name, question.Qclass, mqr, ecsResponse, sec.validated)
+			r.warmFromMQResponse(queryResult.Response, question.Name, question.Qclass, mqr, ecsResponse, sec.validated, sec.edeCode)
 			queryResult.Response.Answer = stripMQBundled(queryResult.Response.Answer, mqr.Types)
 		}
 
