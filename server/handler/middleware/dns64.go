@@ -43,8 +43,11 @@ func (m *DNS64) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		// RFC 6147 §5.1.1/§5.1.4: a real AAAA answer needs no synthesis;
 		// the default exclude list treats IPv4-mapped AAAA (::ffff:0:0/96)
 		// as excluded — an answer consisting solely of them must be treated
-		// as empty so synthesis proceeds.
+		// as empty so synthesis proceeds, and a mixed answer serves only
+		// the usable records (the responder MUST NOT return the offending
+		// AAAA records).
 		if hasUsableAAAA(qr.Answer) {
+			qr.Answer = dropOffendingAAAAs(qr.Answer)
 			return err
 		}
 
@@ -102,12 +105,12 @@ func (m *DNS64) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			// response's AD assertion must not carry over to synthesized
 			// records (RFC 6147: synthesized data is not validated as-is).
 			qr.Validated = qr.Validated && aqr.Validated
-			// Defense marks must propagate like the resolver's CNAME
-			// aggregation (AND semantics): an A answer served under a
-			// defense-uncertain mark (EDE 65281, no-cache) must mark the
-			// synthesized AAAA too — without this a poisoned A record
-			// gains a full-TTL cache life through DNS64 synthesis.
-			if qr.UpstreamEDE == nil && edns.IsZJDNSNoCacheEDE(aqr.UpstreamEDE) {
+			// The ZJDNS fallback no-cache mark (EDE 65280) must propagate
+			// from EITHER input like the resolver's CNAME aggregation: an
+			// A or AAAA answer carrying it marks the synthesized result
+			// too — without this a fallback-provenance record gains a
+			// full-TTL cache life through DNS64 synthesis.
+			if !edns.IsZJDNSNoCacheEDE(qr.UpstreamEDE) && edns.IsZJDNSNoCacheEDE(aqr.UpstreamEDE) {
 				qr.UpstreamEDE = aqr.UpstreamEDE
 			}
 			if log.IsDebug() {
@@ -139,4 +142,30 @@ func hasUsableAAAA(answer []dns.RR) bool {
 		}
 	}
 	return false
+}
+
+// dropOffendingAAAAs removes the excluded-range AAAA records from a mixed
+// real answer (RFC 6147 §5.1.4: the responder MUST NOT return the offending
+// AAAA records; the usable ones serve as-is).  Non-AAAA records — CNAME
+// chain links — are untouched; the input slice is shared with the resolver's
+// result, so filtering allocates only when something is actually dropped.
+func dropOffendingAAAAs(answer []dns.RR) []dns.RR {
+	offending := false
+	for _, rr := range answer {
+		if aaaa, ok := rr.(*dns.AAAA); ok && aaaa.Addr.Is4In6() {
+			offending = true
+			break
+		}
+	}
+	if !offending {
+		return answer
+	}
+	out := make([]dns.RR, 0, len(answer))
+	for _, rr := range answer {
+		if aaaa, ok := rr.(*dns.AAAA); ok && aaaa.Addr.Is4In6() {
+			continue
+		}
+		out = append(out, rr)
+	}
+	return out
 }
