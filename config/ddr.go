@@ -45,10 +45,14 @@ func shouldEnableDDR(cfg *ServerConfig) bool {
 // Resolvers.  It creates one SVCB record per unique port, aggregating ALPNs
 // from all protocols that share the same port.
 //
-// Protocol → ALPN mapping:
+// Protocol → ALPN mapping (RFC 9461 §4.1 — "dot" is DoT over TCP):
 //
 //	HTTPS → h2,  HTTP3 → h3,  HTTP_TLCP → h2
-//	TLS → dot,   QUIC → doq,  DTLS → dot,   TLCP → dot,   DTLCP → dot
+//	TLS → dot,   QUIC → doq
+//
+// The UDP-family secure transports (DTLS, DTLCP) and the TLCP TCP listener
+// advertise nothing: no registered ALPN covers them, and a "dot" record on
+// their ports would attract standard-TLS clients that cannot connect.
 func addDDRRecords(cfg *ServerConfig) {
 	ddr := cfg.Server.Features.DDR
 	domain := strings.TrimSuffix(cfg.Server.Certificate.Domain, ".")

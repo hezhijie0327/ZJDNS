@@ -431,7 +431,9 @@ func TestDDRRecords_DifferentPorts(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
 
-	// TLS on 853, QUIC on 784 (different); DTLS separate on 8853 → 3 records.
+	// TLS on 853, QUIC on 784 (different); DTLS on 8853 produces no record —
+	// a UDP-only endpoint has no RFC 9461 §4.1 ALPN to advertise ("dot" is
+	// DoT over TCP), so advertising it would attract unconnectable clients.
 	cfg := `{
 		"server": {
 			"listeners": [
@@ -459,8 +461,8 @@ func TestDDRRecords_DifferentPorts(t *testing.T) {
 			break
 		}
 	}
-	if len(svcbRecords) != 3 {
-		t.Fatalf("got %d SVCB records, want 3", len(svcbRecords))
+	if len(svcbRecords) != 2 {
+		t.Fatalf("got %d SVCB records, want 2 (the DTLS-only port advertises nothing)", len(svcbRecords))
 	}
 	// Sorted: stream group by port → 784 < 853 < 8853
 	// Port 784: QUIC(doq) only
@@ -472,11 +474,6 @@ func TestDDRRecords_DifferentPorts(t *testing.T) {
 	want1 := `2 dns.example.com alpn=dot port=853 ipv4hint=10.0.0.1`
 	if svcbRecords[1].Content != want1 {
 		t.Errorf("record 1:\n  got  %s\n  want %s", svcbRecords[1].Content, want1)
-	}
-	// Port 8853: DTLS(dot) only
-	want2 := `3 dns.example.com alpn=dot port=8853 ipv4hint=10.0.0.1`
-	if svcbRecords[2].Content != want2 {
-		t.Errorf("record 2:\n  got  %s\n  want %s", svcbRecords[2].Content, want2)
 	}
 }
 

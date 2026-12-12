@@ -124,8 +124,12 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 	ProtoDTLS: {
 		Name: ProtoDTLS, Sockets: []string{SocketUDP}, Secure: true, CertID: "tls",
 		Listener: true, Transport: true, DefaultPort: DefaultDTLSPort,
-		Shares:  map[string][]string{SocketUDP: {ProtoQUIC, ProtoDTLCP, ProtoDNSCrypt, ProtoHTTP3}},
-		DDRAlpn: []string{"dot"},
+		Shares: map[string][]string{SocketUDP: {ProtoQUIC, ProtoDTLCP, ProtoDNSCrypt, ProtoHTTP3}},
+		// No DDR ALPN: RFC 9461 §4.1 registers "dot" for DoT over TCP (RFC
+		// 7858) — a UDP-only DTLS endpoint advertising it would send DoT
+		// clients to a port where no TCP listener exists, and DTLS has no
+		// registered ALPN of its own.
+		DDRAlpn: nil,
 		Owner:   "tls",
 	},
 	ProtoTLCP: {
@@ -133,8 +137,12 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 		Listener: true, Transport: true, DefaultPort: DefaultTLCPPort,
 		NextProtos: NextProtoDOT,
 		Shares:     map[string][]string{SocketTCP: {ProtoTLS}},
-		DDRAlpn:    []string{"dot"},
-		Owner:      "tlcp",
+		// No DDR ALPN of its own: a standalone TLCP port cannot serve the
+		// standard-TLS "dot" clients the record would attract — when TLCP
+		// shares a port with real DoT (ProtoTLS), that descriptor supplies
+		// the "dot" aggregation.
+		DDRAlpn: nil,
+		Owner:   "tlcp",
 	},
 	ProtoHTTPTLCP: {
 		Name: ProtoHTTPTLCP, Sockets: []string{SocketTCP}, Secure: true, CertID: "tlcp",
@@ -147,8 +155,10 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 	ProtoDTLCP: {
 		Name: ProtoDTLCP, Sockets: []string{SocketUDP}, Secure: true, CertID: "tlcp",
 		Listener: true, Transport: true, DefaultPort: DefaultDTLCPPort,
-		Shares:  map[string][]string{SocketUDP: {ProtoQUIC, ProtoDTLS, ProtoDNSCrypt, ProtoHTTP3}},
-		DDRAlpn: []string{"dot"},
+		Shares: map[string][]string{SocketUDP: {ProtoQUIC, ProtoDTLS, ProtoDNSCrypt, ProtoHTTP3}},
+		// No DDR ALPN — same RFC 9461 §4.1 rule as DTLS, and a standard-TLS
+		// "dot" client could not complete the TLCP handshake besides.
+		DDRAlpn: nil,
 		Owner:   "tlcp",
 	},
 	ProtoDNSCrypt: {
