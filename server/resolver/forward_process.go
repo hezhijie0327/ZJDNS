@@ -42,8 +42,8 @@ func captureUpstreamEDE(lastEDE *atomic.Pointer[dns.EDE], resp *dns.Msg, serverA
 	if resp == nil {
 		return nil
 	}
-	// RFC 8914 §3.2 allows multiple EDE options in one response.  A ZJDNS
-	// private no-cache mark (65280/65281) loses its meaning if it is not
+	// RFC 8914 §3.2 allows multiple EDE options in one response.  The ZJDNS
+	// private fallback no-cache mark (65280) loses its meaning if it is not
 	// the picked option — two chained ZJDNS instances with a plain
 	// forwarding resolver between them append their own EDE, so scan all
 	// options and prefer the private mark over the positional first.
@@ -474,8 +474,9 @@ func (r *Resolver) handleRecursiveQuery(recursiveParentCtx context.Context, serv
 	defer recursiveCancel()
 
 	qr := r.cname.resolve(recursiveCtx, question, ecs)
-	// The walk already cleared Cacheable for defense-uncertain hops (EDE
-	// 65281) — only AND the user's skip-cache preference in, never reset it.
+	// Cacheable already carries the no-cache verdicts the walk derived
+	// (fallback EDE 65280, bogus levels) — only AND the user's skip-cache
+	// preference in, never reset it.
 	qr.Cacheable = qr.Cacheable && !server.SkipCache
 	if qr.Err != nil {
 		if qr.DNSSECEDE != 0 && qr.DNSSECSigner != "" {
