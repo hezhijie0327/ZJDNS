@@ -237,7 +237,7 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 - TC 语义：`server/bridge.go` 分级截断（§9——先剥 Additional、再剥 Authority，仅 Answer 放不下才 TC=1 回退 `TruncateWire` 保 OPT；RFC 8914 §3 的 EDE 取舍由构造保证）
 - RRSet 验证：`dnssec/crypto.go` 遵循 §5
 - 源地址选择：多宿主主机按 §4.1 将应答源地址写为查询目的地址——listener 经 `ipv4.ReadBatch` + `FlagDst` 捕获 dst 入 `sess.OOB`，fork 的 `Msg.WriteTo` 内置 `udpoob.Source` 回写 Src=dst（单地址主机无差异；非 unix 平台回退内核默认）
-- §8 混合 TTL：`cache.cacheTTL` 取全段最低 TTL——任一零 TTL 记录（含 MSB 置位）钳制整条为 0、不缓存（`TestSet_ZeroTTLNotCached`）
+- §5.2 混合 TTL：`cache.cacheTTL` 取全段最低 TTL——任一零 TTL 记录（含 MSB 置位，§8）钳制整条为 0、不缓存（`TestSet_ZeroTTLNotCached`）
 
 ## RFC 2308 — Negative Caching of DNS Queries (DNS NCACHE)  `[RFC 2308: Proposed Standard]`  ✅
 
@@ -246,7 +246,7 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 ### 关键要求
 
 - §5: 负响应的缓存 TTL 是 SOA MINIMUM 字段与 SOA 记录 TTL 的**较小值**（并非 Authority 段各记录的最小 TTL）
-- §6.1: 不含 SOA 的负响应 **SHOULD NOT** 缓存；TTL 0 的负响应同理
+- §5: 不含 SOA 的负响应 **SHOULD NOT** 缓存；TTL 0 的负响应同理
 - 负缓存条目到期前，权威方可能的"名称已创建"事件无法通知解析方——TTL 上限即为此权衡
 - 取代 RFC 2308 之前的旧实现（旧 NSCD 行为把 MINIMUM 当作整个 SOA 的 TTL）
 
