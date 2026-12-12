@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"net"
 	"net/netip"
 	"strings"
@@ -30,6 +31,8 @@ type relayTarget struct {
 // relayTestTimeout bounds every wait on the client socket in the tests
 // below; rejections must produce no datagram within it.
 const relayTestTimeout = 200 * time.Millisecond
+
+var errFakeInterfaceScan = errors.New("fake interface scan failure")
 
 // startRelayTarget launches the mock target on 127.0.0.1; respond is invoked
 // with each received query and returns the datagrams to send back.
@@ -723,5 +726,38 @@ func TestRelaySpecialUseTargets(t *testing.T) {
 	}
 	if got := target.queries.Load(); got != 0 {
 		t.Fatalf("target queries: want 0, got %d", got)
+	}
+}
+
+// TestRelayIsSelfKeepsSnapshotOnRefreshError pins the fail-closed refresh
+// trade: a failed interface scan must leave the previous snapshot standing
+// (the documented bounded trade), not open the not-self gate while a
+// perfectly usable snapshot is in hand.  With no snapshot at all the gate
+// stays open (nothing is known — self-relay cannot be detected).
+func TestRelayIsSelfKeepsSnapshotOnRefreshError(t *testing.T) {
+	old := interfaceAddrs
+	t.Cleanup(func() { interfaceAddrs = old })
+
+	r := &relayConfig{ownPort: 44000}
+	target := netip.MustParseAddr("127.0.0.1")
+	loop := &relaySelfAddrs{
+		ips:  []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("192.168.1.10")},
+		next: int64(1 << 40), // far future: no refresh needed on its own
+	}
+	r.ownAddrs.Store(loop)
+
+	// A failed refresh with a usable snapshot: the snapshot answers.
+	interfaceAddrs = func() ([]net.Addr, error) { return nil, errFakeInterfaceScan }
+	if !r.isSelf(target, 44000) {
+		t.Fatal("failed refresh opened the not-self gate despite a standing snapshot")
+	}
+	if r.isSelf(netip.MustParseAddr("192.0.2.9"), 44000) {
+		t.Fatal("snapshot must not match a foreign address")
+	}
+
+	// No snapshot at all + failed refresh: the gate cannot classify — open.
+	r2 := &relayConfig{ownPort: 44000}
+	if r2.isSelf(target, 44000) {
+		t.Fatal("self gate must not match without any snapshot")
 	}
 }

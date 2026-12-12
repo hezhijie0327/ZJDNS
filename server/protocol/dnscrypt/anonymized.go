@@ -132,6 +132,10 @@ var quicV1Magic = [8]byte{0, 0, 0, 0, 0, 0, 0, 1}
 // delimiter).  Computed once — the runtime check is a size+prefix test.
 var relayMinResponseSize = dnscryptcrypto.MinResponseOverhead(dnscryptcrypto.XChacha20Poly1305) + dns.MsgHeaderSize
 
+// interfaceAddrs is the interface-scan seam — a variable, not a parameter,
+// so tests can inject a failing scan without touching production callers.
+var interfaceAddrs = net.InterfaceAddrs
+
 // newRelayConfig compiles the anonymized rider's RelayPolicy into the
 // runtime relay policy.  Returns nil when the relay is not mounted.
 func newRelayConfig(cfg *config.RelayPolicy, port string) (*relayConfig, error) {
@@ -532,24 +536,29 @@ func (r *relayConfig) isSelf(target netip.Addr, port uint16) bool {
 	now := log.NowUnix()
 	snap := r.ownAddrs.Load()
 	if snap == nil || now >= snap.next {
-		addrs, err := net.InterfaceAddrs()
-		if err != nil {
-			return false
-		}
-		ips := make([]netip.Addr, 0, len(addrs))
-		for _, a := range addrs {
-			ipnet, ok := a.(*net.IPNet)
-			if !ok {
-				continue
+		// A failed refresh leaves the previous snapshot standing — the
+		// documented trade; failing open here would admit self-relay while
+		// a perfectly usable snapshot is in hand.  With no snapshot at all
+		// the classification is impossible and the gate stays open.
+		if addrs, err := interfaceAddrs(); err == nil {
+			ips := make([]netip.Addr, 0, len(addrs))
+			for _, a := range addrs {
+				ipnet, ok := a.(*net.IPNet)
+				if !ok {
+					continue
+				}
+				own, ok := netip.AddrFromSlice(ipnet.IP)
+				if ok {
+					ips = append(ips, own)
+				}
 			}
-			own, ok := netip.AddrFromSlice(ipnet.IP)
-			if ok {
-				ips = append(ips, own)
-			}
+			fresh := &relaySelfAddrs{ips: ips, next: now + int64(config.DefaultDNSCryptRelaySelfAddrRefresh/time.Second)} //nolint:gosec // G115: the refresh interval is a small constant
+			r.ownAddrs.Store(fresh)
+			snap = fresh
 		}
-		fresh := &relaySelfAddrs{ips: ips, next: now + int64(config.DefaultDNSCryptRelaySelfAddrRefresh/time.Second)} //nolint:gosec // G115: the refresh interval is a small constant
-		r.ownAddrs.Store(fresh)
-		snap = fresh
+	}
+	if snap == nil {
+		return false
 	}
 	for _, own := range snap.ips {
 		if own.Unmap() == target.Unmap() {
