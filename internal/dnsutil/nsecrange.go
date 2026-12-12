@@ -41,7 +41,7 @@ func DomainInRange(name, lower, upper string) bool {
 		return loName < 0 || naUp < 0
 	}
 	if loUp == 0 {
-		// RFC 4034 §4.1: Next Domain == owner — the NSEC covers the entire
+		// RFC 4035 §3.1.3.1: Next Domain == owner — the NSEC covers the entire
 		// namespace except the owner name itself.
 		return loName != 0
 	}

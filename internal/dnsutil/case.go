@@ -30,12 +30,13 @@ func FoldCase(rrs []dns.RR) {
 }
 
 // foldCaseRR folds the owner and every embedded rdata name of an RR to
-// lowercase.  Every RR type carrying rdata names in the miekg library gets a
-// field-wise path: plain ASCII scans with zero allocations (RFC 4343 §3) —
-// the previous approach serialised every record to presentation form
+// lowercase.  Every RR type carrying rdata names in the miekg library gets
+// a field-wise path: plain ASCII scans with zero allocations (RFC 4343 §3) —
+// the hot path folds per query, so serialising records to presentation form
 // (rr.String(), several allocations per RR) just to discover there was
-// nothing to fold.  Any other type falls back to the type-agnostic
-// presentation reparse, so future and exotic RR types keep full coverage.
+// nothing to fold is not an option.  Any other type falls back to the
+// type-agnostic presentation reparse, so future and exotic RR types keep
+// full coverage.
 //
 // FoldCase's contract is "lowercase in place": the RR is uniquely owned by
 // the caller (fresh per-query unpack, or a cache clone), so fields are

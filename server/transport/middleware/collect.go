@@ -89,9 +89,8 @@ func (m *CollectGuard) Exchange(ctx context.Context, q *transport.Query) (*trans
 }
 
 // executeCollect sends the query over the pooled collect discipline —
-// the machine loop, ported verbatim from the line-resident version
-// (spoofguard_state semantics pinned by docs/poc/spoofguard and the
-// regression tests).  The verified flag reports defense verification of
+// the spoofguard_state machine (semantics pinned by docs/poc/spoofguard
+// and the regression tests).  The verified flag reports defense verification of
 // the served datagram: the collect window/confirmation rules, minus the
 // carve-out that a TTL-less winner (capture miss) under an armed baseline
 // is not a positive verification.
@@ -267,7 +266,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					continue
 				}
 				ttlConfident := hg != nil && hg.Confident(server.Address) && pkt.TTL != 0
-				resp := sg.processPacket(pkt.Data, len(pkt.Data), msg, server.Address, ttlConfident, pkt.TTL, server.HasDefense(config.DefenseSpoofguard))
+				resp := sg.processPacket(pkt.Data, len(pkt.Data), msg, server.Address, ttlConfident, pkt.TTL)
 				pkt.Release()
 				if resp != nil {
 					// Safe: fast-return (AN≥2/NS>0/AD=1), TTL-confident EDNS,

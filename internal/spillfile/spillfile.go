@@ -138,12 +138,12 @@ const (
 	negCacheMax = 8192
 )
 
-// Tiered block-buffer pools for the spill-hit hot path: the single-tier pool
-// grew every buffer to the largest block it ever served (~64 KB at
-// blockRecords × 500 B) and kept them — ~2400 retained 64 KB buffers pinned
-// 155 MB live on a loaded server.  Tiering mirrors pool/udp.go's packetBuf
-// pattern: per-size-class pools keyed by capacity, so a small tail block
-// reuses a small buffer and the working set tracks actual block sizes.
+// Tiered block-buffer pools for the spill-hit hot path: a single-tier pool
+// keyed on demand grows every buffer to the largest block it ever served
+// (~64 KB at blockRecords × 500 B) and keeps them for the process lifetime.
+// Tiering mirrors pool/udp.go's packetBuf pattern: per-size-class pools
+// keyed by capacity, so a small tail block reuses a small buffer and the
+// working set tracks actual block sizes.
 const (
 	blockBufSmall  = 4 * 1024         // small stores and trailing (short) blocks
 	blockBufMedium = 64 * 1024        // nominal block size: blockRecords(128) × ~500 B

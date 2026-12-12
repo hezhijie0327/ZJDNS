@@ -500,7 +500,7 @@ func (c *UDPConn) close() {
 		for _, p := range c.inflight {
 			if p.collectCh != nil {
 				// Collect-mode waiters block on collectCh — closing it wakes
-				// them (the !ok branch in executeUDPCollect) instead of
+				// them (the !ok branch in the collect loop) instead of
 				// letting them burn the budget on a dead socket.
 				close(p.collectCh)
 			} else {

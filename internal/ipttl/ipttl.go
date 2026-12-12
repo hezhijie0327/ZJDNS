@@ -5,10 +5,11 @@
 // reads.
 //
 // On unix platforms the per-read hot path is a zero-allocation unix.Recvmsg
-// through the socket's RawConn (capture_unix.go) instead of x/net's per-packet
-// sockaddr/control-message allocations — the hopguard TTL capture read was
-// ~1B allocations on a loaded server.  The constructor's one-time
-// SetControlMessage setup is unchanged and stays on the x/net API.
+// through the socket's RawConn (capture_unix.go) instead of x/net's
+// per-packet sockaddr/control-message allocations — a per-datagram capture
+// read must stay allocation-free, and the TTL capture sits on the hopguard
+// hot path.  The constructor's one-time SetControlMessage setup is
+// unchanged and stays on the x/net API.
 package ipttl
 
 import (

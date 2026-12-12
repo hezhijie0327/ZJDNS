@@ -114,12 +114,12 @@ func WireHasDNSSEC(wire []byte) bool {
 // not be cached at all.
 //
 // Positive responses use the smallest TTL across all RR sections (RFC 2181
-// §8: an RRset with inconsistent TTLs is treated as if every record had the
+// §5.2: an RRset with inconsistent TTLs is treated as if every record had the
 // lowest — a single zero-TTL record therefore clamps the whole entry to 0;
-// MSB-set TTLs count as zero, an attacker-controlled huge TTL must not be
-// cached for its raw value). Negative responses (empty Answer section)
-// use min(SOA MINIMUM field, SOA TTL) per RFC 2308 §5, and are not cached
-// without an SOA (RFC 2308 §6.1). The result is capped at
+// MSB-set TTLs count as zero per §8, an attacker-controlled huge TTL must
+// not be cached for its raw value). Negative responses (empty Answer
+// section) use min(SOA MINIMUM field, SOA TTL) per RFC 2308 §5, and are not
+// cached without an SOA (RFC 2308 §5). The result is capped at
 // DefaultMaxCacheableTTL (RFC 8767 §4).
 func cacheTTL(answer, authority, additional []dns.RR) int {
 	if len(answer) == 0 {
@@ -129,7 +129,7 @@ func cacheTTL(answer, authority, additional []dns.RR) int {
 				return int(neg) //nolint:gosec // G115: DNS TTL — protocol-bounded uint32
 			}
 		}
-		// RFC 2308 §6.1: a negative response without an SOA SHOULD NOT be
+		// RFC 2308 §5: a negative response without an SOA SHOULD NOT be
 		// cached.
 		return 0
 	}

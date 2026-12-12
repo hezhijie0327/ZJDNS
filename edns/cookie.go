@@ -48,12 +48,15 @@ const (
 
 // Cookie length constants (RFC 9018).
 const (
-	DefaultCookieClientLen       = 8
-	DefaultCookieServerLen       = 16
-	MaxCookieLen                 = 48 // RFC 7873 §5.2.2 / RFC 9018 §4.2: longest valid COOKIE option (client 8 + server ≤40)
-	cookieVersion          uint8 = 1
-	cookieSigOffset              = 8 // siphash starts at byte 8 of the server cookie
-	cookieSecretSize             = 16
+	DefaultCookieClientLen = 8
+	DefaultCookieServerLen = 16
+	// MaxCookieLen admits one option past RFC 7873 §5.2.2's 40-byte total
+	// (client 8 + server ≤32/≤40 by §4.2): 48 covers the 16-48 server-side
+	// legality set the certificate cookie secret seeds (RFC 9018 §4.4).
+	MaxCookieLen           = 48
+	cookieVersion    uint8 = 1
+	cookieSigOffset        = 8 // siphash starts at byte 8 of the server cookie
+	cookieSecretSize       = 16
 )
 
 // RFC 9018 §4.3 time boundaries.
@@ -292,8 +295,8 @@ func BuildCookieResponse(clientCookie, serverCookie []byte) string {
 
 // ParseCookie extracts the DNS Cookie option from a DNS message.
 // Returns (nil, true) when a cookie option is present but malformed — the
-// caller must reject it with FORMERR (RFC 7873 §5.3) rather than treating it
-// as an absent cookie.
+// caller must reject it with FORMERR (RFC 7873 §5.2.2) rather than treating
+// it as an absent cookie.
 func (h *Handler) ParseCookie(msg *dns.Msg) (*CookieOption, bool) {
 	if h == nil || msg == nil {
 		return nil, false

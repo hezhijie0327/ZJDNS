@@ -235,7 +235,7 @@ func (h *Handler) detectVia(forceIPv6 bool) *ECSOption {
 
 // VerifyECSResponse checks that the response ECS matches the query ECS per
 // RFC 7871 §7.3. Returns false if FAMILY, SOURCE PREFIX-LENGTH, or ADDRESS
-// bits differ — the response MUST be dropped (§11.2).
+// bits differ — the response MUST be dropped (§7.3; §11.2 gives the birthday rationale).
 func VerifyECSResponse(query, response *ECSOption) bool {
 	if query == nil || response == nil {
 		return true // nothing to verify

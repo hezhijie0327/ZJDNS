@@ -56,7 +56,7 @@ func TestSpoofguard_NonEDNSSingleAnswer_CollectedAsFallback(t *testing.T) {
 	raw := spoofguardResponse(t, []dns.RR{aRR("93.46.8.89")}, nil, nil, dns.RcodeSuccess)
 
 	s := &spoofguardState{}
-	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64, true); resp != nil {
+	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64); resp != nil {
 		t.Fatalf("expected nil (continue collecting), got a response")
 	}
 	if s.nonEDNS == nil {
@@ -90,7 +90,7 @@ func TestSpoofguard_NonEDNS_CNAME_Safe(t *testing.T) {
 	raw := m.Data
 
 	s := &spoofguardState{}
-	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64, true); resp != nil {
+	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64); resp != nil {
 		t.Fatalf("expected nil (continue collecting), got a response")
 	}
 	if !s.nonEDNSSafe {
@@ -130,12 +130,12 @@ func TestSpoofguard_EDNSPreferredOverNonEDNSFallback(t *testing.T) {
 	s := &spoofguardState{}
 
 	fakeRaw := spoofguardResponse(t, []dns.RR{aRR("93.46.8.89")}, nil, nil, dns.RcodeSuccess)
-	if resp := s.processPacket(fakeRaw, len(fakeRaw), spoofguardQuery(), "1.2.3.4:53", false, 64, true); resp != nil {
+	if resp := s.processPacket(fakeRaw, len(fakeRaw), spoofguardQuery(), "1.2.3.4:53", false, 64); resp != nil {
 		t.Fatal("injected bare-A fake must be collected as fallback, not returned")
 	}
 
 	realRaw := spoofguardResponse(t, []dns.RR{aRR("142.250.80.4")}, nil, []dns.RR{optRR()}, dns.RcodeSuccess)
-	if resp := s.processPacket(realRaw, len(realRaw), spoofguardQuery(), "1.2.3.4:53", false, 64, true); resp != nil {
+	if resp := s.processPacket(realRaw, len(realRaw), spoofguardQuery(), "1.2.3.4:53", false, 64); resp != nil {
 		t.Fatal("EDNS response without TTL confidence must be collected, not returned")
 	}
 
@@ -166,14 +166,14 @@ func TestSpoofguard_FastReturn_AuthoritySignals(t *testing.T) {
 		&dns.NS{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET}, Ns: "ns1.example.com."},
 	}, nil, dns.RcodeSuccess)
 	s := &spoofguardState{}
-	if resp := s.processPacket(nsRaw, len(nsRaw), spoofguardQuery(), "1.2.3.4:53", false, 64, true); resp == nil {
+	if resp := s.processPacket(nsRaw, len(nsRaw), spoofguardQuery(), "1.2.3.4:53", false, 64); resp == nil {
 		t.Fatal("NS>0 must fast-return")
 	}
 
 	// AN>=2 — multi-answer responses are inherently trustworthy.
 	anRaw := spoofguardResponse(t, []dns.RR{aRR("1.1.1.1"), aRR("1.0.0.1")}, nil, nil, dns.RcodeSuccess)
 	s2 := &spoofguardState{}
-	if resp := s2.processPacket(anRaw, len(anRaw), spoofguardQuery(), "1.2.3.4:53", false, 64, true); resp == nil {
+	if resp := s2.processPacket(anRaw, len(anRaw), spoofguardQuery(), "1.2.3.4:53", false, 64); resp == nil {
 		t.Fatal("AN>=2 must fast-return")
 	}
 }
@@ -183,7 +183,7 @@ func TestSpoofguard_FastReturn_AuthoritySignals(t *testing.T) {
 func TestSpoofguard_EDNSFastAccept_TTLConfident(t *testing.T) {
 	raw := spoofguardResponse(t, []dns.RR{aRR("142.250.80.4")}, nil, []dns.RR{optRR()}, dns.RcodeSuccess)
 	s := &spoofguardState{}
-	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", true, 64, true); resp == nil {
+	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", true, 64); resp == nil {
 		t.Fatal("TTL-confident EDNS response must fast-accept")
 	}
 }
@@ -195,10 +195,10 @@ func TestSpoofguard_EDNSFastAccept_TTLConfident(t *testing.T) {
 func TestSpoofguard_IdenticalRepeat_ConfirmsImmediately(t *testing.T) {
 	raw := spoofguardResponse(t, []dns.RR{aRR("142.250.80.4")}, nil, []dns.RR{optRR()}, dns.RcodeSuccess)
 	s := &spoofguardState{}
-	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64, true); resp != nil {
+	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64); resp != nil {
 		t.Fatalf("first EDNS candidate must collect (nil), got a response")
 	}
-	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64, true); resp == nil {
+	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64); resp == nil {
 		t.Fatal("identical repeat must confirm and return immediately")
 	}
 }
@@ -210,10 +210,10 @@ func TestSpoofguard_MismatchedRepeat_KeepsCollecting(t *testing.T) {
 	raw1 := spoofguardResponse(t, []dns.RR{aRR("142.250.80.4")}, nil, []dns.RR{optRR()}, dns.RcodeSuccess)
 	raw2 := spoofguardResponse(t, []dns.RR{aRR("93.46.8.89")}, nil, []dns.RR{optRR()}, dns.RcodeSuccess)
 	s := &spoofguardState{}
-	if resp := s.processPacket(raw1, len(raw1), spoofguardQuery(), "1.2.3.4:53", false, 64, true); resp != nil {
+	if resp := s.processPacket(raw1, len(raw1), spoofguardQuery(), "1.2.3.4:53", false, 64); resp != nil {
 		t.Fatalf("first candidate must collect (nil), got a response")
 	}
-	if resp := s.processPacket(raw2, len(raw2), spoofguardQuery(), "1.2.3.4:53", false, 64, true); resp != nil {
+	if resp := s.processPacket(raw2, len(raw2), spoofguardQuery(), "1.2.3.4:53", false, 64); resp != nil {
 		t.Fatalf("mismatched repeat must keep collecting (nil), got a response")
 	}
 	if s.last == nil || s.prev == nil {
@@ -290,7 +290,7 @@ func TestSpoofguard_NonNOERROR_Collected(t *testing.T) {
 	// must not be dropped by the fallback gate.
 	raw := spoofguardResponse(t, nil, nil, nil, dns.RcodeNameError)
 	s := &spoofguardState{}
-	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64, true); resp != nil {
+	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64); resp != nil {
 		t.Fatal("non-NOERROR without authority signals must be collected, not returned early")
 	}
 	if s.last == nil {
@@ -307,7 +307,7 @@ func TestSpoofguard_NonNOERROR_Collected(t *testing.T) {
 func TestSpoofguard_PickBest_TakesOwnership(t *testing.T) {
 	raw := spoofguardResponse(t, []dns.RR{aRR("93.46.8.89")}, nil, nil, dns.RcodeSuccess)
 	s := &spoofguardState{}
-	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64, true); resp != nil {
+	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64); resp != nil {
 		t.Fatal("expected nil (continue collecting)")
 	}
 	best, ttl := s.pickBest()
@@ -334,7 +334,7 @@ func TestSpoofguard_QuestionMismatch_Dropped(t *testing.T) {
 		t.Fatalf("pack: %v", err)
 	}
 	s := &spoofguardState{}
-	if resp := s.processPacket(m.Data, len(m.Data), spoofguardQuery(), "1.2.3.4:53", false, 64, true); resp != nil {
+	if resp := s.processPacket(m.Data, len(m.Data), spoofguardQuery(), "1.2.3.4:53", false, 64); resp != nil {
 		t.Fatal("question-mismatched datagram must be dropped even with AN>=2")
 	}
 	if s.last != nil || s.nonEDNS != nil {
@@ -353,7 +353,7 @@ func TestSpoofguard_HopGuardOnly_LearningUsesCollectDiscipline(t *testing.T) {
 
 	// Unarmed (ttlConfident=false): no direct return — collected.
 	s := &spoofguardState{}
-	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64, false); resp != nil {
+	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64); resp != nil {
 		t.Fatal("hopguard-only learning must not return the first datagram")
 	}
 	if s.last == nil {
@@ -362,7 +362,7 @@ func TestSpoofguard_HopGuardOnly_LearningUsesCollectDiscipline(t *testing.T) {
 
 	// Armed (ttlConfident=true): EDNS response fast-returns immediately.
 	s = &spoofguardState{}
-	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", true, 64, false); resp == nil {
+	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", true, 64); resp == nil {
 		t.Fatal("armed hopguard-only must fast-return a validated EDNS datagram")
 	}
 
@@ -370,7 +370,7 @@ func TestSpoofguard_HopGuardOnly_LearningUsesCollectDiscipline(t *testing.T) {
 	// (closes random TTL-collision bypass by bare non-EDNS injectors).
 	bareFake := spoofguardResponse(t, []dns.RR{aRR("93.46.8.89")}, nil, nil, dns.RcodeSuccess)
 	s = &spoofguardState{}
-	if resp := s.processPacket(bareFake, len(bareFake), spoofguardQuery(), "1.2.3.4:53", true, 64, false); resp != nil {
+	if resp := s.processPacket(bareFake, len(bareFake), spoofguardQuery(), "1.2.3.4:53", true, 64); resp != nil {
 		t.Fatal("armed hopguard-only must not fast-return a bare non-EDNS single-A datagram")
 	}
 	if s.nonEDNS == nil {
@@ -385,7 +385,7 @@ func TestSpoofguard_FastReturnNotConfirmedWhileUnarmed(t *testing.T) {
 	raw := spoofguardResponse(t, []dns.RR{aRR("93.46.8.89"), aRR("93.46.8.90")}, nil, nil, dns.RcodeSuccess)
 
 	s := &spoofguardState{}
-	resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64, true)
+	resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64)
 	if resp == nil {
 		t.Fatal("fast-signal return expected")
 	}
@@ -400,10 +400,10 @@ func TestSpoofguard_IdenticalRepeatMarksConfirmed(t *testing.T) {
 	raw := spoofguardResponse(t, []dns.RR{aRR("93.46.8.89")}, nil, []dns.RR{optRR()}, dns.RcodeSuccess)
 
 	s := &spoofguardState{}
-	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64, true); resp != nil {
+	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64); resp != nil {
 		t.Fatal("first candidate must be collected, not returned")
 	}
-	resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64, true)
+	resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64)
 	if resp == nil {
 		t.Fatal("identical repeat must confirm and return")
 	}
@@ -424,7 +424,7 @@ func TestSpoofguard_NonEDNSQueryResponse_UsesFallbackSlot(t *testing.T) {
 	dnsutil.SetQuestion(query, "example.com.", dns.TypeA)
 
 	s := &spoofguardState{}
-	if resp := s.processPacket(raw, len(raw), query, "1.2.3.4:53", false, 64, true); resp != nil {
+	if resp := s.processPacket(raw, len(raw), query, "1.2.3.4:53", false, 64); resp != nil {
 		t.Fatal("bare single answer to a non-EDNS query must be collected, not returned")
 	}
 	if s.nonEDNS == nil {
@@ -443,13 +443,13 @@ func TestSpoofguard_DivergentEDNSFlagged(t *testing.T) {
 	fake2 := spoofguardResponse(t, []dns.RR{aRR("66.66.2.2")}, nil, []dns.RR{optRR()}, dns.RcodeSuccess)
 
 	s := &spoofguardState{}
-	if resp := s.processPacket(fake1, len(fake1), spoofguardQuery(), "1.2.3.4:53", false, 64, true); resp != nil {
+	if resp := s.processPacket(fake1, len(fake1), spoofguardQuery(), "1.2.3.4:53", false, 64); resp != nil {
 		t.Fatal("first candidate must be collected")
 	}
 	if s.divergentEDNS {
 		t.Fatal("single candidate must not mark divergence")
 	}
-	if resp := s.processPacket(fake2, len(fake2), spoofguardQuery(), "1.2.3.4:53", false, 64, true); resp != nil {
+	if resp := s.processPacket(fake2, len(fake2), spoofguardQuery(), "1.2.3.4:53", false, 64); resp != nil {
 		t.Fatal("divergent second candidate must be collected, not returned")
 	}
 	if !s.divergentEDNS {
@@ -469,10 +469,10 @@ func TestSpoofguard_DivergentEDNSFlagged(t *testing.T) {
 func TestSpoofguard_IdenticalRepeatNotDivergent(t *testing.T) {
 	raw := spoofguardResponse(t, []dns.RR{aRR("93.46.8.89")}, nil, []dns.RR{optRR()}, dns.RcodeSuccess)
 	s := &spoofguardState{}
-	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64, true); resp != nil {
+	if resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64); resp != nil {
 		t.Fatal("first candidate must be collected")
 	}
-	resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64, true)
+	resp := s.processPacket(raw, len(raw), spoofguardQuery(), "1.2.3.4:53", false, 64)
 	if resp == nil {
 		t.Fatal("identical repeat must confirm and return")
 	}

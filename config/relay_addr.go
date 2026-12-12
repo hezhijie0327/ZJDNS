@@ -31,10 +31,10 @@ type relayTargetDeniedError struct {
 	reason string
 }
 
-// relaySpecialUseTargetPrefixes is the §10.3 special-use table: always
-// rejected for a relay target, regardless of any allowlist entry or the
-// lifted only by an explicit allow entry.  Mirrored from the anonymized DNSCrypt
-// relay's reference behavior.
+// relaySpecialUseTargetPrefixes is the §10.3 special-use table, rejected
+// under the DEFAULT posture — an explicit addresses.allow entry admits its
+// addresses outright (CompiledRelayPolicy.CheckAddress runs the allow check
+// before this floor; there is no blanket experiment switch).
 var relaySpecialUseTargetPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),       // this network (0.0.0.0 itself is caught by IsUnspecified)
 	netip.MustParsePrefix("192.0.2.0/24"),    // documentation TEST-NET-1 (RFC 5737 §3.1)
@@ -56,8 +56,8 @@ func (e relayTargetDeniedError) Error() string {
 }
 
 // IsSpecialUseRelayTarget reports whether ip falls inside one of the
-// §10.3 special-use ranges — always rejected for a relay target until
-// the any_target switch lifts the floor entirely.
+// §10.3 special-use ranges — rejected under the default posture, admitted
+// by an explicit addresses.allow entry (allow runs before the floor).
 func IsSpecialUseRelayTarget(ip netip.Addr) bool {
 	for _, pfx := range relaySpecialUseTargetPrefixes {
 		if pfx.Contains(ip.Unmap()) {

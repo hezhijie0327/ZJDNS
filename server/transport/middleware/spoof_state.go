@@ -240,7 +240,7 @@ func (s *spoofguardState) unpackMatching(raw []byte, n int, query *dns.Msg) *dns
 
 // processPacket applies EDNS-gate and fast-return checks to a single raw packet.
 // Returns a response to return immediately, or nil to continue the loop.
-func (s *spoofguardState) processPacket(raw []byte, n int, query *dns.Msg, addr string, ttlConfident bool, ttl uint8, _ bool) *dns.Msg {
+func (s *spoofguardState) processPacket(raw []byte, n int, query *dns.Msg, addr string, ttlConfident bool, ttl uint8) *dns.Msg {
 	s.packets++
 	s.lastRecv = time.Now()
 
@@ -275,6 +275,7 @@ func (s *spoofguardState) processPacket(raw []byte, n int, query *dns.Msg, addr 
 		}
 		s.last = resp
 		s.lastTTL = ttl
+		s.lastAns = len(resp.Answer)
 		return resp
 	}
 
@@ -322,7 +323,7 @@ func (s *spoofguardState) processPacket(raw []byte, n int, query *dns.Msg, addr 
 	// EDNS return exactly that shape — including every response to a
 	// FORMERR-retried non-EDNS query (RFC 6891 §6.2.2).  A bare
 	// single-answer A/AAAA is marked ambiguous (nonEDNSSafe=false):
-	// executeUDPCollect only serves it after a matching re-query confirms
+	// the collect loop only serves it after a matching re-query confirms
 	// it (pure-UDP consistency — GFW fakes vary per packet, the real answer
 	// is deterministic); CNAME-bearing responses are safe to serve
 	// directly (GFW does not inject CNAME chains).
@@ -369,6 +370,7 @@ func (s *spoofguardState) collectEDNSCandidate(resp *dns.Msg, ttlConfident bool,
 		}
 		s.last = resp
 		s.lastTTL = ttl
+		s.lastAns = len(resp.Answer)
 		if log.IsDebug() {
 			log.Debugf("UPSTREAM: UDP spoofguard fast-accept from %s (EDNS, TTL trusted, answer=%d)", addr, len(resp.Answer))
 		}

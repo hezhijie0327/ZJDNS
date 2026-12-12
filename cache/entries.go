@@ -351,7 +351,7 @@ func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSO
 	entryTTL := cacheTTL(answer, authority, additional)
 	if entryTTL <= 0 {
 		// Zero TTL (incl. RFC 2181 §8 MSB-set values) or a negative
-		// response without an SOA (RFC 2308 §6.1) — nothing to cache.
+		// response without an SOA (RFC 2308 §5) — nothing to cache.
 		return
 	}
 
@@ -396,7 +396,7 @@ func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSO
 	zdnsutil.FoldCase(additional)
 
 	// NOTE: the stored wire keeps the RAW records (DNSSEC proofs included —
-	// upstream queries always carry DO=1 per RFC 6840 §5.9, and the cache key
+	// upstream queries always carry DO=1 per RFC 3225 §3, and the cache key
 	// never splits on the client's DO bit — see buildCacheKey).  DNSSEC
 	// filtering for DO=0 clients happens at SERVE time (WireHasDNSSEC gate +
 	// ProcessRecords in the Response middleware) so the zone-key cache
@@ -405,7 +405,7 @@ func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSO
 	// Build a complete DNS response message and pack it so the
 	// cache-hit path can serve the wire directly (skipping Unpack+Pack).
 	// The question section uses the canonical qname and the original
-	// qtype/qclass — the response echoes them exactly per RFC 1035 §4.1.1.
+	// qtype/qclass — the response echoes them exactly per RFC 1035 §4.1.2.
 	queryMsg := new(dns.Msg)
 	dnsutil.SetQuestion(queryMsg, qname, qtype)
 	// Pack the query just to get the wire-format question section length.

@@ -339,7 +339,7 @@ var (
 
 // DefaultRelayAllowPorts is the fail-closed default target-port policy of
 // EVERY relay role — the oDoH relay and the Anonymized DNSCrypt relay
-// alike: an empty allow_ports list means 443 only.  One vocabulary, one
+// alike: an empty ports.allow list means 443 only.  One vocabulary, one
 // default: a relay without explicit ports forwards HTTPS/DNSCrypt-443
 // targets and is not a public port prober.
 var DefaultRelayAllowPorts = []int{443}

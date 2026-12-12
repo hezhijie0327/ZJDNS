@@ -187,7 +187,7 @@ func DetectUDPProtocol(data []byte) string {
 		return ProtoQUIC
 	}
 
-	// QUIC short header (RFC 9000 §16: Form=0, Fixed=1 → first byte
+	// QUIC short header (RFC 9000 §17.3: Form=0, Fixed=1 → first byte
 	// 0x40-0x7F): a 1-RTT packet for an established connection.  NAT
 	// rebinding surfaces as a short-header datagram from a never-seen source
 	// address; falling through to the caller's DNSCrypt fallback made the
