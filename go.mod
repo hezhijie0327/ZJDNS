@@ -3,18 +3,18 @@ module zjdns
 go 1.27.0
 
 require (
-	codeberg.org/miekg/dns v0.6.154-0.20261207105714-2886c3efcbef
+	codeberg.org/miekg/dns v0.6.158-0.20261212145232-c7b6ac2fde61
 	gitee.com/Trisia/gotlcp v1.6.3
 	github.com/cloudflare/circl v1.6.6-0.20261116231535-31be93db4772
 	github.com/emmansun/gmsm v0.45.5
-	github.com/klauspost/compress v1.20.6-0.20261207170759-47aca017e714
-	github.com/pion/dtls/v4 v4.0.3-0.20261206115242-353c578401d4
-	github.com/quic-go/quic-go v0.66.1-0.20261206071657-ec52ba479e7a
-	gitlab.com/go-extension/tls v0.0.0-20261208070423-94c4d2400f17
-	golang.org/x/crypto v0.60.0
-	golang.org/x/net v0.63.0
+	github.com/klauspost/compress v1.20.6-0.20261211150110-494685acfab5
+	github.com/pion/dtls/v4 v4.0.4-0.20261211013042-105142842912
+	github.com/quic-go/quic-go v0.66.1-0.20261212120013-e9bbaab509dc
+	gitlab.com/go-extension/tls v0.0.0-20261211102258-2c29a8ef63d2
+	golang.org/x/crypto v0.61.0
+	golang.org/x/net v0.65.0
 	golang.org/x/sync v0.25.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
@@ -24,8 +24,9 @@ require (
 	github.com/dgryski/go-camellia v0.0.0-20191119043421-69a8a13fb23d // indirect
 	github.com/molecule-man/go-brrr v1.3.1 // indirect
 	github.com/pion/logging v0.2.4 // indirect
-	github.com/pion/transport/v5 v5.1.6 // indirect
+	github.com/pion/transport/v5 v5.1.7 // indirect
 	github.com/pmorjan/kmod v1.1.1 // indirect
+	github.com/puzpuzpuz/xsync/v4 v4.5.1 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/rogpeppe/go-internal v1.15.0 // indirect
 	gitlab.com/go-extension/aes-ccm v0.0.0-20230221065045-e58665ef23c7 // indirect
@@ -35,7 +36,7 @@ require (
 	gitlab.com/go-extension/rand v0.0.0-20261128182600-756dfcfec01a // indirect
 	gitlab.com/go-extension/utils v0.0.0-20251006173700-b62b19cda891 // indirect
 	go.uber.org/mock v0.6.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 )
 
 replace gitlab.com/go-extension/tls => ./.patched/etls
