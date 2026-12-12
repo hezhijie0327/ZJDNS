@@ -17,7 +17,7 @@ import (
 // address and port lists pre-parsed at construction (Compile), the
 // always-rejected address floor folded in.  portAllow holds EXPLICIT
 // allow entries only — the fail-closed default (443) lives in
-// posturePorts so an explicit allow entry is always distinguishable from
+// posture so an explicit allow entry is always distinguishable from
 // the posture it replaces (the ACL's allow list is explicit entries, never
 // implicit defaults).
 type CompiledRelayPolicy struct {
