@@ -136,9 +136,9 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 	// answer signature for cross-round confirmation (ownership included).
 	var prevRoundSigs map[string]candidateSig
 	// drainPrevRounds returns the held candidates to the pool — every exit
-	// after the divergent round stored them must call it (the ctx-done and
-	// conn-death paths drain inline below for readability of their failure
-	// classification; all other exits call the helper).
+	// reachable after the divergent round stored them calls it (a fresh
+	// exit added to the post-divergent flow must drain: pool hygiene, no
+	// test hook in internal/pool).
 	drainPrevRounds := func() {
 		for _, c := range prevRoundSigs {
 			zpool.DefaultMessage.Put(c.msg)
@@ -291,6 +291,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					if hg != nil && (hg.Confident(server.Address) || sg.confirmed) {
 						hg.Feed(server.Address, pkt.TTL)
 					}
+					drainPrevRounds()
 					resp.ID = originalID
 					uc.ReleaseCollect(matchKey)
 					return resp, nil
@@ -463,6 +464,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					previous = resp
 					if round+1 >= config.DefaultSpoofguardConfirmRounds || now.After(maxDeadline) {
 						zpool.DefaultMessage.Put(resp)
+						drainPrevRounds()
 						return nil, ErrAmbiguousNoConfirm
 					}
 					break collect // re-query in the next round

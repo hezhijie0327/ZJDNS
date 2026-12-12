@@ -14,6 +14,21 @@ import (
 	"time"
 )
 
+// panicOnKeyStore shadows Store.Put to panic on one key — the per-request
+// recover in the writer loop is the code under test (internal seam: the
+// concrete store type cannot fail on demand).
+type panicOnKeyStore struct {
+	*Store
+	panicKey string
+}
+
+func (p *panicOnKeyStore) Put(key string, ts int64, ttl int, validated bool, wire []byte) error {
+	if key == p.panicKey {
+		panic("spill test: put panic")
+	}
+	return p.Store.Put(key, ts, ttl, validated, wire)
+}
+
 func tmpPath(t *testing.T) string {
 	t.Helper()
 	return filepath.Join(t.TempDir(), "spill.bin")
@@ -823,5 +838,34 @@ func TestAsyncWriterDrain(t *testing.T) {
 	w.Drain(ctx)
 	if _, _, _, _, ok := st.Get("post"); !ok {
 		t.Fatal("post-drain write lost")
+	}
+}
+
+// TestAsyncWriterSurvivesPutPanic pins the per-request recover: one
+// panicking record must not kill the drain goroutine — later writes still
+// land and a Drain barrier still completes (a dead loop left closed=false
+// while Enqueue kept succeeding into a queue nobody drains).
+func TestAsyncWriterSurvivesPutPanic(t *testing.T) {
+	st, err := Create(filepath.Join(t.TempDir(), "spill.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	w := NewAsyncWriter(nil) // wires ch/done; store replaced below
+	w.store = &panicOnKeyStore{Store: st, panicKey: "boom"}
+	go w.loop()
+
+	if !w.Enqueue("boom", 1, 0, false, []byte("wire")) {
+		t.Fatal("enqueue before the panic dropped")
+	}
+	if !w.Enqueue("after", 2, 0, false, []byte("wire")) {
+		t.Fatal("enqueue after the panic dropped")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	w.Drain(ctx)
+	if _, _, _, _, ok := st.Get("after"); !ok {
+		t.Fatal("the write after a panicking record was lost — the drain goroutine died")
 	}
 }

@@ -25,6 +25,13 @@ type dnssecChain struct {
 	// failure identity: the RRSIG signer zone and failing key tag of the most
 	// recent validation failure ("" / 0 when the failure had no RRSIG
 	// context).  Cleared together with lastEDECode on a clean validation.
+	// levelValidationFailed reports that THIS level's DNSSEC validation was
+	// attempted and failed (bogus) — as opposed to a clean insecure level
+	// with nothing to verify.  isValidWithDNSSEC resets it at entry; the
+	// MQTYPE cache-warm gate consumes it right after the call (a bogus
+	// level must not warm QTx records — lastEDECode is NOT a usable signal:
+	// the plain bogus flavors return false without writing it).
+	levelValidationFailed bool
 	// adSuppressed is sticky across the walk (RFC 5155 §9.2 / RFC 4035
 	// §3.2.3): any level whose proof verified but whose AD eligibility the
 	// RFC denies sets it — the QueryResult carries it to the response
@@ -81,9 +88,10 @@ func dnssecFailureIdentity(response *dns.Msg, question Question, currentDomain s
 }
 
 func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, chain *dnssecChain) bool {
+	chain.levelValidationFailed = false // per-level signal, never sticky
 	crypto := r.resolver.validator.Crypto
 	if crypto == nil {
-		return false
+		return false // validation disabled — not a failure
 	}
 	// Extract DNSKEY records from the response
 	dnskeyRecords := dnssec.FindDNSKEYs(response.Answer)
@@ -106,6 +114,8 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 				log.Debugf("SECURITY: DNSSEC validation failed: %v", valErr)
 			}
 		}
+		// Known zone keys and the verification failed — bogus, not unsigned.
+		chain.levelValidationFailed = true
 	}
 
 	// Verify newly discovered DNSKEY records using parent DS or self-signature
@@ -135,6 +145,9 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 					if validated && adSuppressed {
 						chain.adSuppressed = true // RFC 5155 §9.2 — validated, AD-ineligible
 					}
+					if !validated {
+						chain.levelValidationFailed = true
+					}
 					return validated
 				}
 				return true
@@ -150,12 +163,14 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 				if log.IsDebug() {
 					log.Debugf("SECURITY: root DNSKEY set does not match embedded trust anchors")
 				}
+				chain.levelValidationFailed = true
 				return false
 			}
 			if err := crypto.VerifyDNSKEYWithTrusted(dnskeyRecords, trustedRoot, dnskeyRRSIGs); err != nil {
 				if log.IsDebug() {
 					log.Debugf("SECURITY: root DNSKEY trust-anchor verification failed: %v", err)
 				}
+				chain.levelValidationFailed = true
 				return false
 			}
 			chain.zoneDNSKEYs = dnskeyRecords
@@ -172,13 +187,16 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 				if validated && adSuppressed {
 					chain.adSuppressed = true // RFC 5155 §9.2 — validated, AD-ineligible
 				}
+				if !validated {
+					chain.levelValidationFailed = true
+				}
 				return validated
 			}
 			return true
 		}
 	}
 
-	return false
+	return false // no verifiable keys — clean insecure, not a failure
 }
 
 func (r *Recursive) isDNSSECValid(ctx context.Context, response *dns.Msg, nameservers []string, question Question, currentDomain string, ecs *edns.ECSOption, forceTCP bool, chain *dnssecChain) bool {

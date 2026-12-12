@@ -19,7 +19,7 @@ import (
 // Answer sections and finds the best zone cut match for the query name.
 // When no match is found, it either triggers a QNAME minimisation retry
 // (continue=true) or returns a terminal result.
-func (r *Recursive) collectBestNSMatch(response *dns.Msg, normalizedQname, queryName, qname string, qnameMinimise, validated bool, ecsResponse *edns.ECSOption) (bestMatch string, bestNSRecords []*dns.NS, shouldContinue bool, termRes *QueryResult) {
+func (r *Recursive) collectBestNSMatch(response *dns.Msg, normalizedQname, queryName, qname string, qnameMinimise, validated bool, ecsResponse *edns.ECSOption, chain *dnssecChain) (bestMatch string, bestNSRecords []*dns.NS, shouldContinue bool, termRes *QueryResult) {
 	// Two direct passes over Ns/Answer — a merged slice was an allocation on
 	// every referral level of every walk.
 	for _, section := range [2][]dns.RR{response.Ns, response.Answer} {
@@ -56,6 +56,7 @@ func (r *Recursive) collectBestNSMatch(response *dns.Msg, normalizedQname, query
 			Answer:    nil, Authority: nsSlice, Additional: extraSlice,
 			Rcode: rcode, Validated: validated, CryptoValidated: validated, ECS: ecsResponse,
 			Server: config.ProtoRecursive, Poisoned: false, Err: nil,
+			DNSSECADSuppressed: chain.adSuppressed,
 		}
 	}
 	return bestMatch, bestNSRecords, false, nil
@@ -157,7 +158,7 @@ func (r *Recursive) advanceApexZoneCut(ctx context.Context, queryName string, na
 // checkLameDelegation detects lame delegations where NS records point back
 // to the same zone but the response is not authoritative (AA flag not set).
 // Returns a terminal result for the caller to return, or nil if not lame.
-func (r *Recursive) checkLameDelegation(response *dns.Msg, currentDomain, bestMatch string, validated bool, ecsResponse *edns.ECSOption) *QueryResult {
+func (r *Recursive) checkLameDelegation(response *dns.Msg, currentDomain, bestMatch string, validated bool, ecsResponse *edns.ECSOption, chain *dnssecChain) *QueryResult {
 	currentDomainNormalized := zdnsutil.Canonical(currentDomain)
 	if bestMatch != currentDomainNormalized || currentDomainNormalized == "." {
 		return nil
@@ -169,7 +170,7 @@ func (r *Recursive) checkLameDelegation(response *dns.Msg, currentDomain, bestMa
 		pool.DefaultMessage.Put(response)
 		return &QueryResult{
 			Cacheable: true,
-			Server:    config.ProtoRecursive, ECS: ecsResponse,
+			Server:    config.ProtoRecursive, ECS: ecsResponse, DNSSECADSuppressed: chain.adSuppressed,
 			Err:       fmt.Errorf("lame delegation: no reachable authority for %s", currentDomain),
 			DNSSECEDE: dns.ExtendedErrorNoReachableAuthority,
 		}
@@ -188,7 +189,8 @@ func (r *Recursive) checkLameDelegation(response *dns.Msg, currentDomain, bestMa
 		Cacheable: true,
 		Authority: nsSlice, Additional: extraSlice,
 		Validated: validated, CryptoValidated: validated, ECS: ecsResponse,
-		Server: config.ProtoRecursive,
+		Server:             config.ProtoRecursive,
+		DNSSECADSuppressed: chain.adSuppressed,
 	}
 }
 

@@ -23,11 +23,16 @@ import (
 type forwardDNSSECOutcome struct {
 	validated       bool
 	cryptoValidated bool
-	denialProof     []dns.RR
-	edeCode         uint16
-	signer          string
-	keyTag          uint16
-	rejected        bool
+	// adSuppressed: RFC 5155 §9.2 / RFC 4035 §3.2.3 — the proof verified,
+	// the AD bit alone is ineligible (opt-out / cross-zone skip).  Carried
+	// to QueryResult.DNSSECADSuppressed so the response builders keep AD
+	// off while the answer stays validated (and ordinally cacheable).
+	adSuppressed bool
+	denialProof  []dns.RR
+	edeCode      uint16
+	signer       string
+	keyTag       uint16
+	rejected     bool
 }
 
 // captureUpstreamEDE extracts the EDE option from an upstream response for
@@ -196,19 +201,24 @@ func (r *Resolver) checkForwardDNSSEC(ctx context.Context, resp *dns.Msg, server
 	chainRes := r.validateForwardResponse(ctx, resp, server)
 	switch chainRes.Status {
 	case dnssec.ChainSecure:
-		ok := !chainRes.ADSuppressed
+		// The crypto verified — RFC 5155 §9.2 denies only the AD bit on an
+		// opt-out (or asterisk) proof, not the validation itself: validated
+		// stays true so ordinary caching applies, and the flag rides to the
+		// response builders.  Folding it into validated=false misclassified
+		// every .com/.net opt-out denial as a failure (EDE 10, uncacheable).
 		if log.IsDebug() {
-			log.Debugf("SECURITY: forward DNSSEC validated %s via %s (ad=%t)", question.Name, server.Address, ok)
+			log.Debugf("SECURITY: forward DNSSEC validated %s via %s (ad=%t)", question.Name, server.Address, !chainRes.ADSuppressed)
 		}
 		var proof []dns.RR
-		if ok {
+		if !chainRes.ADSuppressed {
 			// RFC 8198 §5.2: only non-Opt-Out (AD-eligible) denials feed
 			// aggressive negative caching.
 			proof = chainRes.DenialProof
 		}
 		return forwardDNSSECOutcome{
-			validated:       ok,
-			cryptoValidated: ok,
+			validated:       true,
+			cryptoValidated: true,
+			adSuppressed:    chainRes.ADSuppressed,
 			denialProof:     proof,
 		}
 	case dnssec.ChainInsecure:
@@ -323,23 +333,24 @@ func (r *Resolver) processUpstreamResponse(execCtx context.Context, queryResult 
 		// cacheable, always marked with the ZJDNS fallback EDE.
 		if server.Fallback {
 			coord.stash(&QueryResult{
-				Answer:          queryResult.Response.Answer,
-				Authority:       queryResult.Response.Ns,
-				Additional:      queryResult.Response.Extra,
-				Validated:       sec.validated,
-				CryptoValidated: sec.cryptoValidated,
-				DenialProof:     sec.denialProof,
-				Authoritative:   queryResult.Response.Authoritative,
-				Cacheable:       false,
-				ECS:             ecsResponse,
-				Server:          server.Address,
-				UpstreamEDE:     fallbackMarkEDE(),
-				DNSSECEDE:       sec.edeCode,
-				DNSSECSigner:    sec.signer,
-				DNSSECKeyTag:    sec.keyTag,
-				Truncated:       queryResult.Response.Truncated,
-				Rcode:           resRcode,
-				CompactRestored: compactRestored,
+				Answer:             queryResult.Response.Answer,
+				Authority:          queryResult.Response.Ns,
+				Additional:         queryResult.Response.Extra,
+				Validated:          sec.validated,
+				CryptoValidated:    sec.cryptoValidated,
+				DNSSECADSuppressed: sec.adSuppressed,
+				DenialProof:        sec.denialProof,
+				Authoritative:      queryResult.Response.Authoritative,
+				Cacheable:          false,
+				ECS:                ecsResponse,
+				Server:             server.Address,
+				UpstreamEDE:        fallbackMarkEDE(),
+				DNSSECEDE:          sec.edeCode,
+				DNSSECSigner:       sec.signer,
+				DNSSECKeyTag:       sec.keyTag,
+				Truncated:          queryResult.Response.Truncated,
+				Rcode:              resRcode,
+				CompactRestored:    compactRestored,
 			})
 			pool.DefaultMessage.Put(queryResult.Response)
 			return true
@@ -355,23 +366,24 @@ func (r *Resolver) processUpstreamResponse(execCtx context.Context, queryResult 
 		}
 
 		res := QueryResult{
-			Answer:          queryResult.Response.Answer,
-			Authority:       queryResult.Response.Ns,
-			Additional:      queryResult.Response.Extra,
-			Validated:       sec.validated,
-			CryptoValidated: sec.cryptoValidated,
-			DenialProof:     sec.denialProof,
-			Authoritative:   queryResult.Response.Authoritative,
-			Cacheable:       !server.SkipCache && !fallbackMarked,
-			ECS:             ecsResponse,
-			Server:          server.Address,
-			UpstreamEDE:     noCacheEDE,
-			DNSSECEDE:       sec.edeCode,
-			DNSSECSigner:    sec.signer,
-			DNSSECKeyTag:    sec.keyTag,
-			Truncated:       queryResult.Response.Truncated,
-			Rcode:           resRcode,
-			CompactRestored: compactRestored,
+			Answer:             queryResult.Response.Answer,
+			Authority:          queryResult.Response.Ns,
+			Additional:         queryResult.Response.Extra,
+			Validated:          sec.validated,
+			CryptoValidated:    sec.cryptoValidated,
+			DNSSECADSuppressed: sec.adSuppressed,
+			DenialProof:        sec.denialProof,
+			Authoritative:      queryResult.Response.Authoritative,
+			Cacheable:          !server.SkipCache && !fallbackMarked,
+			ECS:                ecsResponse,
+			Server:             server.Address,
+			UpstreamEDE:        noCacheEDE,
+			DNSSECEDE:          sec.edeCode,
+			DNSSECSigner:       sec.signer,
+			DNSSECKeyTag:       sec.keyTag,
+			Truncated:          queryResult.Response.Truncated,
+			Rcode:              resRcode,
+			CompactRestored:    compactRestored,
 		}
 		select {
 		case resultChan <- res:
@@ -403,41 +415,43 @@ func (r *Resolver) processUpstreamResponse(execCtx context.Context, queryResult 
 		// NXDOMAIN deferral window (that machinery is primary-only).
 		if server.Fallback {
 			coord.stash(&QueryResult{
-				Answer:          queryResult.Response.Answer,
-				Authority:       queryResult.Response.Ns,
-				Additional:      queryResult.Response.Extra,
-				Validated:       sec.validated,
-				CryptoValidated: sec.cryptoValidated,
-				DenialProof:     sec.denialProof,
-				Authoritative:   queryResult.Response.Authoritative,
-				Cacheable:       false,
-				Rcode:           dns.RcodeNameError,
-				ECS:             r.edns.ParseFromDNS(queryResult.Response),
-				Server:          server.Address,
-				UpstreamEDE:     fallbackMarkEDE(),
-				DNSSECEDE:       sec.edeCode,
-				DNSSECSigner:    sec.signer,
-				DNSSECKeyTag:    sec.keyTag,
+				Answer:             queryResult.Response.Answer,
+				Authority:          queryResult.Response.Ns,
+				Additional:         queryResult.Response.Extra,
+				Validated:          sec.validated,
+				CryptoValidated:    sec.cryptoValidated,
+				DNSSECADSuppressed: sec.adSuppressed,
+				DenialProof:        sec.denialProof,
+				Authoritative:      queryResult.Response.Authoritative,
+				Cacheable:          false,
+				Rcode:              dns.RcodeNameError,
+				ECS:                r.edns.ParseFromDNS(queryResult.Response),
+				Server:             server.Address,
+				UpstreamEDE:        fallbackMarkEDE(),
+				DNSSECEDE:          sec.edeCode,
+				DNSSECSigner:       sec.signer,
+				DNSSECKeyTag:       sec.keyTag,
 			})
 			pool.DefaultMessage.Put(queryResult.Response)
 			return true
 		}
 		nxRes := QueryResult{
-			Answer:          queryResult.Response.Answer,
-			Authority:       queryResult.Response.Ns,
-			Additional:      queryResult.Response.Extra,
-			Validated:       sec.validated,
-			CryptoValidated: sec.cryptoValidated,
-			DenialProof:     sec.denialProof,
-			Authoritative:   queryResult.Response.Authoritative,
-			Cacheable:       !server.SkipCache && !fallbackMarked,
-			Rcode:           dns.RcodeNameError,
-			ECS:             r.edns.ParseFromDNS(queryResult.Response),
-			Server:          server.Address,
-			UpstreamEDE:     noCacheEDE,
-			DNSSECEDE:       sec.edeCode,
-			DNSSECSigner:    sec.signer,
-			DNSSECKeyTag:    sec.keyTag,
+			Answer:             queryResult.Response.Answer,
+			Authority:          queryResult.Response.Ns,
+			Additional:         queryResult.Response.Extra,
+			Validated:          sec.validated,
+			CryptoValidated:    sec.cryptoValidated,
+			DNSSECADSuppressed: sec.adSuppressed,
+			DenialProof:        sec.denialProof,
+			Authoritative:      queryResult.Response.Authoritative,
+			Cacheable:          !server.SkipCache && !fallbackMarked,
+			Rcode:              dns.RcodeNameError,
+			ECS:                r.edns.ParseFromDNS(queryResult.Response),
+			Server:             server.Address,
+			UpstreamEDE:        noCacheEDE,
+			DNSSECEDE:          sec.edeCode,
+			DNSSECSigner:       sec.signer,
+			DNSSECKeyTag:       sec.keyTag,
 		}
 		// Every vote wakes the wait loop: the first arms the deferral window,
 		// a corroborating vote (DefaultNXDOMAINCorroborationVotes) serves the

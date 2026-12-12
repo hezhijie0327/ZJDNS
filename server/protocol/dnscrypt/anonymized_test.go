@@ -742,11 +742,13 @@ func TestRelayIsSelfKeepsSnapshotOnRefreshError(t *testing.T) {
 	target := netip.MustParseAddr("127.0.0.1")
 	loop := &relaySelfAddrs{
 		ips:  []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("192.168.1.10")},
-		next: int64(1 << 40), // far future: no refresh needed on its own
+		next: 0, // expired: isSelf MUST attempt the refresh — the fixed branch
 	}
 	r.ownAddrs.Store(loop)
 
-	// A failed refresh with a usable snapshot: the snapshot answers.
+	// An expired snapshot plus a FAILED refresh: the snapshot answers — the
+	// pre-fix code returned false (gate open) at the refresh error, never
+	// consulting the snapshot it was holding.
 	interfaceAddrs = func() ([]net.Addr, error) { return nil, errFakeInterfaceScan }
 	if !r.isSelf(target, 44000) {
 		t.Fatal("failed refresh opened the not-self gate despite a standing snapshot")

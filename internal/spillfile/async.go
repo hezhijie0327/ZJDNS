@@ -22,7 +22,7 @@ import (
 // Entries are re-derivable from upstream, so overflow drops the NEWEST
 // eviction (bounded queue, counted) rather than blocking the caller.
 type AsyncWriter struct {
-	store   *Store
+	store   putStore
 	ch      chan putRequest
 	done    chan struct{}
 	dropped atomic.Int64
@@ -30,6 +30,13 @@ type AsyncWriter struct {
 	mu     sync.RWMutex
 	closed bool
 	failed atomic.Int64
+}
+
+// putStore is the write surface the drain goroutine needs — an interface
+// seam so tests can inject a failing/panicking store without touching
+// production callers (the concrete *Store satisfies it).
+type putStore interface {
+	Put(key string, ts int64, ttl int, validated bool, wire []byte) error
 }
 
 // putRequest is one queued Store.Put (barrier == nil) or a drain barrier

@@ -123,3 +123,26 @@ func TestSynthesizeNonGlobalWKP(t *testing.T) {
 		t.Errorf("WKP with only RFC1918 must synthesize nothing, got %d", len(answer))
 	}
 }
+
+// TestMinTTL pins RFC 6147 §5.1.7: with an SOA the synthesized TTL is
+// min(A-TTLs, SOA-TTL) with NO 600-second cap (the cap is sanctioned only
+// for the SOA-less fallback); a zero-TTL A record synthesizes at TTL 0
+// (uncacheable) rather than inheriting the SOA lifetime.
+func TestMinTTL(t *testing.T) {
+	a := func(ttl uint32) dns.RR {
+		return &dns.A{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: ttl}, Addr: netip.AddrFrom4([4]byte{93, 184, 216, 34})}
+	}
+
+	if got := minTTL([]dns.RR{a(900)}, 86400, true); got != 900 {
+		t.Errorf("SOA TTL 86400 + A TTL 900 = %d, want 900 (no 600 cap with an SOA)", got)
+	}
+	if got := minTTL([]dns.RR{a(900), a(120)}, 86400, true); got != 120 {
+		t.Errorf("two A records = %d, want the minimum 120", got)
+	}
+	if got := minTTL([]dns.RR{a(900)}, 0, false); got != 600 {
+		t.Errorf("SOA-less = %d, want the §5.1.7 fallback cap 600", got)
+	}
+	if got := minTTL([]dns.RR{a(0)}, 86400, true); got != 0 {
+		t.Errorf("zero-TTL A = %d, want 0 (uncacheable synthesis)", got)
+	}
+}

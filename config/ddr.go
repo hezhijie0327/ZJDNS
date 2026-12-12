@@ -38,6 +38,9 @@ func shouldEnableDDR(cfg *ServerConfig) bool {
 			return true
 		}
 	}
+	// A deployment whose only listeners advertise no ALPN (DTLS/DTLCP/TLCP
+	// alone) silently loses DDR — say so once at startup instead.
+	log.Warnf("CONFIG: DDR requested but no listener advertises an RFC 9461 §4.1 ALPN (dot/doq/h2/h3) — no DDR records published")
 	return false
 }
 

@@ -172,6 +172,21 @@ func TestDNS64_FallbackMarkPropagatesFromA(t *testing.T) {
 			t.Fatal("synthesized result lost the AAAA result's own fallback mark")
 		}
 	})
+
+	// The genuinely-new branch: a NON-mark AAAA EDE (an unrelated upstream
+	// diagnostic) is OVERWRITTEN by the A side's fallback mark — the no-cache
+	// mark wins over an unrelated EDE (conservative AND-shape: either input
+	// carrying it marks the result).
+	t.Run("unrelated AAAA EDE overwritten by A mark", func(t *testing.T) {
+		qctx := buildQctx()
+		qctx.ResolutionResult.UpstreamEDE = &dns.EDE{InfoCode: 23} // Network Error — not the mark
+		if err := m.Wrap(next).ServeDNS(context.Background(), qctx); err != nil {
+			t.Fatal(err)
+		}
+		if !edns.IsZJDNSNoCacheEDE(qctx.ResolutionResult.UpstreamEDE) {
+			t.Fatal("the A lookup's fallback mark lost to an unrelated AAAA EDE — the synthesized result stays cacheable at full TTL")
+		}
+	})
 }
 
 // TestDNS64_MixedAnswerDropsOffending pins RFC 6147 §5.1.4: a real answer

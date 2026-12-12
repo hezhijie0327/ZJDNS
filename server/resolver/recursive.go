@@ -387,11 +387,17 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		// RFC 10029: warm the merged types and strip them from the
 		// client-facing answer — the strip uses the completed list, never
 		// r.mqtype, which would remove the primary records.  The bogus gate
-		// lives inside warmFromMQResponse (chain.lastEDECode), shared with
-		// the forwarding path's MQ warm.
+		// lives inside warmFromMQResponse; the per-level signal is
+		// chain.levelValidationFailed (lastEDECode is not written on the
+		// plain bogus flavors), derived to a synthetic EDE so both call
+		// sites share the funnel gate.
 		if len(r.mqtype) > 0 {
 			if mqr, invalid := parseMQResponse(response); mqr != nil && !invalid {
-				r.resolver.warmFromMQResponse(response, queryQuestion.Name, queryQuestion.Qclass, mqr, ecsResponse, cryptoValidated, chain.lastEDECode)
+				warmEDE := uint16(0)
+				if chain.levelValidationFailed {
+					warmEDE = dns.ExtendedErrorDNSBogus
+				}
+				r.resolver.warmFromMQResponse(response, queryQuestion.Name, queryQuestion.Qclass, mqr, ecsResponse, cryptoValidated, warmEDE)
 				response.Answer = stripMQBundled(response.Answer, mqr.Types)
 				// The strip mutates the answer the level-gate verdict was
 				// computed over — drop the memo so processAnswerWithDNSSEC
@@ -444,7 +450,7 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		apexCut := qnameMinimise && !strings.EqualFold(queryQuestion.Name, qname) &&
 			isApexSOANODATA(response, queryQuestion.Name)
 
-		bestMatch, bestNSRecords, cont, termRes := r.collectBestNSMatch(response, normalizedQname, queryQuestion.Name, qname, qnameMinimise, validated, ecsResponse)
+		bestMatch, bestNSRecords, cont, termRes := r.collectBestNSMatch(response, normalizedQname, queryQuestion.Name, qname, qnameMinimise, validated, ecsResponse, chain)
 		if termRes != nil {
 			if compactRestored {
 				termRes.CompactRestored = true
@@ -471,7 +477,7 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 			}
 			continue
 		}
-		if termRes := r.checkLameDelegation(response, currentDomain, bestMatch, validated, ecsResponse); termRes != nil {
+		if termRes := r.checkLameDelegation(response, currentDomain, bestMatch, validated, ecsResponse, chain); termRes != nil {
 			return *termRes
 		}
 
