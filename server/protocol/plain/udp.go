@@ -22,11 +22,12 @@ import (
 // pktinfo control data (kernel wire format); the reply sources from it
 // (RFC 2181 §4.1).
 type udpDatagram struct {
-	conn *net.UDPConn
-	buf  *[]byte
-	n    int
-	src  *net.UDPAddr
-	oob  []byte
+	conn   *net.UDPConn
+	buf    *[]byte
+	n      int
+	src    *net.UDPAddr
+	oob    []byte
+	oobBuf *[]byte // pooled control-message buffer — returned by its worker
 }
 
 // udpListener serves plain DNS over UDP on sharded REUSEPORT sockets feeding
@@ -155,7 +156,7 @@ func (l *udpListener) readLoop(conn *net.UDPConn) {
 		pb := shared.PacketBufPool.Get().(*[]byte)
 		// Read at MsgPrefixSize so the delivered buffer is fork-style
 		// Msg.Data: process fills the length prefix before Unpack.
-		n, src, oob, err := capture.readFrom((*pb)[dns.MsgPrefixSize:])
+		n, src, oob, oobBuf, err := capture.readFrom((*pb)[dns.MsgPrefixSize:])
 		if err != nil {
 			shared.PacketBufPool.Put(pb)
 			select {
@@ -172,10 +173,11 @@ func (l *udpListener) readLoop(conn *net.UDPConn) {
 			return
 		}
 		select {
-		case l.work <- udpDatagram{conn: conn, buf: pb, n: n, src: src, oob: oob}:
+		case l.work <- udpDatagram{conn: conn, buf: pb, n: n, src: src, oob: oob, oobBuf: oobBuf}:
 		default:
 			// Worker pool saturated — drop; a DNS client retransmits.
 			shared.PacketBufPool.Put(pb)
+			releaseOOB(oobBuf)
 			l.drops.Add(1)
 		}
 	}
@@ -195,6 +197,7 @@ func (l *udpListener) workerLoop() {
 func (l *udpListener) process(d udpDatagram, w *udpResponseWriter, sess *dns.Session) {
 	defer zdnsutil.HandlePanic("UDP query worker")
 	defer shared.PacketBufPool.Put(d.buf)
+	defer releaseOOB(d.oobBuf)
 	w.conn, w.sess = d.conn, sess
 	// The received OOB travels on the session: the fork's Msg.WriteTo feeds
 	// it through udpoob.Source and replies from Src=dst (RFC 2181 §4.1) —

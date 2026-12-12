@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"runtime"
+	"sync"
 
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
@@ -23,6 +24,14 @@ type udpCapture struct {
 	pc   *ipv4.PacketConn // nil where the kernel already sources replies correctly
 	msgs []ipv4.Message   // single-element backing array — ReadBatch fills it in place
 }
+
+// oobBufPool recycles the per-datagram control-message copy.  The kernel
+// delivers pktinfo on every read for wildcard (and, on Linux, all) binds;
+// a fresh make per packet is one heap allocation on the hottest path.
+var oobBufPool = sync.Pool{New: func() any {
+	b := make([]byte, udpOOBSize)
+	return &b
+}}
 
 var udpOOBSize = max(
 	len(ipv4.NewControlMessage(ipv4.FlagDst|ipv4.FlagInterface)),
@@ -78,21 +87,29 @@ func newUDPCapture(conn *net.UDPConn) (*udpCapture, error) {
 // address and the received OOB control data (kernel wire format — exactly
 // what the fork's udpoob.Source parses).  oob is nil when no control data
 // was delivered.
-func (c *udpCapture) readFrom(buf []byte) (n int, src *net.UDPAddr, oob []byte, err error) {
+func (c *udpCapture) readFrom(buf []byte) (n int, src *net.UDPAddr, oob []byte, oobBuf *[]byte, err error) {
 	if c.pc == nil {
 		n, src, err = c.conn.ReadFromUDP(buf)
-		return n, src, nil, err
+		return n, src, nil, nil, err
 	}
 	msg := &c.msgs[0]
 	msg.Buffers[0] = buf
 	msg.Addr = nil
 	msg.N, msg.NN, msg.Flags = 0, 0, 0
 	if _, err = c.pc.ReadBatch(c.msgs, 0); err != nil {
-		return 0, nil, nil, err
+		return 0, nil, nil, nil, err
 	}
 	if msg.NN > 0 {
-		oob = make([]byte, msg.NN)
+		oobBuf = oobBufPool.Get().(*[]byte)
+		oob = (*oobBuf)[:msg.NN]
 		copy(oob, msg.OOB[:msg.NN])
 	}
-	return msg.N, msg.Addr.(*net.UDPAddr), oob, nil
+	return msg.N, msg.Addr.(*net.UDPAddr), oob, oobBuf, nil
+}
+
+// releaseOOB returns a pooled control-message buffer taken by readFrom.
+func releaseOOB(buf *[]byte) {
+	if buf != nil {
+		oobBufPool.Put(buf)
+	}
 }

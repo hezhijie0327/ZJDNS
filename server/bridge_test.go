@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/binary"
+	"net"
 	"net/netip"
 	"strconv"
 	"testing"
@@ -11,6 +12,15 @@ import (
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
 )
+
+// ipOnlyWriter is a minimal dns.ResponseWriter whose only meaningful method
+// is RemoteAddr — the remoteClientIP probe.
+type ipOnlyWriter struct {
+	dns.ResponseWriter
+	remote net.Addr
+}
+
+func (w *ipOnlyWriter) RemoteAddr() net.Addr { return w.remote }
 
 func TestTruncateWire(t *testing.T) {
 	req := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
@@ -316,5 +326,31 @@ func TestTruncateWireStaged_KeepsOPTWhenItFits(t *testing.T) {
 	}
 	if len(staged) >= len(full) {
 		t.Error("staged wire is not smaller than the input")
+	}
+}
+
+// TestRemoteClientIP_TypedAddresses pins the hot-path extraction: typed
+// addresses are read directly (zero allocations — the string round-trip
+// allocated twice per query), exotic writers fall back to the string parse.
+func TestRemoteClientIP_TypedAddresses(t *testing.T) {
+	cases := []struct {
+		name   string
+		remote net.Addr
+		want   string
+		allocs bool
+	}{
+		{"udp", &net.UDPAddr{IP: net.IPv4(192, 0, 2, 7), Port: 5300}, "192.0.2.7", false},
+		{"tcp", &net.TCPAddr{IP: net.IPv4(192, 0, 2, 8), Port: 5300}, "192.0.2.8", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &ipOnlyWriter{remote: tc.remote}
+			if got := remoteClientIP(w).String(); got != tc.want {
+				t.Fatalf("remoteClientIP = %s, want %s", got, tc.want)
+			}
+			if allocs := testing.AllocsPerRun(100, func() { _ = remoteClientIP(w) }); allocs != 0 {
+				t.Fatalf("remoteClientIP allocated %.0f times for a typed address, want 0", allocs)
+			}
+		})
 	}
 }

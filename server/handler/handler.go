@@ -5,6 +5,7 @@ package handler
 
 import (
 	"context"
+	"encoding/binary"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -177,11 +178,24 @@ func (h *Handler) ServeDNS(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg {
 // re-parsed even though its listener already fully unpacked it — the extra
 // header+question parse is the accepted cost of the Pseudo-based trigger.
 func EnsureFullUnpack(req *dns.Msg) error {
-	if len(req.Pseudo) == 0 && req.Data != nil {
+	if len(req.Pseudo) == 0 && req.Data != nil && wireHasAdditional(req.Data) {
 		req.Options = 0
 		return req.Unpack()
 	}
 	return nil
+}
+
+// wireHasAdditional reports whether the wire header advertises any
+// additional records (ARCOUNT > 0) — the only section whose records can be
+// missed by a partial unpack that the chain needs (an OPT carries EDNS
+// state).  A listener that already fully parsed the message leaves Data set
+// with zero ARCOUNT for an ordinary query; re-unpacking it was a second
+// full parse per query (profile: the largest single allocation site by
+// question/unpack work).  Data starts with the 2-byte length prefix
+// (dns.MsgPrefixSize), so ARCOUNT sits at prefix + 10.
+func wireHasAdditional(data []byte) bool {
+	off := dns.MsgPrefixSize + 10
+	return len(data) >= off+2 && binary.BigEndian.Uint16(data[off:]) > 0
 }
 
 // ElapsedMS returns the elapsed time in milliseconds since startNs

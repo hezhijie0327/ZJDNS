@@ -27,7 +27,7 @@ func (s *Server) handleDNSRequest(w dns.ResponseWriter, req *dns.Msg) {
 	default:
 	}
 
-	clientIP := net.ParseIP(dnsutil.RemoteIP(w))
+	clientIP := remoteClientIP(w)
 
 	response := s.handler.ServeDNS(req, &edns.RequestMeta{ClientIP: clientIP, Protocol: config.ProtoUDP})
 	if response == req { //nolint:revive // identity guard: ServeDNS must never return the request
@@ -80,6 +80,22 @@ func (s *Server) handleDNSRequest(w dns.ResponseWriter, req *dns.Msg) {
 		}
 		pool.DefaultMessage.Put(response)
 	}
+}
+
+// remoteClientIP extracts the client IP from the writer's typed address.
+// The string form (dnsutil.RemoteIP → net.ParseIP) round-trips the address
+// through two allocations on a path that runs for every datagram; the typed
+// address already carries the IP.  Exotic writers fall back to the string
+// parse.  The returned IP aliases the writer's address (read-only
+// downstream: ACL, zone tags, journal).
+func remoteClientIP(w dns.ResponseWriter) net.IP {
+	switch a := w.RemoteAddr().(type) {
+	case *net.UDPAddr:
+		return a.IP
+	case *net.TCPAddr:
+		return a.IP
+	}
+	return net.ParseIP(dnsutil.RemoteIP(w))
 }
 
 // truncateWireStaged shrinks an over-budget packed response by dropping

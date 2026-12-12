@@ -7,6 +7,9 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
+// algoSignalSink keeps the parse result reachable across the allocation probe.
+var algoSignalSink *AlgoSignal
+
 func TestParseAlgoSignal(t *testing.T) {
 	if ParseAlgoSignal(nil) != nil {
 		t.Error("nil message must yield no signal")
@@ -60,3 +63,21 @@ func TestAttachAlgoSignal(t *testing.T) {
 		t.Fatalf("empty signal attached %d options, want 0", len(msg2.Pseudo))
 	}
 }
+
+// TestParseAlgoSignal_NoOptionsAllocFree pins the hot-path contract: a
+// query without DAU/DHU/N3U must not allocate — the eager `var sig` form
+// heap-allocated the struct on every query (escape analysis: "moved to
+// heap"), ~100 B per query at the profile's 13% alloc share.
+func TestParseAlgoSignal_NoOptionsAllocFree(t *testing.T) {
+	msg := &dns.Msg{Pseudo: []dns.RR{&dns.OPT{}}}
+	// The noinline wrapper + package sink keep the returned value escaping,
+	// so the eager `var sig` form's unconditional heap allocation cannot be
+	// optimized away (a plain discarded call is dead-code-eliminated and
+	// would read 0 allocs on the unfixed code too).
+	if allocs := testing.AllocsPerRun(100, func() { algoSignalSink = algoSignalEscape(msg) }); allocs != 0 {
+		t.Fatalf("ParseAlgoSignal allocated %.0f times for an option-free query, want 0", allocs)
+	}
+}
+
+//go:noinline
+func algoSignalEscape(msg *dns.Msg) *AlgoSignal { return ParseAlgoSignal(msg) }

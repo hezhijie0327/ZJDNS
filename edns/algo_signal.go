@@ -13,26 +13,35 @@ type AlgoSignal struct {
 }
 
 // ParseAlgoSignal extracts the DAU/DHU/N3U options from a query's pseudo
-// section; nil when the query carries none of them.
+// section; nil when the query carries none of them.  The struct is built
+// lazily — declared up front it escapes and costs one heap allocation on
+// every query, including the overwhelming majority that carry no such
+// option (pinned by TestParseAlgoSignal_NoOptionsAllocFree).
 func ParseAlgoSignal(msg *dns.Msg) *AlgoSignal {
 	if msg == nil {
 		return nil
 	}
-	var sig AlgoSignal
+	var sig *AlgoSignal
 	for _, o := range msg.Pseudo {
 		switch v := o.(type) {
 		case *dns.DAU:
+			if sig == nil {
+				sig = new(AlgoSignal)
+			}
 			sig.DAU = append(sig.DAU, v.AlgCode...)
 		case *dns.DHU:
+			if sig == nil {
+				sig = new(AlgoSignal)
+			}
 			sig.DHU = append(sig.DHU, v.AlgCode...)
 		case *dns.N3U:
+			if sig == nil {
+				sig = new(AlgoSignal)
+			}
 			sig.N3U = append(sig.N3U, v.AlgCode...)
 		}
 	}
-	if sig.DAU == nil && sig.DHU == nil && sig.N3U == nil {
-		return nil
-	}
-	return &sig
+	return sig
 }
 
 // AttachAlgoSignal copies the downstream client's RFC 6975 options onto an

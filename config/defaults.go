@@ -1,6 +1,9 @@
 package config
 
-import "time"
+import (
+	"runtime"
+	"time"
+)
 
 // =============================================================================
 // Ports & Paths — listener ports and HTTP endpoint paths.
@@ -106,16 +109,6 @@ const (
 	// hundreds-range absorbs ordinary load without diverting saturated
 	// packets into the CPU-heavy SERVFAIL path.
 	DefaultServerGoroutineLimit = 256
-
-	// DefaultUDPDispatchShards is the shared-port UDP dispatch fan-out:
-	// SO_REUSEPORT lets each shard bind the same port and the kernel hashes
-	// every flow (4-tuple) to exactly one shard, so per-client packet
-	// affinity holds while the single-goroutine ReadFromUDP loop — the
-	// shared-port throughput ceiling — parallelises.  Each shard duplicates
-	// the per-protocol demux state; the per-client admission semaphore is
-	// shared, keeping the global flood bound.  Platforms without
-	// SO_REUSEPORT (Windows) collapse to one shard.
-	DefaultUDPDispatchShards = 4
 
 	DefaultTransportMax          = 64
 	DefaultQUICConfigCacheSize   = 128 // max cached QUIC configs (LRU)
@@ -348,3 +341,15 @@ var DefaultRelayAllowPorts = []int{443}
 // (RFC 9230 targets are HTTPS endpoints; the anonymized DNSCrypt relay
 // applies the same list).
 var DefaultODoHRelayAllowPorts = DefaultRelayAllowPorts
+
+// DefaultUDPDispatchShards is the shared-port UDP dispatch fan-out:
+// SO_REUSEPORT lets each shard bind the same port and the kernel hashes
+// every flow (4-tuple) to exactly one shard, so per-client packet
+// affinity holds while the single-goroutine ReadFromUDP loop — the
+// shared-port throughput ceiling — parallelises.  Each shard duplicates
+// the per-protocol demux state; the per-client admission semaphore is
+// shared, keeping the global flood bound.  Platforms without
+// SO_REUSEPORT (Windows) collapse to one shard.  Scaled by core count
+// (capped at 32): a fixed small count caps the receive parallelism on
+// large hosts, a fixed large one wastes sockets on small hosts.
+var DefaultUDPDispatchShards = min(runtime.NumCPU(), 32)
