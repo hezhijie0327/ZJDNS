@@ -55,10 +55,10 @@ func XchachaSharedKey(secretKey, publicKey [x25519.Size]byte) (sharedKey [Xchach
 // key must be XchachaKeySize bytes long.
 func XchachaSeal(out, nonce, message, key []byte) (res []byte, err error) {
 	if len(nonce) != XchachaNonceSize {
-		return nil, errors.New("dnscrypt: unsupported nonce size")
+		return nil, errors.New("unsupported nonce size")
 	}
 	if len(key) != XchachaKeySize {
-		return nil, errors.New("dnscrypt: unsupported key size")
+		return nil, errors.New("unsupported key size")
 	}
 
 	var firstBlock [XchachaBlockSize]byte
@@ -101,10 +101,10 @@ func XchachaSeal(out, nonce, message, key []byte) (res []byte, err error) {
 // nonce must be XchachaNonceSize bytes, key must be XchachaKeySize bytes.
 func XchachaOpen(out, nonce, ciphertext, key []byte) (res []byte, err error) {
 	if len(nonce) != XchachaNonceSize {
-		return nil, errors.New("dnscrypt: unsupported nonce size")
+		return nil, errors.New("unsupported nonce size")
 	}
 	if len(key) != XchachaKeySize {
-		return nil, errors.New("dnscrypt: unsupported key size")
+		return nil, errors.New("unsupported key size")
 	}
 	if len(ciphertext) < poly1305.TagSize {
 		return nil, errCipherTextTooShort

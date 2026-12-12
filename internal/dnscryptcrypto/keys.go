@@ -23,7 +23,7 @@ func HexDecodeKey(str string) ([]byte, error) {
 	if strings.Contains(str, ":") {
 		for part := range strings.SplitSeq(str, ":") {
 			if len(part) != 2 {
-				return nil, fmt.Errorf("dnscrypt: key colons must separate byte pairs, got %q", str)
+				return nil, fmt.Errorf("key colons must separate byte pairs, got %q", str)
 			}
 		}
 	}

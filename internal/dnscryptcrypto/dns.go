@@ -72,7 +72,7 @@ func DNSSize(proto string, r *dns.Msg) int {
 // to prevent goroutine leaks on unresponsive peers.
 func ReadPrefixed(conn net.Conn) (b []byte, err error) {
 	if conn == nil {
-		return nil, errors.New("dnscrypt: nil connection")
+		return nil, errors.New("nil connection")
 	}
 	var l [2]byte
 	_, err = io.ReadFull(conn, l[:])
@@ -100,7 +100,7 @@ func ReadPrefixed(conn net.Conn) (b []byte, err error) {
 // to prevent goroutine leaks on unresponsive peers.
 func WritePrefixed(b []byte, conn net.Conn) (err error) {
 	if conn == nil {
-		return errors.New("dnscrypt: nil connection")
+		return errors.New("nil connection")
 	}
 	var l [2]byte
 	if len(b) > dns.MaxMsgSize {

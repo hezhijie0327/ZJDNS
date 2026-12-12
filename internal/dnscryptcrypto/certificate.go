@@ -183,7 +183,7 @@ func (c *Certificate) MarshalBinary() (serialized []byte, err error) {
 func (c *Certificate) marshalPQ() ([]byte, error) {
 	if len(c.PqPublicKey) != PQPublicKeySize {
 		// Never emit a structurally valid cert with a broken X-Wing key.
-		return nil, fmt.Errorf("dnscrypt: PQ public key must be %d bytes, got %d", PQPublicKeySize, len(c.PqPublicKey))
+		return nil, fmt.Errorf("PQ public key must be %d bytes, got %d", PQPublicKeySize, len(c.PqPublicKey))
 	}
 	serialized := make([]byte, PQCertByteLength)
 	copy(serialized[CertMagicOff:CertMagicOff+CertMagicLen], CertMagic[:])

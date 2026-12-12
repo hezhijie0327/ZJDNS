@@ -66,7 +66,7 @@ func PadTCP(packet []byte) (padded []byte, err error) {
 // pad7816_within() semantics).  maxLen <= 0 means unbounded (TCP path).
 func PadResponse(packet []byte, sharedKey *[SharedKeySize]byte, clientNonce []byte, maxLen int) ([]byte, error) {
 	if sharedKey == nil {
-		return nil, errors.New("dnscrypt: nil shared key")
+		return nil, errors.New("nil shared key")
 	}
 	if maxLen > 0 && len(packet) >= maxLen {
 		return nil, ErrNoRoomForPadding
@@ -148,7 +148,7 @@ func ComputeSharedKey(
 	publicKey *[KeySize]byte,
 ) (sharedKey [SharedKeySize]byte, err error) {
 	if secretKey == nil || publicKey == nil {
-		return [SharedKeySize]byte{}, errors.New("dnscrypt: nil key parameter")
+		return [SharedKeySize]byte{}, errors.New("nil key parameter")
 	}
 	switch cryptoConstruction {
 	case XChacha20Poly1305:
