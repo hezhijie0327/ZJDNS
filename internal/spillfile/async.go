@@ -82,20 +82,32 @@ func (w *AsyncWriter) Enqueue(key string, ts int64, ttl int, validated bool, wir
 
 // loop is the single drain goroutine.
 func (w *AsyncWriter) loop() {
-	defer zdnsutil.HandlePanic("spill async writer")
 	defer close(w.done)
 	for req := range w.ch {
-		if req.barrier != nil {
-			close(req.barrier)
-			continue
-		}
-		if err := w.store.Put(req.key, req.ts, req.ttl, req.validated, req.wire); err != nil {
-			// Sampled Warn: persistence loss must be visible at the default
-			// level, but disk-full fires at full eviction rate — first and
-			// then every 1024th failure.
-			if n := w.failed.Add(1); n == 1 || n%1024 == 0 {
-				log.Warnf("CACHE: spill write failed: %v (failures=%d, queue-drops=%d) — disk tier degraded", err, n, w.dropped.Load())
-			}
+		w.process(req)
+	}
+}
+
+// process handles one write under a per-request recover: a panic on one
+// corrupted record must not kill the drain goroutine — a dead loop leaves
+// closed=false while Enqueue keeps succeeding into a queue nobody drains
+// (silent drops once full, Drain barriers stuck on ctx).  HandlePanic
+// samples the report (first Warn, repeats Debug).
+func (w *AsyncWriter) process(req putRequest) {
+	defer zdnsutil.HandlePanic("spill async writer")
+	if req.barrier != nil {
+		// The barrier proves everything before it was handed to the store —
+		// close it on the way out so a panicking barrierless predecessor's
+		// recovery (same-loop, next request) has happened first.
+		close(req.barrier)
+		return
+	}
+	if err := w.store.Put(req.key, req.ts, req.ttl, req.validated, req.wire); err != nil {
+		// Sampled Warn: persistence loss must be visible at the default
+		// level, but disk-full fires at full eviction rate — first and
+		// then every 1024th failure.
+		if n := w.failed.Add(1); n == 1 || n%1024 == 0 {
+			log.Warnf("CACHE: spill write failed: %v (failures=%d, queue-drops=%d) — disk tier degraded", err, n, w.dropped.Load())
 		}
 	}
 }

@@ -233,6 +233,8 @@ func (w *Writer) Drain(ctx context.Context) {
 
 // Dropped reports how many writes across all namespaces overflowed the
 // shared queue so far.
+func (w *Writer) Dropped() int64 { return w.inner.Dropped() }
+
 // splitNsKey splits a stored key back into namespace and module key: the
 // first nsSep is the boundary (namespace names never contain nsSep).  ok is
 // false for keys without a valid prefix.
