@@ -646,7 +646,7 @@ func (c *CryptoValidator) verifyDNSKEYSetWithBudget(dnskeys, trusted []*dns.DNSK
 // records behind a validated denial (or wildcard expansion) — the input
 // RFC 8198 aggressive negative caching needs, since the raw authority section
 // may hold unverified extras.
-func (c *CryptoValidator) IsResponseValid(response *dns.Msg, zonename string, verifiedDNSKEYs []*dns.DNSKEY) (validated, adSuppressed bool, proof []dns.RR, err error) {
+func (c *CryptoValidator) IsResponseValid(response *dns.Msg, verifiedDNSKEYs []*dns.DNSKEY) (validated, adSuppressed bool, proof []dns.RR, err error) {
 	if response == nil || len(verifiedDNSKEYs) == 0 {
 		return false, false, nil, nil
 	}

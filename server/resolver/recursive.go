@@ -487,7 +487,7 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		// the parent zone (the zone that published the delegation),
 		// not the delegated-to zone.
 		//
-		// RFC 1034 §5.3.2 step 3: a referral must name a zone strictly
+		// RFC 1034 §5.3.3 step 3: a referral must name a zone strictly
 		// closer to the answer.  An authority referring to a SHALLOWER
 		// zone (misconfigured or hostile) resets the walk with no
 		// progress guarantee — the referral machinery (DNSKEY prefetch,

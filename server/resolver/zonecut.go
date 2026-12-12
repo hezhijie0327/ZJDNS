@@ -313,7 +313,7 @@ func (r *Recursive) resolveZoneCut(ctx context.Context, response *dns.Msg, names
 	// call site.  The delegation still resolves (the walk's caller treats
 	// the insecure cut as resolvable), but a suppressed proof must not
 	// surface as a validated one.
-	validated, adSuppressed, _, valErr := crypto.IsResponseValid(response, childZone, dnskeyRecords)
+	validated, adSuppressed, _, valErr := crypto.IsResponseValid(response, dnskeyRecords)
 	if adSuppressed {
 		validated = false
 	}

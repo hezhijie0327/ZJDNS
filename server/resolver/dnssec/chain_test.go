@@ -290,7 +290,7 @@ func TestValidateResponse_WildcardExpansionProof(t *testing.T) {
 	}
 
 	// Recursive IsResponseValid shares the same wildcard expansion proof guard.
-	if v, _, _, err := env.cv.IsResponseValid(makeResponse("a.child.", dns.TypeA, dns.RcodeSuccess, wcAnswer, nil), "child.", []*dns.DNSKEY{env.child.zsk}); v || !errors.Is(err, ErrWildcardUnproven) {
+	if v, _, _, err := env.cv.IsResponseValid(makeResponse("a.child.", dns.TypeA, dns.RcodeSuccess, wcAnswer, nil), []*dns.DNSKEY{env.child.zsk}); v || !errors.Is(err, ErrWildcardUnproven) {
 		t.Fatalf("IsResponseValid unproven wildcard: valid=%t err=%v, want false/ErrWildcardUnproven", v, err)
 	}
 
@@ -300,7 +300,7 @@ func TestValidateResponse_WildcardExpansionProof(t *testing.T) {
 	if resOK.Status != ChainSecure || resOK.ADSuppressed {
 		t.Fatalf("proven NSEC wildcard: status=%d adSuppressed=%t err=%v, want ChainSecure/false", resOK.Status, resOK.ADSuppressed, resOK.Err)
 	}
-	if v, sup, _, err := env.cv.IsResponseValid(makeResponse("a.child.", dns.TypeA, dns.RcodeSuccess, env.child.signedWildcardA(t, "*.child.", "a.child.", "192.0.2.10"), ns), "child.", []*dns.DNSKEY{env.child.zsk}); !v || sup || err != nil {
+	if v, sup, _, err := env.cv.IsResponseValid(makeResponse("a.child.", dns.TypeA, dns.RcodeSuccess, env.child.signedWildcardA(t, "*.child.", "a.child.", "192.0.2.10"), ns), []*dns.DNSKEY{env.child.zsk}); !v || sup || err != nil {
 		t.Fatalf("IsResponseValid proven NSEC wildcard: valid=%t sup=%t err=%v, want true/false/nil", v, sup, err)
 	}
 
@@ -340,7 +340,7 @@ func TestValidateResponse_KeyTrapLimits(t *testing.T) {
 	for i := range dupKeys {
 		dupKeys[i] = env.child.zsk
 	}
-	if _, _, _, err := env.cv.IsResponseValid(makeResponse("www.child.", dns.TypeA, dns.RcodeSuccess, ans, nil), "child.", dupKeys); !errors.Is(err, ErrLimitExceeded) {
+	if _, _, _, err := env.cv.IsResponseValid(makeResponse("www.child.", dns.TypeA, dns.RcodeSuccess, ans, nil), dupKeys); !errors.Is(err, ErrLimitExceeded) {
 		t.Fatalf("IsResponseValid KeyTrap: err=%v, want ErrLimitExceeded", err)
 	}
 
@@ -499,7 +499,7 @@ func TestIsAnswerSectionValid_KeyTagCollision(t *testing.T) {
 	sig := signRRset([]dns.RR{a}, zone, realPriv, realKey.KeyTag(), realKey.Algorithm)
 
 	resp := makeResponse("www."+zone, dns.TypeA, dns.RcodeSuccess, []dns.RR{a, sig}, nil)
-	valid, _, _, err := cv.IsResponseValid(resp, zone, []*dns.DNSKEY{realKey, &sameTagOtherAlg})
+	valid, _, _, err := cv.IsResponseValid(resp, []*dns.DNSKEY{realKey, &sameTagOtherAlg})
 	if err != nil || !valid {
 		t.Fatalf("key tag collision broke validation: valid=%t err=%v (keytag1=%d keytag2=%d)", valid, err, realKey.KeyTag(), sameTagOtherAlg.KeyTag())
 	}

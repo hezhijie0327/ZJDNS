@@ -320,12 +320,12 @@ const (
 	DefaultSplitguardMaxSegSize        = 4                      // max bytes per TCP segment (random [1,N] to avoid fingerprinting)
 	DefaultQUICSecondQueryProbeTimeout = 100 * time.Millisecond // DoQ: probe for a second query on the same stream (RFC 9250 §4.3.3)
 
-	// DefaultCapsGuardWarnEvery samples the CapsGuard (0x20) echo-mismatch
-	// debug log — the check sits on the per-query hot path and a spoofing
-	// attacker can trigger it at will, so only every Nth mismatch is logged
-	// (draft-vixie-dnsext-dns0x20-00 §5.3 still wants the mismatch
-	// observable for operations).
-	DefaultCapsGuardWarnEvery = 100
+	// DefaultCapsGuardMismatchLogEvery samples the CapsGuard (0x20)
+	// echo-mismatch Debug log — the check sits on the per-query hot path
+	// and a spoofing attacker can trigger it at will, so the sampled report
+	// stays Debug and only every Nth mismatch logs (draft-vixie-dnsext-
+	// dns0x20-00 §5.3 still wants the mismatch observable for operations).
+	DefaultCapsGuardMismatchLogEvery = 100
 
 	// DefaultECSMismatchWarnEvery samples the ECS response-mismatch Warn —
 	// a consistently mismatching upstream triggers it at full query rate.

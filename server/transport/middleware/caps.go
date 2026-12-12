@@ -34,9 +34,9 @@ type downgradeStat struct {
 type CapsGuard struct {
 	next transport.Transport
 
-	// mismatches counts echo mismatches for warn-log sampling
-	// (config.DefaultCapsGuardWarnEvery) — the mismatch path is
-	// attacker-triggerable, so Warn must not fire per query.
+	// mismatches counts echo mismatches for sampled-Debug logging
+	// (config.DefaultCapsGuardMismatchLogEvery) — the mismatch path is
+	// attacker-triggerable, so it must not log per query.
 	mismatches atomic.Uint64
 
 	// downgrades tracks per-address 0x20 mismatch counts: once an address
@@ -183,9 +183,9 @@ func (m *CapsGuard) Exchange(ctx context.Context, q *transport.Query) (*transpor
 		}
 		// The mismatch path is attacker-triggerable — Debug only: a loaded
 		// recursive walk against non-0x20-compliant authorities would
-		// otherwise log Warn per upstream (mismatch counts stay observable
-		// at Debug for operations, draft-vixie-dnsext-dns0x20-00 §5.3).
-		if n := m.mismatches.Add(1); n%config.DefaultCapsGuardWarnEvery == 1 {
+		// otherwise log per upstream (the sampled Debug keeps mismatches
+		// observable for operations, draft-vixie-dnsext-dns0x20-00 §5.3).
+		if n := m.mismatches.Add(1); n%config.DefaultCapsGuardMismatchLogEvery == 1 {
 			if log.IsDebug() {
 				log.Debugf("SECURITY: upstream %s does not echo 0x20-cased questions (mismatch #%d, e.g. %s) — unrandomized retries serve as fallback", server.Address, n, original)
 			}

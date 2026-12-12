@@ -161,8 +161,7 @@ func (s *Server) HandleHTTP3FromPacketConn(pc net.PacketConn) error {
 func (s *Server) HandleDTLSFromPacketListener(pl dtlsnet.PacketListener) error {
 	listener, err := dtls.NewListener(pl,
 		// Dual-stack [1.2,1.3], matching the dedicated-port DTLS listener —
-		// the pion HRR deadlock is fixed upstream (see startDTLSServer for
-		// the verification history).
+		// the pion HRR deadlock is fixed upstream.
 		dtls.WithMinVersion(protocol.Version1_2),
 		dtls.WithMaxVersion(protocol.Version1_3),
 		dtls.WithCertificates(s.stdCert),

@@ -226,7 +226,7 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 				retryCancel()
 			}
 			if result.Error == nil && result.Response != nil {
-				// RFC 5452 §9.3: reject responses that do not echo the query's
+				// RFC 5452 §9.1: reject responses that do not echo the query's
 				// question — a replayed signed response for a different name
 				// in the same zone would otherwise validate and poison the
 				// cache.
@@ -240,7 +240,7 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 				rcode := result.Response.Rcode
 
 				if rcode == dns.RcodeNameError && len(result.Response.Answer) > 0 && !result.Response.Authoritative {
-					// RFC 6604 §3: NXDOMAIN may include CNAME/DNAME records
+					// RFC 6604 §1: NXDOMAIN may include CNAME/DNAME records
 					// when the original query name is an alias whose target
 					// does not exist. Only reject when non-alias answer records
 					// are present — those indicate data injection.
@@ -596,7 +596,7 @@ func (r *Recursive) retryWithoutEDNS(ctx context.Context, resultChan chan<- nsRe
 	if retryResult.Response == nil {
 		return
 	}
-	// RFC 5452 §9.3: same question-echo gate as the main path.
+	// RFC 5452 §9.1: same question-echo gate as the main path.
 	if !responseEchoesQuestion(retryResult.Response, question) {
 		if log.IsDebug() {
 			log.Debugf("RECURSION: ns=%s FORMERR retry question echo mismatch for %s %s", server.Address, question.Name, dns.TypeToString[question.Qtype])

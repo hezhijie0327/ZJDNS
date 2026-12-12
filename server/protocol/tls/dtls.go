@@ -32,8 +32,7 @@ func (s *Server) startDTLSServer() error {
 		listener, err := dtls.ListenAddr("udp", udpAddr,
 			// Dual-stack [1.2,1.3]: the pion dual-stack server HRR deadlock
 			// (Flight 0 could not complete the HelloRetryRequest exchange with a
-			// client still in version negotiation) was fixed upstream before
-			// v3.1.3-0.20260907; re-verified 2026-09-19 with a dual-stack probe —
+			// client still in version negotiation) is fixed upstream —
 			// {dual-stack, pure-1.2, pure-1.3} clients all complete against a
 			// dual-stack server. Pure-1.2 clients (e.g. RouteDNS) need the 1.2
 			// floor; our upstream client is dual-stack (RFC 9147 §4.2.2).

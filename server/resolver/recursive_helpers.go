@@ -211,7 +211,7 @@ func (r *Recursive) validateNODATAWithNSEC(ctx context.Context, response *dns.Ms
 		r.ensureZoneDNSKEYs(ctx, nameservers, currentDomain, chain)
 	}
 	if len(chain.zoneDNSKEYs) > 0 {
-		nsecValidated, nsecADSuppressed, proof, valErr := r.resolver.validator.Crypto.IsResponseValid(response, currentDomain, chain.zoneDNSKEYs)
+		nsecValidated, nsecADSuppressed, proof, valErr := r.resolver.validator.Crypto.IsResponseValid(response, chain.zoneDNSKEYs)
 		if valErr != nil {
 			if log.IsDebug() {
 				log.Debugf("SECURITY: NSEC validation failed for %s: %v", currentDomain, valErr)

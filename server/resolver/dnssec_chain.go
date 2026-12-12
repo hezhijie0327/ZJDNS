@@ -126,7 +126,7 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 
 				// Now verify the answer with the newly verified keys
 				if len(response.Answer) > 0 {
-					validated, adSuppressed, _, valErr := crypto.IsResponseValid(response, currentDomain, dnskeyRecords)
+					validated, adSuppressed, _, valErr := crypto.IsResponseValid(response, dnskeyRecords)
 					if valErr != nil {
 						if log.IsDebug() {
 							log.Debugf("SECURITY: response validation failed for %s: %v", currentDomain, valErr)
@@ -163,7 +163,7 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 
 			// Now verify the answer with the newly verified keys
 			if len(response.Answer) > 0 {
-				validated, adSuppressed, _, valErr := crypto.IsResponseValid(response, currentDomain, dnskeyRecords)
+				validated, adSuppressed, _, valErr := crypto.IsResponseValid(response, dnskeyRecords)
 				if valErr != nil {
 					if log.IsDebug() {
 						log.Debugf("SECURITY: response validation failed for %s: %v", currentDomain, valErr)
@@ -237,7 +237,7 @@ func (r *Recursive) verifyResponseOnce(chain *dnssecChain, response *dns.Msg, cu
 	if m := chain.verifyMemo; m.response == response && sameKeySlice(m.keys, keys) {
 		return m.valid, m.adSuppressed, m.err
 	}
-	cryptoValid, cryptoADSuppressed, _, cryptoErr := r.resolver.validator.Crypto.IsResponseValid(response, currentDomain, keys)
+	cryptoValid, cryptoADSuppressed, _, cryptoErr := r.resolver.validator.Crypto.IsResponseValid(response, keys)
 	valid, adSuppressed, err = cryptoValid, cryptoADSuppressed, cryptoErr
 	// RFC 5155 §9.2 / RFC 4035 §3.2.3: adSuppressed leaves valid true — the
 	// proof verified; only the AD bit is ineligible (the response builder's
@@ -330,7 +330,7 @@ func (r *Recursive) tryRRSIGRetry(ctx context.Context, response *dns.Msg, namese
 	}
 	defer pool.DefaultMessage.Put(retryResp)
 
-	retryValidated, retryADSuppressed, _, retryValErr := r.resolver.validator.Crypto.IsResponseValid(retryResp, currentDomain, verifiedKeys)
+	retryValidated, retryADSuppressed, _, retryValErr := r.resolver.validator.Crypto.IsResponseValid(retryResp, verifiedKeys)
 	if retryValErr != nil || !retryValidated {
 		if log.IsDebug() {
 			if retryValErr != nil {

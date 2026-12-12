@@ -79,6 +79,6 @@ func BenchmarkIsResponseValid(b *testing.B) {
 	keys := []*dns.DNSKEY{ksk}
 	b.ResetTimer()
 	for b.Loop() {
-		_, _, _, _ = cv.IsResponseValid(msg, zone, keys)
+		_, _, _, _ = cv.IsResponseValid(msg, keys)
 	}
 }

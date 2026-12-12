@@ -41,7 +41,7 @@ type Service struct {
 // familyState is one transport family's resolved endpoint: serving mode,
 // normalized paths, and the relay forwarding policy.  Read-only after New.
 // relayTargets is the family's compiled destination gate
-// (config.RelayPolicy.Compile) — address classes, blacklisted_ips and the
+// (config.RelayPolicy.Compile) — address classes, the addresses.deny list and the
 // port allowlist, one vocabulary with the anonymized DNSCrypt relay.
 type familyState struct {
 	proto       string // config.ProtoODOH / ProtoODOH3 / ProtoODOHTLCP — RequestMeta tag
@@ -54,7 +54,7 @@ type familyState struct {
 	configsPath string
 	// relayTargets is the family's compiled relay destination gate (nil on
 	// a target-only family, where nothing consults it): the address-class
-	// gate, the blacklisted_ips deny list and the fail-closed port
+	// gate, the addresses.deny list and the fail-closed port
 	// allowlist in one shared compiled form.
 	relayTargets *config.CompiledRelayPolicy
 	// relaySkipTLSVerify disables target certificate verification on the

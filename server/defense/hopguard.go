@@ -329,6 +329,12 @@ func (h *HopGuard) FeedRejected(serverIP string, observed uint8) {
 	if log.NowUnixNano()-st.lastRebuild > hopGuardRebuildIntervalNanos {
 		st.lastRebuild = log.NowUnixNano()
 		rebuildTrusted(st)
+		// A disarm through the rejected-path rebuild re-enters learning —
+		// reset the sample cadence counter like Feed's own disarm does, or
+		// the first arming rebuild waits on a stale count.
+		if v := st.view.Load(); v != nil && len(v.trusted) == 0 {
+			st.samples = 0
+		}
 	}
 }
 

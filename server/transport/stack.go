@@ -175,7 +175,9 @@ func (s *Stack) Close() {
 	if s.proxyDialers != nil {
 		// The dialers are closed by this Range.
 		s.proxyDialers.Range(func(key string, d proxy.Dialer) bool {
-			_ = d.(proxy.Closer).Close()
+			if cl, ok := d.(proxy.Closer); ok {
+				_ = cl.Close()
+			}
 			return true
 		})
 	}
@@ -206,11 +208,11 @@ func (s *Stack) ExecuteQuery(ctx context.Context, msg *dns.Msg, server *config.U
 
 	if result.Error != nil {
 		if log.IsDebug() {
-			log.Debugf("UPSTREAM: query failed for %s via %s (%s) in %v: %v", server.Address, server.Address, result.Protocol, result.Duration, result.Error)
+			log.Debugf("UPSTREAM: query failed for %s via %s in %v: %v", server.Address, result.Protocol, result.Duration, result.Error)
 		}
 	} else if result.Response != nil {
 		if log.IsDebug() {
-			log.Debugf("UPSTREAM: success for %s via %s (%s) in %v, rcode=%s, answer=%d", server.Address, server.Address, result.Protocol, result.Duration, dns.RcodeToString[result.Response.Rcode], len(result.Response.Answer))
+			log.Debugf("UPSTREAM: success for %s via %s in %v, rcode=%s, answer=%d", server.Address, result.Protocol, result.Duration, dns.RcodeToString[result.Response.Rcode], len(result.Response.Answer))
 		}
 	}
 

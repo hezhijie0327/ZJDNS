@@ -26,10 +26,6 @@ type cacheEntry struct {
 	// to the entry's address family; 0 = authoritative silent (general
 	// within the queried prefix).
 	scope uint8
-	// compact marks an NXDOMAIN restored from a compact answer's NXNAME
-	// signal (RFC 9824 §5.1) — non-CO clients get it as NODATA.
-	compact bool
-
 	// sorted caches the latency-sorted wire for A/AAAA entries so every
 	// cache hit skips the Unpack + sort + maps; rebuilt whenever the
 	// latency-table generation moves.  The offsets copy is NOT pool-owned —
@@ -510,7 +506,7 @@ func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSO
 
 	// ── Synchronous memory write ───────────────────────────────────────────
 	// Set is immediately visible to Get — no async layer needed.
-	s.entries.Set(key, &cacheEntry{msgWire: msgWire, ts: now, ttl: entryTTL, validated: validated, scope: scope, compact: meta.CompactRestored})
+	s.entries.Set(key, &cacheEntry{msgWire: msgWire, ts: now, ttl: entryTTL, validated: validated, scope: scope})
 }
 
 // ── Set-path helpers ──────────────────────────────────────────────────────

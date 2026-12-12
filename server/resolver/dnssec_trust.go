@@ -191,7 +191,7 @@ func (r *Recursive) verifyNoDSInParent(ctx context.Context, nameservers []string
 		return false, true
 	}
 
-	validated, _, _, valErr := crypto.IsResponseValid(resp, childZone, chain.zoneDNSKEYs) // trust decision: AD suppression is irrelevant here
+	validated, _, _, valErr := crypto.IsResponseValid(resp, chain.zoneDNSKEYs) // trust decision: AD suppression is irrelevant here
 	if valErr != nil {
 		if log.IsDebug() {
 			log.Debugf("SECURITY: no-DS denial verification failed for %s: %v", childZone, valErr)

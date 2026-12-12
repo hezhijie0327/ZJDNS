@@ -56,12 +56,12 @@ func ClientIPFromAddr(addr net.Addr) net.IP {
 	}
 }
 
-// ParseIPNets parses network entries (CIDR blocks or bare IPs) into
-// networks.  A bare IPv4 becomes /32, a bare IPv6 /128.  Empty entries
+// ParseIPNets parses network entrys (CIDR blocks or bare IPs) into
+// networks.  A bare IPv4 becomes /32, a bare IPv6 /128.  Empty entrys
 // are skipped.  Shared by trusted_proxies and ACL list parsing.
-func ParseIPNets(entries []string) ([]*net.IPNet, error) {
-	nets := make([]*net.IPNet, 0, len(entries))
-	for i, entry := range entries {
+func ParseIPNets(entrys []string) ([]*net.IPNet, error) {
+	nets := make([]*net.IPNet, 0, len(entrys))
+	for i, entry := range entrys {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue
@@ -125,9 +125,9 @@ func ClientIPFromProxyHeaders(remoteIP net.IP, trusted []*net.IPNet, header http
 		}
 	}
 	if xff := header.Get(HeaderXForwardedFor); xff != "" {
-		entries := strings.Split(xff, ",")
-		for _, entrie := range slices.Backward(entries) {
-			ip := parseHeaderIP(entrie)
+		entrys := strings.Split(xff, ",")
+		for _, entry := range slices.Backward(entrys) {
+			ip := parseHeaderIP(entry)
 			if ip == nil {
 				break
 			}

@@ -54,7 +54,7 @@ func familyFiltered(host string, keepV4, keepV6 bool) bool {
 }
 
 // responseEchoesQuestion verifies that a response echoes the query's question
-// section (RFC 5452 §9.3).  Without this check, an on-path attacker could
+// section (RFC 5452 §9.1).  Without this check, an on-path attacker could
 // replay a captured signed response for ANY name in the same zone: the DNSSEC
 // signatures cover the RRset, not the question, so the replayed data would
 // validate and poison the cache under a different name.

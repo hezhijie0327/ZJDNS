@@ -59,7 +59,7 @@ type relaySelfAddrs struct {
 // default — behavior is unchanged when the feature is off).
 type relayConfig struct {
 	// policy is the shared compiled destination gate (config.RelayPolicy.
-	// Compile) — address classes, blacklisted_ips and the port allowlist,
+	// Compile) — address classes, the deny list and the port allowlist,
 	// one vocabulary with the oDoH relay.
 	policy    *config.CompiledRelayPolicy
 	ownPort   uint16

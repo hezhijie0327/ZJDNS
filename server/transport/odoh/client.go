@@ -165,9 +165,6 @@ func ShouldRetryHTTP(err error) bool {
 		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ETIMEDOUT)
 }
 
-// shouldRetry reports whether err is a transport failure worth a fresh
-// client.  A builder that supplies no retryable predicate gets the shared
-// HTTP policy.
 // hopShouldRetry reports whether err is a transport failure worth a fresh
 // client.  A builder that supplies no retryable predicate gets the shared
 // HTTP policy.
