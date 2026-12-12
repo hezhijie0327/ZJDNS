@@ -35,8 +35,8 @@
 // any upstream is consulted, which reads as a 100% intercept regardless
 // of the guards.  `.zz` (unassigned, not in the registry) is safe.
 //
-// Runtime verification 2026-12-08 (WSL2 linux/amd64, loopback): baseline
-// 30/30 leaked, spoof+hop+caps guards 60/60 intercepted.
+// Acceptance shape: the no-guard baseline leaks every scenario; each
+// guard combination drives the leak count to zero (AUDIT §4.3).
 package main
 
 import (

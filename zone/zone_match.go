@@ -26,7 +26,10 @@ func (e *Evaluator) Evaluate(qname string, qtype, qclass uint16, matchedTags map
 	if qclass == 0 {
 		qclass = dns.ClassINET
 	}
-	if len(qname) > config.MaxDomainLength {
+	// The wire bound (255 octets, RFC 1035 §2.3.4) — a wire-legal name must
+	// still match zone rules; the presentation cap (253) would silently skip
+	// every rule for the longest valid names (miekg's unpack admits them).
+	if len(qname) > config.MaxWireDomainLength {
 		return Result{Rcode: dns.RcodeSuccess}
 	}
 

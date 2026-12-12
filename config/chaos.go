@@ -21,7 +21,7 @@ var DestructiveCHAOSEndpoints = []string{
 // introspection queries: id.server, hostname.bind, version.server, version.bind,
 // and per-table clearing endpoints.
 //
-// The .clear endpoints (cache/stats/ptr/latency/querylog/dnscrypt) are
+// The .clear endpoints (cache/stats/latency/querylog/dnscrypt) are
 // destructive and are gated to loopback clients in the Zone middleware —
 // operators can add their own rules for the same names, which take
 // precedence (see hasZoneRule). ruleset/zone rules are config-driven and
@@ -66,7 +66,6 @@ func addChaosRecord(cfg *ServerConfig) {
 		DefaultProjectName + ".whoami",
 		DefaultProjectName + ".stats",
 		DefaultProjectName + ".stats.rcode",
-		DefaultProjectName + ".ptr.clear",
 	}
 	for _, ep := range DestructiveCHAOSEndpoints {
 		names = append(names, DefaultProjectName+"."+ep)

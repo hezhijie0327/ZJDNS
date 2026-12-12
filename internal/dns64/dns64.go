@@ -41,6 +41,7 @@ var nonGlobalIPv4 = []netip.Prefix{
 	netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
 	netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2 (documentation)
 	netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3 (documentation)
+	netip.MustParsePrefix("192.88.99.0/24"),  // deprecated 6to4 relay anycast (RFC 7526)
 	netip.MustParsePrefix("240.0.0.0/4"),     // reserved
 }
 
@@ -119,7 +120,8 @@ func (s *Synthesizer) MapAddr(ip4 netip.Addr) netip.Addr {
 func (s *Synthesizer) Synthesize(
 	origAuthority, aAnswer, aAuthority, aAdditional []dns.RR,
 ) (answer, authority, additional []dns.RR) {
-	ttl := minTTL(aAnswer, soaTTL(origAuthority))
+	soa, hasSOA := soaTTL(origAuthority)
+	ttl := minTTL(aAnswer, soa, hasSOA)
 	answer = make([]dns.RR, 0, len(aAnswer))
 	for _, rr := range aAnswer {
 		aRec, ok := rr.(*dns.A)
@@ -142,21 +144,35 @@ func (s *Synthesizer) Synthesize(
 	return answer, aAuthority, aAdditional
 }
 
-func soaTTL(authority []dns.RR) uint32 {
+func soaTTL(authority []dns.RR) (uint32, bool) {
 	for _, rr := range authority {
 		if soa, ok := rr.(*dns.SOA); ok {
-			return soa.Hdr.TTL
+			return soa.Hdr.TTL, true
 		}
 	}
-	return maxSynTTL
+	return 0, false
 }
 
-func minTTL(answer []dns.RR, soaTTL uint32) uint32 {
-	ttl := soaTTL
+// minTTL applies RFC 6147 §5.1.7: the synthesized TTL is the minimum of the
+// A RRset's TTLs and the SOA TTL; the 600-second cap is sanctioned only for
+// the SOA-less fallback.
+func minTTL(answer []dns.RR, soa uint32, hasSOA bool) uint32 {
+	minA := uint32(0)
 	for _, rr := range answer {
-		if a, ok := rr.(*dns.A); ok && a.Hdr.TTL < soaTTL {
-			ttl = a.Hdr.TTL
+		if a, ok := rr.(*dns.A); ok {
+			if minA == 0 || a.Hdr.TTL < minA {
+				minA = a.Hdr.TTL
+			}
 		}
 	}
-	return min(ttl, maxSynTTL)
+	ttl := min(minA, maxSynTTL)
+	if hasSOA {
+		ttl = min(minA, soa)
+	}
+	if ttl == 0 {
+		// A zero-TTL A record must not synthesize a forever-cached AAAA —
+		// keep the answer uncacheable at the synthesis layer.
+		return 0
+	}
+	return ttl
 }

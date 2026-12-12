@@ -371,9 +371,16 @@ const (
 // =============================================================================
 
 const (
-	MaxDomainLength   = 253
-	MaxDNSMessageSize = 65535 // DNS wire format max message size (uint16 length prefix)
-	MaxPortNumber     = 65535 // TCP/UDP max port number
+	// MaxDomainLength is the presentation-form cap (RFC 1034 §3.1) — it
+	// feeds the EDE classification text; the wire bound below is the one
+	// the protocol enforces.
+	MaxDomainLength = 253
+	// MaxWireDomainLength is the wire-format bound (RFC 1035 §2.3.4): the
+	// longest name a matcher must still evaluate (miekg's unpack admits
+	// wire-255 names).
+	MaxWireDomainLength = 255
+	MaxDNSMessageSize   = 65535 // DNS wire format max message size (uint16 length prefix)
+	MaxPortNumber       = 65535 // TCP/UDP max port number
 
 	DefaultMaxCNAMEChain     = 16
 	DefaultMaxRecursionDepth = 16
