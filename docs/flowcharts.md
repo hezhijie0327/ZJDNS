@@ -422,6 +422,7 @@ graph TD
 > When a delegation has no DS, a **validated no-DS denial** (NSEC/NSEC3) marks it insecure rather than outright bogus;
 > CDS/CDNSKEY (RFC 7344) is tried only when the DS→DNSKEY match fails (offline KSK deployments).
 > Bogus → SERVFAIL only when `dnssec_enforce` is on.
+> The forwarding path validates locally too: `checkForwardDNSSEC` fetches DS/DNSKEY with CD=1 and verifies against the embedded anchors (the upstream's AD is never trusted).  A signed zone whose answer arrives without RRSIGs is EDE 10 with the "upstream strips DNSSEC records" hint, and a startup probe warns about such `dnssec_enforce` upstreams on every transport line.  Referral scope: an NS owner above the current zone is not a referral — the response falls through to the NODATA terminal.
 
 ## EDNS Processing Flow
 

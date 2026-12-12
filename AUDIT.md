@@ -52,6 +52,31 @@ The highest-yield entry points among the 20 audit dimensions (the grep command i
 - Every fix **comes with a regression test** (first prove the test fails before the fix); one commit per class of fix, subject line states the concrete fix; `fix: audit fixes` is forbidden.
 - Before committing: `go fix ./... && golangci-lint run && golangci-lint fmt` (zero warnings).
 
+### 3.1 Red-green discipline (every fix)
+
+- **Prove red first, against the pre-fix tree**: build a scratch worktree at the commit before the fix (`git worktree add /tmp/prev HEAD~1`, symlink `.patched`), copy the new test in, run it — the failure must carry the finding's signature (wrong verdict / EDE / alloc count), not merely "fails". A red that fails for another reason proves nothing.
+- **Mutation liveness — delete the line, the test must die**: for every test pinning a production change, revert that one line/hunk and re-run. A test that stays green pins nothing (two "pinned" fixes in the AD-suppression vertical survived deletion until a re-check caught them).
+- **Allocation probes need escape**: `testing.AllocsPerRun(func(){ _ = f(x) })` is dead-code-eliminated — the unfixed code also reads 0. Use a `//go:noinline` wrapper plus a package-level sink, or measure a real call path.
+- **Identity asserts for "must not re-run"**: to pin that a cache/re-parse path did not execute, hold the parsed object before the call and assert pointer identity after — a re-parse allocates a new one.
+- **Hermetic harness only**: scripted in-process peers (`fakeNSClient`-style maps), root hints overridden, no real-network fallback; a test that leaks to the network passes on the first run and hides the regression on the second.
+- **One commit per fix class** with red/green evidence and measured numbers in the body; a refactor never rides inside a fix commit.
+
+### 3.2 Adversarial re-check protocol (the convergence gate)
+
+Run each round as an **independent read-only agent with a hard budget** (10–25 tool calls, targeted packages + lint, never `go test ./...`) and state the finding bar up front: behaviour defect / doc-comment contradicting code / §5 pattern violation / broken test-lint gate. Style and speculation are not findings — that is what makes the counter converge.
+
+Per round:
+1. **Scope = every commit since the last clean round** — fixes, refactors, perf changes alike. A round that only reads the original finding is not a round (this audit's perf commit went unreviewed for three rounds because nobody re-scoped).
+2. **Behavioural delta first**: when a fix changes a verdict/flag/semantics, enumerate every consumer of the changed value (grep the literals that build the carrier, then the aggregation/merge/cache-meta funnel it flows through) and re-derive each under the NEW semantics. An un-fold re-opens every path the old fold closed (the DNAME harvest regression: consume scope must equal verification scope).
+3. **Construction-point sweep**: a propagated field is complete only when every literal constructing the carrier carries it — one missed terminal is HIGH, and the sweep is a grep, not a memory exercise.
+4. **Test honesty**: audit the new tests with the mutation check above, not just the production diff.
+5. **Doc-rot**: read the comments of every changed function — the classic is prose describing the removed cost ("one extra parse, an accepted cost") surviving the commit that removed it.
+6. **Machine-checkable sweeps beat eyeballing**: extract every backticked identifier from the docs and diff it against the source identifiers (caught `posturePorts`); grep every carrier literal for the propagated field.
+7. **Gates**: affected packages `-short` + lint, exit codes read directly (never `| tail`).
+8. **Counter**: any finding — doc-only included — resets the consecutive-clean counter; two consecutive clean rounds close.
+
+Hard-won specifics: a fix that itself touches shared code is subject to the next round's diff review — an un-fold that re-opened a harvest path was caught as a HIGH one round later, and comment rot introduced by a perf commit was caught by a later round; doc-only rounds still reset the counter; the re-check's own findings need the same red-green treatment and are re-checked by the following round.
+
 ## 4. Quality gates
 
 ### 4.1 Benchmark regression
@@ -71,7 +96,7 @@ go test -bench=. -short -benchtime=500ms -benchmem ./... \
 
 ### 4.2 E2E gate
 
-14 protocol-dedicated ports + 7 shared-port groups + MQTYPE (forwarding/recursive merge/FORMERR) + recursive real-network (DNSSEC + CNAME chains) + **EDNS-free TCP cache hit** (guards the blind spot of the direct-serve path) + 12-protocol load test (fail=0; environmental noise ruled out by reproducing the same signature with the pre-fix binary; the dnscrypt-tcp fail column is client-side ephemeral-port churn — see loadtest.md) + two load-test runs with exactly matching memory + `-race` all green + full domain-list A/B resolution (diff of old vs new failure sets is empty) + **DNSSEC dual-mode live matrix** against real upstreams: forward with `dnssec_enforce` — signed→AD, tampered→SERVFAIL, unsigned-insecure→AD (insecurity is a proof outcome), NXDOMAIN→AD; recursive — walk AD, NSEC3 denial, CD=1 passes the full unvalidated response through (RFC 4035 §5.5), enforce→SERVFAIL. All-protocol methods in `docs/debug/debug.md` and `docs/benchmark/loadtest.md`.
+14 protocol-dedicated ports + 7 shared-port groups + MQTYPE (forwarding/recursive merge/FORMERR) + recursive real-network (DNSSEC + CNAME chains) + **EDNS-free TCP cache hit** (guards the blind spot of the direct-serve path) + 12-protocol load test (fail=0; environmental noise ruled out by reproducing the same signature with the pre-fix binary; the dnscrypt-tcp fail column is client-side ephemeral-port churn — see loadtest.md) + two load-test runs with exactly matching memory + `-race` all green + full domain-list A/B resolution (diff of old vs new failure sets is empty) + **DNSSEC dual-mode live matrix** against real upstreams: forward with `dnssec_enforce` — signed→AD, tampered→SERVFAIL, unsigned-insecure→AD (insecurity is a proof outcome), NXDOMAIN→AD; recursive — walk AD, NSEC3 denial, CD=1 passes the full unvalidated response through (RFC 4035 §5.5), enforce→SERVFAIL; **forward upstream capability probe** — a stripping upstream (AliDNS/Tencent) logs the startup Warn and answers signed names with EDE 10 + the actionable extra text, while 8.8.8.8 and Quad9 DNSCrypt stay silent. All-protocol methods in `docs/debug/debug.md` and `docs/benchmark/loadtest.md`.
 
 ### 4.3 Defense injection matrix
 
@@ -114,6 +139,8 @@ allocs diff (sample once before and once after load, `-base` attribution in B/qu
 | **Read after pool return** | ReleaseWire executes before field evaluation within the same statement | Read derived values into locals before returning |
 | **Context key misuse** | `http.ServerContextKey` stores a Server, not a Conn; non-stdlib TLS stacks need an explicit channel | Check the real type of the stdlib key before asserting; E2E verifies credentials non-empty |
 | **Fix-introduced regression** | Fix carries a new defect; verification only watches the original finding, not the diff | adversarial re-check: read diffs commit by commit + full tests + E2E re-verification of claimed behavior |
+| **Test survives its fix** | A test labelled as the regression pin stays green when the production line it supposedly pins is deleted (tautological assert, dead-code-eliminated alloc probe, or it asserts a value the constructor just wrote) | Mutation check per pin; identity asserts for "must not re-run"; noinline + sink for allocation probes; red-proof against the pre-fix commit |
+| **Re-check scope drift** | Re-checks review only the finding under repair; later commits (perf refactors, file splits, doc fixes) enter the tree unreviewed while the clean counter advances on incomplete scope | Scope = every commit since the last clean round; budget the agent and define the finding bar before it starts |
 | **Injection rig fidelity** | Forged packets inadvertently carry real-traffic features (SetReply copies the DO bit → materializes OPT) | Bare GFW model sets `Security=false` explicitly; annotate each multi-threat-model switch |
 | **Rig state leakage** | Global warm-up counters leak across scenarios; leftover processes hold ports | Restart the rig per scenario; pgrep/lsof cleanup before running; spot-check logs to confirm defense paths actually execute |
 | **Solo-guard gap** | All-green combination tests mask solo-on gaps | Matrix includes "each guard solo-on × each threat model"; re-review acceptance logic of downgrade paths |
@@ -122,6 +149,8 @@ allocs diff (sample once before and once after load, `-base` attribution in B/qu
 | **Precomputed keys drift from growing container** | append grows dst inside the loop, precomputed keys go out of bounds | Grow keys and container in lockstep; unit tests cover "append then dedupe" |
 | **Address-level state masquerading as per-query verification** | "Baseline armed" treated as "this datagram verified" | Verification marks propagate per-query; for each downgrade path ask "what justifies clearing the mark" (TTL=0/divergent state both say no) |
 | **Contaminated benchmark capture** | A baseline re-capture runs alongside other load (parallel audit agents, tests) or a single-machine client caps throughput (~105K dnsperf on macOS loopback), so untouched micro-benchmarks drift 20–170% and a naive diff reads as a code regression | Never conclude from an absolute re-capture: use same-window alternating A/B (HEAD~1 worktree vs HEAD) plus deterministic alloc counts; keep the old baseline when the whole table drifts uniformly (drift is machine state, not code) |
+| **Referral scope ≠ delegation** | A server answers a non-existent name with an NS set whose owner is above the zone being queried (wild: the root NS set); the referral matcher accepted any ancestor of the QNAME, then the non-closer guard aborted the walk and every name below the zone became SERVFAIL | A referral must delegate at-or-below the current zone; ancestor NS owners are decoys. Every "consume the authority section" path should assert progress relative to the zone being queried, not just containment of the QNAME |
+| **Internal memo under a client-visible cache key** | An internal side table (verified DNSKEY memo) is written through the shared response cache under the exact key a client query uses, so clients receive the stub (keys without RRSIGs) instead of a verifiable answer | Internal namespaces must not collide with servable keys: use a private-use qtype or a separate store, and pin "internal key absent from client key" in a test |
 | **Aggregation scope ≠ verification scope** | The consumer's record scope is scoped by one zone while validation ran under another — at a zone cut the parent-scoped serving strip keeps sibling-zone signers the child keys only skip unverified, so an attacker-signed DNAME rides the validated answer into the DNAME cache and drives RFC 6672 synthesis persistently | For every "consume the answer" consumer (harvest, index, cache) require the consume scope to be a subset of the scope the verifier's keys actually covered; the zone-cut branch is the only site where serving scope and verification scope diverge — harvest there from the child-scoped strip |
 | **Validation depending on a dead-code branch** | `SplitHostPort("http://host")` doesn't error → URL validation never runs | URL family uses url.Parse directly to check scheme/host; tests include http:// forms |
 | **Closed-channel select spin** | One-shot signal case gets a closed channel, always ready → tight spin burns cores | `ch = nil` inside the case body (one-shot semantics); tests assert CPU share |

@@ -343,11 +343,16 @@ All layers share a mutable `QueryContext`. Any layer may short-circuit by settin
   recursion
 - CNAME chain exceeded → return partial chain + warn (no SERVFAIL); FORMERR from auth → EDNS-free retry (RFC 6891 §6.2.2)
 
+- **DNSSEC is validated locally on the forward path — never inherited**: `checkForwardDNSSEC` → `ValidateResponse` fetches DS/DNSKEY with CD=1 through the same upstream and verifies the chain against the embedded root anchors (an upstream's AD is never trusted).  A zone that proved signed but answered without RRSIGs fails closed (EDE 10) and the EDE carries the actionable text ("upstream returned no RRSIGs — it likely strips DNSSEC records"); at startup every `dnssec_enforce` forwarding upstream is probed once (root DNSKEY, CD=0) and a stripping upstream logs a Warn — the probe rides the normal transport dispatch, so DoH/DoH3/DoT/DoQ/DNSCrypt/TLCP upstreams are all covered (`dnssec_probe.go`).
+- **DNSSEC caches**: verified zone keys are memoized in memory and in the response cache under the internal TYPE65534 namespace (never the client-visible `(zone, DNSKEY)` key — that entry is a key list, not an answer), TTL capped by min(key TTL, RRSIG remaining validity, parent DS TTL) (RFC 4035 §5.3.3) and persisted via the unified state file; DS lookups memoize in an LRU; later validations pay only signature CPU, no DS/DNSKEY network round trips.
+
 ### Recursive Resolution
 - Root hints → TLD NS → authoritative NS walk with QNAME minimisation (RFC 9156 §2.3, max 10 iterations)
 - **Delegation cache**: zone-cut delegations (zone → NS names + verified DS) in memory (LRU, lazy TTL expiry); subsequent queries for subdomains start from the deepest cached zone instead of root
 - NS address latency-sorted cache; DNSSEC chain-of-trust at each delegation
 - Zone cut detection, lame delegation detection, glue record validation
+
+- **Referral scope**: a referral must delegate at-or-below the zone we asked.  An NS RRset whose owner is an ANCESTOR of the current zone is not a delegation — a broken authority answering a nonexistent name with the root NS set in its authority section must fall through to the NODATA terminal, not abort the walk as a "non-closer referral" (`collectBestNSMatch`; real-domain finding: cdnudns.com).
 
 ### Defense Mechanisms (per-upstream in `UpstreamServer`)
 

@@ -592,6 +592,27 @@ dig @127.0.0.1 -p 12733 sigok.ippacket.stream A +short
 pkill -f "server-dnssec"
 ```
 
+### Forward upstream DNSSEC capability probe
+
+With `dnssec_enforce: true` on a forwarding upstream, ZJDNS probes the
+upstream once at startup (`. DNSKEY`, DO=1, the same CD=0 mode as ordinary
+client queries) and logs a Warn when the NOERROR answer carries no RRSIG:
+
+```bash
+# /tmp/enforce-forward.json: upstream 223.5.5.5:53 with dnssec_enforce
+/tmp/zjdns -config /tmp/enforce-forward.json &
+# Expected: SECURITY: upstream 223.5.5.5:53 answered . DNSKEY without an RRSIG —
+#           it strips DNSSEC records; dnssec_enforce will fail closed with EDE 10 ...
+# 8.8.8.8 / Quad9 DNSCrypt preserve RRSIGs → no warning.
+
+dig @127.0.0.1 -p 15357 www.dnssec-failed.org A +dnssec
+# Expected: SERVFAIL + EDE 10 whose extra text names the stripping upstream.
+```
+
+The probe rides the normal transport dispatch, so DoH/DoH3/DoT/DoQ/
+DNSCrypt/TLCP upstreams are covered by the same code path; transport errors
+are inconclusive and never warned about.
+
 ### Offline KSK (SEP relaxation + CDS fallback)
 
 Some domains deploy with an offline KSK: the KSK signs the DNSKEY RRset but
