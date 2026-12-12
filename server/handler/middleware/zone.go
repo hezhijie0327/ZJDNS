@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"zjdns/config"
 	"zjdns/internal/log"
@@ -20,6 +21,13 @@ import (
 type Zone struct {
 	evaluator  handler.ZoneEvaluator
 	tagMatcher func(qname string, ip net.IP) map[string]bool
+
+	// destructiveNames is built once per instance on first use — package
+	// init would freeze the brand before main applies a
+	// `-X main.ProjectName` override, leaving the rebranded destructive
+	// endpoints ungated (see config.DestructiveCHAOSEndpoints).
+	destructiveOnce  sync.Once
+	destructiveNames map[string]struct{}
 }
 
 // wildcardPrefix is the zone-rule wildcard marker (matches zone package).
@@ -28,27 +36,29 @@ const wildcardPrefix = "*."
 // chaosDenialCount samples the destructive-CHAOS denial Warn.
 var chaosDenialCount atomic.Uint64
 
-// destructiveChaosNames are the CHAOS control endpoints that mutate server
-// state, precomputed once — a per-call ToLower+concat rebuild would run on
-// every zone-matched query.
-var destructiveChaosNames = func() map[string]struct{} {
-	base := strings.ToLower(config.DefaultProjectName)
-	names := []string{"cache.clear.", "stats.clear.", "latency.clear.", "querylog.clear.", "dnscrypt.clear."}
-	set := make(map[string]struct{}, len(names))
-	for _, n := range names {
-		set[base+"."+n] = struct{}{}
-	}
-	return set
-}()
+// destructiveSet returns the CHAOS control endpoints that mutate server
+// state (cache/latency flush, stats reset, DNSCrypt key reset), built on
+// first use — the per-query cost stays one map lookup.
+func (m *Zone) destructiveSet() map[string]struct{} {
+	m.destructiveOnce.Do(func() {
+		base := strings.ToLower(config.DefaultProjectName)
+		set := make(map[string]struct{}, len(config.DestructiveCHAOSEndpoints))
+		for _, ep := range config.DestructiveCHAOSEndpoints {
+			set[base+"."+ep] = struct{}{}
+		}
+		m.destructiveNames = set
+	})
+	return m.destructiveNames
+}
 
 // isDestructiveChaosName reports whether the qname is one of the CHAOS
-// control endpoints that mutate server state (cache/latency flush, stats
-// reset, DNSCrypt key reset). Case-insensitive: zone-rule matching is
-// case-insensitive too, so a case-variant query (e.g. "zjdns.cache.clear")
-// would otherwise bypass the loopback gate below.
-func isDestructiveChaosName(qname string) bool {
+// control endpoints that mutate server state. Case-insensitive:
+// zone-rule matching is case-insensitive too, so a case-variant query
+// (e.g. "zjdns.cache.clear") would otherwise bypass the loopback gate
+// below.
+func (m *Zone) isDestructiveChaosName(qname string) bool {
 	// qctx.Qname is canonical lowercase by the pipeline contract — no re-normalization.
-	_, ok := destructiveChaosNames[qname]
+	_, ok := m.destructiveSet()[qname]
 	return ok
 }
 
@@ -95,7 +105,7 @@ func (m *Zone) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		// Destructive CHAOS endpoints (.cache.clear / .dnscrypt.clear) flush
 		// the cache and reset keys — any client that can reach a listener
 		// could otherwise trigger them remotely. Loopback-only.
-		if isDestructiveChaosName(qname) && (qctx.ClientIP == nil || !qctx.ClientIP.IsLoopback()) {
+		if m.isDestructiveChaosName(qname) && (qctx.ClientIP == nil || !qctx.ClientIP.IsLoopback()) {
 			// Sampled: any remote client can spam these names, each carrying
 			// attacker-chosen context — a per-packet Warn is a log-flood
 			// vector.

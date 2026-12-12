@@ -7,6 +7,16 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
+// DestructiveCHAOSEndpoints lists the dynamic-content endpoint suffixes
+// that mutate server state — cache/latency/querylog flush, stats reset,
+// DNSCrypt key reset.  It is the single source of truth for both the
+// auto-appended zone rules here and the Zone middleware's loopback gate,
+// so a brand override (`-X main.ProjectName`) can never leave the gate
+// holding stale names while the served endpoints carry the new brand.
+var DestructiveCHAOSEndpoints = []string{
+	"cache.clear.", "stats.clear.", "latency.clear.", "querylog.clear.", "dnscrypt.clear.",
+}
+
 // addChaosRecord generates CHAOS-class TXT zone rules for standard DNS
 // introspection queries: id.server, hostname.bind, version.server, version.bind,
 // and per-table clearing endpoints.
@@ -52,17 +62,16 @@ func addChaosRecord(cfg *ServerConfig) {
 	// Query names embed DefaultProjectName for self-identification and operator
 	// discoverability (e.g. ZJDNS.stats, ZJDNS.cache.clear). This is intentional —
 	// the project name identifies the server to clients that query these CHAOS records.
-	for _, name := range []string{
+	names := []string{
 		DefaultProjectName + ".whoami",
 		DefaultProjectName + ".stats",
 		DefaultProjectName + ".stats.rcode",
-		DefaultProjectName + ".stats.clear",
-		DefaultProjectName + ".cache.clear",
 		DefaultProjectName + ".ptr.clear",
-		DefaultProjectName + ".latency.clear",
-		DefaultProjectName + ".querylog.clear",
-		DefaultProjectName + ".dnscrypt.clear",
-	} {
+	}
+	for _, ep := range DestructiveCHAOSEndpoints {
+		names = append(names, DefaultProjectName+"."+ep)
+	}
+	for _, name := range names {
 		if hasZoneRule(cfg, name) {
 			continue
 		}
