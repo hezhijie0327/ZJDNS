@@ -56,13 +56,19 @@ type TCPGroup struct {
 // a multi-port deployment (e.g. QUIC on 853 and DNSCrypt+HTTP3 on 443)
 // uses two groups.
 type UDPGroup struct {
-	Port             string
-	DOQHandler       func(net.PacketConn) error
-	HTTP3Handler     func(net.PacketConn) error
-	DTLSHandler      func(dtlsnet.PacketListener) error
-	ServeDTLCP       func(pc net.PacketConn, src *net.UDPAddr, cleanup func())
-	ServeDNSCrypt    func(ctx context.Context, data []byte, src net.Addr, pc net.PacketConn)
-	ClassifyDNSCrypt func(data []byte) string
+	Port          string
+	DOQHandler    func(net.PacketConn) error
+	HTTP3Handler  func(net.PacketConn) error
+	DTLSHandler   func(dtlsnet.PacketListener) error
+	ServeDTLCP    func(pc net.PacketConn, src *net.UDPAddr, cleanup func())
+	ServeDNSCrypt func(ctx context.Context, data []byte, src net.Addr, pc net.PacketConn)
+	// ServeDNSCryptSaturated is the per-client-queue-full inline handler —
+	// the cheap-work-only twin of ServeDNSCrypt (handshake + SERVFAIL;
+	// relay forwarding is a full upstream round trip and must DROP here,
+	// mirroring the dedicated listener's handleSaturated).  Nil falls back
+	// to ServeDNSCrypt.
+	ServeDNSCryptSaturated func(ctx context.Context, data []byte, src net.Addr, pc net.PacketConn)
+	ClassifyDNSCrypt       func(data []byte) string
 }
 
 // Config carries all handlers and configuration the Mux needs from

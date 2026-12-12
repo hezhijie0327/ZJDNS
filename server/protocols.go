@@ -376,6 +376,7 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 			}
 			if slices.Contains(g.protos, config.ProtoDNSCrypt) {
 				group.ServeDNSCrypt = s.dnscryptServer.HandleSharedUDPPacket
+				group.ServeDNSCryptSaturated = s.dnscryptServer.HandleSharedUDPPacketSaturated
 				group.ClassifyDNSCrypt = func(data []byte) string {
 					if s.dnscryptServer.HasClientMagic(data) {
 						return "dnscrypt"

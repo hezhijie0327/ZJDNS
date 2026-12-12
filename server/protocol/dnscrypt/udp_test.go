@@ -2,6 +2,7 @@ package dnscrypt
 
 import (
 	"context"
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -31,4 +32,26 @@ func TestSaturatedHandshakeTruncates(t *testing.T) {
 	if buf[2]&0x02 == 0 {
 		t.Fatal("oversized saturated reply must carry the TC flag")
 	}
+}
+
+// TestSaturatedSharedRelayDrops pins the shared-port twin of the dedicated
+// saturation discipline: HandleSharedUDPPacketSaturated drops a relay query
+// (a full upstream round trip is never cheap work) instead of forwarding it
+// — the former shared-port inline path ran relayExchange on the client's
+// drain goroutine, stalling every later datagram of that client.
+func TestSaturatedSharedRelayDrops(t *testing.T) {
+	srv := relayServer(t, relayLoopbackPolicy(44000))
+	client := relayClient(t)
+	target := startRelayTarget(t, func(query []byte) [][]byte {
+		t.Error("saturated shared-port path forwarded a relay query to the target")
+		return nil
+	})
+	defer func() { _ = target.sock.Close() }()
+
+	srv.HandleSharedUDPPacketSaturated(context.Background(),
+		relayPacket(netip.MustParseAddr("127.0.0.1"), target.addr.Port(), opaqueInner(64)),
+		client.LocalAddr(), client)
+	// No forward, no response — the assertion inside the target handler is
+	// the real check; give the goroutine model a beat via the timeout-less
+	// synchronous return.
 }

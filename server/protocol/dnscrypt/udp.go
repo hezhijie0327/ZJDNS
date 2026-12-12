@@ -59,6 +59,14 @@ func (s *Server) HandleSharedUDPPacket(ctx context.Context, b []byte, src net.Ad
 	s.processUDPPacket(ctx, b, src, pc)
 }
 
+// HandleSharedUDPPacketSaturated is the shared-port twin of handleSaturated:
+// the per-client queue is full, so only instant work runs inline — a relay
+// query is a full upstream round trip on the drain goroutine and drops
+// (AGENTS.md: the worker-saturation path drops relay queries).
+func (s *Server) HandleSharedUDPPacketSaturated(ctx context.Context, b []byte, src net.Addr, pc net.PacketConn) {
+	s.handleSaturated(ctx, b, src, pc)
+}
+
 // serveUDP reads and handles DNSCrypt UDP messages.
 func (s *Server) serveUDP(ctx context.Context, udpConn *net.UDPConn) {
 	defer zdnsutil.HandlePanic("DNSCrypt UDP server")

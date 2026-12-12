@@ -401,12 +401,16 @@ func (m *Mux) udpDispatchLoop(rt *udpRuntime) {
 							// HandlePanic up the stack must not lose the
 							// 8KiB buffer (pool-return discipline, mirrors
 							// dnscrypt/udp.go's single-defer design).
+							saturated := capturedHandler
+							if g.ServeDNSCryptSaturated != nil {
+								saturated = g.ServeDNSCryptSaturated
+							}
 							func() {
 								defer func() {
 									full := pkt.Data[:cap(pkt.Data)]
 									PacketBufPool.Put(&full)
 								}()
-								capturedHandler(m.host.Ctx(), pkt.Data, pkt.Addr, capturedDC)
+								saturated(m.host.Ctx(), pkt.Data, pkt.Addr, capturedDC)
 							}()
 							continue
 						}
