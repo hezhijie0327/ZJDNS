@@ -336,6 +336,14 @@ func (r *Recursive) resolveZoneCut(ctx context.Context, response *dns.Msg, names
 	// left behind (the same stale-EDE rule as validateOrRetry's success).
 	chain.lastEDECode = 0
 	chain.lastSigner, chain.lastKeyTag = "", 0
+	// Harvest only what the cut's own keys verified: the caller's strip
+	// keeps at-or-below-the-parent records for serving (the RFC 4035 §3.2.3
+	// scope), but a sibling-zone signer satisfies that strip while
+	// IsResponseValid skips it unverified.  The child-scoped strip is
+	// exactly the verified scope on this path, so the DNAME cache keeps its
+	// verified-records-only discipline — a never-verified DNAME must never
+	// drive RFC 6672 synthesis.
+	r.harvestDNAMEs(stripCrossZoneRecords(response.Answer, response.Extra, childZone), childZone, true)
 	return true, nil
 }
 

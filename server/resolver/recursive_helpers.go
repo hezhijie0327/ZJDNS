@@ -304,7 +304,10 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 			*validated = false
 		}
 		answer := stripCrossZoneRecords(response.Answer, response.Extra, currentDomain)
-		r.harvestDNAMEs(answer, currentDomain, *validated)
+		// No harvest here: a validated cut harvests inside resolveZoneCut,
+		// scoped to the child zone the cut's keys actually verified — the
+		// parent-scoped serving strip keeps sibling-zone records the child
+		// keys never verified, and those must not feed the DNAME cache.
 		auth := make([]dns.RR, len(response.Ns))
 		copy(auth, response.Ns)
 		extra := make([]dns.RR, len(response.Extra))
