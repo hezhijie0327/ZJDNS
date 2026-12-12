@@ -136,6 +136,16 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 	// prevRoundSigs holds the prior round's divergent EDNS candidates by
 	// answer signature for cross-round confirmation (ownership included).
 	var prevRoundSigs map[string]candidateSig
+	// drainPrevRounds returns the held candidates to the pool — every exit
+	// after the divergent round stored them must call it (the ctx-done and
+	// conn-death paths drain inline below for readability of their failure
+	// classification; all other exits call the helper).
+	drainPrevRounds := func() {
+		for _, c := range prevRoundSigs {
+			zpool.DefaultMessage.Put(c.msg)
+		}
+		prevRoundSigs = nil
+	}
 
 	for round := 0; ; round++ {
 		trackingID := uc.NextID()
@@ -152,6 +162,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 			if previous != nil {
 				zpool.DefaultMessage.Put(previous)
 			}
+			drainPrevRounds()
 			return nil, false, packErr
 		}
 		if cap(msgData) != zpool.UDPBufferSize {
@@ -170,6 +181,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 			if previous != nil {
 				zpool.DefaultMessage.Put(previous)
 			}
+			drainPrevRounds()
 			return nil, false, err
 		}
 
@@ -204,9 +216,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 				if previous != nil {
 					zpool.DefaultMessage.Put(previous)
 				}
-				for _, c := range prevRoundSigs {
-					zpool.DefaultMessage.Put(c.msg)
-				}
+				drainPrevRounds()
 				uc.ReleaseCollect(matchKey)
 				return nil, false, ctx.Err()
 			case pkt, ok := <-collectCh:
@@ -223,9 +233,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					if previous != nil {
 						zpool.DefaultMessage.Put(previous)
 					}
-					for _, c := range prevRoundSigs {
-						zpool.DefaultMessage.Put(c.msg)
-					}
+					drainPrevRounds()
 					if sg.last != nil && (!sg.divergentEDNS || sg.confirmed) {
 						// Only a corroborated (or single-window) candidate may
 						// be served when the conn dies — a divergent-round
@@ -418,6 +426,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					if previous != nil {
 						zpool.DefaultMessage.Put(previous)
 					}
+					drainPrevRounds()
 					resp.ID = originalID
 					uc.ReleaseCollect(matchKey)
 					return resp, winnerVerified(respTTL), nil
@@ -438,6 +447,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						if previous != nil {
 							zpool.DefaultMessage.Put(previous)
 						}
+						drainPrevRounds()
 						resp.ID = originalID
 						return resp, winnerVerified(respTTL), nil
 					}
@@ -450,6 +460,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 							hg.Feed(server.Address, respTTL)
 						}
 						zpool.DefaultMessage.Put(previous)
+						drainPrevRounds()
 						resp.ID = originalID
 						return resp, winnerVerified(respTTL), nil
 					}
@@ -497,6 +508,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 							zpool.DefaultMessage.Put(sg.nonEDNS)
 							sg.nonEDNS = nil
 						}
+						drainPrevRounds()
 						uc.ReleaseCollect(matchKey)
 						return nil, false, rtErr
 					}
@@ -514,6 +526,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						if previous != nil {
 							zpool.DefaultMessage.Put(previous)
 						}
+						drainPrevRounds()
 						uc.ReleaseCollect(matchKey)
 						return nil, false, errNoResponse
 					}
@@ -527,6 +540,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						if previous != nil {
 							zpool.DefaultMessage.Put(previous)
 						}
+						drainPrevRounds()
 						resp.ID = originalID
 						uc.ReleaseCollect(matchKey)
 						return resp, winnerVerified(respTTL), nil
@@ -536,6 +550,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					if previous != nil {
 						zpool.DefaultMessage.Put(previous)
 					}
+					drainPrevRounds()
 					uc.ReleaseCollect(matchKey)
 					return nil, false, ErrAmbiguous
 				}
