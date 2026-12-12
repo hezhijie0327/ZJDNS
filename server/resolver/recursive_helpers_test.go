@@ -88,7 +88,7 @@ func TestCollectBestNSMatch_FindsNS(t *testing.T) {
 		},
 	}
 	bestMatch, nsRecords, shouldContinue, termRes := r.collectBestNSMatch(
-		resp, "www.example.com", "www.example.com.", "www.example.com.", false, false, nil, nil,
+		resp, "com.", "www.example.com", "www.example.com.", "www.example.com.", false, false, nil, nil,
 	)
 	if shouldContinue {
 		t.Error("should not continue")
@@ -113,7 +113,7 @@ func TestCollectBestNSMatch_LongestMatch(t *testing.T) {
 		},
 	}
 	bestMatch, nsRecords, _, _ := r.collectBestNSMatch(
-		resp, "www.example.com", "www.example.com.", "www.example.com.", false, false, nil, nil,
+		resp, ".", "www.example.com", "www.example.com.", "www.example.com.", false, false, nil, nil,
 	)
 	if bestMatch != "example.com." {
 		t.Errorf("expected longest match example.com., got %s", bestMatch)
@@ -131,7 +131,7 @@ func TestCollectBestNSMatch_NoMatchReturnsTerminal(t *testing.T) {
 		},
 	}
 	_, _, shouldContinue, termRes := r.collectBestNSMatch(
-		resp, "www.other.com", "www.other.com.", "www.other.com.", false, true,
+		resp, ".", "www.other.com", "www.other.com.", "www.other.com.", false, true,
 		&edns.ECSOption{Family: 1, Address: net.IPv4(192, 0, 2, 1)}, &dnssecChain{},
 	)
 	if shouldContinue {
@@ -257,7 +257,7 @@ func TestCollectBestNSMatch_QnameMinimiseContinue(t *testing.T) {
 		},
 	}
 	_, _, shouldContinue, termRes := r.collectBestNSMatch(
-		resp, "com", "com.", "www.example.com.", true, false, nil, nil,
+		resp, ".", "com", "com.", "www.example.com.", true, false, nil, nil,
 	)
 	if !shouldContinue {
 		t.Error("should continue when qnameMinimise enabled and no NS match")
@@ -363,5 +363,34 @@ func TestResponseEchoesQuestion_CaseInsensitive(t *testing.T) {
 	q := Question{Name: "www.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
 	if !responseEchoesQuestion(resp, q) {
 		t.Error("question names must compare case-insensitively (RFC 4343)")
+	}
+}
+
+// TestCollectBestNSMatch_RootNSAuthorityIsNotAReferral pins the
+// wild-observed broken-authority shape: an authoritative answers a
+// non-existent name with the ROOT NS set in the authority section (no AA,
+// no SOA).  Its owner "." is an ancestor of every queried name, so the
+// ancestry check alone accepted it as a referral to the root — the walk
+// then aborted as "referred to non-closer zone ." and the name became
+// unresolvable.  A referral must delegate at-or-below the zone we asked,
+// so the root NS set is not a match and the response falls through to the
+// NODATA terminal instead.
+func TestCollectBestNSMatch_RootNSAuthorityIsNotAReferral(t *testing.T) {
+	r := newTestRecursiveWithHelpers()
+	resp := &dns.Msg{
+		Ns: []dns.RR{
+			&dns.NS{Hdr: dns.Header{Name: ".", Class: dns.ClassINET, TTL: 518400}, Ns: "a.root-servers.net."},
+			&dns.NS{Hdr: dns.Header{Name: ".", Class: dns.ClassINET, TTL: 518400}, Ns: "b.root-servers.net."},
+		},
+		Rcode: dns.RcodeSuccess,
+	}
+	best, nsRecords, cont, termRes := r.collectBestNSMatch(
+		resp, "cdnudns.com.", "cn.cdnudns.com", "cn.cdnudns.com.", "cn.cdnudns.com.", true, false, nil, &dnssecChain{},
+	)
+	if best == "." || len(nsRecords) > 0 {
+		t.Fatalf("root NS set treated as a referral (bestMatch=%q, ns=%d)", best, len(nsRecords))
+	}
+	if cont || termRes == nil {
+		t.Fatal("non-referral NODATA should terminate the walk with a terminal result")
 	}
 }

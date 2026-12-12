@@ -19,14 +19,21 @@ import (
 // Answer sections and finds the best zone cut match for the query name.
 // When no match is found, it either triggers a QNAME minimisation retry
 // (continue=true) or returns a terminal result.
-func (r *Recursive) collectBestNSMatch(response *dns.Msg, normalizedQname, queryName, qname string, qnameMinimise, validated bool, ecsResponse *edns.ECSOption, chain *dnssecChain) (bestMatch string, bestNSRecords []*dns.NS, shouldContinue bool, termRes *QueryResult) {
+func (r *Recursive) collectBestNSMatch(response *dns.Msg, currentDomain, normalizedQname, queryName, qname string, qnameMinimise, validated bool, ecsResponse *edns.ECSOption, chain *dnssecChain) (bestMatch string, bestNSRecords []*dns.NS, shouldContinue bool, termRes *QueryResult) {
 	// Two direct passes over Ns/Answer — a merged slice was an allocation on
 	// every referral level of every walk.
 	for _, section := range [2][]dns.RR{response.Ns, response.Answer} {
 		for _, rrec := range section {
 			if ns, ok := rrec.(*dns.NS); ok {
 				nsName := zdnsutil.Canonical(rrec.Header().Name)
-				isMatch := dnsutil.IsBelow(dnsutil.Fqdn(nsName), dnsutil.Fqdn(normalizedQname))
+				// A referral must delegate at-or-below the zone we asked:
+				// an NS RRset whose owner is an ANCESTOR of currentDomain
+				// is not a delegation for this walk (observed in the wild:
+				// an authoritative answers a non-existent name with the
+				// root NS set in the authority section — treating "." as a
+				// referral aborts the walk as a non-closer referral).
+				isMatch := dnsutil.IsBelow(dnsutil.Fqdn(nsName), dnsutil.Fqdn(normalizedQname)) &&
+					dnsutil.IsBelow(dnsutil.Fqdn(currentDomain), dnsutil.Fqdn(nsName))
 				if isMatch && len(nsName) >= len(bestMatch) {
 					if len(nsName) > len(bestMatch) {
 						bestMatch = nsName

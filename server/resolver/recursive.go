@@ -450,7 +450,7 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		apexCut := qnameMinimise && !strings.EqualFold(queryQuestion.Name, qname) &&
 			isApexSOANODATA(response, queryQuestion.Name)
 
-		bestMatch, bestNSRecords, cont, termRes := r.collectBestNSMatch(response, normalizedQname, queryQuestion.Name, qname, qnameMinimise, validated, ecsResponse, chain)
+		bestMatch, bestNSRecords, cont, termRes := r.collectBestNSMatch(response, currentDomain, normalizedQname, queryQuestion.Name, qname, qnameMinimise, validated, ecsResponse, chain)
 		if termRes != nil {
 			if compactRestored {
 				termRes.CompactRestored = true
