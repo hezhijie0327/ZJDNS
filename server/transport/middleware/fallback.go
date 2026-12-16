@@ -12,7 +12,7 @@ import (
 	"zjdns/internal/log"
 	"zjdns/server/transport"
 
-	zpool "zjdns/internal/pool"
+	msgpool "zjdns/internal/pool"
 )
 
 // fallbackTransport is the composed cross-line retry around a primary line.
@@ -47,10 +47,10 @@ type FallbackSpec struct {
 	// error of its own (the UDP truncation case: "tcp fallback after
 	// truncated response failed").
 	LabelNoRoot string
-	// KeepToOnFailure labels a FAILED fallback with the fallback line
+	// KeepsToOnFailure labels a FAILED fallback with the fallback line
 	// (the DNSCrypt branch sets Protocol=dnscrypt-tcp either way; the
 	// UDP branch keeps udp).
-	KeepToOnFailure bool
+	KeepsToOnFailure bool
 	// Timeout is the fallback own budget (the Stack per-exchange timeout).
 	Timeout time.Duration
 }
@@ -129,7 +129,7 @@ func (t *fallbackTransport) Exchange(ctx context.Context, q *transport.Query) (*
 	// Discard the primary response — returning it as a success would serve
 	// incomplete data without a TC signal (the datagram case).
 	if parent.Msg != nil {
-		zpool.DefaultMessage.Put(parent.Msg)
+		msgpool.DefaultMessage.Put(parent.Msg)
 	}
 
 	fbServer := *q.Server
@@ -149,7 +149,7 @@ func (t *fallbackTransport) Exchange(ctx context.Context, q *transport.Query) (*
 			fbErrWrapped = fmt.Errorf("%s: %w", label, fbErr)
 		}
 		proto := parent.Protocol
-		if t.spec.KeepToOnFailure {
+		if t.spec.KeepsToOnFailure {
 			proto = t.spec.To
 		}
 		if root == nil {

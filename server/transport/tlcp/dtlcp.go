@@ -2,18 +2,17 @@ package tlcp
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
 	"time"
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
+	"zjdns/internal/hostresolve"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
-	"zjdns/internal/resolv"
 	proxy "zjdns/server/proxy"
-	zpool "zjdns/server/transport/pool"
+	connpool "zjdns/server/transport/pool"
 
 	"codeberg.org/miekg/dns"
 	"gitee.com/Trisia/gotlcp/dtlcp"
@@ -27,14 +26,14 @@ import (
 // connected-socket issue.
 func dialDTLCP(ctx context.Context, network, addr string, cfg *dtlcp.Config) (*dtlcp.Conn, error) {
 	// Pin SNI to the original hostname before the dial addr becomes a cached
-	// IP (resolv SNI safety contract); cfg is built per query, so mutation is
+	// IP (hostresolve SNI safety contract); cfg is built per query, so mutation is
 	// safe.  Mirrors the DoH-over-TLCP default at http_tlcp.go.
 	if cfg.ServerName == "" {
 		if h, _, err := net.SplitHostPort(addr); err == nil && net.ParseIP(h) == nil {
 			cfg.ServerName = h
 		}
 	}
-	remoteAddr, err := resolv.Default.ResolveUDPAddr(ctx, addr)
+	remoteAddr, err := hostresolve.Default.ResolveUDPAddr(ctx, addr)
 	if err != nil {
 		return nil, fmt.Errorf("resolve %s: %w", addr, err)
 	}
@@ -85,9 +84,9 @@ func (c *Client) ExecuteDTLCP(ctx context.Context, msg *dns.Msg, server *config.
 			if log.IsDebug() {
 				log.Debugf("UPSTREAM: pipelined DTLCP query to %s failed: %v, falling back", server.Address, exErr)
 			}
-		} else if errors.Is(acqErr, zpool.ErrNoAvailableSocket) ||
-			errors.Is(acqErr, zpool.ErrMaxConnsReached) ||
-			errors.Is(acqErr, zpool.ErrPoolShutdown) {
+		} else if errors.Is(acqErr, connpool.ErrNoAvailableSocket) ||
+			errors.Is(acqErr, connpool.ErrMaxConnsReached) ||
+			errors.Is(acqErr, connpool.ErrPoolShutdown) {
 			// The pool's saturation errors exist precisely to bound concurrent
 			// dials — falling through to a per-query dial bypasses the caps.
 			return nil, acqErr
@@ -128,21 +127,21 @@ func (c *Client) ExecuteDTLCP(ctx context.Context, msg *dns.Msg, server *config.
 
 	respBuf := pool.DefaultBuffer.Get()
 	defer pool.DefaultBuffer.Put(respBuf)
-	n, err := conn.Read(respBuf)
+	// Read with the prefix reserved so FrameDTLSRecord can wrap a bare
+	// record in place; a framed record (the form this client sends, and the
+	// one a mirroring server answers) is accepted too.
+	n, err := conn.Read(respBuf[dns.MsgPrefixSize:])
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
-	if n < dns.MsgPrefixSize {
+	frame := zdnsutil.FrameDTLSRecord(respBuf, n)
+	if frame == nil {
 		return nil, fmt.Errorf("response too short (%d bytes)", n)
-	}
-	respLen := binary.BigEndian.Uint16(respBuf[:2])
-	if int(respLen)+dns.MsgPrefixSize > n {
-		return nil, fmt.Errorf("response truncated: want %d + 2, got %d", respLen, n)
 	}
 
 	response := pool.DefaultMessage.Get()
 	// Keep prefix + body together — the fork-style frame is what Unpack wants.
-	response.Data = respBuf[:dns.MsgPrefixSize+int(respLen)]
+	response.Data = frame
 	if err := response.Unpack(); err != nil {
 		response.Data = nil
 		pool.DefaultMessage.Put(response)
@@ -179,7 +178,7 @@ func (c *Client) dialDTLCPConn(ctx context.Context, addr string, server *config.
 		if pErr != nil {
 			return nil, fmt.Errorf("proxy ListenPacket: %w", pErr)
 		}
-		remoteAddr, rErr := resolv.Default.ResolveUDPAddr(ctx, serverAddr)
+		remoteAddr, rErr := hostresolve.Default.ResolveUDPAddr(ctx, serverAddr)
 		if rErr != nil {
 			_ = pconn.Close()
 			return nil, fmt.Errorf("resolve %s: %w", serverAddr, rErr)

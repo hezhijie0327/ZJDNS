@@ -12,7 +12,7 @@
     ],
     "log_level": "debug:RECURSION,SECURITY,UPSTREAM,RESULT"
   },
-  "upstream": [
+  "upstreams": [
     {
       "defense": [
         "poisonguard"

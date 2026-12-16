@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"zjdns/internal/log"
 
 	"codeberg.org/miekg/dns"
@@ -43,8 +44,6 @@ const (
 	DNSFramePrefixLen        = 2
 	defaultPanicStackBufSize = 8192
 )
-
-var dangerousPrefixes = []string{"/etc/", "/proc/", "/sys/", "/dev/", "/run/"}
 
 // reportedPanics samples HandlePanic/LogPanic per operation: the first
 // occurrence of an operation logs the full stack at Warn, repeats stay
@@ -86,7 +85,10 @@ func LogPanic(operation string, r any) {
 	}
 	buf := make([]byte, defaultPanicStackBufSize)
 	n := runtime.Stack(buf, false)
-	log.Warnf("PANIC: [%s] recovered: %v\nStack:\n%s", operation, r, buf[:n])
+	// One line: the log layer flattens embedded newlines, so the stack
+	// travels %q-escaped instead of as a "Stack:" block that renders as one
+	// giant line anyway.
+	log.Warnf("PANIC: [%s] recovered: %v | stack=%q", operation, r, buf[:n])
 }
 
 // IsValidFilePath validates a file path for security and existence.
@@ -105,8 +107,8 @@ func IsValidFilePath(path string) bool {
 		abs = filepath.Clean(abs)
 	}
 
-	for _, prefix := range dangerousPrefixes {
-		if strings.HasPrefix(abs, prefix) {
+	for _, root := range dangerousRoots {
+		if isUnderDir(abs, root) {
 			return false
 		}
 	}
@@ -119,6 +121,15 @@ func IsValidFilePath(path string) bool {
 		return false
 	}
 	return info.Mode().IsRegular()
+}
+
+// isUnderDir reports whether path is dir itself or lies beneath it.
+func isUnderDir(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 // ExtractIP returns the IP address from an A or AAAA DNS record, or nil if the
@@ -200,8 +211,10 @@ func LogHandshake(info *HandshakeInfo) {
 	log.Debugf("%s", buf.String())
 }
 
-// IsTemporaryError reports whether err is a temporary network error (timeout)
-// or contains "timeout"/"temporary" in its message.  Used by accept loops and
+// IsTemporaryError reports whether err is a transient network error: a
+// timeout, one of the errnos the platform's net layer classifies as temporary
+// (an interrupted syscall, file-descriptor exhaustion), or a message naming
+// itself "timeout"/"temporary".  Used by accept loops, receive loops and
 // connection handlers to distinguish transient failures from permanent ones.
 func IsTemporaryError(err error) bool {
 	if err == nil {
@@ -209,6 +222,9 @@ func IsTemporaryError(err error) bool {
 	}
 	ne, ok := errors.AsType[net.Error](err)
 	if ok && ne.Timeout() {
+		return true
+	}
+	if errno, ok := errors.AsType[syscall.Errno](err); ok && isTransientErrno(errno) {
 		return true
 	}
 	// Some wrapped errors (e.g., from quic-go or io.Pipe) do not implement

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net"
+	"time"
 	"zjdns/edns"
 	"zjdns/server/resolver"
 
@@ -63,14 +64,19 @@ type QueryContext struct {
 
 	// ── Coordination ──
 
-	StartTime int64 // log.NowUnixNano() — zero-alloc timestamp for response-time calculation
+	// StartTime is captured when the QueryContext is built — the anchor for
+	// the response-time calculation (handler.Elapsed).  time.Now() is
+	// monotonic: a millisecond-scale query reads as milliseconds, never 0
+	// (the former log.NowUnixNano() cache ticked once per second).
+	StartTime time.Time
 
 	// Result is the outcome classification for the request journal, set by
-	// the middleware that decided the outcome ("hit", "stale", "miss",
-	// "zone", "special", "any", "acl", "badcookie", "blocked", "error").  The Stats middleware
-	// — the only journal recording site — materialises it after the chain
-	// returns.  Empty means "not journaled" (rejected before
-	// classification, e.g. the FORMERR gates).
+	// the middleware that decided the outcome — the stats.Result* constants
+	// ("hit", "stale", "miss", "zone", "special", "any", "acl", "badcookie",
+	// "blocked", "rejected", "error").  The Stats middleware — the only
+	// journal recording site — materialises it after the chain returns.
+	// Empty means "not journaled" (rejected before classification, e.g. the
+	// EDNS BADVERS gate).
 	Result string
 
 	// ── Pre-extracted question fields (set once in ServeDNS) ──

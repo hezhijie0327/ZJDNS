@@ -100,7 +100,7 @@ func WithWirePrefix(msg []byte) []byte {
 // DNS message body (bare wire — no Msg.Data length prefix).  Handles both
 // label sequences and compression pointers (RFC 1035 §4.1.4).  Returns
 // ok=false when the walk runs past the wire end.
-// The single shared implementation for bridge.go truncation and the cache's
+// The single shared implementation for handler_bridge.go truncation and the cache's
 // TTL-offset scans — the walk semantics must not diverge between them.
 func SkipWireName(wire []byte, pos int) (int, bool) {
 	for {

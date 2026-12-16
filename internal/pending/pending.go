@@ -15,9 +15,12 @@
 //
 // All groups bound their internal maps via lrumap.Map so old entries are
 // auto-evicted when the capacity is reached.  When the map is full, dedup
-// degrades gracefully: for Group, the oldest key is evicted (its Start was
-// already Done'd or leaked); for ResultGroup/CallGroup, the evicted in‑flight
-// call is closed with ErrEvicted, waking any waiting follower.
+// degrades gracefully: for ResultGroup/CallGroup, the evicted in‑flight call
+// is closed with ErrEvicted, waking any waiting follower.  For Group the
+// least recently started key is evicted — under saturation that is a live
+// leader (an in-flight key is touched only at Start and Done), and its
+// later Done then removes whatever key holds the slot, so two workers may
+// run one key concurrently until the pressure passes.
 package pending
 
 import (
@@ -110,8 +113,9 @@ type CallGroup[K comparable, V any] struct {
 // unbounded memory growth. Old entries are auto‑evicted when the map is full.
 const maxPending = 10000
 
-// defaultFollowerTimeout replaces a non-positive NewCallGroup timeout —
-// time.NewTimer panics on a non-positive duration when a follower calls Join.
+// defaultFollowerTimeout replaces a non-positive NewCallGroup timeout: a
+// zero or negative wait would hand every follower ErrTimeout at once, so
+// the default keeps the wait meaningful.
 const defaultFollowerTimeout = 5 * time.Second
 
 // ---------------------------------------------------------------------------

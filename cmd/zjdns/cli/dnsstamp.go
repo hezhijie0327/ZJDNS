@@ -29,28 +29,22 @@ func RunDNSStampDecode(stampStr string) error {
 		Protocol: zstamp.ProtoToConfig(s.Proto),
 	}
 
-	// Build the address and server_name from stamp fields, matching the
-	// normalization logic in config.normalizeStamps.
-	switch s.Proto {
-	case zstamp.ProtoDOH:
-		entry.Address = s.BuildDoHURL()
-		// The validator's protocol table spells DoH "https", not "doh" —
-		// ProtoToConfig's raw mapping would emit an entry that fails
-		// validation on reload.
-		entry.Protocol = config.ProtoHTTPS
-	case zstamp.ProtoODoHTarget:
-		entry.Address = s.BuildODoHURL()
-		if relay != nil {
+	// Address: derived by the stamp package — the same site the config
+	// loader uses, so a decoded entry reloads unchanged.
+	entry.Address = s.UpstreamAddr()
+
+	// The relay part of a relay/target stamp pair.  A relay whose family
+	// does not match the target is an error — the config loader rejects it,
+	// so a decoded entry would never reload.
+	if relay != nil {
+		switch {
+		case relay.Proto == zstamp.ProtoODoHRelay && s.Proto == zstamp.ProtoODoHTarget:
 			entry.Relay = relay.BuildODoHRelayTemplate()
-		}
-	case zstamp.ProtoDNSCrypt:
-		entry.Address = s.Address
-		if relay != nil {
+		case relay.Proto == zstamp.ProtoDNSCryptRelay && s.Proto == zstamp.ProtoDNSCrypt:
 			entry.Relay = relay.Address
+		default:
+			return fmt.Errorf("%s stamp does not apply to a %s target", protoLabel(relay.Proto), protoLabel(s.Proto))
 		}
-	default:
-		// Every other stamp type carries a plain host:port address.
-		entry.Address = s.Address
 	}
 
 	// TLS SNI / DNSCrypt provider name, without the port stamps carry on it.

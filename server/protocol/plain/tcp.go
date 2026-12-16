@@ -54,6 +54,7 @@ func (s *Server) startTCP(g Group, ctx context.Context, handler edns.DNSHandler)
 
 // acceptTCP accepts connections until ctx is cancelled.
 func (s *Server) acceptTCP(ctx context.Context, listener net.Listener, handler edns.DNSHandler) {
+	var acceptStreak zdnsutil.AcceptStreak
 	for {
 		select {
 		case <-ctx.Done():
@@ -66,12 +67,11 @@ func (s *Server) acceptTCP(ctx context.Context, listener net.Listener, handler e
 			if ctx.Err() != nil {
 				return
 			}
-			if log.IsDebug() {
-				log.Debugf("PLAIN: TCP accept failed: %v (type=%T)", err, err)
-			}
+			acceptStreak.Failure("PLAIN", "TCP accept", err)
 			time.Sleep(config.DefaultAcceptRetryDelay)
 			continue
 		}
+		acceptStreak.Success()
 
 		if tcpConn, ok := conn.(*net.TCPConn); ok {
 			_ = tcpConn.SetKeepAlive(true)

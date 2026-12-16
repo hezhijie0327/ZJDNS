@@ -79,5 +79,30 @@ func TestParseAlgoSignal_NoOptionsAllocFree(t *testing.T) {
 	}
 }
 
+// TestUnionAlgoSignal pins RFC 6975 §4.2.1: the validating resolver's lists
+// union with the stub's, an option the stub omitted stays omitted, and no
+// stub signal means no advertisement (a MAY, and a measured breaker).
+func TestUnionAlgoSignal(t *testing.T) {
+	own := &AlgoSignal{DAU: []byte{3, 5, 7}, DHU: []byte{2}}
+	if got := UnionAlgoSignal(nil, own); got != nil {
+		t.Errorf("nil client signal unioned to %+v, want nil", got)
+	}
+	if got := UnionAlgoSignal(&AlgoSignal{}, own); got == nil || got.DAU != nil || got.DHU != nil || got.N3U != nil {
+		t.Errorf("option-free client signal unioned to %+v, want an empty signal", got)
+	}
+
+	// (3, 5, 7) ∪ (7, 8) = (3, 5, 7, 8) — the RFC's own example shape: the
+	// validator's list first, then every new stub code in stub order; codes
+	// the validator already has, or repeats, are added once.
+	sig := UnionAlgoSignal(&AlgoSignal{DAU: []byte{8, 7, 99, 8}, N3U: []byte{1}}, own)
+	if want := []byte{3, 5, 7, 8, 99}; !bytes.Equal(sig.DAU, want) {
+		t.Errorf("DAU union = %v, want %v", sig.DAU, want)
+	}
+	// An option the validator has no list for is passed through verbatim.
+	if !bytes.Equal(sig.N3U, []byte{1}) || sig.DHU != nil {
+		t.Errorf("N3U = %v (want [1] verbatim), DHU = %v (want nil — not sent by the stub)", sig.N3U, sig.DHU)
+	}
+}
+
 //go:noinline
 func algoSignalEscape(msg *dns.Msg) *AlgoSignal { return ParseAlgoSignal(msg) }

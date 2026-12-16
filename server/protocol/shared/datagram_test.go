@@ -6,6 +6,7 @@ package shared
 
 import (
 	"bytes"
+	"encoding/binary"
 	"io"
 	"net"
 	"sync"
@@ -60,14 +61,18 @@ func testDatagramConfig() *DatagramConfig {
 	}
 }
 
-// writePlainFrame packs resp into a pooled frame buffer and writes it.
-func writePlainFrame(conn net.Conn, resp *dns.Msg) bool {
+// writePlainFrame packs resp into a pooled frame buffer and writes it in the
+// framing the query used.
+func writePlainFrame(conn net.Conn, resp *dns.Msg, framed bool) bool {
 	defer pool.DefaultMessage.Put(resp)
 	buf := pool.DefaultBuffer.Get()
 	frame, _, ok := zdnsutil.PackStreamFrame(buf, resp)
 	if !ok {
 		pool.DefaultBuffer.Put(buf)
 		return false
+	}
+	if !framed {
+		frame = frame[zdnsutil.DNSFramePrefixLen:]
 	}
 	_, err := conn.Write(frame)
 	pool.DefaultBuffer.Put(buf)
@@ -262,9 +267,9 @@ func TestServeDatagrams_SlotFreedBeforeWrite(t *testing.T) {
 		return zdnsutil.SetReply(new(dns.Msg), req)
 	})
 	cfg := testDatagramConfig()
-	cfg.Write = func(conn net.Conn, resp *dns.Msg) bool { // every response waits on the gate
+	cfg.Write = func(conn net.Conn, resp *dns.Msg, framed bool) bool { // every response waits on the gate
 		<-writeGate
-		return writePlainFrame(conn, resp)
+		return writePlainFrame(conn, resp, framed)
 	}
 	client, _ := startDatagramServer(t, handler, cfg)
 	openGate := sync.OnceFunc(func() { close(writeGate) })
@@ -309,6 +314,73 @@ func TestServeDatagrams_MalformedIgnored(t *testing.T) {
 	}
 }
 
+// readRawDatagram reads one datagram and returns its raw bytes.
+func readRawDatagram(tb testing.TB, conn net.Conn) []byte {
+	tb.Helper()
+	buf := make([]byte, 1500)
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		tb.Fatalf("set read deadline: %v", err)
+	}
+	n, err := conn.Read(buf)
+	if err != nil {
+		tb.Fatalf("read datagram: %v", err)
+	}
+	return buf[:n]
+}
+
+// TestServeDatagrams_BareQueryBareReply pins the RFC 8094 §3.3 framing rule:
+// a bare DNS message — "an ordinary application data write", no length
+// prefix — is served and answered bare, and the RFC 1035-framed form keeps
+// its prefix.  The old prefix-only server silently dropped every bare query,
+// silencing every third-party RFC 8094 client.
+func TestServeDatagrams_BareQueryBareReply(t *testing.T) {
+	client, _ := startDatagramServer(t, echoHandler(), testDatagramConfig())
+
+	frame := streamQuery(t, 7, "bare.example.org.")
+	bare := frame[zdnsutil.DNSFramePrefixLen:]
+
+	// Bare query in → bare reply out (the reply mirrors the query): the
+	// reply's first two bytes are the DNS message ID (7), not a length
+	// prefix, and the whole datagram is one DNS message.
+	if _, err := client.Write(bare); err != nil {
+		t.Fatalf("write bare query: %v", err)
+	}
+	reply := readRawDatagram(t, client)
+	if len(reply) < zdnsutil.DNSFramePrefixLen+dns.MsgHeaderSize {
+		t.Fatalf("bare reply too short: %d bytes", len(reply))
+	}
+	if got := binary.BigEndian.Uint16(reply); got != 7 {
+		t.Fatalf("reply prefix field = %d, want the bare DNS message ID 7 — the bare query was not answered bare", got)
+	}
+	resp := new(dns.Msg)
+	resp.Data = make([]byte, zdnsutil.DNSFramePrefixLen, len(reply)+zdnsutil.DNSFramePrefixLen)
+	binary.BigEndian.PutUint16(resp.Data, uint16(len(reply))) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
+	resp.Data = append(resp.Data, reply...)
+	if err := resp.Unpack(); err != nil {
+		t.Fatalf("bare reply unpack failed: %v", err)
+	}
+	if resp.ID != 7 || !resp.Response {
+		t.Fatalf("bare reply = ID %d response=%v, want ID 7 response=true", resp.ID, resp.Response)
+	}
+
+	// Framed query in → framed reply out.
+	if _, err := client.Write(frame); err != nil {
+		t.Fatalf("write framed query: %v", err)
+	}
+	reply = readRawDatagram(t, client)
+	if got := int(binary.BigEndian.Uint16(reply)) + zdnsutil.DNSFramePrefixLen; got != len(reply) {
+		t.Fatalf("framed reply prefix = %d for %d bytes, want prefix+2 == len — the framed query was not answered framed", got-zdnsutil.DNSFramePrefixLen, len(reply))
+	}
+	resp = new(dns.Msg)
+	resp.Data = reply
+	if err := resp.Unpack(); err != nil {
+		t.Fatalf("framed reply unpack failed: %v", err)
+	}
+	if resp.ID != 7 || !resp.Response {
+		t.Fatalf("framed reply = ID %d response=%v, want ID 7 response=true", resp.ID, resp.Response)
+	}
+}
+
 // TestServeDatagrams_IdleTimeout pins the RFC 8094 §3.3 idle close: a silent
 // peer ends the loop, freeing its goroutine.
 func TestServeDatagrams_IdleTimeout(t *testing.T) {
@@ -328,7 +400,7 @@ func TestServeDatagrams_IdleTimeout(t *testing.T) {
 func TestServeDatagrams_WriteFailureCloses(t *testing.T) {
 	var writes atomic.Int32
 	cfg := testDatagramConfig()
-	cfg.Write = func(net.Conn, *dns.Msg) bool {
+	cfg.Write = func(net.Conn, *dns.Msg, bool) bool {
 		writes.Add(1)
 		return false
 	}

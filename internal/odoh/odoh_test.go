@@ -458,6 +458,13 @@ func TestConfigsRoundTrip(t *testing.T) {
 	if _, err := ParseConfigs([]byte{0x00}); err == nil {
 		t.Fatal("short config list must fail")
 	}
+
+	// ObliviousDoHConfigs is exactly 2 + total_length bytes (RFC 9230 §5):
+	// a byte past the declared length is not part of the structure.
+	trailing := append(append([]byte(nil), kp.Configs()...), 0x0a)
+	if _, err := ParseConfigs(trailing); err == nil {
+		t.Fatal("trailing byte after the config list must fail")
+	}
 }
 
 // TestParseMessageRejectsGarbage pins envelope parser bounds checks.
@@ -505,7 +512,7 @@ func TestParsePlaintextPaddingRules(t *testing.T) {
 	}
 }
 
-func TestODOHGoInterop(t *testing.T) {
+func TestODoHGoInterop(t *testing.T) {
 	configsBytes := mustHex(t, odohGoConfigsHex)
 	configs, err := ParseConfigs(configsBytes)
 	if err != nil {

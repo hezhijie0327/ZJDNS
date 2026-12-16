@@ -11,6 +11,7 @@ import (
 	"zjdns/internal/log"
 	"zjdns/internal/pending"
 	"zjdns/internal/pool"
+	"zjdns/internal/stats"
 	"zjdns/server/handler"
 	"zjdns/server/resolver"
 
@@ -187,7 +188,7 @@ func (c *refreshCoordinator) serveExpiredWithRefresh(qctx *handler.QueryContext,
 			// Refresh completed — rebuild the response through the shared
 			// fresh-response pipeline (one implementation with the miss
 			// path): rcode/TC propagation, DNSSEC EDE, the RFC 6840 §5.8 AD
-			// gate, RFC 7871 §7.2.1 ECS echo verification + §7.3.2 scope
+			// gate, RFC 7871 §7.3 ECS echo verification + §7.3.2 scope
 			// echo, cache heal + latency probe.
 			// qctx.Res already has the stale pooled response; return it to
 			// the pool before replacing it, and clear the stale-answer EDE
@@ -205,11 +206,11 @@ func (c *refreshCoordinator) serveExpiredWithRefresh(qctx *handler.QueryContext,
 			qctx.Res = buildFreshResponse(qctx, qr, c.store, c.prober)
 		} else {
 			// Refresh failed — serve stale response.
-			qctx.Result = "stale"
+			qctx.Result = stats.ResultStale
 		}
 	case <-timer.C:
 		// Stale response stays in qctx.Res.  Background refresh continues.
-		qctx.Result = "stale"
+		qctx.Result = stats.ResultStale
 		// TryGo, not Go: this call sits on the per-query path and Go blocks
 		// while the refresh limit is saturated.  The background closure holds
 		// NO release token — the gate belongs to the foreground goroutine (or

@@ -1,5 +1,5 @@
 // The rider assembly seam: a rider is a service mounted onto HTTP-family
-// listener stacks (oDoH today).  The wiring keeps a local name→Rider
+// listener stacks (ODoH today).  The wiring keeps a local name→Rider
 // registry, and every listener entry's riders[] mounts resolve through it —
 // the listener entries and the descriptor AcceptsRiders lists are the
 // config-side contract; this interface is the code-side one.
@@ -17,7 +17,7 @@ type Rider interface {
 	// Mount builds the middleware for one family mount.  family is the
 	// ridden listener's descriptor protocol name (config.Proto*); mount
 	// carries that entry's settings.  Riders whose state was constructed
-	// ahead (the oDoH Service bakes mode/paths into its per-family state)
+	// ahead (the ODoH Service bakes mode/paths into its per-family state)
 	// read nothing from mount; a settings-driven rider would.
 	Mount(family string, mount *config.RiderMount) (func(http.Handler) http.Handler, error)
 }

@@ -13,13 +13,13 @@ import (
 	"zjdns/config"
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
 	zdnsutil "zjdns/internal/dnsutil"
+	"zjdns/internal/hostresolve"
 	"zjdns/internal/log"
 	"zjdns/internal/lrumap"
 	"zjdns/internal/pending"
 	"zjdns/internal/pool"
-	"zjdns/internal/resolv"
 	"zjdns/server/proxy"
-	zpool "zjdns/server/transport/pool"
+	connpool "zjdns/server/transport/pool"
 
 	"codeberg.org/miekg/dns"
 )
@@ -41,7 +41,7 @@ type Client struct {
 	// over TCP has no pool: one TCP connection per transaction
 	// (draft-denis-dprive-dnscrypt §5.4.4 — client and resolver MUST close
 	// the connection after the response).
-	udpPool *zpool.UDPPool
+	udpPool *connpool.UDPPool
 }
 
 // maxTCRetries bounds the relayed TC escalation loop (§5.4.2 item 2 grows the
@@ -68,7 +68,7 @@ func New(getProxy func(*config.UpstreamServer) proxy.Dialer) *Client {
 		cache:      lrumap.New[string, *State](config.DefaultTransportMax * 2),
 		getProxy:   getProxy,
 		stateGroup: pending.NewResultGroup[string, *State](),
-		udpPool:    zpool.NewUDPPool(config.DefaultMaxConns, config.DefaultMaxPipe, config.DefaultMaxPoolTotalConns, dnscryptExtractKey),
+		udpPool:    connpool.NewUDPPool(config.DefaultMaxConns, config.DefaultMaxPipe, config.DefaultMaxPoolTotalConns, dnscryptExtractKey),
 	}
 }
 
@@ -78,12 +78,12 @@ func New(getProxy func(*config.UpstreamServer) proxy.Dialer) *Client {
 // echoed message ID at [0:2].  The magic check is unambiguous: byte 2 of
 // ResolverMagic (0x66) has the QR flag clear, so a valid DNS response
 // header can never match it.
-func dnscryptExtractKey(payload []byte) (zpool.MatchKey, bool) {
+func dnscryptExtractKey(payload []byte) (connpool.MatchKey, bool) {
 	if len(payload) >= dnscryptcrypto.ResolverMagicSize+dnscryptcrypto.NonceSize/2 &&
 		bytes.Equal(payload[:dnscryptcrypto.ResolverMagicSize], dnscryptcrypto.ResolverMagic[:]) {
-		return zpool.BytesKey(payload[dnscryptcrypto.ResolverMagicSize : dnscryptcrypto.ResolverMagicSize+dnscryptcrypto.NonceSize/2]), true
+		return connpool.BytesKey(payload[dnscryptcrypto.ResolverMagicSize : dnscryptcrypto.ResolverMagicSize+dnscryptcrypto.NonceSize/2]), true
 	}
-	return zpool.PlainKey(payload)
+	return connpool.PlainKey(payload)
 }
 
 // Execute sends an encrypted DNS query to a DNSCrypt resolver.
@@ -234,7 +234,7 @@ func (c *Client) executeOnce(
 	if proxyDialer != nil {
 		poolKey += "|" + server.Proxy
 	}
-	var pooledUDP *zpool.UDPConn
+	var pooledUDP *connpool.UDPConn
 	var conn net.Conn
 	if !tcpWire && c.udpPool != nil {
 		pooledUDP, err = c.udpPool.Acquire(ctx, poolKey, dialAddr, false, func(dialCtx context.Context, addr string) (net.Conn, error) {
@@ -242,13 +242,13 @@ func (c *Client) executeOnce(
 				return proxyDialer.DialUDP(dialCtx, addr)
 			}
 			var d net.Dialer
-			return resolv.Default.DialContext(dialCtx, "udp", addr, &d)
+			return hostresolve.Default.DialContext(dialCtx, "udp", addr, &d)
 		})
 		if err != nil {
 			if ctx.Err() != nil ||
-				errors.Is(err, zpool.ErrNoAvailableSocket) ||
-				errors.Is(err, zpool.ErrMaxConnsReached) ||
-				errors.Is(err, zpool.ErrPoolShutdown) {
+				errors.Is(err, connpool.ErrNoAvailableSocket) ||
+				errors.Is(err, connpool.ErrMaxConnsReached) ||
+				errors.Is(err, connpool.ErrPoolShutdown) {
 				return nil, false, err
 			}
 			// Dial failed — fall back to a per-query dial rather than
@@ -266,7 +266,7 @@ func (c *Client) executeOnce(
 				conn, err = proxyDialer.DialUDP(ctx, dialAddr)
 			}
 		} else {
-			conn, err = resolv.Default.DialContext(ctx, network, dialAddr, &net.Dialer{})
+			conn, err = hostresolve.Default.DialContext(ctx, network, dialAddr, &net.Dialer{})
 		}
 		if err != nil {
 			return nil, false, fmt.Errorf("dialing dnscrypt server %s: %w", state.serverAddress, err)
@@ -301,7 +301,7 @@ func (c *Client) executeOnce(
 		// prepends it on read) — the encrypted frame rides inside that
 		// envelope.
 		pooledPayload = true
-		wire, _, exErr := pooledUDP.Exchange(ctx, zdnsutil.WithWirePrefix(route.anonymized(encrypted)), zpool.BytesKey(clientNonce[:dnscryptcrypto.NonceSize/2])) // _ = ttl: datagram identity is the nonce, hopguard does not key DNSCrypt conns
+		wire, _, exErr := pooledUDP.Exchange(ctx, zdnsutil.WithWirePrefix(route.anonymized(encrypted)), connpool.BytesKey(clientNonce[:dnscryptcrypto.NonceSize/2])) // _ = ttl: datagram identity is the nonce, hopguard does not key DNSCrypt conns
 		if exErr != nil {
 			if pooledUDP.IsDead() {
 				c.udpPool.Remove(pooledUDP)
@@ -353,7 +353,7 @@ func (c *Client) executeOnce(
 	respLen := len(respPayload)
 	decrypted, err := resp.Decrypt(respPayload, sharedKey, clientNonce)
 	if pooledPayload {
-		zpool.ReleaseUDPPayload(pooledWire)
+		connpool.ReleaseUDPPayload(pooledWire)
 	}
 	if err != nil {
 		c.deleteState(stampAddr, providerName)

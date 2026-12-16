@@ -55,10 +55,19 @@ func (s *Server) startDOHServer(port string) error {
 		// wraps eTLS), which lets Serve() auto-configure HTTP/2; ALPN "h2"
 		// conns are then dispatched to the bundled h2 server.
 		dohSrv := &http.Server{
-			Handler:           s.dohHandler, // wrapped: carries the injected oDoH DoH-family middleware
+			Handler: s.dohHandler, // wrapped: carries the injected ODoH DoH-family middleware
+			// ReadTimeout bounds the POST body too: MaxBytesReader caps its
+			// SIZE, IdleTimeout does not apply mid-request — a client
+			// dripping 1 byte/s would otherwise hold the connection slot
+			// (and its LimitListener cap) for hours.
+			ReadTimeout:       config.DefaultHTTPReadTimeout,
 			ReadHeaderTimeout: config.DefaultHTTPReadHeaderTimeout,
 			WriteTimeout:      config.DefaultHTTPServerWriteTimeout,
 			IdleTimeout:       config.DefaultHTTPServerIdleTimeout,
+			// Header+request-line cap: admits the widest legal GET (RFC
+			// 8484 §4.1 base64url of a 64 KiB dns parameter reaches ~88 KB)
+			// while stopping megabyte-URI parse floods before net/url runs.
+			MaxHeaderBytes: config.DefaultHTTPMaxHeaderBytes,
 		}
 		s.listenerMu.Lock()
 		s.dohServers = append(s.dohServers, dohSrv)
@@ -143,7 +152,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer pool.DefaultMessage.Put(response)
 	}
 
-	if err := s.respondDOH(w, response); err != nil {
+	if err := s.respondDOH(w, response, r.Method); err != nil {
 		if log.IsDebug() {
 			log.Debugf("TLS: DoH response failed for %s: %v", r.URL.String(), err)
 		}
@@ -193,7 +202,7 @@ func (s *Server) parseDOHRequest(r *http.Request, w http.ResponseWriter) (msg *d
 	return req, http.StatusOK
 }
 
-func (s *Server) respondDOH(w http.ResponseWriter, response *dns.Msg) error {
+func (s *Server) respondDOH(w http.ResponseWriter, response *dns.Msg, method string) error {
 	if response == nil {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return nil
@@ -211,10 +220,17 @@ func (s *Server) respondDOH(w http.ResponseWriter, response *dns.Msg) error {
 	bytes := response.Data[dns.MsgPrefixSize:]
 
 	w.Header().Set("Content-Type", dnshttp.MimeType)
-	// RFC 8484 §5.1: Cache-Control max-age SHOULD equal the smallest TTL
-	// in the Answer section (SOA MINIMUM for negative responses) —
-	// shared with the TLCP DoH handler via dnsutil.DOHCacheControl.
-	w.Header().Set("Cache-Control", zdnsutil.DOHCacheControl(response))
+	// RFC 8484 §5.1: on GET, Cache-Control max-age SHOULD equal the
+	// smallest TTL in the Answer section (SOA MINIMUM for negative
+	// responses) — shared with the TLCP DoH handler via
+	// dnsutil.DOHCacheControl.  POST responses are not cacheable ("not
+	// advised for DoH", §5.1), so they never advertise a freshness
+	// lifetime.
+	if method == http.MethodGet {
+		w.Header().Set("Cache-Control", zdnsutil.DOHCacheControl(response))
+	} else {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	n, err := w.Write(bytes) //nolint:gosec // G705: DNS wire format, not user-facing HTML
 	if n != len(bytes) {
 		return fmt.Errorf("short write: %d/%d bytes: %w", n, len(bytes), err)

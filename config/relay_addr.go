@@ -1,6 +1,6 @@
 // The shared relay target-address floor: ONE implementation consumed by
 // both relay roles (the Anonymized DNSCrypt relay, draft-denis-dprive-
-// dnscrypt §10.3, and the oDoH relay, RFC 9230) through
+// dnscrypt §10.3, and the ODoH relay, RFC 9230) through
 // CompiledRelayPolicy, so their destination policies cannot drift.  The
 // semantics follow the draft's relay MUST list, applied to the DEFAULT
 // posture (no allow entry matched the target — an explicit

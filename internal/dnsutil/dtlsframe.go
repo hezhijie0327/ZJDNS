@@ -29,8 +29,9 @@ func TruncateWire(data []byte) []byte {
 	for range questions {
 		off, ok := SkipWireName(wire, pos)
 		if !ok || off+4 > len(wire) {
-			// Malformed (or incomplete) question — keep only the header.
-			return data[:dns.MsgPrefixSize+dns.MsgHeaderSize]
+			// Malformed (or incomplete) question — keep only the header,
+			// sealed like the success epilogue below.
+			return sealTruncation(data, wire[:dns.MsgHeaderSize])
 		}
 		pos = off + 4 // QTYPE(2) + QCLASS(2)
 	}
@@ -56,21 +57,35 @@ func TruncateWire(data []byte) []byte {
 	if questionEnd > len(wire) {
 		// Unreachable with a well-formed question loop, but a malformed
 		// wire must never panic the serve path.
-		return data[:dns.MsgPrefixSize+dns.MsgHeaderSize]
+		return sealTruncation(data, wire[:dns.MsgHeaderSize])
 	}
 	truncated := wire[:questionEnd]
+	if opt != nil {
+		truncated = append(truncated, opt...)
+	}
+	truncated = sealTruncation(data, truncated)
+	if opt != nil {
+		// sealTruncation zeroed ARCOUNT; the preserved OPT brings it back
+		// to 1 (Unpack of a count-less OPT would drop the option echo).
+		binary.BigEndian.PutUint16(data[dns.MsgPrefixSize+10:dns.MsgPrefixSize+12], 1)
+	}
+	return truncated
+}
+
+// sealTruncation is the shared truncation epilogue: TC set, every RR
+// section count zeroed, and the fork-style envelope rewritten to the
+// truncated body length — every TruncateWire exit must produce the
+// self-consistent frame the datagram writers send verbatim.
+func sealTruncation(data, truncated []byte) []byte {
 	truncated[2] |= 0x02
 	truncated[6], truncated[7] = 0, 0 // ANCOUNT
 	truncated[8], truncated[9] = 0, 0 // NSCOUNT
-	// ARCOUNT must reflect what survives: the preserved OPT (count 1) or
-	// nothing.  Leaving the stale count on an OPT-less wire (e.g. MX answers
-	// with glue in Additional) yields an unparseable response — the fork's
-	// Unpack rejects the truncated form outright, breaking the TC retry.
+	// ARCOUNT must reflect what survives: nothing here, or the preserved
+	// OPT (count 1) the success path re-sets.  Leaving the stale count on
+	// an OPT-less wire (e.g. MX answers with glue in Additional) yields an
+	// unparseable response — the fork's Unpack rejects the truncated form
+	// outright, breaking the TC retry.
 	truncated[10], truncated[11] = 0, 0 // ARCOUNT
-	if opt != nil {
-		truncated = append(truncated, opt...)
-		binary.BigEndian.PutUint16(truncated[10:12], 1) // ARCOUNT = the OPT
-	}
 	// Rewrite the fork-style envelope: the DTLS/DTLCP frame writer sends the
 	// 2-byte prefix on the wire (UDP strips it on write, which is why only
 	// the datagram transports ever surfaced this), so a stale prefix makes
@@ -78,6 +93,23 @@ func TruncateWire(data []byte) []byte {
 	// pipelined connection stalls until its idle timeout closes it.
 	binary.BigEndian.PutUint16(data[:2], uint16(len(truncated))) //nolint:gosec // G115: truncated bare-message length, protocol-bounded
 	return data[:dns.MsgPrefixSize+len(truncated)]
+}
+
+// FrameDTLSRecord accepts one DTLS/DTLCP record payload — bare (RFC 8094
+// §3.3) or RFC 1035 §4.2.2 length-prefixed (a legacy peer) — read at
+// buf[dns.MsgPrefixSize:] with n bytes, and returns the fork-style frame
+// (prefix + message) Unpack expects: the framed payload already IS the
+// frame, a bare payload gets the prefix prepended in place.  Returns nil
+// when the payload is too short to carry a DNS message.
+func FrameDTLSRecord(buf []byte, n int) []byte {
+	if n >= dns.MsgPrefixSize && int(binary.BigEndian.Uint16(buf[dns.MsgPrefixSize:dns.MsgPrefixSize+2]))+dns.MsgPrefixSize == n {
+		return buf[dns.MsgPrefixSize : dns.MsgPrefixSize+n]
+	}
+	if n < dns.MsgHeaderSize {
+		return nil
+	}
+	binary.BigEndian.PutUint16(buf[:dns.MsgPrefixSize], uint16(n)) //nolint:gosec // G115: message length, protocol-bounded
+	return buf[:dns.MsgPrefixSize+n]
 }
 
 // WriteDTLSFrame packs resp and writes it over a datagram-oriented secure

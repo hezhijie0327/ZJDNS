@@ -45,3 +45,61 @@ func TestUnmarshalBinaryPQAllOrNothing(t *testing.T) {
 		t.Fatalf("pristine round trip = serial %d notAfter %d, want 7/200", ok.Serial, ok.NotAfter)
 	}
 }
+
+// TestUnmarshalBinaryReservedMagic pins the draft's second reservation: a
+// classical certificate whose client magic equals <resume-magic> ("PQResume")
+// or the anonymized-relay magic is refused — accepted, every query to that
+// resolver would be dispatched to the PQ-resumption / relay branch instead
+// of the classical decrypt path.
+func TestUnmarshalBinaryReservedMagic(t *testing.T) {
+	var relay [ClientMagicSize]byte
+	copy(relay[:], AnonymizedMagic[:ClientMagicSize])
+	for name, magic := range map[string][ClientMagicSize]byte{"resume": PQResumeMagic, "relay": relay} {
+		c := &Certificate{ESVersion: XChacha20Poly1305, Serial: 1, NotBefore: 10, NotAfter: 20}
+		copy(c.ResolverPk[:], make([]byte, KeySize))
+		c.ClientMagic = magic
+		blob, err := c.MarshalBinary()
+		if err != nil {
+			t.Fatalf("%s: marshal: %v", name, err)
+		}
+		var got Certificate
+		if err := got.UnmarshalBinary(blob); !errors.Is(err, ErrClientMagicReserved) {
+			t.Errorf("%s magic: err = %v, want ErrClientMagicReserved", name, err)
+		}
+	}
+	ordinary := [ClientMagicSize]byte{0x01}
+	if err := ValidateClientMagic(ordinary); err != nil {
+		t.Errorf("ordinary magic rejected: %v", err)
+	}
+}
+
+// TestUnmarshalBinaryMinorVersion: <protocol-minor-version> is 0x00 0x00 in
+// the only defined revision (draft-denis-dprive-dnscrypt §10.2).  The field
+// precedes the signature, so a nonzero value is unsigned — accepted, it was
+// silently rewritten to zero on re-serialization.
+func TestUnmarshalBinaryMinorVersion(t *testing.T) {
+	pq := make([]byte, PQPublicKeySize)
+	pqCert := &Certificate{ESVersion: XWingPQ, PqPublicKey: append([]byte(nil), pq...), Serial: 7, NotBefore: 100, NotAfter: 200}
+	pqCert.ClientMagic = PQCertClientMagic(pq)
+	classical := &Certificate{ESVersion: XChacha20Poly1305, Serial: 7, NotBefore: 100, NotAfter: 200}
+	copy(classical.ClientMagic[:], make([]byte, ClientMagicSize))
+	classical.ClientMagic[0] = 0x01
+
+	for name, cert := range map[string]*Certificate{"classical": classical, "pq": pqCert} {
+		blob, err := cert.MarshalBinary()
+		if err != nil {
+			t.Fatalf("%s: marshal: %v", name, err)
+		}
+		for _, minor := range [][2]byte{{0x00, 0x01}, {0x01, 0x00}, {'0', '0'}} {
+			tampered := append([]byte(nil), blob...)
+			copy(tampered[CertMinorOff:CertMinorOff+2], minor[:])
+			var got Certificate
+			if err := got.UnmarshalBinary(tampered); !errors.Is(err, ErrCertMinorVersion) {
+				t.Errorf("%s cert with minor version %x: err = %v, want ErrCertMinorVersion", name, minor, err)
+			}
+			if got.ESVersion != 0 || got.Serial != 0 || len(got.PqPublicKey) != 0 {
+				t.Errorf("%s cert with minor version %x left the receiver populated", name, minor)
+			}
+		}
+	}
+}

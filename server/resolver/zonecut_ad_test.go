@@ -11,18 +11,20 @@ import (
 	"codeberg.org/miekg/dns/dnsutil"
 )
 
-// TestProcessAnswerWithDNSSEC_ZoneCutSuppressionStaysValidated pins the last
-// un-fold of the AD vertical: a validated answer at a secure zone cut whose
-// proof carries an AD-ineligible component (the RFC 4035 §3.2.3 cross-zone
-// skip / RFC 5155 §9.2 opt-out shape) must stay VALIDATED — folding it into
-// validated=false misclassified the answer as RRSIGsMissing (EDE 10), which
-// breaks dnssec_enforce (false SERVFAIL for a cryptographically sound
-// response) and loses cacheability.  The mark travels via chain.adSuppressed
-// and the AD gates withhold the bit instead.
-func TestProcessAnswerWithDNSSEC_ZoneCutSuppressionStaysValidated(t *testing.T) {
+// TestProcessAnswerWithDNSSEC_ZoneCutCrossZoneStrippedStaysValidated pins
+// the zone-cut fold of the AD vertical after the unverified-RRset strip: a
+// validated answer at a secure zone cut whose proof carries a cross-zone
+// component the cut's keys cannot verify must stay VALIDATED — folding it
+// into validated=false misclassified the answer as RRSIGsMissing (EDE 10),
+// which breaks dnssec_enforce (false SERVFAIL for a cryptographically sound
+// response) and loses cacheability.  The unverified component is STRIPPED
+// from the served answer (RFC 4035 §5.5) instead of riding it unverified, so
+// the remaining answer is fully authenticated and no suppression mark is
+// needed for it — only the RFC 5155 §9.2 opt-out proof still suppresses.
+func TestProcessAnswerWithDNSSEC_ZoneCutCrossZoneStrippedStaysValidated(t *testing.T) {
 	// Hermetic NS-address resolution: the child NS name resolves through the
 	// root-hints walk, so point the hints at the scripted parent server.
-	rootHintsOnce.Do(func() {})
+	rootHintsLoaded = true
 	oldHints := rootHints
 	rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 	t.Cleanup(func() { rootHints = oldHints })
@@ -87,7 +89,7 @@ func TestProcessAnswerWithDNSSEC_ZoneCutSuppressionStaysValidated(t *testing.T) 
 	chain := &dnssecChain{zoneDNSKEYs: []*dns.DNSKEY{parentKey}}
 	q := Question{Name: "www.cut.example.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
 	var validated bool
-	term := rr.processAnswerWithDNSSEC(context.Background(), msg, []string{"10.9.0.1:53"}, q, dnsutil.Fqdn(parent), nil, false, chain, &validated, nil, 0)
+	term := rr.processAnswerWithDNSSEC(context.Background(), msg, []string{"10.9.0.1:53"}, q, dnsutil.Fqdn(parent), nil, false, false, chain, &validated, nil, 0)
 
 	if term == nil {
 		t.Fatal("the zone-cut answer must produce a terminal result")
@@ -96,11 +98,18 @@ func TestProcessAnswerWithDNSSEC_ZoneCutSuppressionStaysValidated(t *testing.T) 
 		t.Fatalf("validated cross-zone-bundled answer at a secure cut must stay validated, got Validated=false EDE=%d (%s)",
 			term.DNSSECEDE, dns.ExtendedErrorToString[term.DNSSECEDE])
 	}
-	if !term.DNSSECADSuppressed {
-		t.Error("the AD-ineligible proof component must surface as the suppression mark (RFC 5155 §9.2)")
+	if term.DNSSECADSuppressed {
+		t.Error("the unverified component is stripped, not skipped — the served answer is fully authenticated and AD-eligible")
 	}
 	if term.DNSSECEDE != 0 {
 		t.Errorf("a validated answer must not carry a DNSSEC failure EDE, got %d", term.DNSSECEDE)
+	}
+	// The cross-zone A must not survive into the served answer — an RRset the
+	// cut's keys cannot verify is never served as validated (RFC 4035 §5.5).
+	for _, rr := range term.Answer {
+		if dns.RRToType(rr) == dns.TypeA {
+			t.Errorf("unverified cross-zone A record survived into the served answer: %v", rr)
+		}
 	}
 }
 
@@ -112,7 +121,7 @@ func TestProcessAnswerWithDNSSEC_ZoneCutSuppressionStaysValidated(t *testing.T) 
 // synthesis persistently.  Only the child-verified DNAME may enter the
 // cache; the injected one must synthesize nothing.
 func TestProcessAnswerWithDNSSEC_ZoneCutHarvestsOnlyVerifiedDNAMEs(t *testing.T) {
-	rootHintsOnce.Do(func() {})
+	rootHintsLoaded = true
 	oldHints := rootHints
 	rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 	t.Cleanup(func() { rootHints = oldHints })
@@ -176,7 +185,7 @@ func TestProcessAnswerWithDNSSEC_ZoneCutHarvestsOnlyVerifiedDNAMEs(t *testing.T)
 	chain := &dnssecChain{zoneDNSKEYs: []*dns.DNSKEY{parentKey}}
 	q := Question{Name: "www.cut.example.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
 	var validated bool
-	term := rr.processAnswerWithDNSSEC(context.Background(), msg, []string{"10.9.0.1:53"}, q, dnsutil.Fqdn(parent), nil, false, chain, &validated, nil, 0)
+	term := rr.processAnswerWithDNSSEC(context.Background(), msg, []string{"10.9.0.1:53"}, q, dnsutil.Fqdn(parent), nil, false, false, chain, &validated, nil, 0)
 
 	if term == nil || !term.Validated {
 		t.Fatalf("harness sanity: the cut must validate, got term=%v", term)

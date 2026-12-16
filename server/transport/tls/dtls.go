@@ -3,18 +3,18 @@ package tls
 import (
 	"bufio"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
 	"time"
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
+	"zjdns/internal/hostresolve"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
-	"zjdns/internal/resolv"
 	proxy "zjdns/server/proxy"
-	zpool "zjdns/server/transport/pool"
+	ztransport "zjdns/server/transport"
+	connpool "zjdns/server/transport/pool"
 
 	"codeberg.org/miekg/dns"
 	"github.com/pion/dtls/v4"
@@ -50,7 +50,7 @@ func (c *Client) ExecuteDTLS(ctx context.Context, msg *dns.Msg, server *config.U
 	poolKey := transportKey(server.Address, server.ServerName, server.SkipTLSVerify, server.Proxy)
 
 	if c.dtlsPool != nil {
-		pc, acqErr := c.dtlsPool.Acquire(ctx, poolKey, server.Address, func(dialCtx context.Context, addr string) (net.Conn, error) {
+		pc, acqErr := c.dtlsPool.AcquireBare(ctx, poolKey, server.Address, func(dialCtx context.Context, addr string) (net.Conn, error) {
 			return c.dialDTLSConn(dialCtx, addr, server, proxyDialer)
 		})
 		if acqErr == nil {
@@ -64,9 +64,9 @@ func (c *Client) ExecuteDTLS(ctx context.Context, msg *dns.Msg, server *config.U
 			if log.IsDebug() {
 				log.Debugf("UPSTREAM: pipelined DTLS query to %s failed: %v, falling back", server.Address, exErr)
 			}
-		} else if errors.Is(acqErr, zpool.ErrNoAvailableSocket) ||
-			errors.Is(acqErr, zpool.ErrMaxConnsReached) ||
-			errors.Is(acqErr, zpool.ErrPoolShutdown) {
+		} else if errors.Is(acqErr, connpool.ErrNoAvailableSocket) ||
+			errors.Is(acqErr, connpool.ErrMaxConnsReached) ||
+			errors.Is(acqErr, connpool.ErrPoolShutdown) {
 			// The pool's saturation errors exist precisely to bound concurrent
 			// dials — falling through to a per-query dial bypasses the caps.
 			return nil, acqErr
@@ -99,29 +99,29 @@ func (c *Client) ExecuteDTLS(ctx context.Context, msg *dns.Msg, server *config.U
 		return nil, fmt.Errorf("pack query: %w", err)
 	}
 
-	// The ZJDNS DTLS framing (2-byte length prefix + message) is exactly the
-	// fork-style Msg.Data — write the packed bytes as-is.
-	if _, err := conn.Write(msg.Data); err != nil {
+	// RFC 8094 §3.3: DNS over DTLS carries ONE bare message per record —
+	// the fork-style Msg.Data prefix is fork-internal and never written.
+	if _, err := conn.Write(msg.Data[dns.MsgPrefixSize:]); err != nil {
 		return nil, fmt.Errorf("write query: %w", err)
 	}
 
 	respBuf := pool.DefaultBuffer.Get()
 	defer pool.DefaultBuffer.Put(respBuf)
-	n, err := conn.Read(respBuf)
+	// Read with the prefix reserved so FrameDTLSRecord can wrap a bare
+	// record in place; a legacy framed record (RFC 1035 §4.2.2) is accepted
+	// too.
+	n, err := conn.Read(respBuf[dns.MsgPrefixSize:])
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
-	if n < dns.MsgPrefixSize {
+	frame := zdnsutil.FrameDTLSRecord(respBuf, n)
+	if frame == nil {
 		return nil, fmt.Errorf("response too short (%d bytes)", n)
-	}
-	respLen := binary.BigEndian.Uint16(respBuf[:2])
-	if int(respLen)+dns.MsgPrefixSize > n {
-		return nil, fmt.Errorf("short read: want %d + 2, got %d", respLen, n)
 	}
 
 	response := pool.DefaultMessage.Get()
 	// Keep prefix + body together — the fork-style frame is what Unpack wants.
-	response.Data = respBuf[:dns.MsgPrefixSize+int(respLen)]
+	response.Data = frame
 	if err := response.Unpack(); err != nil {
 		response.Data = nil
 		pool.DefaultMessage.Put(response)
@@ -169,7 +169,7 @@ func (c *Client) dialDTLSConn(ctx context.Context, addr string, server *config.U
 	if sni == "" && !server.SkipTLSVerify {
 		// pion derives SNI from the dial addr when ServerName is unset — with
 		// the dial addr switching to a cached IP, pin the original hostname
-		// (resolv SNI safety contract).
+		// (hostresolve SNI safety contract).
 		if h, _, err := net.SplitHostPort(serverAddr); err == nil && net.ParseIP(h) == nil {
 			sni = h
 		}
@@ -181,12 +181,23 @@ func (c *Client) dialDTLSConn(ctx context.Context, addr string, server *config.U
 		dtlsOpts = append(dtlsOpts, dtls.WithSessionStore(c.dtlsSessions))
 	}
 	dtlsOpts = append(dtlsOpts, dtls.WithVerifyConnection(func(state *dtls.State) error {
-		zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
-			Role:       "UPSTREAM",
-			Direction:  "DTLS negotiated for",
-			RemoteAddr: serverAddr,
-			Cipher:     state.CipherSuiteID.String(),
-		})
+		// Stamp certificate pins (draft-denis-dns-stamps §6.2.1) after the
+		// normal chain validation, also with skip_tls_verify — pion's state
+		// carries the presented chain as raw DER.
+		if len(server.CertHashes) > 0 && state.ServerName == ztransport.StampPinnedName(server) {
+			if err := ztransport.VerifyCertPins(state.PeerCertificates, func(der []byte) []byte { return der }, server.CertHashes); err != nil {
+				log.Warnf("TLS: certificate pin verification failed for %s: %v", server.Address, err)
+				return err
+			}
+		}
+		if log.IsDebug() {
+			zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
+				Role:       "UPSTREAM",
+				Direction:  "DTLS negotiated for",
+				RemoteAddr: serverAddr,
+				Cipher:     state.CipherSuiteID.String(),
+			})
+		}
 		return nil
 	}))
 
@@ -196,7 +207,7 @@ func (c *Client) dialDTLSConn(ctx context.Context, addr string, server *config.U
 		if pErr != nil {
 			return nil, fmt.Errorf("proxy ListenPacket: %w", pErr)
 		}
-		udpAddr, rErr := resolv.Default.ResolveUDPAddr(ctx, serverAddr)
+		udpAddr, rErr := hostresolve.Default.ResolveUDPAddr(ctx, serverAddr)
 		if rErr != nil {
 			_ = pconn.Close()
 			return nil, fmt.Errorf("resolve %s: %w", serverAddr, rErr)
@@ -207,7 +218,7 @@ func (c *Client) dialDTLSConn(ctx context.Context, addr string, server *config.U
 			return nil, fmt.Errorf("client %s: %w", serverAddr, pErr)
 		}
 	} else {
-		udpAddr, rErr := resolv.Default.ResolveUDPAddr(ctx, serverAddr)
+		udpAddr, rErr := hostresolve.Default.ResolveUDPAddr(ctx, serverAddr)
 		if rErr != nil {
 			return nil, fmt.Errorf("resolve %s: %w", serverAddr, rErr)
 		}

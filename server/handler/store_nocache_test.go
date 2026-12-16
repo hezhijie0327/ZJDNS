@@ -55,7 +55,7 @@ func TestStoreIfCacheableNoCacheEDE(t *testing.T) {
 }
 
 // TestStoreIfCacheable_ECSEchoGateOnAllPaths pins the R1 P1 fix: the RFC
-// 7871 §7.2.1 echo verification lives inside StoreIfCacheable, so every
+// 7871 §7.3 echo verification lives inside StoreIfCacheable, so every
 // cache write path — including the background writers that carry no
 // QueryContext (prefetch, stale refresh, MQTYPE merge, TC drain) — refuses
 // an echo that does not match the §7.1.1-clamped outbound ECS.
@@ -85,7 +85,7 @@ func TestStoreIfCacheable_ECSEchoGateOnAllPaths(t *testing.T) {
 		t.Fatal("a §7.3.2-conforming scope echo must be cached")
 	}
 	if StoreIfCacheable(store, "poison.example.com", dns.TypeA, dns.ClassINET, clientECS, goodQR(foreignEcho)) {
-		t.Fatal("a foreign-subnet echo must be refused on the background path (RFC 7871 §7.2.1 poison gate)")
+		t.Fatal("a foreign-subnet echo must be refused on the background path (RFC 7871 §7.3 poison gate)")
 	}
 	if entry, found, _ := store.Get("echo.example.com", dns.TypeA, dns.ClassINET, clientECS); !found || entry == nil {
 		t.Fatal("the matching entry must still be present after the refusal")

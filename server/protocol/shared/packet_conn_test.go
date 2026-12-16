@@ -352,7 +352,7 @@ func TestReapIdleUDPClients(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
-	dtlsPL := newDTLSPacketListener(conn)
+	dtlsPL := newDTLSPacketListener(conn, func() bool { return true }, func() {})
 	dcState := &sharedDNSCryptClient{conns: make(map[addrKey]*DemuxPacketConn)}
 	dtlcpState := &sharedDTLSClient{conns: make(map[addrKey]*DemuxPacketConn)}
 

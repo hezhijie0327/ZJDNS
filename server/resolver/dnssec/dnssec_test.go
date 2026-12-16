@@ -3,8 +3,11 @@ package dnssec
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/mldsa"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"net/netip"
@@ -776,6 +779,116 @@ func TestIsResponseValid_MixedRRsetWithForeignRRSIG(t *testing.T) {
 	}
 }
 
+// ── RFC 4035 §5.3/§5.5: no unverified RRset survives into a validated response ─
+
+// forgedCrossZone builds an A record signed by a foreign zone the verified
+// key set does not cover — the on-path-injection shape whose RRSIG signer
+// lies outside every verified DNSKEY (the signature itself is genuine under
+// the attacker's own key; the forgery is the response injection).
+func forgedCrossZone(owner string) (dns.RR, *dns.RRSIG) {
+	attackerKey, attackerPriv := genTestKey("attacker.zone", dns.FlagZONE)
+	rec := aRec(owner, "203.0.113.9")
+	sig := signRRset([]dns.RR{rec}, "attacker.zone", attackerPriv, attackerKey.KeyTag(), dns.ECDSAP256SHA256)
+	sig.Hdr.Name = rec.Hdr.Name // RRSIG owner == RRset owner (RFC 4034 §3.1.3)
+	return rec, sig
+}
+
+func TestIsResponseValid_ForgedCrossZoneRRsetStripped(t *testing.T) {
+	cv := NewCryptoValidator(nil)
+	zone := "example.com"
+	ksk, priv := genTestKey(zone, dns.FlagSEP|dns.FlagZONE)
+
+	goodRec := aRec("www.example.com", "192.0.2.1")
+	goodSig := signRRset([]dns.RR{goodRec}, zone, priv, ksk.KeyTag(), dns.ECDSAP256SHA256)
+	forgedRec, forgedSig := forgedCrossZone("other.example.com")
+
+	response := &dns.Msg{
+		Rcode: dns.RcodeSuccess,
+		Question: []dns.RR{&dns.A{
+			Hdr: dns.Header{Name: dnsutil.Fqdn("www.example.com"), Class: dns.ClassINET},
+		}},
+		Answer: []dns.RR{goodRec, goodSig, forgedRec, forgedSig},
+	}
+
+	validated, adSuppressed, _, err := cv.IsResponseValid(response, []*dns.DNSKEY{ksk})
+	if err != nil || !validated {
+		t.Fatalf("IsResponseValid: validated=%t err=%v, want true/nil", validated, err)
+	}
+	if adSuppressed {
+		t.Fatal("adSuppressed=true after the unverified RRset was stripped — the served answer is fully authenticated")
+	}
+	if len(response.Answer) != 2 {
+		t.Fatalf("answer kept %d records, want 2 — the forged cross-zone RRset (and its RRSIG) must not survive into a validated response: %v", len(response.Answer), response.Answer)
+	}
+	for _, rr := range response.Answer {
+		if rr == forgedRec || rr == dns.RR(forgedSig) {
+			t.Fatalf("forged record survived into the validated answer: %v", rr)
+		}
+	}
+}
+
+func TestIsResponseValid_PrimaryRRsetForgedCrossZoneFails(t *testing.T) {
+	cv := NewCryptoValidator(nil)
+	zone := "example.com"
+	ksk, priv := genTestKey(zone, dns.FlagSEP|dns.FlagZONE)
+
+	// The primary QTYPE RRset (A at the qname) is the forged one; a verified
+	// TXT keeps anyValidated true — without the primary check the level would
+	// still be reported validated while serving no answer to the question.
+	txt := &dns.TXT{
+		Hdr: dns.Header{Name: dnsutil.Fqdn("www.example.com"), Class: dns.ClassINET, TTL: 300},
+		Txt: []string{"verified"},
+	}
+	txtSig := signRRset([]dns.RR{txt}, zone, priv, ksk.KeyTag(), dns.ECDSAP256SHA256)
+	forgedRec, forgedSig := forgedCrossZone("www.example.com")
+
+	response := &dns.Msg{
+		Rcode: dns.RcodeSuccess,
+		Question: []dns.RR{&dns.A{
+			Hdr: dns.Header{Name: dnsutil.Fqdn("www.example.com"), Class: dns.ClassINET},
+		}},
+		Answer: []dns.RR{txt, txtSig, forgedRec, forgedSig},
+	}
+
+	validated, _, _, err := cv.IsResponseValid(response, []*dns.DNSKEY{ksk})
+	if validated || err == nil {
+		t.Fatalf("primary QTYPE RRset unverified: validated=%t err=%v, want the level to fail", validated, err)
+	}
+}
+
+func TestIsResponseValid_CrossZoneCNAMETargetStillWorks(t *testing.T) {
+	cv := NewCryptoValidator(nil)
+	zone := "example.com"
+	ksk, priv := genTestKey(zone, dns.FlagSEP|dns.FlagZONE)
+
+	// The classic cross-zone CNAME target: the CNAME at the qname verifies
+	// under the zone's keys, the bundled target A is signed by a foreign
+	// zone.  The CNAME chase re-resolves the target, so stripping the
+	// unverified A keeps the answer working.
+	cname := &dns.CNAME{
+		Hdr:    dns.Header{Name: dnsutil.Fqdn("www.example.com"), Class: dns.ClassINET, TTL: 300},
+		Target: dnsutil.Fqdn("cdn.example.net"),
+	}
+	cnameSig := signRRset([]dns.RR{cname}, zone, priv, ksk.KeyTag(), dns.ECDSAP256SHA256)
+	targetRec, targetSig := forgedCrossZone("cdn.example.net")
+
+	response := &dns.Msg{
+		Rcode: dns.RcodeSuccess,
+		Question: []dns.RR{&dns.A{
+			Hdr: dns.Header{Name: dnsutil.Fqdn("www.example.com"), Class: dns.ClassINET},
+		}},
+		Answer: []dns.RR{cname, cnameSig, targetRec, targetSig},
+	}
+
+	validated, _, _, err := cv.IsResponseValid(response, []*dns.DNSKEY{ksk})
+	if err != nil || !validated {
+		t.Fatalf("cross-zone CNAME target: validated=%t err=%v, want the CNAME to keep validating", validated, err)
+	}
+	if len(response.Answer) != 2 {
+		t.Fatalf("answer kept %d records, want the verified CNAME pair only: %v", len(response.Answer), response.Answer)
+	}
+}
+
 // ── RFC 6840 §4.3: CNAME bit check ──────────────────────────────────────────
 
 func TestMatchesNSECDenial_CNAMEBitSet(t *testing.T) {
@@ -1460,5 +1573,173 @@ func TestZoneKeysMemoHit(t *testing.T) {
 	cv.zoneKeyMemo.Set(dnsutil.Canonical(zone), e)
 	if third := cv.ZoneKeys(zone); len(third) != 1 {
 		t.Fatalf("post-expiry ZoneKeys = %d keys, want 1", len(third))
+	}
+}
+
+// TestIsResponseValid_UnsupportedNSEC3IterationsEDE27 is the A11-7/X4-4 red
+// test: NSEC3 parameters above the validator's iteration cap fail closed
+// (the verdict stands), but the proof error carries the dedicated sentinel —
+// mapped to EDE 27 per RFC 9276 §3.2 ("Validating resolvers ... after
+// receiving and validating an unsupported NSEC3 parameter ... SHOULD return
+// an Extended DNS Error ... of value 27") — instead of a generic NSEC
+// Missing (EDE 12).
+func TestIsResponseValid_UnsupportedNSEC3IterationsEDE27(t *testing.T) {
+	cv := NewCryptoValidator(nil)
+	zone := "example.com"
+	ksk, priv := genTestKey(zone, dns.FlagSEP|dns.FlagZONE)
+	keys := []*dns.DNSKEY{ksk}
+
+	nsec3 := &dns.NSEC3{
+		Hdr:        dns.Header{Name: "abcdef." + dnsutil.Fqdn(zone), Class: dns.ClassINET, TTL: 300},
+		Hash:       dns.SHA1,
+		Flags:      0,
+		Iterations: config.DefaultMaxNSEC3Iterations + 1,
+		Salt:       "",
+		NextDomain: "fedcba",
+		TypeBitMap: []uint16{dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC3},
+	}
+	sig := signRRset([]dns.RR{nsec3}, zone, priv, ksk.KeyTag(), dns.ECDSAP256SHA256)
+	response := &dns.Msg{
+		Rcode: dns.RcodeSuccess,
+		Question: []dns.RR{&dns.A{
+			Hdr: dns.Header{Name: dnsutil.Fqdn("missing.example.com"), Class: dns.ClassINET},
+		}},
+		Ns: []dns.RR{nsec3, sig},
+	}
+
+	validated, _, _, err := cv.IsResponseValid(response, keys)
+	if validated || err == nil {
+		t.Fatalf("unsupported NSEC3 parameters must fail closed: validated=%t err=%v", validated, err)
+	}
+	if !errors.Is(err, ErrUnsupportedNSEC3Iterations) {
+		t.Fatalf("err = %v, want ErrUnsupportedNSEC3Iterations (RFC 9276 §3.2)", err)
+	}
+	if got := ErrorToEDE(err); got != dns.ExtendedErrorUnsupportedNSEC3IterValue {
+		t.Fatalf("ErrorToEDE = %d, want EDE 27 (Unsupported NSEC3 Iterations Value)", got)
+	}
+}
+
+// TestIsResponseValid_CompactNXNAME_NXDOMAIN is the X4-2 recursive-walk arm:
+// the restored NXDOMAIN's single NXNAME-carrying NSEC matching the qname
+// validates the denial (RFC 9824 §5.1) instead of failing as NSEC Missing.
+func TestIsResponseValid_CompactNXNAME_NXDOMAIN(t *testing.T) {
+	cv := NewCryptoValidator(nil)
+	zone := "example.com"
+	ksk, priv := genTestKey(zone, dns.FlagSEP|dns.FlagZONE)
+	keys := []*dns.DNSKEY{ksk}
+
+	nsec := &dns.NSEC{
+		Hdr:        dns.Header{Name: dnsutil.Fqdn("nx.example.com"), Class: dns.ClassINET, TTL: 300},
+		NextDomain: dnsutil.Fqdn("zzz.example.com"),
+		TypeBitMap: []uint16{dns.TypeRRSIG, dns.TypeNSEC, dns.TypeNXNAME},
+	}
+	sig := signRRset([]dns.RR{nsec}, zone, priv, ksk.KeyTag(), dns.ECDSAP256SHA256)
+	response := &dns.Msg{
+		Rcode: dns.RcodeNameError,
+		Question: []dns.RR{&dns.A{
+			Hdr: dns.Header{Name: dnsutil.Fqdn("nx.example.com"), Class: dns.ClassINET},
+		}},
+		Ns: []dns.RR{nsec, sig},
+	}
+
+	validated, _, proof, err := cv.IsResponseValid(response, keys)
+	if err != nil || !validated {
+		t.Fatalf("compact NXDOMAIN via NXNAME-matching NSEC: validated=%t err=%v, want true/nil", validated, err)
+	}
+	if len(proof) == 0 {
+		t.Fatal("the compact NXDOMAIN proof must carry the verified NSEC for RFC 8198 aggressive caching")
+	}
+}
+
+// TestVerifyRRset_LabelsExceedOwner is the A11-4 red test: RFC 4035 §5.3.1
+// bullet 4 — the RRset owner name MUST have at least as many labels as the
+// RRSIG's Labels field.  An Ed25519 key lets the test forge the RRSIG RDATA
+// itself: the fork's Sign resets Labels from the owner name, but a cheating
+// signer packs the inflated Labels straight into the signed RDATA (the
+// exact-name rawSignatureData form is identical for any Labels >= the owner
+// count, so without the check the forged signature verifies).
+func TestVerifyRRset_LabelsExceedOwner(t *testing.T) {
+	cv := NewCryptoValidator(nil)
+	zone := dnsutil.Canonical(dnsutil.Fqdn("example.com"))
+
+	priv := ed25519.NewKeyFromSeed(make([]byte, 32))
+	dnskey := &dns.DNSKEY{
+		Hdr:   dns.Header{Name: zone, Class: dns.ClassINET, TTL: 300},
+		Flags: dns.FlagZONE, Protocol: 3, Algorithm: dns.ED25519,
+		PublicKey: base64.StdEncoding.EncodeToString(priv.Public().(ed25519.PublicKey)),
+	}
+
+	now := uint32(time.Now().Unix()) //nolint:gosec // G115: DNSSEC timestamp — protocol-bounded uint32
+	sig := &dns.RRSIG{
+		Hdr:         dns.Header{Name: zone, Class: dns.ClassINET, TTL: 300},
+		TypeCovered: dns.TypeA, Algorithm: dns.ED25519,
+		Labels:     5, // exceeds the owner's 2 labels — RFC 4035 §5.3.1 bullet 4
+		OrigTTL:    300,
+		Expiration: now + 3600,
+		Inception:  now - 3600,
+		KeyTag:     dnskey.KeyTag(),
+		SignerName: zone,
+	}
+
+	// Signed data = RRSIG RDATA (RFC 4034 §3.1.8.1, without the signature)
+	// + the canonical RRset (§6.2).  Packed by hand so Labels stays 5.
+	buf := binary.BigEndian.AppendUint16(nil, sig.TypeCovered)
+	buf = append(buf, sig.Algorithm, sig.Labels)
+	buf = binary.BigEndian.AppendUint32(buf, sig.OrigTTL)
+	buf = binary.BigEndian.AppendUint32(buf, sig.Expiration)
+	buf = binary.BigEndian.AppendUint32(buf, sig.Inception)
+	buf = binary.BigEndian.AppendUint16(buf, sig.KeyTag)
+	for _, l := range dnsutil.Split(zone) {
+		buf = append(buf, byte(len(l))) //nolint:gosec // G115: label length <= 63 per RFC 1035 §2.3.4
+		buf = append(buf, l...)
+	}
+	buf = append(buf, 0)
+	addr := netip.MustParseAddr("192.0.2.1").As4()
+	for _, l := range dnsutil.Split(zone) {
+		buf = append(buf, byte(len(l))) //nolint:gosec // G115: label length <= 63 per RFC 1035 §2.3.4
+		buf = append(buf, l...)
+	}
+	buf = append(buf, 0)
+	buf = binary.BigEndian.AppendUint16(buf, dns.TypeA)
+	buf = binary.BigEndian.AppendUint16(buf, uint16(dns.ClassINET))
+	buf = binary.BigEndian.AppendUint32(buf, sig.OrigTTL)
+	buf = binary.BigEndian.AppendUint16(buf, 4)
+	buf = append(buf, addr[:]...)
+
+	sig.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, buf))
+
+	rrset := []dns.RR{aRec("example.com", "192.0.2.1")}
+	if err := cv.VerifyRRset(rrset, sig, dnskey); err == nil {
+		t.Fatal("RRSIG Labels exceeding the owner's label count must be rejected (RFC 4035 §5.3.1)")
+	}
+}
+
+// TestSigValidityCap_OrigTTLZeroCaps is the A11-6 red test: Original TTL 0 is
+// a legal value (RFC 4035 §5.3.3 lists it among the TTL minima), not an
+// unset marker — a zero-OrigTTL signature must cap the stored TTL to 0.
+func TestSigValidityCap_OrigTTLZeroCaps(t *testing.T) {
+	future := uint32(time.Now().Add(24 * time.Hour).Unix()) //nolint:gosec // G115: DNSSEC timestamp — protocol-bounded uint32
+	got := SigValidityCap([]*dns.RRSIG{{Expiration: future, OrigTTL: 0}})
+	if got != 0 {
+		t.Fatalf("SigValidityCap with OrigTTL=0 = %d, want 0", got)
+	}
+}
+
+// TestCapValidatedTTL_CapsDataTTLByExpiration pins the §5.3.3 data-TTL cap the
+// serial-arithmetic fix guards (A11-5): an authenticated RRset's TTL must not
+// exceed the RRSIG's remaining validity.
+func TestCapValidatedTTL_CapsDataTTLByExpiration(t *testing.T) {
+	sig := &dns.RRSIG{
+		Hdr:         dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 7200},
+		TypeCovered: dns.TypeA,
+		OrigTTL:     7200,
+		Expiration:  uint32(log.NowUnix() + 3600), //nolint:gosec // G115: DNSSEC timestamp — protocol-bounded uint32
+	}
+	a := &dns.A{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 7200}, Addr: netip.MustParseAddr("192.0.2.1")}
+	// The cap maps a signature to its covered RRset WITHIN one section —
+	// the pair must sit in the same section for the cap to apply.
+	CapValidatedTTL([]dns.RR{a, sig}, nil, nil)
+	if a.Hdr.TTL > 3600 {
+		t.Fatalf("data TTL = %d, want ≤ the signature's remaining 3600", a.Hdr.TTL)
 	}
 }

@@ -52,9 +52,11 @@ type Map[K comparable, V any] struct {
 	shards  []*Map[K, V]
 	hashKey func(K) uint64
 
-	// OnEvict, if set, is called with the key and value of an entry
-	// that is evicted to make room.  It runs with the map mutex held,
-	// so it must not call back into the map or block.
+	// OnEvict, if set, is called with the key and value of an entry that
+	// leaves the map: capacity eviction, Delete, Clear, CompareAndDelete.
+	// Overwriting a key is not an exit — the key stays — so Set does not
+	// fire it.  It runs with the map mutex held, so it must not call back
+	// into the map or block.
 	OnEvict func(K, V)
 }
 
@@ -134,9 +136,9 @@ func (m *Map[K, V]) Get(key K) (V, bool) {
 
 // Set stores the value under key, evicting the least recently used entry
 // if the map has reached its capacity and key is new.  Overwriting an
-// existing key invokes OnEvict with the OLD value — resource-holding values
-// (dialers, clients, sessions) must be released when replaced, exactly as
-// capacity eviction releases them.
+// existing key does not invoke OnEvict for the old value: the entry stays
+// in the map, and a spill-on-evict cache would otherwise write the
+// superseded value to disk once per refresh.
 func (m *Map[K, V]) Set(key K, val V) {
 	if len(m.shards) > 0 {
 		m.shardFor(key).Set(key, val)
@@ -144,9 +146,6 @@ func (m *Map[K, V]) Set(key K, val V) {
 	}
 	m.mu.Lock()
 	if e, ok := m.m[key]; ok {
-		if m.OnEvict != nil {
-			m.OnEvict(key, e.val)
-		}
 		e.val = val
 		m.moveToFront(e)
 		e.seen.Store(m.clock.Add(1))
@@ -207,8 +206,8 @@ func (m *Map[K, V]) Len() int {
 }
 
 // Delete removes a key from the map.  OnEvict is invoked for the removed
-// entry, mirroring eviction and overwrite semantics — resource-holding
-// values (dialers, clients, sessions) must be released on every exit path.
+// entry, mirroring capacity eviction — resource-holding values (dialers,
+// clients, sessions) are released on every exit path.
 func (m *Map[K, V]) Delete(key K) {
 	if len(m.shards) > 0 {
 		m.shardFor(key).Delete(key)
@@ -289,22 +288,31 @@ func (m *Map[K, V]) CompareAndDelete(key K, val V) bool {
 
 // Range calls fn for each entry in the map, from most recent to least recent
 // (per shard on a sharded map; cross-shard ordering is not defined).
-// Iteration stops if fn returns false.  Holds only the read lock: the list
-// pointers mutate exclusively under the write lock.
+// Iteration stops if fn returns false — on a sharded map across the
+// remaining shards too.  Holds only the read lock: the list pointers mutate
+// exclusively under the write lock.
 func (m *Map[K, V]) Range(fn func(K, V) bool) {
 	if len(m.shards) > 0 {
 		for _, s := range m.shards {
-			s.Range(fn)
+			if !s.rangeShard(fn) {
+				return
+			}
 		}
 		return
 	}
+	m.rangeShard(fn)
+}
+
+// rangeShard walks one shard, most recent first; false = fn asked to stop.
+func (m *Map[K, V]) rangeShard(fn func(K, V) bool) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for e := m.head.next; e != m.tail; e = e.next {
 		if !fn(e.key, e.val) {
-			return
+			return false
 		}
 	}
+	return true
 }
 
 // moveToFront moves e to the front (most-recent side) of the list.

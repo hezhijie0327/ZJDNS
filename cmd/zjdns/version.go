@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"runtime"
 	"strings"
 )
@@ -12,16 +11,19 @@ import (
 // BuildTime is the UTC timestamp of when the binary was built.
 var (
 	ProjectName = "ZJDNS"
-	Version     = "7.0.0"
+	Version     = "8.0.0"
 	CommitHash  = "" // set via ldflags: -X main.CommitHash=$(git rev-parse --short HEAD)
 	BuildTime   = "" // set via ldflags: -X main.BuildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 )
 
-func getVersion() string {
+// productVersion is the server's own version string — the semantic version
+// plus whatever provenance the build stamped.  It is what version.server and
+// version.bind answer (RFC 4892 §3: the server software's version), so it
+// carries no toolchain detail.
+func productVersion() string {
 	// Each ldflags-populated field is surfaced independently — a build
 	// pipeline that sets only one of CommitHash/BuildTime still shows the
 	// provenance it has instead of silently dropping both.
-	base := fmt.Sprintf("v%s (%s)", Version, runtime.Version())
 	var parts []string
 	if CommitHash != "" {
 		parts = append(parts, CommitHash)
@@ -30,7 +32,13 @@ func getVersion() string {
 		parts = append(parts, BuildTime)
 	}
 	if len(parts) == 0 {
-		return base
+		return "v" + Version
 	}
-	return fmt.Sprintf("v%s-%s (%s)", Version, strings.Join(parts, "@"), runtime.Version())
+	return "v" + Version + "-" + strings.Join(parts, "@")
+}
+
+// getVersion is productVersion plus the Go runtime the binary was built
+// with — what the startup banner shows.
+func getVersion() string {
+	return productVersion() + " (" + runtime.Version() + ")"
 }

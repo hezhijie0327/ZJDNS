@@ -115,6 +115,14 @@ func matchesNSEC3DenialWithBudget(verified []*dns.NSEC3, normalizedQname string,
 //  2. Wildcard denial: an NSEC3 must cover H(*.closest_encloser) — a matching
 //     record would mean the wildcard exists, which contradicts NXDOMAIN.
 func matchesNSEC3NXDOMAIN(verified []*dns.NSEC3, qname string, hashAlg uint8, iterations uint16, salt string, budget *workBudget) bool {
+	// RFC 9824 §5.1: a compact answer's restored NXDOMAIN proof is a single
+	// NSEC3 matching H(qname) whose bitmap carries the NXNAME pseudo-type —
+	// an exact match never satisfies the closest-encloser proof below.
+	if h := nsec3HashNameWithBudget(qname, hashAlg, iterations, salt, budget); h != "" {
+		if matched := matchNSEC3(verified, h); matched != nil && slices.Contains(matched.TypeBitMap, dns.TypeNXNAME) {
+			return true
+		}
+	}
 	ce, ok := findClosestEncloserWithBudget(verified, qname, hashAlg, iterations, salt, budget)
 	if !ok {
 		return false
@@ -149,7 +157,14 @@ func matchesNSEC3NODATA(verified []*dns.NSEC3, qname string, qtype uint16, hashA
 	}
 	matched := matchNSEC3(verified, wildcardHash)
 	if matched == nil {
-		return nsec3CoveringHasOptOut(verified, qnameHash)
+		// RFC 5155 §8.6: the Opt-Out cover of H(qname) proves an insecure
+		// delegation only for DS queries — §8.7 requires an NSEC3 RR that
+		// MATCHES the wildcard for every other type (the Opt-Out span may
+		// hold the wildcard itself).
+		if qtype == dns.TypeDS {
+			return nsec3CoveringHasOptOut(verified, qnameHash)
+		}
+		return false
 	}
 	return !bitmapHasType(matched.TypeBitMap, qtype)
 }
@@ -234,13 +249,18 @@ func nsec3HashName(name string, hashAlg uint8, iterations uint16, salt string) s
 }
 
 func nsec3HashNameWithBudget(name string, hashAlg uint8, iterations uint16, salt string, budget *workBudget) string {
-	if hashAlg != dns.SHA1 {
+	if !isSupportedNSEC3Hash(hashAlg) {
 		return ""
 	}
 	if iterations > config.DefaultMaxNSEC3Iterations {
 		// Do not silently change the hash input: hashing with a different
 		// iteration count can never match the zone's NSEC3 owner names.
-		// Fail closed on unsupported parameters instead.
+		// Fail closed on unsupported parameters instead — the budget marks
+		// the unsupported parameters so the proof error surfaces EDE 27
+		// (RFC 9276 §3.2) instead of a generic NSEC-missing.
+		if budget != nil {
+			budget.nsec3Unsupported = true
+		}
 		return ""
 	}
 	canon := dnsutil.Canonical(name)
@@ -362,6 +382,12 @@ func (c *CryptoValidator) isDenialOfExistenceValid(response *dns.Msg, qname stri
 	}
 	if budget != nil && budget.cryptoOps <= 0 {
 		return false, false, nil, ErrLimitExceeded
+	}
+	if budget != nil && budget.nsec3Unsupported {
+		// RFC 9276 §3.2: the authoritative's NSEC3 parameters exceed the
+		// validator's cap — report the unsupported parameters (EDE 27), not
+		// a generic missing-NSEC.  The fail-closed verdict itself stands.
+		return false, false, nil, ErrUnsupportedNSEC3Iterations
 	}
 	if len(nsec3s) > 0 {
 		return false, false, nil, fmt.Errorf("%w: NSEC3 records present but do not prove %s of %s (type=%s)", ErrMissingNSEC, denialType, qname, dns.TypeToString[qtype])

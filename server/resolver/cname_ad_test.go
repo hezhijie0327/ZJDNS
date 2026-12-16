@@ -31,7 +31,7 @@ func TestCNAMEChain_AggregatesADSuppression(t *testing.T) {
 		[]dns.RR{&dns.A{Hdr: dns.Header{Name: target, Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("192.0.2.1")}},
 		nil, nil, true, 0, cache.EntryMeta{})
 
-	c := &CNAME{resolver: &Resolver{cache: store}}
+	c := &Chaser{resolver: &Resolver{cache: store}}
 	qr := c.resolveInner(context.Background(), Question{Name: alias, Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil)
 
 	if qr.Err != nil {
@@ -71,7 +71,7 @@ func TestResolveInner_YXDOMAINCarriesADSuppression(t *testing.T) {
 	answer, _ := harvestAnswer(t, "b.example.test.", longTarget, "test.", 300)
 	r.recursive.harvestDNAMEs(answer, "test.", true)
 
-	c := &CNAME{resolver: r}
+	c := &Chaser{resolver: r}
 	qr := c.resolveInner(context.Background(), Question{Name: "a.b.example.test.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil)
 
 	if qr.Err != nil {

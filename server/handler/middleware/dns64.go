@@ -86,12 +86,11 @@ func (m *DNS64) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		qname := qctx.Qname
 		qclass := qctx.Qclass
 		ecsOpt := qctx.ECSOpt
-		dnssecOK := qctx.ClientRequestedDNSSEC
 
 		// Perform the secondary A lookup through the shared cache-first /
 		// singleflight helper.  A cached NODATA answer (empty Answer)
 		// short-circuits the lookup — no upstream re-query per AAAA miss.
-		aqr := m.secondary.Lookup(ctx, qname, dns.TypeA, qclass, ecsOpt, dnssecOK)
+		aqr := m.secondary.Lookup(ctx, qname, dns.TypeA, qclass, ecsOpt)
 
 		if aqr != nil && aqr.Err == nil && len(aqr.Answer) > 0 {
 			qr.Answer, qr.Authority, qr.Additional = m.synthesizer.Synthesize(

@@ -2,7 +2,6 @@ package resolver
 
 import (
 	"strings"
-	"zjdns/cache"
 	"zjdns/config"
 	"zjdns/edns"
 	"zjdns/internal/log"
@@ -10,13 +9,6 @@ import (
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
 )
-
-// metaStore is the response cache's entry-metadata write capability
-// (cache.Cache implements it; test doubles may not).
-type metaStore interface {
-	SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSOption,
-		answer, authority, additional []dns.RR, validated bool, rcode uint16, meta cache.EntryMeta)
-}
 
 // attachMQType attaches MQTYPE-Query for the configured types minus the
 // primary QTYPE (§3.3: data types only, non-empty remainder).
@@ -85,14 +77,18 @@ func parseMQResponse(resp *dns.Msg) (mqr *dns.MQRESPONSE, invalid bool) {
 
 // warmFromMQResponse caches the merged records of the completed QTx types
 // (§3.5: a listed QTx was completely answered — positive records with their
-// RRSIGs, or a denial with SOA proofs).  edeCode is the validation outcome
-// of the level the response came from — a bogus or RRSIGs-missing level
-// must not warm the cache (the gate the forwarding path stated in prose;
-// sunk here so both call sites share it).  adSuppressed rides the level's
-// RFC 5155 §9.2 mark into the entry meta: an unmarked entry would assert AD
-// on every later hit.
-func (r *Resolver) warmFromMQResponse(resp *dns.Msg, qname string, qclass uint16, mqr *dns.MQRESPONSE, ecs *edns.ECSOption, validated bool, edeCode uint16, adSuppressed bool) {
-	if r.cache == nil || resp == nil || mqr == nil || resp.Truncated || resp.Rcode == dns.RcodeServerFailure || edeCode != 0 {
+// RRSIGs, or a denial with SOA proofs).  ecs is the outbound option the
+// caller passed to resolver.Query (the cache key), echo the response's
+// parsed ECS echo (its ScopePrefix is the §7.3.1 authoritative scope).
+// edeCode is the validation outcome of the level the response came from — a
+// bogus or RRSIGs-missing level must not warm the cache (the gate the
+// forwarding path stated in prose; sunk here so both call sites share it).
+// adSuppressed rides the level's RFC 5155 §9.2 mark into the entry meta: an
+// unmarked entry would assert AD on every later hit.  Every warmed entry
+// goes through the single StoreIfCacheable funnel — the §7.3 echo MUST and
+// the scope recording apply here exactly as on the miss path.
+func (r *Resolver) warmFromMQResponse(resp *dns.Msg, qname string, qclass uint16, mqr *dns.MQRESPONSE, ecs, echo *edns.ECSOption, validated bool, edeCode uint16, adSuppressed bool) {
+	if r.cache == nil || resp == nil || mqr == nil || edeCode != 0 {
 		return
 	}
 	qname = dnsutil.Canonical(qname)
@@ -103,14 +99,13 @@ func (r *Resolver) warmFromMQResponse(resp *dns.Msg, qname string, qclass uint16
 			break
 		}
 	}
-	meta := cache.EntryMeta{ADSuppressed: adSuppressed}
 	for _, qt := range mqr.Types {
 		answer, found := filterMQTypeRecords(resp.Answer, qname, qt)
 		switch {
 		case found:
-			r.storeWarmEntry(qname, qt, qclass, ecs, answer, nil, validated, resp.Rcode, meta)
+			r.storeWarmEntry(qname, qt, qclass, ecs, echo, resp.Truncated, answer, nil, validated, resp.Rcode, adSuppressed)
 		case hasSOA:
-			r.storeWarmEntry(qname, qt, qclass, ecs, nil, resp.Ns, validated, resp.Rcode, meta)
+			r.storeWarmEntry(qname, qt, qclass, ecs, echo, resp.Truncated, nil, resp.Ns, validated, resp.Rcode, adSuppressed)
 		default:
 			if log.IsDebug() {
 				log.Debugf("MQTYPE: %s %s in MQTYPE-Response but not cacheable (no records, no SOA denial)", qname, dns.TypeToString[qt])
@@ -119,14 +114,21 @@ func (r *Resolver) warmFromMQResponse(resp *dns.Msg, qname string, qclass uint16
 	}
 }
 
-// storeWarmEntry writes one warmed QTx entry through the metadata-capable
-// write when the cache provides it.
-func (r *Resolver) storeWarmEntry(qname string, qt, qclass uint16, ecs *edns.ECSOption, answer, authority []dns.RR, validated bool, rcode uint16, meta cache.EntryMeta) {
-	if mc, ok := r.cache.(metaStore); ok {
-		mc.SetWithMeta(qname, qt, qclass, ecs, answer, authority, nil, validated, rcode, meta)
-		return
-	}
-	r.cache.Set(qname, qt, qclass, ecs, answer, authority, nil, validated, rcode)
+// storeWarmEntry writes one warmed QTx entry through the single cache
+// funnel (the Cacheable flag is pre-cleared by the callers' SkipCache and
+// fallback-mark gates; the funnel owns the §7.3 echo MUST, the rcode gate
+// and the §7.3.1 scope recording).
+func (r *Resolver) storeWarmEntry(qname string, qt, qclass uint16, ecs, echo *edns.ECSOption, truncated bool, answer, authority []dns.RR, validated bool, rcode uint16, adSuppressed bool) {
+	StoreIfCacheable(r.cache, qname, qt, qclass, ecs, &QueryResult{
+		Answer:             answer,
+		Authority:          authority,
+		Rcode:              rcode,
+		Validated:          validated,
+		DNSSECADSuppressed: adSuppressed,
+		ECS:                echo,
+		Truncated:          truncated,
+		Cacheable:          true,
+	})
 }
 
 // filterMQTypeRecords returns the owner==qname records of one bundled type

@@ -1,6 +1,7 @@
 package dnssec
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -111,5 +112,37 @@ func TestLoadTrustAnchorsFromFile_NoPublicKeys(t *testing.T) {
 	_, err := loadTrustAnchorsFromFile(path)
 	if err == nil {
 		t.Error("expected error when no KeyDigest has a public key")
+	}
+}
+
+// TestLoadTrustAnchorsFromFile_MissingIntegrityFields is the A11-8 red test:
+// RFC 7958 §2.1 requires the KeyTag and Digest integrity checks on every
+// anchor entry — an entry that zeroes both (a corrupt or tampered file) must
+// be skipped, not silently trusted because the checks were conditional.
+func TestLoadTrustAnchorsFromFile_MissingIntegrityFields(t *testing.T) {
+	xml := `<?xml version="1.0" encoding="UTF-8"?>
+<TrustAnchor id="test" source="test">
+	<Zone>.</Zone>
+	<KeyDigest id="T" validFrom="2017-02-02T00:00:00+00:00">
+		<KeyTag>0</KeyTag>
+		<Algorithm>8</Algorithm>
+		<DigestType>2</DigestType>
+		<Digest></Digest>
+		<PublicKey>AwEAAaz/tAm8yTn4Mfeh5eyI96WSVexTBAvkMgJzkKTOiW1vkIbzxeF3+/4RgWOq7HrxRixHlFlExOLAJr5emLvN7SWXgnLh4+B5xQlNVz8Og8kvArMtNROxVQuCaSnIDdD5LKyWbRd2n9WGe2R8PzgCmr3EgVLrjyBxWezF0jLHwVN8efS3rCj/EWgvIWgb9tarpVUDK/b58Da+sqqls3eNbuv7pr+eoZG+SrDK6nWeL3c6H5Apxz7LjVc1uTIdsIXxuOLYA4/ilBmSVIzuDWfdRUfhHdY6+cn8HFRm+2hM8AnXGXws9555KrUB5qihylGa8subX2Nn6UwNR1AkUTV74bU=</PublicKey>
+		<Flags>257</Flags>
+	</KeyDigest>
+</TrustAnchor>`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "root-anchors.xml")
+	if err := os.WriteFile(path, []byte(xml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	keys, err := loadTrustAnchorsFromFile(path)
+	if !errors.Is(err, errNoValidAnchor) {
+		t.Fatalf("zeroed KeyTag+Digest entry: keys=%d err=%v, want the entry skipped (no valid anchors)", len(keys), err)
+	}
+	if len(keys) != 0 {
+		t.Fatal("an anchor entry without its RFC 7958 §2.1 integrity fields must never be trusted")
 	}
 }

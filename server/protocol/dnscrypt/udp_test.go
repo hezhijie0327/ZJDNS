@@ -18,7 +18,7 @@ func TestSaturatedHandshakeTruncates(t *testing.T) {
 	// TXT) is several times the query size.
 	query := certQueryBytes(t)
 
-	srv.handleSaturated(context.Background(), query, client.LocalAddr(), client)
+	srv.handleSaturated(context.Background(), query, client.LocalAddr(), client, nil)
 	_ = client.SetReadDeadline(time.Now().Add(relayTestTimeout))
 	buf := make([]byte, 4096)
 	n, _, err := client.ReadFromUDP(buf)

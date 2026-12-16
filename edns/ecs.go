@@ -1,6 +1,7 @@
 package edns
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -17,12 +18,27 @@ type ECSOption = config.ECSOption
 
 // ECS prefix length constants.
 const (
-	// DefaultECSv4Len / DefaultECSv6Len are defined in config — the cache
-	// layer keys on the same scope without importing edns.
+	// DefaultECSv4Len / DefaultECSv6Len are the RFC 7871 §11 recommendation
+	// (/24 IPv4, /56 IPv6) — the scope in effect until a configured
+	// ecs.ipv4_prefix / ipv6_prefix publishes another one
+	// (config.SetECSScope; read on the hot paths through config.ECSScope).
 	DefaultECSv4Len = config.DefaultECSv4Len
 	DefaultECSv6Len = config.DefaultECSv6Len
 	DefaultECSScope = 0
 )
+
+// newECS builds the option for ip at the maximum cacheable prefix length of
+// its family (RFC 7871 §7.1.1): FAMILY follows the address, never the query
+// type, and ADDRESS is masked to the prefix.
+func newECS(ip net.IP) *ECSOption {
+	v4, v6 := config.ECSScope()
+	ecs := &ECSOption{Family: uint16(dnsutil.IPv4Family), SourcePrefix: v4, ScopePrefix: DefaultECSScope, Address: ip}
+	if ip.To4() == nil {
+		ecs.Family, ecs.SourcePrefix = uint16(dnsutil.IPv6Family), v6
+	}
+	ecs.Normalize()
+	return ecs
+}
 
 // ParseFromDNS extracts the ECS option from a DNS message's OPT record.
 func (h *Handler) ParseFromDNS(msg *dns.Msg) *ECSOption {
@@ -47,9 +63,9 @@ func (h *Handler) ParseFromDNS(msg *dns.Msg) *ECSOption {
 // ECSForClient returns the default ECS option for a client that did not
 // supply one, per RFC 7871 §7.1.1: FAMILY always follows the client
 // address, never the query type. A public client IP derives the ADDRESS
-// directly (truncated to the cacheable /24 v4 //56 v6); a private,
-// loopback or link-local client keeps its address family but takes the
-// ADDRESS from the configured egress subnet of that family; a nil client
+// directly (truncated to the maximum cacheable prefix of its family); a
+// private, loopback or link-local client keeps its address family but takes
+// the ADDRESS from the configured egress subnet of that family; a nil client
 // IP (unix-domain / internal callers — address acquisition failed) falls
 // back to the same egress pick, IPv4 slot first. An empty config means
 // ECS fully off.
@@ -58,17 +74,18 @@ func (h *Handler) ECSForClient(clientIP net.IP) *ECSOption {
 		return nil
 	}
 	if isPublicClientIP(clientIP) {
-		family := uint16(dnsutil.IPv4Family)
-		prefix := uint8(DefaultECSv4Len)
-		if clientIP.To4() == nil {
-			family = uint16(dnsutil.IPv6Family)
-			prefix = DefaultECSv6Len
-		}
-		ecs := &ECSOption{Family: family, SourcePrefix: prefix, ScopePrefix: DefaultECSScope, Address: clientIP}
-		ecs.Normalize()
-		return ecs
+		return newECS(clientIP)
 	}
 	return h.egressECS(clientIP)
+}
+
+// SetDetectDial routes ECS auto-detection through dial — the outbound proxy
+// the upstreams use — so the detected egress is the one queries leave from;
+// a proxied deployment would otherwise advertise its direct route's subnet.
+// Call it before the server starts (the detector runs in the background
+// refresh); nil restores direct dialing.
+func (h *Handler) SetDetectDial(dial func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	h.detector.DialContext = dial
 }
 
 // egressECS picks the configured egress option for the client's address
@@ -200,15 +217,8 @@ func (h *Handler) parseECSConfig(subnet string, forceIPv6 bool) (*ECSOption, err
 	if !forceIPv6 && ip.To4() == nil {
 		return nil, fmt.Errorf("expected IPv4 ECS value, got IPv6: %s", subnet)
 	}
-	family := uint16(dnsutil.IPv4Family)
-	prefix := uint8(DefaultECSv4Len)
-	if ip.To4() == nil {
-		family = uint16(dnsutil.IPv6Family)
-		prefix = DefaultECSv6Len
-	}
-	ecs := &ECSOption{Family: family, SourcePrefix: prefix, ScopePrefix: DefaultECSScope, Address: ip}
-	ecs.Normalize()
-	return ecs, nil
+	// A bare IP carries the maximum cacheable prefix of its family.
+	return newECS(ip), nil
 }
 
 // detectVia resolves ECS options via IP detection.
@@ -222,15 +232,7 @@ func (h *Handler) detectVia(forceIPv6 bool) *ECSOption {
 	if ip == nil {
 		return nil
 	}
-	family := uint16(dnsutil.IPv4Family)
-	prefix := uint8(DefaultECSv4Len)
-	if ip.To4() == nil {
-		family = uint16(dnsutil.IPv6Family)
-		prefix = DefaultECSv6Len
-	}
-	ecs := &ECSOption{Family: family, SourcePrefix: prefix, ScopePrefix: DefaultECSScope, Address: ip}
-	ecs.Normalize()
-	return ecs
+	return newECS(ip)
 }
 
 // VerifyECSResponse checks that the response ECS matches the query ECS per

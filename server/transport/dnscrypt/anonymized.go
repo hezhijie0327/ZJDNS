@@ -13,8 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"zjdns/config"
+	"zjdns/internal/hostresolve"
 	"zjdns/internal/log"
-	"zjdns/internal/resolv"
 
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
 	zstamp "zjdns/internal/stamp"
@@ -23,7 +23,7 @@ import (
 // anonRoute is a resolved relay hop: the dial address and the packet prefix
 // that tells the relay where the payload is bound.
 type anonRoute struct {
-	// dialAddr is the relay as "host:port" — resolv.Default resolves the
+	// dialAddr is the relay as "host:port" — hostresolve.Default resolves the
 	// host on dial, with its usual cache.
 	dialAddr string
 	// prefix is AnonymizedMagic + the 16-byte (IPv4-mapped) target IP + the
@@ -49,7 +49,7 @@ func anonymizedRoute(ctx context.Context, server *config.UpstreamServer, targetA
 
 	// The prefix carries the target's IP: stamps normalize DNSCrypt
 	// addresses to IP:port, a plain host:port resolves here (once per
-	// lookup; resolv.Default caches).
+	// lookup; hostresolve.Default caches).
 	host, portStr, err := net.SplitHostPort(targetAddr)
 	if err != nil {
 		return nil, fmt.Errorf("splitting dnscrypt target %q: %w", targetAddr, err)
@@ -62,7 +62,7 @@ func anonymizedRoute(ctx context.Context, server *config.UpstreamServer, targetA
 	if parsed := net.ParseIP(host); parsed != nil {
 		ip = parsed
 	} else {
-		ips, lookupErr := resolv.Default.LookupHost(ctx, host)
+		ips, lookupErr := hostresolve.Default.LookupHost(ctx, host)
 		if lookupErr != nil || len(ips) == 0 {
 			return nil, fmt.Errorf("resolving dnscrypt target %q: %w", host, lookupErr)
 		}

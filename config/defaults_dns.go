@@ -452,7 +452,7 @@ const (
 )
 
 // =============================================================================
-// Latency Probe — probe timeouts, intervals, and default probe ports.
+// Upstream privacy profiles (RFC 8310).
 // =============================================================================
 
 const (
@@ -460,6 +460,16 @@ const (
 	// (RFC 8310 §6). This is the default for encrypted upstreams.
 	PrivacyProfileStrict = "strict"
 
+	// PrivacyProfileOpportunistic (RFC 8310 §5) is the only profile under
+	// which skip_tls_verify is accepted.
+	PrivacyProfileOpportunistic = "opportunistic"
+)
+
+// =============================================================================
+// Latency Probe — probe timeouts, intervals, and default probe ports.
+// =============================================================================
+
+const (
 	DefaultLatencyProbeTimeout     = 100 * time.Millisecond
 	DefaultNSProbeTimeout          = 5 * time.Second // timeout for NS/root latency probing
 	DefaultLatencyProbeMinInterval = 60              // min interval between probes for the same IP (seconds)

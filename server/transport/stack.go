@@ -1,6 +1,6 @@
 // Package transport implements outbound DNS query execution over every
 // upstream line (UDP, TCP, DoT, DoQ, DoH, DoH3, DTLS, TLCP, HTTP-TLCP,
-// DTLCP, DNSCrypt, oDoH, recursive) with connection pooling and the
+// DTLCP, DNSCrypt, ODoH, recursive) with connection pooling and the
 // defense/fallback middleware composition.  The Stack resolves each
 // upstream's line through the registry — the line packages register their
 // factories at init and this package never imports them.
@@ -48,6 +48,8 @@ type Stack struct {
 
 	skipVerifyWarned sync.Map // serverName → struct{}{}, dedup SkipTLSVerify warning
 
+	mismatchWarned sync.Map // server address → struct{}{}, dedup question-mismatch warning
+
 	warmWg sync.WaitGroup // tracks in-flight WarmUpConnections goroutines
 }
 
@@ -60,7 +62,7 @@ var lineOrder = []string{
 	config.ProtoDTLS, config.ProtoDTLCP,
 	config.ProtoTLS, config.ProtoQUIC, config.ProtoHTTPS, config.ProtoHTTP3,
 	config.ProtoTLCP, config.ProtoHTTPTLCP,
-	config.ProtoODOH, config.ProtoODOH3, config.ProtoODOHTLCP,
+	config.ProtoODoH, config.ProtoODoH3, config.ProtoODoHTLCP,
 	config.ProtoUDP, config.ProtoTCP,
 }
 

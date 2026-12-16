@@ -1,6 +1,6 @@
 // The three per-transport HTTP middlewares and the standalone handler: the
 // only surfaces the transports and the wiring see.  Each middleware routes
-// its family's oDoH requests — the relay and key-config endpoints by path,
+// its family's ODoH requests — the relay and key-config endpoints by path,
 // the target endpoint by media type (that path may be the DoH endpoint too;
 // RFC 9230 §4.1 names the media type where the path cannot tell them
 // apart) — and passes everything else through to the DoH handler.
@@ -65,8 +65,8 @@ func (s *Service) StandaloneHandler() http.Handler {
 	})
 }
 
-// routeFamily reports whether r was an oDoH request of family f and served
-// it.  The media-type gate on the target path is what lets the oDoH
+// routeFamily reports whether r was an ODoH request of family f and served
+// it.  The media-type gate on the target path is what lets the ODoH
 // endpoint and the DoH endpoint share one URL: a foreign-typed POST there
 // passes through to the DoH handler (RFC 9230 §4.1 names the media type
 // where the path cannot tell them apart).
@@ -79,7 +79,7 @@ func (s *Service) routeFamily(w http.ResponseWriter, r *http.Request, f *familyS
 		s.dispatch(w, r, f)
 		return true
 	case f.targetPath:
-		if odoh.IsMediaType(r.Header.Get("Content-Type"), config.MimeTypeODOH) {
+		if odoh.IsMediaType(r.Header.Get("Content-Type"), config.MimeTypeODoH) {
 			s.dispatch(w, r, f)
 			return true
 		}
@@ -125,7 +125,7 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, f *familyStat
 // key discovery (RFC 9230 §5 — the discovery mechanism itself is out of
 // scope there; routedns clients GET this exact path).
 func (s *Service) serveConfigs(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", config.MimeTypeODOHConfigs)
+	w.Header().Set("Content-Type", config.MimeTypeODoHConfigs)
 	w.Header().Set("Cache-Control", config.ODoHConfigsCacheControl)
 	//nolint:gosec // G705: HPKE key-config wire format, not user-facing HTML
 	_, _ = w.Write(s.configBlob())

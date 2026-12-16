@@ -70,6 +70,10 @@ type workBudget struct {
 	lookups   int
 	cryptoOps int
 	hashes    map[nsec3HashKey]string
+	// nsec3Unsupported records that an NSEC3 record exceeded the validator
+	// iteration cap (RFC 9276 §3.2) — the hash fails closed, and the proof
+	// error reports the dedicated sentinel so ErrorToEDE surfaces EDE 27.
+	nsec3Unsupported bool
 }
 
 type nsec3HashKey struct {
@@ -106,23 +110,25 @@ const (
 
 // Common DNSSEC-related errors.
 var (
-	ErrNoRRSIG              = errors.New("no RRSIG found for rrset")
-	ErrMissingRRSIG         = errors.New("answer RRset has no RRSIG")
-	ErrNoDNSKEY             = errors.New("no DNSKEY found for zone")
-	ErrNoDS                 = errors.New("no DS found for delegation")
-	ErrDSMismatch           = errors.New("DS digest does not match DNSKEY")
-	ErrBogusSignature       = errors.New("bogus DNSSEC signature")
-	ErrSignatureExpired     = errors.New("RRSIG signature has expired")
-	ErrSignatureNotYet      = errors.New("RRSIG signature is not yet valid")
-	ErrUnsupportedAlgorithm = errors.New("unsupported DNSKEY algorithm")
-	ErrUnsupportedDigest    = errors.New("unsupported DS digest type")
-	ErrNoZoneKeyBit         = errors.New("DNSKEY lacks the Zone Key flag")
-	ErrMissingNSEC          = errors.New("no valid NSEC/NSEC3 denial-of-existence proof")
-	ErrInsecureDelegation   = errors.New("insecure delegation")
-	ErrSignerOutOfBailiwick = errors.New("RRSIG signer name out of bailiwick")
-	ErrWildcardUnproven     = errors.New("wildcard expansion lacks closest-encloser proof")
-	ErrLimitExceeded        = errors.New("validation work limit exceeded")
-	ErrNoTrustAnchor        = errors.New("no DNSSEC trust anchor configured")
+	ErrNoRRSIG                    = errors.New("no RRSIG found for rrset")
+	ErrMissingRRSIG               = errors.New("answer RRset has no RRSIG")
+	ErrNoDNSKEY                   = errors.New("no DNSKEY found for zone")
+	ErrNoDS                       = errors.New("no DS found for delegation")
+	ErrDSMismatch                 = errors.New("DS digest does not match DNSKEY")
+	ErrBogusSignature             = errors.New("bogus DNSSEC signature")
+	ErrSignatureExpired           = errors.New("RRSIG signature has expired")
+	ErrSignatureNotYet            = errors.New("RRSIG signature is not yet valid")
+	ErrUnsupportedAlgorithm       = errors.New("unsupported DNSKEY algorithm")
+	ErrUnsupportedDigest          = errors.New("unsupported DS digest type")
+	ErrNoZoneKeyBit               = errors.New("DNSKEY lacks the Zone Key flag")
+	ErrMissingNSEC                = errors.New("no valid NSEC/NSEC3 denial-of-existence proof")
+	ErrInsecureDelegation         = errors.New("insecure delegation")
+	ErrSignerOutOfBailiwick       = errors.New("RRSIG signer name out of bailiwick")
+	ErrWildcardUnproven           = errors.New("wildcard expansion lacks closest-encloser proof")
+	ErrLimitExceeded              = errors.New("validation work limit exceeded")
+	ErrValidationDeadline         = errors.New("DNSSEC validation deadline exceeded")
+	ErrUnsupportedNSEC3Iterations = errors.New("NSEC3 iteration count above the validator cap (RFC 9276 §3.2)")
+	ErrNoTrustAnchor              = errors.New("no DNSSEC trust anchor configured")
 )
 
 // sigBufPool is the shared buffer pool for RRSIG signature verification.
@@ -266,11 +272,22 @@ func (c *CryptoValidator) VerifyRRset(rrset []dns.RR, rrsig *dns.RRSIG, dnskey *
 			ErrBogusSignature, rrsig.SignerName, dnskey.Header().Name)
 	}
 
+	// RFC 4035 §5.3.1 bullet 4: the RRset owner name MUST have at least as
+	// many labels as the signature's Labels field — a signature claiming
+	// more labels than the owner carries would verify as an exact-name
+	// signature with no closest-encloser proof (the fork's Verify has no
+	// Labels check).
+	if int(rrsig.Labels) > dnsutil.Labels(rrset[0].Header().Name) {
+		return fmt.Errorf("%w: RRSIG Labels %d exceeds the %d label(s) of owner %s",
+			ErrBogusSignature, rrsig.Labels, dnsutil.Labels(rrset[0].Header().Name), rrset[0].Header().Name)
+	}
+
 	// Check the RRSIG validity period manually (RFC 4034 §3.1.5: all
 	// comparisons MUST use RFC 1982 serial-number arithmetic — plain < / >
-	// misbehaves near the 2038/2106 32-bit wraparound).
-	// miekg/dns RRSIG.Verify() also checks this, but the manual check
-	// provides distinct sentinel errors for EDE 7/8 mapping.
+	// misbehaves near the 2038/2106 32-bit wraparound).  The manual check is
+	// the ONLY expiration gate: the pinned fork's RRSIG.Verify() does not
+	// check the validity period (ValidPeriod is a separate signer method),
+	// and it yields the distinct sentinel errors for EDE 7/8 mapping.
 	now := uint32(log.NowUnix()) //nolint:gosec // G115: DNS TTL — protocol-bounded uint32
 	if serialLess(rrsig.Expiration, now) {
 		return fmt.Errorf("%w: RRSIG expired at %s", ErrSignatureExpired, time.Unix(int64(rrsig.Expiration), 0).UTC())

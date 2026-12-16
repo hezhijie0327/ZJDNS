@@ -7,7 +7,7 @@ import (
 	"time"
 	"zjdns/config"
 	"zjdns/server/proxy"
-	zpool "zjdns/server/transport/pool"
+	connpool "zjdns/server/transport/pool"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -27,10 +27,10 @@ func TestTLCPPoolShutdownFailsFast(t *testing.T) {
 	// a dial error instead of the pool sentinel.
 	server := &config.UpstreamServer{Address: "127.0.0.1:1", SkipTLSVerify: true}
 
-	if _, err := c.ExecuteTLCP(context.Background(), msg, server); !errors.Is(err, zpool.ErrPoolShutdown) {
+	if _, err := c.ExecuteTLCP(context.Background(), msg, server); !errors.Is(err, connpool.ErrPoolShutdown) {
 		t.Fatalf("ExecuteTLCP error = %v, want ErrPoolShutdown (no per-query dial fallback)", err)
 	}
-	if _, err := c.ExecuteDTLCP(context.Background(), msg, server); !errors.Is(err, zpool.ErrPoolShutdown) {
+	if _, err := c.ExecuteDTLCP(context.Background(), msg, server); !errors.Is(err, connpool.ErrPoolShutdown) {
 		t.Fatalf("ExecuteDTLCP error = %v, want ErrPoolShutdown (no per-query dial fallback)", err)
 	}
 }

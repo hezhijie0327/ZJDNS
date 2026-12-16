@@ -51,13 +51,40 @@ func TestShardedEvictionCallback(t *testing.T) {
 	var evicted atomic.Int64
 	m.SetOnEvict(func(k string, v int) { evicted.Add(1) })
 	m.Set("a", 1)
-	m.Set("a", 2) // overwrite fires OnEvict with the old value
-	if evicted.Load() != 1 {
-		t.Fatalf("evictions = %d, want 1", evicted.Load())
+	m.Set("a", 2) // an overwrite is not an exit — OnEvict must not fire
+	if evicted.Load() != 0 {
+		t.Fatalf("evictions after overwrite = %d, want 0", evicted.Load())
 	}
 	m.Delete("a")
-	if evicted.Load() != 2 {
-		t.Fatalf("evictions after Delete = %d, want 2", evicted.Load())
+	if evicted.Load() != 1 {
+		t.Fatalf("evictions after Delete = %d, want 1", evicted.Load())
+	}
+}
+
+// TestShardedRangeStops pins that a false from fn ends the whole walk: on a
+// sharded map it must not resume on the remaining shards.
+func TestShardedRangeStops(t *testing.T) {
+	// One key per shard: the hash is the first byte, keys start 0, 1, 2.
+	m := NewShardedWithHash[string, int](10000, func(k string) uint64 { return uint64(k[0]) })
+	for _, k := range []string{"\x00a", "\x01b", "\x02c"} {
+		m.Set(k, 1)
+	}
+	visited := 0
+	m.Range(func(string, int) bool {
+		visited++
+		return false
+	})
+	if visited != 1 {
+		t.Fatalf("Range visited %d entries after fn returned false, want 1", visited)
+	}
+	// fn returning true still walks every shard.
+	visited = 0
+	m.Range(func(string, int) bool {
+		visited++
+		return true
+	})
+	if visited != 3 {
+		t.Fatalf("Range visited %d entries, want all 3", visited)
 	}
 }
 

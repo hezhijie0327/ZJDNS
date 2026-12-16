@@ -24,6 +24,7 @@ func newTestResolver(client UpstreamClient) *Resolver {
 		queryClient: client,
 		edns:        ednsHandler,
 		upstream:    &upstreamSet{},
+		failLatch:   newUpstreamLatch(),
 		buildMsg: func(q Question, ecs *edns.ECSOption, rd, secure bool) *dns.Msg {
 			return dnsutil.SetQuestion(new(dns.Msg), dnsutil.Fqdn(q.Name), q.Qtype)
 		},

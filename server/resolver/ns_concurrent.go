@@ -87,11 +87,7 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 	baseMsg.UDPSize = pool.RecursiveUDPBufferSize
 	// RFC 6840 §5.9: recursive resolution validates independently.
 	baseMsg.CheckingDisabled = true
-	// RFC 6975 §4.2.2: relay the downstream client's DAU/DHU/N3U options only
-	// when enforcement is off (§4.2.1 validating resolvers never advertise).
-	if !r.dnssecEnforce {
-		edns.AttachAlgoSignal(baseMsg, question.Algo)
-	}
+	edns.AttachAlgoSignal(baseMsg, algorithmSignal(r.dnssecEnforce, question.Algo))
 	// RFC 10029: bundle the configured types (minus the primary QTYPE).
 	attachMQType(baseMsg, r.mqtype, question.Qtype)
 	// Per-server UpstreamServer structs share one backing array per launch
@@ -432,8 +428,10 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 	// orphan responses that slipped into the buffer between the winner's
 	// send and cancel() propagation.
 	serveWinner := func(won nsResponse) (*dns.Msg, defense.Verdict, error) {
+		var returnedNX *nsResponse
 		if nx := nxdomainMsg.Load(); nx != nil {
 			pool.DefaultMessage.Put(nx.msg)
+			returnedNX = nx
 		}
 		if poisonRejected.Load() {
 			verdict = defense.VerdictPoisoned
@@ -443,6 +441,13 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 			case m := <-resultChan:
 				pool.DefaultMessage.Put(m.msg)
 			default:
+				// A straggler may have won the nxdomainMsg CAS after the load
+				// above — re-check and return it to the pool, or a late
+				// NXDOMAIN would strand its pooled message (a fresh pointer
+				// only: the returned one must not go back twice).
+				if nx := nxdomainMsg.Load(); nx != nil && nx != returnedNX {
+					pool.DefaultMessage.Put(nx.msg)
+				}
 				return won.msg, verdict, nil
 			}
 		}

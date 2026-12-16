@@ -5,6 +5,7 @@ import (
 	"strings"
 	"zjdns/config"
 	"zjdns/internal/log"
+	"zjdns/internal/stats"
 	"zjdns/server/handler"
 
 	"codeberg.org/miekg/dns"
@@ -41,7 +42,14 @@ func wireNameLength(name string) int {
 	for i := 0; i < len(name); i++ {
 		switch c := name[i]; {
 		case c == '\\' && i+1 < len(name):
-			i++ // escaped octet counts as one wire octet
+			// RFC 1035 §5.1: \DDD is one wire octet — consume all three
+			// digits; a \X escape consumes its single follow byte. Either
+			// way the escape counts one wire octet.
+			if i+3 < len(name) && isDecimalTriplet(name[i+1:i+4]) {
+				i += 3
+			} else {
+				i++
+			}
 			labelLen++
 		case c == '.':
 			if labelLen == 0 || labelLen > 63 {
@@ -59,6 +67,14 @@ func wireNameLength(name string) int {
 	return total
 }
 
+// isDecimalTriplet reports whether s is exactly three decimal digits (the
+// RFC 1035 §5.1 \DDD escape form).
+func isDecimalTriplet(s string) bool {
+	return s[0] >= '0' && s[0] <= '9' &&
+		s[1] >= '0' && s[1] <= '9' &&
+		s[2] >= '0' && s[2] <= '9'
+}
+
 // Wrap implements Wrapper.
 func (m *Validation) Wrap(next handler.QueryHandler) handler.QueryHandler {
 	return handler.QueryHandlerFunc(func(ctx context.Context, qctx *handler.QueryContext) error {
@@ -69,6 +85,7 @@ func (m *Validation) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			}
 			msg := handler.BuildResponseMsg(req)
 			msg.Rcode = dns.RcodeNotImplemented
+			qctx.Result = stats.ResultRejected
 			qctx.Res = msg
 			return nil
 		}
@@ -82,6 +99,7 @@ func (m *Validation) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			}
 			msg := handler.BuildResponseMsg(qctx.Req)
 			msg.Rcode = dns.RcodeFormatError
+			qctx.Result = stats.ResultRejected
 			qctx.Res = msg
 			return nil
 		}
@@ -98,6 +116,7 @@ func (m *Validation) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			}
 			msg := handler.BuildResponseMsg(qctx.Req)
 			msg.Rcode = dns.RcodeRefused
+			qctx.Result = stats.ResultRejected
 			qctx.Res = msg
 			return nil
 		}
@@ -149,6 +168,7 @@ func (m *Validation) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			// unsupported qtypes; Cloudflare 1.1.1.1 uses it for the same case.
 			qctx.EDE = &dns.EDE{InfoCode: dns.ExtendedErrorInvalidQueryType, ExtraText: ""}
 		}
+		qctx.Result = stats.ResultRejected
 		qctx.Res = msg
 		return nil
 	})

@@ -131,6 +131,14 @@ func hasNSECCovering(verified []*dns.NSEC, qname string, skip *dns.NSEC) bool {
 func nsecProvesNXDOMAIN(verified []*dns.NSEC, qname string) bool {
 	for _, nsec := range verified {
 		owner, next := nsec.Header().Name, nsec.NextDomain
+		// RFC 9824 §5.1: a compact answer to a CO-signaled query restores
+		// NXDOMAIN with a SINGLE NSEC matching the qname whose bitmap carries
+		// the NXNAME pseudo-type (§7.2 updates RFC 4034's pseudo-type rule
+		// for exactly this shape) — owner == qname never satisfies the
+		// covering-interval check below.
+		if dns.EqualName(owner, qname) && slices.Contains(nsec.TypeBitMap, dns.TypeNXNAME) {
+			return true
+		}
 		if !isDomainInRange(qname, owner, next) {
 			continue
 		}
@@ -252,15 +260,15 @@ func bitmapHasType(bitmap []uint16, qtype uint16) bool {
 
 // bitmapCanDeny reports whether an NSEC/NSEC3 at owner (which is qname or an
 // ancestor) is authoritative on the right side of any zone cut or DNAME
-// (RFC 6840 §4.1, RFC 4035 §5.2).
+// (RFC 6840 §4.1, RFC 4035 §5.2).  The RFC 6840 §4.1 restriction covers only
+// ancestor-delegation NSECs (NS set, SOA clear) — an apex NSEC whose bitmap
+// lacks DS is a fully valid "no DS at this signed zone apex" proof (the
+// authoritative is the DS authority for its own apex, RFC 4035 §5.2).
 func bitmapCanDeny(bitmap []uint16, owner, qname string, qtype uint16) bool {
 	apex := slices.Contains(bitmap, dns.TypeSOA)
 	delegation := slices.Contains(bitmap, dns.TypeNS) && !apex
 	if owner != qname {
 		return !delegation && !slices.Contains(bitmap, dns.TypeDNAME)
-	}
-	if qtype == dns.TypeDS {
-		return !apex || qname == "."
 	}
 	return !delegation
 }

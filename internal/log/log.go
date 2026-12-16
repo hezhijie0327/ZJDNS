@@ -43,9 +43,11 @@ type Level int
 // Logger manages leveled logging with configurable output and optional
 // component-based filtering.
 type Logger struct {
-	level    atomic.Int32
-	writer   io.Writer
-	colorMap [4]string
+	level  atomic.Int32
+	writer io.Writer
+	// colorMap holds the per-level ANSI colors, or nothing when color is
+	// off for the writer (see colorMapFor).
+	colorMap []string
 	// componentFilter is published lock-free: it is only written by
 	// SetComponentFilter at startup, but every emitted log line reads it —
 	// a per-line RWMutex made even filtered-out calls contend.
@@ -94,14 +96,46 @@ var Default = NewLogger()
 // DefaultTimeCache is the package-level default TimeCache.
 var DefaultTimeCache = NewTimeCache()
 
+// CanonicalPrefixes is the closed set of log component prefixes (AGENTS.md,
+// "Logging") in the form they start a line: "CACHE: ...".  The component
+// filter keys on it — a line belongs to a component only when its leading
+// token is one of these; any other line passes a filter untouched, whether
+// it carries no prefix or its first word merely ends in a colon.
+var CanonicalPrefixes = map[string]struct{}{
+	"TLS": {}, "CACHE": {}, "UPSTREAM": {}, "SERVER": {}, "EDNS": {},
+	"RECURSION": {}, "SECURITY": {}, "TCPPOOL": {}, "LATENCY": {}, "CONFIG": {},
+	"ZONE": {}, "PLAIN": {}, "PPROF": {}, "QUERY": {}, "RESULT": {},
+	"SIGNAL": {}, "PANIC": {}, "DNSCRYPT": {}, "TLCP": {}, "RULESET": {},
+	"DNS64": {}, "RESPONSE": {}, "ANY": {}, "IPDETECT": {}, "UDPPOOL": {},
+	"DOH": {}, "RESOLVER": {}, "MQTYPE": {}, "SHARED": {}, "STATE": {},
+}
+
 // NewLogger creates a new Logger with default settings.
 func NewLogger() *Logger {
-	m := &Logger{
-		writer:   os.Stdout,
-		colorMap: [4]string{Error: colorRed, Warn: colorYellow, Info: colorGreen, Debug: colorCyan},
-	}
+	m := &Logger{writer: os.Stdout, colorMap: colorMapFor(os.Stdout)}
 	m.level.Store(int32(Info))
 	return m
+}
+
+// colorMapFor returns the per-level ANSI colors, or none when w is not a
+// terminal or NO_COLOR is set (the no-color.org convention): a redirected
+// stdout — service manager, log file — would otherwise collect escape bytes.
+func colorMapFor(w io.Writer) []string {
+	if os.Getenv("NO_COLOR") != "" || !isTerminal(w) {
+		return nil
+	}
+	return []string{colorRed, colorYellow, colorGreen, colorCyan}
+}
+
+// isTerminal reports whether w is a character device — a console.  Pipes and
+// files are not.
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 // SetLevel sets the logging level, clamped to the valid range.
@@ -119,10 +153,12 @@ func (m *Logger) Level() Level {
 	return Level(m.level.Load())
 }
 
-// SetOutput redirects the logger's output.  Startup-time only: the writer is
-// published lock-free, like the component filter.
+// SetOutput redirects the logger's output and re-evaluates color for the new
+// writer.  Startup-time only: the writer is published lock-free, like the
+// component filter.
 func (m *Logger) SetOutput(w io.Writer) {
 	m.writer = w
+	m.colorMap = colorMapFor(w)
 }
 
 // NewTimeCache creates and starts a new TimeCache.
@@ -249,19 +285,19 @@ func (m *Logger) Log(lvl Level, format string, args ...any) {
 
 	levelStr := levelNames[lvl]
 
-	var color string
+	// Color is all-or-nothing: the timestamp in bold, the level in its
+	// color, or plain text end to end.
+	var levelColor, reset, bold string
 	if int(lvl) < len(m.colorMap) {
-		color = m.colorMap[lvl]
-	} else {
-		color = colorReset
+		levelColor, reset, bold = m.colorMap[lvl], colorReset, colorBold
 	}
 
 	// NOTE: Format(logTimeFormat) allocates a string — intentional for non-hot-path logging.
 	timestamp := DefaultTimeCache.Now().Format(logTimeFormat)
 
 	logLine := fmt.Sprintf("%s[%s]%s %s%-5s%s %s\n",
-		colorBold, timestamp, colorReset,
-		color, levelStr, colorReset,
+		bold, timestamp, reset,
+		levelColor, levelStr, reset,
 		message)
 
 	_, _ = fmt.Fprint(m.writer, logLine) // _, _ = bytes, error: stdout write failures are non-recoverable
@@ -339,15 +375,20 @@ func ParseLevelFilter(s string, defaultLevel Level) (lvl Level, components []str
 	return lvl, nil
 }
 
-// extractPrefix extracts the component prefix from a log message. Messages
-// are expected to start with "PREFIX: " (e.g., "UPSTREAM: querying...").
-// Returns the prefix in uppercase, or empty string if no prefix found.
+// extractPrefix returns the canonical component prefix a log message starts
+// with ("UPSTREAM: querying..." → "UPSTREAM"), or "" when it carries none —
+// no "TOKEN: " lead, or a token outside CanonicalPrefixes, which is then the
+// first word of a sentence ("config file loaded: ...") rather than a
+// component.
 func extractPrefix(msg string) string {
 	idx := strings.Index(msg, ":")
 	if idx <= 0 || idx >= len(msg)-1 || msg[idx+1] != ' ' {
 		return ""
 	}
-	return strings.ToUpper(msg[:idx])
+	if _, ok := CanonicalPrefixes[msg[:idx]]; !ok {
+		return ""
+	}
+	return msg[:idx]
 }
 
 // Errorf logs an error-level message via the default logger.

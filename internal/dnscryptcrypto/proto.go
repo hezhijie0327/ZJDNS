@@ -122,6 +122,12 @@ var PQESVersion = [2]byte{byte(XWingPQ >> 8), byte(XWingPQ)}
 // compile-time interface check.
 var _ fmt.Stringer = CryptoConstruction(0)
 
+// AnonymizedMagic opens every Anonymized DNSCrypt packet
+// (draft-denis-dprive-dnscrypt §10.2), followed by AnonymizedIPLen bytes of
+// target IP (IPv4 mapped) and AnonymizedPortLen bytes of big-endian target
+// port.  A var: array composite literals are not constant expressions.
+var AnonymizedMagic = [10]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00}
+
 // Sentinel errors for DNSCrypt protocol operations.
 var (
 	ErrTooShort             = errors.New("message is too short")
@@ -135,7 +141,9 @@ var (
 	ErrInvalidPadding       = errors.New("invalid padding")
 	ErrCertTooShort         = errors.New("certificate is too short")
 	ErrCertMagic            = errors.New("invalid certificate magic")
+	ErrCertMinorVersion     = errors.New("unsupported certificate protocol minor version")
 	ErrClientMagicQUIC      = errors.New("client magic starts with seven zero bytes — collides with QUIC")
+	ErrClientMagicReserved  = errors.New("client magic equals a reserved value (<resume-magic> or the anonymized-relay magic)")
 	ErrUnexpectedNonce      = errors.New("unexpected nonce")
 	ErrServerNotStarted     = errors.New("server is not started")
 	ErrServerAlreadyStarted = errors.New("server is already started")
@@ -149,12 +157,6 @@ var (
 )
 
 // IsPQ reports whether the CryptoConstruction uses post-quantum key exchange.
-// AnonymizedMagic opens every Anonymized DNSCrypt packet
-// (draft-denis-dprive-dnscrypt §10.2), followed by AnonymizedIPLen bytes of
-// target IP (IPv4 mapped) and AnonymizedPortLen bytes of big-endian target
-// port.  A var: array composite literals are not constant expressions.
-var AnonymizedMagic = [10]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00}
-
 func (c CryptoConstruction) IsPQ() bool {
 	return c == XWingPQ
 }

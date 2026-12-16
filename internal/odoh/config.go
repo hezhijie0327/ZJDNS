@@ -132,8 +132,13 @@ func ParseConfigs(b []byte) (Configs, error) {
 		return nil, errors.New("config list too short")
 	}
 	total := int(binary.BigEndian.Uint16(b))
+	// The structure is exactly 2 + total_length bytes (RFC 9230 §5): a
+	// byte past the declared length is not part of it.
 	if len(b) < total+2 {
 		return nil, errors.New("truncated config list")
+	}
+	if len(b) > total+2 {
+		return nil, errors.New("trailing bytes after config list")
 	}
 	s := b[2 : total+2]
 	var out Configs

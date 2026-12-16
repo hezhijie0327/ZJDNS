@@ -64,7 +64,7 @@ type Server struct {
 
 	tls        *tls.Server
 	tlcpServer *servertlcp.Server
-	// odoh is the shared oDoH (RFC 9230) service — built once when any
+	// odoh is the shared ODoH (RFC 9230) service — built once when any
 	// family is configured, injected into the TLS server (TLS + QUIC
 	// families) and the HTTP-over-TLCP server (TLCP family middleware).
 	// odohStandalone is the TLS family's first-class listener for when it
@@ -144,6 +144,11 @@ func New(cfg *config.ServerConfig) (srv *Server, err error) {
 	}
 
 	queryClient := s.initQueryClient(cfg)
+	// ECS auto-detection leaves through the upstreams' outbound proxy, so
+	// the detected egress is the one the queries really leave from.
+	if dial := queryClient.ProxyDial(cfg.Upstream); dial != nil {
+		ednsH.SetDetectDial(dial.DialContext)
+	}
 
 	dnsResolver, err := s.initDNSResolver(cfg, queryClient, ednsH, cacheStore, rulesetEngine)
 	if err != nil {

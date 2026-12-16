@@ -1,5 +1,5 @@
 {
-  "ruleset": [
+  "rulesets": [
     {
       "rule": [
         "10.0.0.0/8",
@@ -80,46 +80,48 @@
       "dns64": {
         "prefix": "64:ff9b::/96"
       },
-      "ecs_subnet": {
+      "ecs": {
         "ipv4": "auto",
-        "ipv6": "auto"
+        "ipv4_prefix": 24,
+        "ipv6": "auto",
+        "ipv6_prefix": 56
       },
       "ktls": {
         "kernel_tx": true
       },
       "latency_probe": [
         {
-          "protocol": "ping",
+          "proto": "ping",
           "timeout": 100
         },
         {
           "port": 443,
-          "protocol": "tcp",
+          "proto": "tcp",
           "timeout": 100
         },
         {
           "port": 80,
-          "protocol": "tcp",
+          "proto": "tcp",
           "timeout": 100
         },
         {
           "port": 53,
-          "protocol": "udp",
+          "proto": "udp",
           "timeout": 100
         },
         {
           "port": 80,
-          "protocol": "http",
+          "proto": "http",
           "timeout": 100
         },
         {
           "port": 443,
-          "protocol": "https",
+          "proto": "https",
           "timeout": 100
         },
         {
           "port": 443,
-          "protocol": "http3",
+          "proto": "http3",
           "timeout": 100
         }
       ],
@@ -233,7 +235,7 @@
       "10.0.0.254/32"
     ]
   },
-  "upstream": [
+  "upstreams": [
     {
       "address": "203.0.113.1:53",
       "proto": "tcp",
@@ -282,6 +284,7 @@
     },
     {
       "address": "https://203.0.113.1:443/dns-query",
+      "privacy_profile": "opportunistic",
       "proto": "http-tlcp",
       "server_name": "dns.example.net",
       "skip_tls_verify": true
@@ -303,6 +306,7 @@
     },
     {
       "address": "https://odoh.example.com/dns-query",
+      "privacy_profile": "opportunistic",
       "proto": "odoh-tlcp",
       "server_name": "odoh.example.com",
       "skip_tls_verify": true
@@ -316,7 +320,7 @@
     {
       "address": "203.0.113.10:8443",
       "ephemeral_keys": true,
-      "pqdnscrypt": true,
+      "pq_dnscrypt": true,
       "proto": "dnscrypt",
       "public_key": "1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53",
       "relay": "203.0.113.7:443",

@@ -691,7 +691,7 @@ func TestRecordRequest_Hit(t *testing.T) {
 
 	// Cache hit via UDP
 	mc.RecordRequest(&stats.RequestRecord{
-		Qname: "example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET,
+		Qname:    "example.com.",
 		Protocol: "udp", Result: "hit", Rcode: dns.RcodeSuccess,
 	})
 
@@ -717,7 +717,7 @@ func TestRecordRequest_Stale(t *testing.T) {
 
 	// Stale serve via TCP
 	mc.RecordRequest(&stats.RequestRecord{
-		Qname: "example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET,
+		Qname:    "example.com.",
 		Protocol: "tcp", Result: "stale", Rcode: dns.RcodeSuccess,
 	})
 
@@ -738,9 +738,9 @@ func TestRecordRequest_MultipleResults(t *testing.T) {
 	rr := &dns.A{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("1.2.3.4")}
 	mc.Set("example.com.", dns.TypeA, dns.ClassINET, nil, []dns.RR{rr}, nil, nil, false, 0)
 
-	mc.RecordRequest(&stats.RequestRecord{Qname: "example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "udp", Result: "hit", Rcode: dns.RcodeSuccess})
-	mc.RecordRequest(&stats.RequestRecord{Qname: "example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "udp", Result: "hit", Rcode: dns.RcodeSuccess})
-	mc.RecordRequest(&stats.RequestRecord{Qname: "example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "https", Result: "hit", Rcode: dns.RcodeSuccess})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "example.com.", Protocol: "udp", Result: "hit", Rcode: dns.RcodeSuccess})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "example.com.", Protocol: "udp", Result: "hit", Rcode: dns.RcodeSuccess})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "example.com.", Protocol: "https", Result: "hit", Rcode: dns.RcodeSuccess})
 
 	snap := mc.statsMgr.Snapshot(0)
 	if snap.Hits != 3 {
@@ -760,8 +760,8 @@ func TestRecordRequest_Zone(t *testing.T) {
 	mc := testStore()
 	defer func() { _ = mc.Close() }()
 
-	mc.RecordRequest(&stats.RequestRecord{Qname: "blocked.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "", Result: "zone", Rcode: dns.RcodeRefused})
-	mc.RecordRequest(&stats.RequestRecord{Qname: "blocked.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "", Result: "zone", Rcode: dns.RcodeRefused})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "blocked.com.", Protocol: "", Result: "zone", Rcode: dns.RcodeRefused})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "blocked.com.", Protocol: "", Result: "zone", Rcode: dns.RcodeRefused})
 
 	snap := mc.statsMgr.Snapshot(0)
 	if snap.Zones != 2 {
@@ -988,17 +988,17 @@ func TestRecordRequest_Error(t *testing.T) {
 	defer func() { _ = mc.Close() }()
 
 	mc.RecordRequest(&stats.RequestRecord{
-		Qname: "error.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET,
+		Qname:    "error.example.com.",
 		Protocol: "udp", Result: "error", Rcode: dns.RcodeServerFailure,
-		Server: "1.2.3.4:53 (UDP)", ResponseTime: 500,
+		Elapsed: 500 * time.Millisecond,
 	})
 
 	snap := mc.statsMgr.Snapshot(0)
 	if snap.Errors != 1 || snap.UDP != 1 {
 		t.Fatalf("counters errors/udp = %d/%d, want 1/1", snap.Errors, snap.UDP)
 	}
-	if snap.TotalMS != 500 {
-		t.Errorf("TotalMS = %d, want 500", snap.TotalMS)
+	if snap.TotalElapsedUS != 500_000 {
+		t.Errorf("TotalElapsedUS = %d, want 500000 (500 ms)", snap.TotalElapsedUS)
 	}
 	top := snap.TopByRcode[dns.RcodeServerFailure]
 	if len(top) != 1 || top[0].Key != "error.example.com." || top[0].Count != 1 {
@@ -1014,7 +1014,7 @@ func TestStats(t *testing.T) {
 
 	rr := &dns.A{Hdr: dns.Header{Name: "sum.example.com.", Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("4.5.6.7")}
 	mc.Set("sum.example.com.", dns.TypeA, dns.ClassINET, nil, []dns.RR{rr}, nil, nil, false, 0)
-	mc.RecordRequest(&stats.RequestRecord{Qname: "sum.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "udp", Result: "hit", Rcode: dns.RcodeSuccess})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "sum.example.com.", Protocol: "udp", Result: "hit", Rcode: dns.RcodeSuccess})
 
 	s := mc.Stats()
 	if len(s) == 0 {
@@ -1056,9 +1056,9 @@ func TestE2E_FullLifecycle(t *testing.T) {
 	mc.Set("error.example.com.", dns.TypeA, dns.ClassINET, nil,
 		nil, nil, nil, false, 0)
 	mc.RecordRequest(&stats.RequestRecord{
-		Qname: "error.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET,
+		Qname:    "error.example.com.",
 		Protocol: "tcp", Result: "error", Rcode: dns.RcodeServerFailure,
-		Server: "192.0.2.1:53 (TCP)", Poisoned: true, DNSSECStatus: "bogus",
+		Poisoned: true, DNSSECStatus: "bogus",
 	})
 
 	txt := &dns.TXT{Hdr: dns.Header{Name: ".", Class: dns.ClassINET, TTL: 3600}, Txt: []string{"198.41.0.4:53"}}
@@ -1121,12 +1121,12 @@ func TestE2E_FullLifecycle(t *testing.T) {
 	}
 
 	// ── Phase 5: RecordRequest logs queries ────────────────────────────────
-	mc.RecordRequest(&stats.RequestRecord{Qname: "www.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "udp", Result: "hit", Rcode: dns.RcodeSuccess})
-	mc.RecordRequest(&stats.RequestRecord{Qname: "www.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "udp", Result: "hit", Rcode: dns.RcodeSuccess})
-	mc.RecordRequest(&stats.RequestRecord{Qname: "www.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "https", Result: "hit", Rcode: dns.RcodeSuccess})
-	mc.RecordRequest(&stats.RequestRecord{Qname: "www.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "quic", Result: "stale", Rcode: dns.RcodeSuccess})
-	mc.RecordRequest(&stats.RequestRecord{Qname: "github.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "tcp", Result: "hit", Rcode: dns.RcodeSuccess})
-	mc.RecordRequest(&stats.RequestRecord{Qname: "github.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "tcp", Result: "stale", Rcode: dns.RcodeSuccess})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "www.example.com.", Protocol: "udp", Result: "hit", Rcode: dns.RcodeSuccess})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "www.example.com.", Protocol: "udp", Result: "hit", Rcode: dns.RcodeSuccess})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "www.example.com.", Protocol: "https", Result: "hit", Rcode: dns.RcodeSuccess})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "www.example.com.", Protocol: "quic", Result: "stale", Rcode: dns.RcodeSuccess})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "github.com.", Protocol: "tcp", Result: "hit", Rcode: dns.RcodeSuccess})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "github.com.", Protocol: "tcp", Result: "stale", Rcode: dns.RcodeSuccess})
 
 	snap := mc.statsMgr.Snapshot(0)
 	if snap.Hits != 4 {
@@ -1193,9 +1193,9 @@ func TestE2E_FullLifecycle(t *testing.T) {
 	}
 
 	// ── Phase 9: RecordRequest Zone ──────────────────────────────────────
-	mc.RecordRequest(&stats.RequestRecord{Qname: "zone.test.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "", Result: "zone", Rcode: dns.RcodeRefused})
-	mc.RecordRequest(&stats.RequestRecord{Qname: "zone.test.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "", Result: "zone", Rcode: dns.RcodeRefused})
-	mc.RecordRequest(&stats.RequestRecord{Qname: "zone.test.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "", Result: "zone", Rcode: dns.RcodeRefused})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "zone.test.", Protocol: "", Result: "zone", Rcode: dns.RcodeRefused})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "zone.test.", Protocol: "", Result: "zone", Rcode: dns.RcodeRefused})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "zone.test.", Protocol: "", Result: "zone", Rcode: dns.RcodeRefused})
 
 	snap2 := mc.statsMgr.Snapshot(0)
 	if snap2.Zones != 3 {
@@ -1333,8 +1333,8 @@ func TestE2E_CompressionEfficacy(t *testing.T) {
 	}
 
 	// Verify hit counters
-	mc.RecordRequest(&stats.RequestRecord{Qname: "host-00.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "udp", Result: "hit", Rcode: dns.RcodeSuccess})
-	mc.RecordRequest(&stats.RequestRecord{Qname: "host-01.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "tcp", Result: "hit", Rcode: dns.RcodeSuccess})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "host-00.example.com.", Protocol: "udp", Result: "hit", Rcode: dns.RcodeSuccess})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "host-01.example.com.", Protocol: "tcp", Result: "hit", Rcode: dns.RcodeSuccess})
 
 	snap := mc.statsMgr.Snapshot(0)
 	if snap.Total != 2 {
@@ -1485,7 +1485,7 @@ func TestPruneQueryJournal(t *testing.T) {
 	mc := testStore()
 	defer func() { _ = mc.Close() }()
 
-	mc.RecordRequest(&stats.RequestRecord{Qname: "stale.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Protocol: "udp", Result: "miss", Rcode: dns.RcodeNameError})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "stale.com.", Protocol: "udp", Result: "miss", Rcode: dns.RcodeNameError})
 
 	// The journal is pure memory and bounded, so pruning is a no-op that must
 	// neither error nor clear the journal.
@@ -1523,7 +1523,7 @@ func TestPoolReturnsToIdleAfterLoad(t *testing.T) {
 				}
 				s.Set(qname, dns.TypeA, dns.ClassINET, nil, []dns.RR{rr}, nil, nil, false, 0)
 				s.RecordRequest(&stats.RequestRecord{
-					Qname: qname, Qtype: dns.TypeA, Qclass: dns.ClassINET,
+					Qname:    qname,
 					Protocol: "udp", Result: "hit", Rcode: 0,
 				})
 			}

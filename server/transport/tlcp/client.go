@@ -7,9 +7,11 @@ import (
 	"time"
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
+	"zjdns/internal/log"
 	"zjdns/internal/lrumap"
 	"zjdns/server/proxy"
-	zpool "zjdns/server/transport/pool"
+	ztransport "zjdns/server/transport"
+	connpool "zjdns/server/transport/pool"
 
 	"gitee.com/Trisia/gotlcp/dtlcp"
 	"gitee.com/Trisia/gotlcp/tlcp"
@@ -30,11 +32,11 @@ type Client struct {
 	// tlcpPool multiplexes pipelined TLCP connections per upstream (RFC 7766)
 	// so a batch of N queries shares handshakes instead of dialing N
 	// connections.  nil in tests.
-	tlcpPool *zpool.ConnPool
+	tlcpPool *connpool.ConnPool
 
 	// dtlcpPool multiplexes pipelined DTLCP connections per upstream, same
 	// shape as tlcpPool (DTLCP is the datagram variant of TLCP).
-	dtlcpPool *zpool.ConnPool
+	dtlcpPool *connpool.ConnPool
 }
 
 // New creates a Client for TLCP and DTLCP DNS queries.
@@ -46,8 +48,8 @@ func New(getProxy func(*config.UpstreamServer) proxy.Dialer, timeout time.Durati
 		dtlcpSession: dtlcp.NewLRUSessionCache(config.DefaultDTLCPSessionCacheSize),
 		httpClient:   lrumap.New[string, *http.Client](config.DefaultHTTPTLCPClientMax * 2),
 		dohEndpoints: lrumap.New[*config.UpstreamServer, *dohEndpoint](config.DefaultHTTPTLCPClientMax * 2),
-		tlcpPool:     zpool.NewConnPool(config.DefaultMaxConns, config.DefaultMaxPipe, config.DefaultMaxPoolTotalConns),
-		dtlcpPool:    zpool.NewConnPool(config.DefaultMaxConns, config.DefaultMaxPipe, config.DefaultMaxPoolTotalConns),
+		tlcpPool:     connpool.NewConnPool(config.DefaultMaxConns, config.DefaultMaxPipe, config.DefaultMaxPoolTotalConns),
+		dtlcpPool:    connpool.NewConnPool(config.DefaultMaxConns, config.DefaultMaxPipe, config.DefaultMaxPoolTotalConns),
 	}
 	c.httpClient.SetOnEvict(func(_ string, client *http.Client) {
 		client.CloseIdleConnections()
@@ -99,6 +101,7 @@ func (c *Client) ReapDead() {
 // system pool; otherwise skip_tls_verify=true is required.
 func (c *Client) tlcpClientConfig(server *config.UpstreamServer) *tlcp.Config {
 	addr := server.Address // capture for the VerifyConnection closure
+	certPins, pinName := server.CertHashes, ztransport.StampPinnedName(server)
 	rootCAs := smx509.NewCertPool()
 	if pool, err := smx509.SystemCertPool(); err == nil {
 		rootCAs = pool
@@ -110,19 +113,31 @@ func (c *Client) tlcpClientConfig(server *config.UpstreamServer) *tlcp.Config {
 		RootCAs:            rootCAs,
 		SessionCache:       c.tlcpSessions,
 		VerifyConnection: func(cs tlcp.ConnectionState) error {
-			zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
-				Role:       "UPSTREAM",
-				Direction:  "negotiated for",
-				RemoteAddr: addr,
-				Version:    cs.Version,
-				Cipher:     tlcp.CipherSuiteName(cs.CipherSuite),
-				Group:      "SM2",
-				Resumed:    cs.DidResume,
-				ALPN:       cs.NegotiatedProtocol,
-			})
-			// Logging-only: no additional checks are enforced here. DoT
-			// ALPN enforcement lives in exchangeOverTLCP (it must not run
-			// here — the DoH-over-TLCP path negotiates a different ALPN).
+			// Stamp certificate pins (draft-denis-dns-stamps §6.2.1) after the
+			// normal chain validation, also with skip_tls_verify.  Gated on the
+			// pinned name: the pins belong to the target, so an ODoH relay hop
+			// (verified as its own hostname) never inherits them.
+			if len(certPins) > 0 && cs.ServerName == pinName {
+				if err := ztransport.VerifyCertPins(cs.PeerCertificates, func(cert *smx509.Certificate) []byte { return cert.Raw }, certPins); err != nil {
+					log.Warnf("TLS: certificate pin verification failed for %s: %v", addr, err)
+					return err
+				}
+			}
+			if log.IsDebug() {
+				zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
+					Role:       "UPSTREAM",
+					Direction:  "negotiated for",
+					RemoteAddr: addr,
+					Version:    cs.Version,
+					Cipher:     tlcp.CipherSuiteName(cs.CipherSuite),
+					Group:      "SM2",
+					Resumed:    cs.DidResume,
+					ALPN:       cs.NegotiatedProtocol,
+				})
+			}
+			// Beyond the stamp pins, logging-only. DoT ALPN enforcement
+			// lives in exchangeOverTLCP (it must not run here — the
+			// DoH-over-TLCP path negotiates a different ALPN).
 			return nil
 		},
 	}
@@ -133,6 +148,7 @@ func (c *Client) tlcpClientConfig(server *config.UpstreamServer) *tlcp.Config {
 // required for verified handshakes against the server-side listener.
 func (c *Client) dtlcpClientConfig(server *config.UpstreamServer) *dtlcp.Config {
 	addr := server.Address // capture for the VerifyConnection closure
+	certPins, pinName := server.CertHashes, ztransport.StampPinnedName(server)
 	rootCAs := smx509.NewCertPool()
 	if pool, err := smx509.SystemCertPool(); err == nil {
 		rootCAs = pool
@@ -144,17 +160,27 @@ func (c *Client) dtlcpClientConfig(server *config.UpstreamServer) *dtlcp.Config 
 		RootCAs:            rootCAs,
 		SessionCache:       c.dtlcpSession,
 		VerifyConnection: func(cs dtlcp.ConnectionState) error {
-			zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
-				Role:       "UPSTREAM",
-				Direction:  "DTLCP negotiated for",
-				RemoteAddr: addr,
-				Version:    cs.Version,
-				Cipher:     dtlcp.CipherSuiteName(cs.CipherSuite),
-				Group:      "SM2",
-				Resumed:    cs.DidResume,
-				ALPN:       cs.NegotiatedProtocol,
-			})
-			// Logging-only: no additional checks are enforced here.
+			// Stamp certificate pins (draft-denis-dns-stamps §6.2.1) — same
+			// gate as tlcpClientConfig.
+			if len(certPins) > 0 && cs.ServerName == pinName {
+				if err := ztransport.VerifyCertPins(cs.PeerCertificates, func(cert *smx509.Certificate) []byte { return cert.Raw }, certPins); err != nil {
+					log.Warnf("TLS: certificate pin verification failed for %s: %v", addr, err)
+					return err
+				}
+			}
+			if log.IsDebug() {
+				zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
+					Role:       "UPSTREAM",
+					Direction:  "DTLCP negotiated for",
+					RemoteAddr: addr,
+					Version:    cs.Version,
+					Cipher:     dtlcp.CipherSuiteName(cs.CipherSuite),
+					Group:      "SM2",
+					Resumed:    cs.DidResume,
+					ALPN:       cs.NegotiatedProtocol,
+				})
+			}
+			// Beyond the stamp pins, logging-only.
 			return nil
 		},
 	}

@@ -104,10 +104,15 @@ func (m *Mux) startTCPGroup(g *TCPGroup) error {
 				httpsListener := ktls.NewLimitListener(ktls.NewListener(tlsListener, tlsConfig), config.DefaultServerGoroutineLimit)
 
 				dohSrv := &http.Server{
-					Handler:           g.DOHHandler,
+					Handler: g.DOHHandler,
+					// ReadTimeout bounds the POST body (IdleTimeout does not
+					// apply mid-request); MaxHeaderBytes admits the widest
+					// legal RFC 8484 §4.1 GET while capping header floods.
+					ReadTimeout:       config.DefaultHTTPReadTimeout,
 					ReadHeaderTimeout: config.DefaultHTTPReadHeaderTimeout,
 					WriteTimeout:      config.DefaultHTTPServerWriteTimeout,
 					IdleTimeout:       config.DefaultHTTPServerIdleTimeout,
+					MaxHeaderBytes:    config.DefaultHTTPMaxHeaderBytes,
 				}
 				rt.dohSrv = dohSrv
 
@@ -156,9 +161,11 @@ func (m *Mux) startTCPGroup(g *TCPGroup) error {
 				tlcpSrv := &http.Server{
 					Handler:           g.DOHTLCP,
 					ConnContext:       g.DOHConnContext,
+					ReadTimeout:       config.DefaultHTTPReadTimeout,
 					ReadHeaderTimeout: config.DefaultHTTPReadHeaderTimeout,
 					WriteTimeout:      config.DefaultHTTPServerWriteTimeout,
 					IdleTimeout:       config.DefaultHTTPServerIdleTimeout,
+					MaxHeaderBytes:    config.DefaultHTTPMaxHeaderBytes,
 					TLSNextProto:      make(map[string]func(*http.Server, *tls.Conn, http.Handler)),
 				}
 				rt.tlcpSrv = tlcpSrv
@@ -186,14 +193,20 @@ func (m *Mux) startTCPGroup(g *TCPGroup) error {
 			}
 		}
 
-		// DNSCrypt side: accept loop dispatching to ServeDNSCryptTCP.
+		// DNSCrypt side: accept loop dispatching to ServeDNSCryptTCP —
+		// bounded like every other TCP path: each conn takes a slot from the
+		// semaphore (one-transaction-per-connection, ≤2s drain each), and at
+		// cap the accept loop blocks, queueing connections in the demux
+		// (plain-TCP LimitListener semantics).
 		dnscryptQueue := d.Listener(demux.ProtoDNSCrypt)
 		if dnscryptQueue != nil {
 			ql := &queueListener{inner: dnscryptQueue}
 			capturedQL := ql
 			capturedHandler := g.ServeDNSCryptTCP
+			handlerSem := make(chan struct{}, config.DefaultServerGoroutineLimit)
 			m.host.Go(func() error {
 				defer zdnsutil.HandlePanic("Shared DNSCrypt TCP server")
+				var acceptStreak zdnsutil.AcceptStreak
 				for {
 					conn, err := capturedQL.Accept()
 					if err != nil {
@@ -204,7 +217,7 @@ func (m *Mux) startTCPGroup(g *TCPGroup) error {
 						// listener: log and back off — a silent return kills
 						// DNSCrypt-on-shared-port until restart, and a tight
 						// continue spins the CPU on a persistent error.
-						log.Warnf("PLAIN: shared-port DNSCrypt TCP accept failed: %v", err)
+						acceptStreak.Failure("PLAIN", "shared-port DNSCrypt TCP accept", err)
 						select {
 						case <-time.After(config.DefaultAcceptRetryDelay):
 						case <-m.host.Ctx().Done():
@@ -212,8 +225,16 @@ func (m *Mux) startTCPGroup(g *TCPGroup) error {
 						}
 						continue
 					}
+					acceptStreak.Success()
 					capturedConn := conn
+					select {
+					case handlerSem <- struct{}{}:
+					case <-m.host.Ctx().Done():
+						_ = capturedConn.Close()
+						return nil
+					}
 					m.host.Go(func() error {
+						defer func() { <-handlerSem }()
 						capturedHandler(m.host.Ctx(), capturedConn)
 						return nil
 					})

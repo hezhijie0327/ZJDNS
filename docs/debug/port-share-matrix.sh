@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 端口复用矩阵（443 家族监听的全部子集组合）
 #
-# 在一个端口上取 HTTPS(H) / HTTPoverTLCP(T) / DNSCrypt(D) / oDoH(O) 的每一种
+# 在一个端口上取 HTTPS(H) / HTTPoverTLCP(T) / DNSCrypt(D) / ODoH(O) 的每一种
 # 子集，各带 / 不带 DoH3，逐个真实启动 ZJDNS 并按协议探测：
 #   - 校验应通过的组合：启动成功，且 7 个协议探针的结果全部与预期一致
 #     （已启用的必须通，未启用的必须不通 —— 反向断言）
@@ -9,13 +9,14 @@
 #   - 服务端日志不得出现 ERROR / PANIC
 #   - 服务端必须在 SIGTERM 后 KILL_AFTER 秒内退出（超时则 SIGKILL 并记为失败）
 #
-# 预期规则（oDoH 三家族按块独立启用：O=1 时 odoh 块总是写入，odoh3 / odoh_tlcp
-# 块只在各自的 DoH 监听（h3 / T）存在时写入 —— 它们必须骑在对应监听的端口上）：
+# 预期规则（ODoH 三族站点独立启用：O=1 时 odoh 站点总是声明 —— 有 H 时作 https
+# 监听的 rider，无 H 时作独立 odoh 条目；QUIC / TLCP 族的 odoh rider 只在对应的
+# http3 / http-tlcp 监听存在时挂载 —— riding 是显式的）：
 #   DoH/TLS    通 ⇔ H        DoH/TLCP   通 ⇔ T        DoH3      通 ⇔ h3
-#   oDoH/TLS   通 ⇔ O ∧ (H ∨ ¬T)        oDoH/TLCP  通 ⇔ T ∧ O
-#   oDoH/HTTP3 通 ⇔ h3 ∧ O
-#     （无 DoH 监听可搭时 odoh 绑独立 TLS 监听；odoh 不再自动搭 DoH-TLCP，
-#      oDoH-over-TLCP 由 odoh_tlcp 块单独控制）
+#   ODoH/TLS   通 ⇔ O ∧ (H ∨ ¬T)        ODoH/TLCP  通 ⇔ T ∧ O
+#   ODoH/HTTP3 通 ⇔ h3 ∧ O
+#     （无 DoH 监听可骑时 odoh 绑独立 TLS 监听；odoh 不自动挂 DoH-TLCP，
+#      ODoH-over-TLCP 由 http-tlcp 监听上的 odoh rider 单独控制）
 #   DNSCrypt   通 ⇔ D
 #   校验拒绝 ⇔ ¬H ∧ (T + D + O ≥ 2)
 #     （无 HTTPS 锚定共享组时，443 TCP 侧任意两个监听者冲突：
@@ -78,14 +79,14 @@ write_client() { # <name> <port> <protocol>
   else
     upstream="{\"address\":\"https://127.0.0.1:$PORT/dns-query\",\"proto\":\"$proto\",\"server_name\":\"$DOMAIN\",\"skip_tls_verify\":true}"
   fi
-  printf '{"server":{"log_level":"warn","listeners":[{"proto":"udp","port":"%s"},{"proto":"tcp","port":"%s"}]},"upstream":[%s]}\n' \
+  printf '{"server":{"log_level":"warn","listeners":[{"proto":"udp","port":"%s"},{"proto":"tcp","port":"%s"}]},"upstreams":[%s]}\n' \
     "$cport" "$cport" "$upstream" > "$WORK/c-$name.json"
   chmod 600 "$WORK/c-$name.json"
 }
 
 write_server() { # <H> <T> <D> <O> <h3>
   local H=$1 T=$2 D=$3 O=$4 H3=$5 cert listeners=""
-  # oDoH 搭车在新 schema 里显式化为 rider：H/T/H3 任一监听存在时 odoh 以
+  # ODoH 搭车在新 schema 里显式化为 rider：H/T/H3 任一监听存在时 odoh 以
   # rider 挂载（各族一份），全都不存在时 odoh 绑独立 TLS 监听 —— 与旧
   # 端口相等语义一一对应。每个监听只构造一次（rider 是监听条目的字段）。
   if [ "$O" = 1 ]; then
@@ -104,7 +105,7 @@ write_server() { # <H> <T> <D> <O> <h3>
   [ "$T" = 1 ]  && cert="$cert,\"tlcp\":{\"self_signed\":true}"
   [ "$O" = 1 ]  && cert="$cert,\"odoh\":{\"key_seed\":\"$SEED\"}"
   [ "$D" = 1 ]  && cert="$cert,\"dnscrypt\":{\"private_key\":\"$DNSCRYPT_PRIVATE\",\"public_key\":\"$DNSCRYPT_PUBLIC\"}"
-  printf '{"server":{"log_level":"info","listeners":[%s],"certificate":{"domain":"%s",%s}},"upstream":[{"address":"%s","proto":"udp"}]}\n' \
+  printf '{"server":{"log_level":"info","listeners":[%s],"certificate":{"domain":"%s",%s}},"upstreams":[{"address":"%s","proto":"udp"}]}\n' \
     "$listeners" "$DOMAIN" "$cert" "$UPSTREAM" > "$WORK/server.json"
   chmod 600 "$WORK/server.json"
 }

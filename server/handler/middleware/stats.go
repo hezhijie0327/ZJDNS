@@ -14,12 +14,12 @@ import (
 
 // Stats materialises the request journal record after the chain returns.
 // It is the ONLY recording site: middleware classify their outcome by
-// setting qctx.Result, and this layer turns the classification (plus the
-// final response) into a single RequestRecord.  Rejected-before-classified
-// queries (qctx.Result empty, no error) are not journaled — same visibility
-// rule as the middleware-chain FORMERR gates.
+// setting qctx.Result (the stats.Result* constants), and this layer turns
+// the classification (plus the final response) into a single RequestRecord.
+// Queries rejected before any classification (qctx.Result empty, no error —
+// e.g. the EDNS BADVERS path) are not journaled.
 //
-// Recording happens once, at the outermost layer, so ResponseTime covers
+// Recording happens once, at the outermost layer, so Elapsed covers
 // the full chain including EDNS finalisation.
 type Stats struct {
 	store cache.Store
@@ -34,7 +34,7 @@ func (m *Stats) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		if result == "" && err != nil {
 			// The chain broke before any middleware built a response —
 			// ServeDNS turns this into a SERVFAIL after we return.
-			result = "error"
+			result = stats.ResultError
 		}
 		if result == "" {
 			return err
@@ -47,21 +47,18 @@ func (m *Stats) Wrap(next handler.QueryHandler) handler.QueryHandler {
 
 		rec := stats.AcquireRequestRecord()
 		rec.Qname = qctx.Qname
-		rec.Qtype = qctx.Qtype
-		rec.Qclass = qctx.Qclass
 		rec.Protocol = qctx.Protocol
 		rec.Result = result
 		rec.Rcode = rcode
-		rec.ResponseTime = handler.ElapsedMS(qctx.StartTime)
+		rec.Elapsed = handler.Elapsed(qctx.StartTime)
 		if qr := qctx.ResolutionResult; qr != nil {
 			switch result {
-			case "miss":
+			case stats.ResultMiss:
 				// Resolution metadata, exactly as the miss path always
 				// journalled it (refresh-completed serves count as misses).
-				rec.Server = qr.Server
 				rec.Poisoned = qr.Poisoned
 				rec.DNSSECStatus = dnssecStatusFor(qr)
-			case "error":
+			case stats.ResultError:
 				// DNSSEC failures are marked bogus; other errors carry no
 				// DNSSEC classification (network failures are not
 				// validation verdicts).

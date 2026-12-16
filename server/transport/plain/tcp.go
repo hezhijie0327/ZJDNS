@@ -8,11 +8,11 @@ import (
 	"time"
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
+	"zjdns/internal/hostresolve"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
-	"zjdns/internal/resolv"
 	proxy "zjdns/server/proxy"
-	zpool "zjdns/server/transport/pool"
+	connpool "zjdns/server/transport/pool"
 
 	"codeberg.org/miekg/dns"
 )
@@ -77,9 +77,9 @@ func (c *Client) ExecuteTCP(ctx context.Context, msg *dns.Msg, server *config.Up
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-		} else if errors.Is(acqErr, zpool.ErrNoAvailableSocket) ||
-			errors.Is(acqErr, zpool.ErrMaxConnsReached) ||
-			errors.Is(acqErr, zpool.ErrPoolShutdown) {
+		} else if errors.Is(acqErr, connpool.ErrNoAvailableSocket) ||
+			errors.Is(acqErr, connpool.ErrMaxConnsReached) ||
+			errors.Is(acqErr, connpool.ErrPoolShutdown) {
 			// The pool's saturation errors exist precisely to bound concurrent
 			// dials — falling through to a per-query dial bypasses the caps.
 			return nil, acqErr
@@ -98,7 +98,7 @@ func dialTCP(ctx context.Context, addr string, proxyDialer proxy.Dialer) (net.Co
 		return proxyDialer.DialContext(ctx, "tcp", addr)
 	}
 	var d net.Dialer
-	return resolv.Default.DialContext(ctx, "tcp", addr, &d)
+	return hostresolve.Default.DialContext(ctx, "tcp", addr, &d)
 }
 
 // exchangeSegmented sends a DNS query over a fresh TCP connection (optionally

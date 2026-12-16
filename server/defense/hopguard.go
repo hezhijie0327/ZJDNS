@@ -120,7 +120,7 @@ func (h *HopGuard) Validate(serverIP string, observed uint8) bool {
 	// Evaluate trustedKeys only when debug is on — it sorts and joins the
 	// baseline keys on every rejection.
 	if log.IsDebug() {
-		log.Debugf("UPSTREAM: hopguard reject TTL=%d for %s (trusted: %s)", observed, serverIP, trustedKeys(v))
+		log.Debugf("UPSTREAM: hopguard reject ttl=%d for %s (trusted: %s)", observed, serverIP, trustedKeys(v))
 	}
 	return false
 }
@@ -168,8 +168,10 @@ func (h *HopGuard) Feed(serverIP string, observed uint8) {
 			rebuildTrusted(st)
 			if v := st.view.Load(); v != nil && len(v.trusted) == 0 {
 				st.samples = 0
-				log.Debugf("UPSTREAM: hopguard disarmed — all TTLs decayed, re-entering learning for %s", serverIP)
-			} else {
+				if log.IsDebug() {
+					log.Debugf("UPSTREAM: hopguard disarmed — all TTLs decayed, re-entering learning for %s", serverIP)
+				}
+			} else if log.IsDebug() {
 				log.Debugf("UPSTREAM: hopguard rebuild (%d trusted, threshold=%d) for %s", len(st.view.Load().trusted), trustThreshold(st), serverIP)
 			}
 		}
@@ -179,13 +181,13 @@ func (h *HopGuard) Feed(serverIP string, observed uint8) {
 	// Learning phase: record and check arming.
 	st.histogram[observed]++
 	st.samples++
-	if st.samples%hopGuardLearnLogEvery == 0 {
+	if st.samples%hopGuardLearnLogEvery == 0 && log.IsDebug() {
 		log.Debugf("UPSTREAM: hopguard learning (%d samples, %d TTLs) for %s",
 			st.samples, len(st.histogram), serverIP)
 	}
 	if st.samples%hopGuardMinSamples == 0 { // ≥1 guaranteed — the samples counter starts at 1
 		rebuildTrusted(st)
-		if v := st.view.Load(); v != nil && v.armed {
+		if v := st.view.Load(); v != nil && v.armed && log.IsDebug() {
 			log.Debugf("UPSTREAM: hopguard armed (%d trusted, threshold=%d) for %s",
 				len(v.trusted), trustThreshold(st), serverIP)
 		}

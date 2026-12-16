@@ -54,3 +54,41 @@ func TestSelfSignedSMCertIPSAN(t *testing.T) {
 		t.Errorf("192.0.2.1 does not match cert: %v", err)
 	}
 }
+
+// TestSelfSignedSMCertKeyUsage pins the GB/T 38636-2020 dual-certificate
+// profile: the signing cert carries KeyUsageDigitalSignature, the
+// encryption cert carries the key-encipherment/data-encipherment bits — a
+// strict peer validating the enc cert's key usage rejects a signature-only
+// cert (gotlcp does not enforce KU, so only strict third-party peers see
+// it).  Both keep ExtKeyUsageServerAuth.
+func TestSelfSignedSMCertKeyUsage(t *testing.T) {
+	signCert, encCert, _, _, err := generateSelfSignedSMCerts("dns.example.org")
+	if err != nil {
+		t.Fatalf("generateSelfSignedSMCerts: %v", err)
+	}
+	sign, err := smx509.ParseCertificate(signCert.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse sign cert: %v", err)
+	}
+	enc, err := smx509.ParseCertificate(encCert.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse enc cert: %v", err)
+	}
+	if sign.KeyUsage&smx509.KeyUsageDigitalSignature == 0 {
+		t.Errorf("sign cert KeyUsage = %d, want DigitalSignature", sign.KeyUsage)
+	}
+	if enc.KeyUsage&smx509.KeyUsageKeyEncipherment == 0 || enc.KeyUsage&smx509.KeyUsageDataEncipherment == 0 {
+		t.Errorf("enc cert KeyUsage = %d, want KeyEncipherment|DataEncipherment (GB/T 38636-2020 dual-certificate profile)", enc.KeyUsage)
+	}
+	for name, cert := range map[string]*smx509.Certificate{"sign": sign, "enc": enc} {
+		hasServerAuth := false
+		for _, eku := range cert.ExtKeyUsage {
+			if eku == smx509.ExtKeyUsageServerAuth {
+				hasServerAuth = true
+			}
+		}
+		if !hasServerAuth {
+			t.Errorf("%s cert ExtKeyUsage = %v, want ServerAuth", name, cert.ExtKeyUsage)
+		}
+	}
+}

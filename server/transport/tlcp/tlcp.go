@@ -9,11 +9,11 @@ import (
 	"time"
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
+	"zjdns/internal/hostresolve"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
-	"zjdns/internal/resolv"
 	proxy "zjdns/server/proxy"
-	zpool "zjdns/server/transport/pool"
+	connpool "zjdns/server/transport/pool"
 
 	"codeberg.org/miekg/dns"
 	"gitee.com/Trisia/gotlcp/tlcp"
@@ -49,9 +49,9 @@ func (c *Client) ExecuteTLCP(ctx context.Context, msg *dns.Msg, server *config.U
 			if log.IsDebug() {
 				log.Debugf("UPSTREAM: pipelined TLCP query to %s failed: %v, falling back", server.Address, exErr)
 			}
-		} else if errors.Is(acqErr, zpool.ErrNoAvailableSocket) ||
-			errors.Is(acqErr, zpool.ErrMaxConnsReached) ||
-			errors.Is(acqErr, zpool.ErrPoolShutdown) {
+		} else if errors.Is(acqErr, connpool.ErrNoAvailableSocket) ||
+			errors.Is(acqErr, connpool.ErrMaxConnsReached) ||
+			errors.Is(acqErr, connpool.ErrPoolShutdown) {
 			// The pool's saturation errors exist precisely to bound concurrent
 			// dials — falling through to a per-query dial bypasses the caps.
 			return nil, acqErr
@@ -111,7 +111,7 @@ func (c *Client) dialTLCPConn(ctx context.Context, addr string, tlcpConfig *tlcp
 		tcpConn, err = proxyDialer.DialContext(ctx, "tcp", addr)
 	} else {
 		var d net.Dialer
-		tcpConn, err = resolv.Default.DialContext(ctx, "tcp", addr, &d)
+		tcpConn, err = hostresolve.Default.DialContext(ctx, "tcp", addr, &d)
 	}
 	if err != nil {
 		return nil, err

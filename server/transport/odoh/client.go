@@ -32,13 +32,13 @@ import (
 	eTLS "gitlab.com/go-extension/tls"
 )
 
-// Endpoint is the immutable per-upstream oDoH request target: the parsed
+// Endpoint is the immutable per-upstream ODoH request target: the parsed
 // target URL, the expanded relay URL (nil = POST directly to the target),
 // the transport-cache key of the POST hop, the base eTLS config, and the
 // HTTP-transport wiring of the hops — all built once per UpstreamServer,
 // never per query.
 type Endpoint struct {
-	url *url.URL // the oDoH target (config discovery + direct POSTs)
+	url *url.URL // the ODoH target (config discovery + direct POSTs)
 	// name is the verification name of the target: server_name when set,
 	// else the URL hostname.
 	name string
@@ -48,9 +48,9 @@ type Endpoint struct {
 	postURL  *url.URL
 	postName string
 	ETLSCfg  *eTLS.Config
-	// transport carries the oDoH HTTP hops (target config discovery, POSTs)
+	// transport carries the ODoH HTTP hops (target config discovery, POSTs)
 	// for this upstream.  For HTTP/3 it owns the stdlib TLS config and its
-	// hop carries the oDoH HTTP hops (target config discovery, POSTs) for
+	// hop carries the ODoH HTTP hops (target config discovery, POSTs) for
 	// this upstream.  For HTTP/3 it owns the stdlib TLS config and its
 	// verify closure — building it here, once, keeps them off the query path.
 	hop Hop
@@ -81,7 +81,7 @@ type (
 // package defines the shape and never imports a record layer.
 type HopBuilder func(*Endpoint) Hop
 
-// Config wires the record layers into the oDoH client: HopFor resolves an
+// Config wires the record layers into the ODoH client: HopFor resolves an
 // upstream's builder by its protocol, ETLSConfig builds the base eTLS
 // config the TLS-family endpoint carries.  All three are supplied by the
 // wiring; the zero value is not usable.
@@ -123,7 +123,7 @@ func (e *configEntry) expiry() time.Duration {
 	return min(max(e.ttl, config.DefaultODoHConfigTTLMin), config.DefaultODoHConfigTTLMax)
 }
 
-// New creates an oDoH client with the given record-layer wiring.
+// New creates an ODoH client with the given record-layer wiring.
 func New(cfg Config) *Client {
 	return &Client{
 		cfg:         cfg,
@@ -140,19 +140,19 @@ func New(cfg Config) *Client {
 func (c *Client) WarmUp(ctx context.Context, server *config.UpstreamServer) {
 	ep, err := c.EndpointFor(server, c.transportFor(server))
 	if err != nil {
-		log.Debugf("UPSTREAM: pre-warm oDoH parse %s: %v", server.Address, err)
+		log.Debugf("UPSTREAM: pre-warm ODoH parse %s: %v", server.Address, err)
 		return
 	}
 	if _, err := c.odohConfigFor(ctx, ep, server); err != nil {
-		log.Debugf("UPSTREAM: pre-warm oDoH configs %s: %v", server.Address, err)
+		log.Debugf("UPSTREAM: pre-warm ODoH configs %s: %v", server.Address, err)
 		return
 	}
-	log.Debugf("UPSTREAM: pre-warmed oDoH for %s (POST %s)", server.Address, ep.postURL.Host)
+	log.Debugf("UPSTREAM: pre-warmed ODoH for %s (POST %s)", server.Address, ep.postURL.Host)
 }
 
 // ShouldRetry reports whether err is a transient HTTP-transport failure
 // worth recreating the client and retrying (timeouts, connection reset and
-// friends) — the one policy the DoH, DoH3, and oDoH hop transports share.
+// friends) — the one policy the DoH, DoH3, and ODoH hop transports share.
 func ShouldRetryHTTP(err error) bool {
 	netErr, ok := errors.AsType[net.Error](err)
 	if ok && netErr.Timeout() {
@@ -179,7 +179,7 @@ func hopShouldRetry(t Hop, err error) bool {
 // target's HPKE public key, POST it through the relay (or directly), and
 // open the encrypted answer.  The client-hop transport follows the
 // upstream's protocol — eTLS for odoh, HTTP/3 for odoh3 (RFC 9230 is
-// HTTP-version independent, so oDoH rides DoH3 where the target publishes
+// HTTP-version independent, so ODoH rides DoH3 where the target publishes
 // it).  A 401 from the target (rotated key config) invalidates the cache,
 // refetches, and retries once.  odoh-tlcp takes ExecuteWith.
 func (c *Client) Execute(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
@@ -189,7 +189,7 @@ func (c *Client) Execute(ctx context.Context, msg *dns.Msg, server *config.Upstr
 // ExecuteWith is ExecuteODoH with the HTTP transport of the client hops
 // supplied by the caller: newClient returns the cached client for host (URL
 // host:port), verifying the peer as name.  The TLCP wiring uses it to carry
-// oDoH over TLCP.
+// ODoH over TLCP.
 func (c *Client) ExecuteWith(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer, newClient func(host, name string) *http.Client) (*dns.Msg, error) {
 	return c.executeODoH(ctx, msg, server, func(*Endpoint) Hop {
 		return Hop{NewClient: newClient}
@@ -204,7 +204,7 @@ func (c *Client) transportFor(server *config.UpstreamServer) func(*Endpoint) Hop
 	return c.cfg.HopFor(server)
 }
 
-// executeODoH is the transport-independent oDoH exchange.  mkTransport
+// executeODoH is the transport-independent ODoH exchange.  mkTransport
 // builds the endpoint's HTTP hops at endpoint-construction time (once per
 // upstream; the cached endpoint ignores it).
 func (c *Client) executeODoH(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer, mkTransport func(*Endpoint) Hop) (*dns.Msg, error) {
@@ -224,7 +224,7 @@ func (c *Client) executeODoH(ctx context.Context, msg *dns.Msg, server *config.U
 	}
 
 	// RFC 8484-style pack: Msg.Data carries the wire with a 2-byte length
-	// prefix — the oDoH payload is the bare message.  Repacked on every
+	// prefix — the ODoH payload is the bare message.  Repacked on every
 	// attempt so MQTYPE optionless retries see the current message.
 	if err := msg.Pack(); err != nil {
 		return nil, fmt.Errorf("pack: %w", err)
@@ -235,7 +235,7 @@ func (c *Client) executeODoH(ctx context.Context, msg *dns.Msg, server *config.U
 	if errors.Is(err, errKeyRejected) {
 		// RFC 9230 §8 step 1: the target no longer knows our key_id — its
 		// configs rotated.  Refetch and re-seal (fresh HPKE per attempt).
-		log.Debugf("UPSTREAM: oDoH target %s rejected key id, refetching configs", ep.url.Host)
+		log.Debugf("UPSTREAM: ODoH target %s rejected key id, refetching configs", ep.url.Host)
 		c.configs.Delete(ep.url.Host)
 		targetCfg, err = c.odohConfigFor(ctx, ep, server)
 		if err != nil {
@@ -270,8 +270,8 @@ func (c *Client) odohExchange(ctx context.Context, ep *Endpoint, targetCfg *odoh
 		if err != nil {
 			return nil, fmt.Errorf("build request: %w", err)
 		}
-		req.Header.Set("Content-Type", config.MimeTypeODOH)
-		req.Header.Set("Accept", config.MimeTypeODOH)
+		req.Header.Set("Content-Type", config.MimeTypeODoH)
+		req.Header.Set("Accept", config.MimeTypeODoH)
 		req.Header.Set("User-Agent", "")
 
 		httpResp, err := client.Do(req)
@@ -296,7 +296,7 @@ func (c *Client) odohExchange(ctx context.Context, ep *Endpoint, targetCfg *odoh
 }
 
 // decodeODoHResponse validates the HTTP envelope and opens the encrypted
-// answer (RFC 9230 §4.3/§7: only responses with the oDoH content type are
+// answer (RFC 9230 §4.3/§7: only responses with the ODoH content type are
 // considered).
 func (c *Client) decodeODoHResponse(qctx *odoh.QueryContext, httpResp *http.Response) (*dns.Msg, error) {
 	defer func() { _ = httpResp.Body.Close() }()
@@ -305,7 +305,7 @@ func (c *Client) decodeODoHResponse(qctx *odoh.QueryContext, httpResp *http.Resp
 		return nil, errKeyRejected
 	case httpResp.StatusCode < 200 || httpResp.StatusCode > 299:
 		return nil, fmt.Errorf("HTTP status: %d", httpResp.StatusCode)
-	case !odoh.IsMediaType(httpResp.Header.Get("Content-Type"), config.MimeTypeODOH): // RFC 9230 §4.3
+	case !odoh.IsMediaType(httpResp.Header.Get("Content-Type"), config.MimeTypeODoH): // RFC 9230 §4.3
 		return nil, fmt.Errorf("response content-type %q", httpResp.Header.Get("Content-Type"))
 	}
 
@@ -323,7 +323,7 @@ func (c *Client) decodeODoHResponse(qctx *odoh.QueryContext, httpResp *http.Resp
 	}
 	out := new(dns.Msg)
 	// The fork-style Msg.Data carries the 2-byte length prefix — rebuild it
-	// around the bare oDoH plaintext before Unpack.
+	// around the bare ODoH plaintext before Unpack.
 	out.Data = make([]byte, 0, dns.MsgPrefixSize+len(wire))
 	out.Data = binary.BigEndian.AppendUint16(out.Data, uint16(len(wire))) //nolint:gosec // G115: RFC 9230 plaintext length is uint16-bounded
 	out.Data = append(out.Data, wire...)
@@ -365,7 +365,7 @@ func (c *Client) fetchODoHConfig(ctx context.Context, ep *Endpoint, server *conf
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", config.MimeTypeODOHConfigs)
+	req.Header.Set("Accept", config.MimeTypeODoHConfigs)
 	req.Header.Set("User-Agent", "")
 
 	client := ep.hop.NewClient(ep.url.Host, ep.name)
@@ -393,7 +393,7 @@ func (c *Client) fetchODoHConfig(ctx context.Context, ep *Endpoint, server *conf
 	if c.configs != nil {
 		c.configs.Set(ep.url.Host, entry)
 	}
-	log.Debugf("UPSTREAM: fetched oDoH configs from %s (key_id %x)", cfgURL.String(), entry.prepared.KeyID())
+	log.Debugf("UPSTREAM: fetched ODoH configs from %s (key_id %x)", cfgURL.String(), entry.prepared.KeyID())
 	return entry, nil
 }
 

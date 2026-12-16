@@ -38,9 +38,11 @@ func (c *Capture) initReadFn() {
 }
 
 // ReadFrom reads one datagram and extracts the IP TTL (IPv4) or HopLimit
-// (IPv6) with only the unavoidable Sockaddr allocation inside unix.Recvmsg
-// (1/read) — the x/net path it replaces allocated a control message, a
+// (IPv6) with no per-read allocation of its own — only the ones made inside
+// unix.Recvmsg (the Sockaddr it returns, plus its address buffer where that
+// escapes) — the x/net path it replaces allocated a control message, a
 // Sockaddr and a UDPAddr per read (~1B allocations on a loaded server).
+// TestReadFrom_NoAllocsBeyondRecvmsg pins the wrapper at the library floor.
 // The read deadline set via UDPConn.SetReadDeadline is honored by
 // RawConn.Read: expiry surfaces as *net.OpError with Timeout()==true,
 // identical to conn.Read.

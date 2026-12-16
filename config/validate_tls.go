@@ -6,7 +6,6 @@ package config
 import (
 	"errors"
 	"fmt"
-	"os"
 	"zjdns/internal/log"
 
 	zdnsutil "zjdns/internal/dnsutil"
@@ -41,12 +40,7 @@ func validateTLSCertificateConfig(cfg *ServerConfig) error {
 	if !zdnsutil.IsValidFilePath(tlsCert.KeyFile) {
 		return fmt.Errorf("TLS key file not found: %s", tlsCert.KeyFile)
 	}
-	if info, err := os.Stat(tlsCert.KeyFile); err == nil {
-		if info.Mode().Perm()&GroupOtherPermMask != 0 {
-			log.Warnf("CONFIG: TLS key file has insecure permissions (%04o). Consider 'chmod 600 %s'",
-				info.Mode().Perm(), tlsCert.KeyFile)
-		}
-	}
+	warnInsecurePerm(tlsCert.KeyFile, "TLS key file")
 	if _, err := eTLS.LoadX509KeyPair(tlsCert.CertFile, tlsCert.KeyFile); err != nil {
 		return fmt.Errorf("load TLS certificate: %w", err)
 	}
@@ -83,18 +77,8 @@ func validateTLCPCertificateConfig(cfg *ServerConfig) error {
 	if !zdnsutil.IsValidFilePath(tlcpCert.EncKeyFile) {
 		return fmt.Errorf("TLCP enc key file not found: %s", tlcpCert.EncKeyFile)
 	}
-	if info, err := os.Stat(tlcpCert.SignKeyFile); err == nil {
-		if info.Mode().Perm()&GroupOtherPermMask != 0 {
-			log.Warnf("CONFIG: TLCP sign key file has insecure permissions (%04o). Consider 'chmod 600 %s'",
-				info.Mode().Perm(), tlcpCert.SignKeyFile)
-		}
-	}
-	if info, err := os.Stat(tlcpCert.EncKeyFile); err == nil {
-		if info.Mode().Perm()&GroupOtherPermMask != 0 {
-			log.Warnf("CONFIG: TLCP enc key file has insecure permissions (%04o). Consider 'chmod 600 %s'",
-				info.Mode().Perm(), tlcpCert.EncKeyFile)
-		}
-	}
+	warnInsecurePerm(tlcpCert.SignKeyFile, "TLCP sign key file")
+	warnInsecurePerm(tlcpCert.EncKeyFile, "TLCP enc key file")
 	// Verify certificates are loadable.
 	if _, err := tlcp.LoadX509KeyPair(tlcpCert.SignCertFile, tlcpCert.SignKeyFile); err != nil {
 		return fmt.Errorf("load TLCP sign certificate: %w", err)

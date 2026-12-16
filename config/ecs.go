@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync/atomic"
 )
 
 // ECSOption represents an EDNS Client Subnet option with address and prefix
@@ -17,16 +18,68 @@ type ECSOption struct {
 	ScopePrefix  uint8
 }
 
-// ECSConfig holds the default ECS subnet configuration for IPv4 and
-// IPv6.
+// ECSConfig holds the ECS configuration for IPv4 and IPv6: the default
+// subnets and the maximum cacheable prefix length per family.
 type ECSConfig struct {
 	IPv4          string
 	IPv6          string
 	AutoDetectURL string `json:"auto_detect_url,omitzero"` // optional custom URL for auto-detection
+	// IPv4Prefix / IPv6Prefix are the maximum cacheable prefix length per
+	// family (RFC 7871 §7.1.1): the SOURCE PREFIX-LENGTH an "auto" or
+	// bare-IP default carries, and the cap applied to a client's option on
+	// the outbound query and on the cache key.  0 (omitted) keeps the §11
+	// recommendation (/24 IPv4, /56 IPv6); a CIDR default keeps its own
+	// length.  A shorter value trades answer precision for cache hit rate
+	// and client privacy (§11: an ISP that knows its /20s may use 20).
+	IPv4Prefix int `json:"ipv4_prefix,omitzero"`
+	IPv6Prefix int `json:"ipv6_prefix,omitzero"`
 }
 
 // ECSModeAuto is the sentinel value for auto-detection of ECS subnets.
 const ECSModeAuto = "auto"
+
+// ecsScope is the process-wide pair of maximum cacheable prefix lengths
+// (v4 | v6<<8).  The EDNS handler's constructor publishes it from the
+// validated configuration; the outbound query (edns) and the cache key (cache)
+// both read it, so the two can never disagree — RFC 7871 §7.1.1 clamps the
+// outgoing SOURCE PREFIX-LENGTH to exactly the length the cache keys on.
+var ecsScope = newECSScope(DefaultECSv4Len, DefaultECSv6Len)
+
+// SourcePrefixV4 returns the maximum cacheable IPv4 prefix length: the
+// configured ipv4_prefix, else the RFC 7871 §11 recommendation.
+func (c ECSConfig) SourcePrefixV4() uint8 {
+	if c.IPv4Prefix > 0 {
+		return uint8(c.IPv4Prefix) //nolint:gosec // G115: validated to 0-32
+	}
+	return DefaultECSv4Len
+}
+
+// SourcePrefixV6 returns the maximum cacheable IPv6 prefix length: the
+// configured ipv6_prefix, else the RFC 7871 §11 recommendation.
+func (c ECSConfig) SourcePrefixV6() uint8 {
+	if c.IPv6Prefix > 0 {
+		return uint8(c.IPv6Prefix) //nolint:gosec // G115: validated to 0-128
+	}
+	return DefaultECSv6Len
+}
+
+// SetECSScope publishes the maximum cacheable prefix lengths of ecs.
+func SetECSScope(ecs ECSConfig) {
+	ecsScope.Store(uint32(ecs.SourcePrefixV4()) | uint32(ecs.SourcePrefixV6())<<8)
+}
+
+// ECSScope returns the published maximum cacheable prefix lengths for IPv4
+// and IPv6.
+func ECSScope() (v4, v6 uint8) {
+	s := ecsScope.Load()
+	return uint8(s), uint8(s >> 8) //nolint:gosec // G115: the packed low and high bytes
+}
+
+func newECSScope(v4, v6 uint8) *atomic.Uint32 {
+	s := new(atomic.Uint32)
+	s.Store(uint32(v4) | uint32(v6)<<8)
+	return s
+}
 
 // Normalize masks the Address to the network address based on SourcePrefix,
 // ensuring that different IPs within the same subnet produce identical cache keys.
@@ -77,17 +130,23 @@ func (c ECSConfig) HasAuto() bool {
 // Validate checks that the ECS configuration contains valid subnet values.
 func (c ECSConfig) Validate() error {
 	if c.IPv4 == "" && c.IPv6 == "" {
-		return errors.New("ecs_subnet must specify ipv4 and/or ipv6")
+		return errors.New("ecs must specify ipv4 and/or ipv6")
 	}
 	if c.IPv4 != "" {
 		if err := validateECSConfigValue(c.IPv4); err != nil {
-			return fmt.Errorf("invalid ecs_subnet.ipv4: %w", err)
+			return fmt.Errorf("invalid ecs.ipv4: %w", err)
 		}
 	}
 	if c.IPv6 != "" {
 		if err := validateECSConfigValue(c.IPv6); err != nil {
-			return fmt.Errorf("invalid ecs_subnet.ipv6: %w", err)
+			return fmt.Errorf("invalid ecs.ipv6: %w", err)
 		}
+	}
+	if c.IPv4Prefix < 0 || c.IPv4Prefix > 32 {
+		return fmt.Errorf("ecs.ipv4_prefix must be between 0 and 32, got %d", c.IPv4Prefix)
+	}
+	if c.IPv6Prefix < 0 || c.IPv6Prefix > 128 {
+		return fmt.Errorf("ecs.ipv6_prefix must be between 0 and 128, got %d", c.IPv6Prefix)
 	}
 	return nil
 }
@@ -98,19 +157,22 @@ func (c *ECSConfig) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	if data[0] != '{' {
-		return errors.New("ecs_subnet must be an object")
+		return errors.New("ecs must be an object")
 	}
 	var aux struct {
 		IPv4          string `json:"ipv4"`
 		IPv6          string `json:"ipv6"`
 		AutoDetectURL string `json:"auto_detect_url"`
+		IPv4Prefix    int    `json:"ipv4_prefix"`
+		IPv6Prefix    int    `json:"ipv6_prefix"`
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
-		return err
+	if err := decodeStrict(data, &aux); err != nil {
+		return fmt.Errorf("ecs: %w", err)
 	}
 	c.IPv4 = strings.TrimSpace(aux.IPv4)
 	c.IPv6 = strings.TrimSpace(aux.IPv6)
 	c.AutoDetectURL = strings.TrimSpace(aux.AutoDetectURL)
+	c.IPv4Prefix, c.IPv6Prefix = aux.IPv4Prefix, aux.IPv6Prefix
 	return nil
 }
 
@@ -120,10 +182,14 @@ func (c ECSConfig) MarshalJSON() ([]byte, error) {
 		IPv4          string `json:"ipv4,omitzero"`
 		IPv6          string `json:"ipv6,omitzero"`
 		AutoDetectURL string `json:"auto_detect_url,omitzero"`
+		IPv4Prefix    int    `json:"ipv4_prefix,omitzero"`
+		IPv6Prefix    int    `json:"ipv6_prefix,omitzero"`
 	}{
 		IPv4:          c.IPv4,
 		IPv6:          c.IPv6,
 		AutoDetectURL: c.AutoDetectURL,
+		IPv4Prefix:    c.IPv4Prefix,
+		IPv6Prefix:    c.IPv6Prefix,
 	})
 }
 

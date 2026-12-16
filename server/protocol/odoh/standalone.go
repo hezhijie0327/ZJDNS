@@ -1,4 +1,4 @@
-// The standalone oDoH TLS listener: the TLS family's first-class Listener
+// The standalone ODoH TLS listener: the TLS family's first-class Listener
 // for when the family does not ride a DoH listener (validation makes the
 // standalone entry and an odoh rider on https mutually exclusive — one
 // serving site).  The wiring builds it from the tls server's DoH-grade
@@ -23,7 +23,7 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// Standalone serves the oDoH TLS family on a dedicated eTLS listener.
+// Standalone serves the ODoH TLS family on a dedicated eTLS listener.
 type Standalone struct {
 	port      string
 	handler   http.Handler
@@ -60,7 +60,7 @@ func (s *Standalone) Name() string { return "odoh" }
 func (s *Standalone) Start(ctx context.Context) error {
 	addrs, err := zdnsutil.ResolveBindAddrs("tcp", s.port)
 	if err != nil {
-		return fmt.Errorf("oDoH address resolution: %w", err)
+		return fmt.Errorf("ODoH address resolution: %w", err)
 	}
 	g, gctx := errgroup.WithContext(ctx)
 	var listeners []net.Listener
@@ -78,10 +78,15 @@ func (s *Standalone) Start(ctx context.Context) error {
 		// kernel TLS still installs (see the tls server's startDOHServer).
 		secure := ktls.NewLimitListener(ktls.NewListener(kept, s.tlsConfig), config.DefaultServerGoroutineLimit)
 		srv := &http.Server{
-			Handler:           s.handler,
+			Handler: s.handler,
+			// ReadTimeout bounds slow request bodies (IdleTimeout does not
+			// apply mid-request); MaxHeaderBytes caps header floods while
+			// admitting every legal ODoH POST (64 KiB body + headers).
+			ReadTimeout:       config.DefaultHTTPReadTimeout,
 			ReadHeaderTimeout: config.DefaultHTTPReadHeaderTimeout,
 			WriteTimeout:      config.DefaultHTTPServerWriteTimeout,
 			IdleTimeout:       config.DefaultHTTPServerIdleTimeout,
+			MaxHeaderBytes:    config.DefaultHTTPMaxHeaderBytes,
 		}
 		listeners = append(listeners, secure)
 		servers = append(servers, srv)
@@ -92,14 +97,14 @@ func (s *Standalone) Start(ctx context.Context) error {
 	for i := range servers {
 		srv, ln := servers[i], listeners[i]
 		g.Go(func() error {
-			defer zdnsutil.HandlePanic("oDoH server")
+			defer zdnsutil.HandlePanic("ODoH server")
 			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && gctx.Err() == nil {
-				log.Warnf("TLS: oDoH serve failed: %v", err)
+				log.Warnf("TLS: ODoH serve failed: %v", err)
 			}
 			return nil
 		})
 	}
-	log.Infof("TLS: oDoH server started on %v", addrs)
+	log.Infof("TLS: ODoH server started on %v", addrs)
 	select {
 	case <-ctx.Done():
 	case <-s.ctx.Done():
@@ -109,7 +114,7 @@ func (s *Standalone) Start(ctx context.Context) error {
 
 // Shutdown drains the HTTP servers and closes the listeners.
 func (s *Standalone) Shutdown(_ context.Context) error {
-	s.cancel(errors.New("oDoH server shutdown"))
+	s.cancel(errors.New("ODoH server shutdown"))
 	s.mu.Lock()
 	listeners := append([]net.Listener(nil), s.listeners...)
 	servers := append([]*http.Server(nil), s.servers...)
@@ -120,8 +125,8 @@ func (s *Standalone) Shutdown(_ context.Context) error {
 		cancel()
 	}
 	for _, l := range listeners {
-		zdnsutil.CloseWithLog(l, "oDoH server", "TLS")
+		zdnsutil.CloseWithLog(l, "ODoH server", "TLS")
 	}
-	log.Infof("TLS: oDoH server shut down")
+	log.Infof("TLS: ODoH server shut down")
 	return nil
 }

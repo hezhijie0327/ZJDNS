@@ -13,7 +13,7 @@ import (
 
 // TestCacheLookup_HitRecordsCachedRcode verifies a fresh cache hit records the
 // cached entry's real rcode into the rcode counters: a negative-cache NXDOMAIN
-// entry served from cache must count as nx, not noerr (the pre-fix behaviour
+// entry served from cache must count as nxdomain, not noerror (the pre-fix behaviour
 // hardcoded RcodeSuccess). Hits do not enter the per-RCODE journal — the
 // journal tracks non-hit results only (mirroring the old query_log semantics).
 func TestCacheLookup_HitRecordsCachedRcode(t *testing.T) {
@@ -39,10 +39,11 @@ func TestCacheLookup_HitRecordsCachedRcode(t *testing.T) {
 	})
 	m := (&Stats{store: store}).Wrap((&CacheLookup{store: store}).Wrap(next))
 	qctx := initQuestion(&handler.QueryContext{
-		Req:      testQuery(t),
-		Qname:    "example.com.",
-		Qtype:    dns.TypeA,
-		Protocol: "udp",
+		Req:       testQuery(t),
+		Qname:     "example.com.",
+		Qtype:     dns.TypeA,
+		Protocol:  "udp",
+		StartTime: time.Now(), // Elapsed anchors at ServeDNS in production — mirror it
 	})
 	if err := m.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
@@ -53,11 +54,13 @@ func TestCacheLookup_HitRecordsCachedRcode(t *testing.T) {
 
 	lines := store.Stats()
 	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, "nx=1") {
-		t.Errorf("Stats() = %v, want the rcode counters to show nx=1", lines)
+	if !strings.Contains(joined, "nxdomain=1") {
+		t.Errorf("Stats() = %v, want the rcode counters to show nxdomain=1", lines)
 	}
-	for _, line := range lines {
-		if strings.HasPrefix(line, "top-rcode3:") {
+	// Hits do not enter the per-RCODE journal — the journal tracks non-hit
+	// results only, so the nxdomain label must have no journal line.
+	for _, line := range store.StatsRcode() {
+		if strings.HasPrefix(line, "nxdomain:") {
 			t.Errorf("hits must not enter the per-RCODE journal, got %q", line)
 		}
 	}
@@ -84,10 +87,11 @@ func TestCacheLookup_StaleRecordsCachedRcode(t *testing.T) {
 	})
 	m := (&Stats{store: store}).Wrap((&CacheLookup{store: store}).Wrap(next))
 	qctx := initQuestion(&handler.QueryContext{
-		Req:      testQuery(t),
-		Qname:    "example.com.",
-		Qtype:    dns.TypeA,
-		Protocol: "udp",
+		Req:       testQuery(t),
+		Qname:     "example.com.",
+		Qtype:     dns.TypeA,
+		Protocol:  "udp",
+		StartTime: time.Now(), // Elapsed anchors at ServeDNS in production — mirror it
 	})
 	if err := m.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
@@ -104,15 +108,15 @@ func TestCacheLookup_StaleRecordsCachedRcode(t *testing.T) {
 	lines := store.StatsRcode()
 	var journalLine string
 	for _, line := range lines {
-		if strings.HasPrefix(line, "top-rcode3:") {
+		if strings.HasPrefix(line, "nxdomain:") {
 			journalLine = line
 			break
 		}
 	}
 	if journalLine == "" {
-		t.Fatalf("no top-rcode3 journal line in StatsRcode(): %v", lines)
+		t.Fatalf("no nxdomain journal line in StatsRcode(): %v", lines)
 	}
 	if !strings.Contains(journalLine, "example.com.=1") {
-		t.Errorf("top-rcode3 line = %q, want it to contain example.com.=1 (the stale serve)", journalLine)
+		t.Errorf("nxdomain line = %q, want it to contain example.com.=1 (the stale serve)", journalLine)
 	}
 }

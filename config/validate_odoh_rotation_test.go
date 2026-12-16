@@ -8,7 +8,7 @@ func odohRotationTestConfig() *ServerConfig {
 	cfg := NewDefaultServerConfig()
 	cfg.Server.Certificate.Domain = "test.example.com"
 	cfg.Server.Certificate.TLS = TLSCertificate{SelfSigned: true}
-	cfg.Server.Listeners = append(cfg.Server.Listeners, ListenerConfig{Proto: ProtoODOH, Port: "8443"})
+	cfg.Server.Listeners = append(cfg.Server.Listeners, ListenerConfig{Proto: ProtoODoH, Port: "8443"})
 	return cfg
 }
 
@@ -32,7 +32,7 @@ func TestValidateODoHKeyRotation(t *testing.T) {
 	}
 	for _, tc := range tests {
 		cfg := odohRotationTestConfig()
-		cfg.Server.Certificate.ODOH.KeyRotationPeriod = tc.period
+		cfg.Server.Certificate.ODoH.KeyRotationPeriod = tc.period
 		err := validateListeners(cfg)
 		if tc.wantOK != (err == nil) {
 			t.Errorf("key_rotation_period %q: validateListeners = %v, want valid=%t", tc.period, err, tc.wantOK)
@@ -41,7 +41,7 @@ func TestValidateODoHKeyRotation(t *testing.T) {
 
 	// The overlap floor is unchanged: below 1m is still rejected.
 	cfg := odohRotationTestConfig()
-	cfg.Server.Certificate.ODOH.KeyRotationOverlap = "30s"
+	cfg.Server.Certificate.ODoH.KeyRotationOverlap = "30s"
 	if err := validateListeners(cfg); err == nil {
 		t.Error("key_rotation_overlap 30s must stay below the 1m floor rejection")
 	}

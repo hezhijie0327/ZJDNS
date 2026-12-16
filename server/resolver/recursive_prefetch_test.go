@@ -59,7 +59,7 @@ func TestResolve_FirstIterationDNSKEYPrefetch(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			rootHintsOnce.Do(func() {})
+			rootHintsLoaded = true
 			oldHints := rootHints
 			rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 			t.Cleanup(func() { rootHints = oldHints })

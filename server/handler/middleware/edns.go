@@ -7,6 +7,7 @@ import (
 	"zjdns/edns"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
+	"zjdns/internal/stats"
 	"zjdns/server/handler"
 
 	"codeberg.org/miekg/dns"
@@ -60,12 +61,11 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		// RFC 6891 §6.1.3 MUST: a request carrying an unsupported EDNS
 		// version is answered with RCODE=BADVERS and an OPT that carries the
 		// version this responder supports (0). Unpack folds the OPT version
-		// into req.Version. The PADDING option is the zero-byte carrier: it
-		// forces OPT generation at pack time, where Rcode=16 (extended
-		// rcode) and UDPSize are folded into the OPT — RFC 8467 §4.1 sizes
-		// it to the 468-byte response block on secure transports when the
-		// query included PADDING, plaintext keeps the zero-length carrier
-		// (RFC 7830 §4).
+		// into req.Version. The OPT itself is emitted at pack time whenever
+		// the extended rcode (Rcode=16) or the payload size demands it — no
+		// PADDING carrier is needed.  Padding applies only on a secure
+		// transport when the query opted in (RFC 7830 §4/§6; RFC 8467 §4.1
+		// sizes the block).
 		if req.Version != 0 {
 			if log.IsDebug() {
 				log.Debugf("EDNS: unsupported EDNS version %d from %s, returning BADVERS", req.Version, qctx.ClientIP)
@@ -103,6 +103,7 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			qctx.Req.Pseudo = pseudo
 			msg := handler.BuildResponseMsg(req)
 			msg.Rcode = dns.RcodeFormatError
+			qctx.Result = stats.ResultRejected
 			qctx.Res = msg
 			return nil
 		}
@@ -115,18 +116,19 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			}
 			msg := handler.BuildResponseMsg(req)
 			msg.Rcode = dns.RcodeFormatError
+			qctx.Result = stats.ResultRejected
 			qctx.Res = msg
 			return nil
 		}
 
 		cookieOpt := qctx.CookieOpt
 
-		// RFC 7873 §5.2.2 (as amended by RFC 9018 §4.2): a COOKIE option
-		// carrying a server part is legal for RDATA lengths 16-48 — the
-		// server cookie runs 8-40 bytes.  RDATA 9-15 (server part 1-7) and
-		// >48 (server part >40) are malformed → FORMERR.  A server cookie
-		// ≠ 16 bytes within the legal range is an invalid server cookie →
-		// BADCOOKIE (§5.2.4).
+		// RFC 7873 §5.2.2: a COOKIE option carrying a server part is legal
+		// for RDATA lengths 16-40 — the server cookie runs 8-32 bytes (§2;
+		// RFC 9018's IANA note repeats the 8-32 limit and amends no option
+		// length).  RDATA 9-15 (server part 1-7) and >40 are malformed →
+		// FORMERR.  A server cookie ≠ 16 bytes within the legal range is an
+		// invalid server cookie → BADCOOKIE (§5.2.4).
 		if cookieOpt != nil && len(cookieOpt.ServerCookie) > 0 {
 			total := edns.DefaultCookieClientLen + len(cookieOpt.ServerCookie)
 			if total < edns.DefaultCookieServerLen || total > edns.MaxCookieLen {
@@ -135,6 +137,7 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 				}
 				msg := handler.BuildResponseMsg(req)
 				msg.Rcode = dns.RcodeFormatError
+				qctx.Result = stats.ResultRejected
 				qctx.Res = msg
 				return nil
 			}
@@ -143,7 +146,7 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 				if log.IsDebug() {
 					log.Debugf("EDNS: bad server cookie length %d (expected %d) from %s, returning BADCOOKIE", len(cookieOpt.ServerCookie), edns.DefaultCookieServerLen, qctx.ClientIP)
 				}
-				qctx.Result = "badcookie"
+				qctx.Result = stats.ResultBadcookie
 				qctx.Res = m.buildBadCookieResponse(req, qctx.ClientIP, cookieOpt, qctx.ECSOpt, qctx.ClientWantsPadding, keepaliveFor(qctx), qctx.ClientRequestedDNSSEC)
 				return nil
 			}
@@ -167,7 +170,7 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 					if log.IsDebug() {
 						log.Debugf("EDNS: bad server cookie (status=%d) from %s, returning BADCOOKIE", cookieStatus, qctx.ClientIP)
 					}
-					qctx.Result = "badcookie"
+					qctx.Result = stats.ResultBadcookie
 					qctx.Res = m.buildBadCookieResponse(req, qctx.ClientIP, cookieOpt, qctx.ECSOpt, qctx.ClientWantsPadding, keepaliveFor(qctx), qctx.ClientRequestedDNSSEC)
 					return nil
 				}
@@ -203,10 +206,10 @@ func (m *EDNS) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		qctx.ECSOutbound = edns.OutboundECS(qctx.ECSOpt)
 
 		// RFC 6975: preserve the client's algorithm-understanding options —
-		// Resolution rides them on the Question, and the resolver relays
-		// them onto outbound queries when it does not validate itself
-		// (§4.2.2 MUST; a validating resolver follows §4.2.1 and never
-		// advertises).
+		// Resolution rides them on the Question, and the resolver unions them
+		// with its own lists when it validates (§4.2.1 MUST) or relays them
+		// verbatim when it does not (§4.2.2 MUST).  They never appear in the
+		// response to the client (§4.2.1 MUST NOT).
 		qctx.AlgoSignal = edns.ParseAlgoSignal(qctx.Req)
 
 		return next.ServeDNS(ctx, qctx)
@@ -252,7 +255,7 @@ func (m *EDNS) buildBadCookieResponse(req *dns.Msg, clientIP net.IP, cookieOpt *
 	// dnssecOK echoes the query's DO bit (RFC 3225 §3): the Response
 	// middleware skips this message (COOKIE already present), so the echo
 	// must ride the apply here.
-	m.edns.ApplyToMessage(msg, edns.MessageOptions{ECS: ecsOpt, Cookie: cookieStr, Security: dnssecOK, ClientWantsPadding: wantsPadding, TCPKeepalive: keepalive})
+	m.edns.ApplyToMessage(msg, edns.MessageOptions{ECS: ecsOpt, Cookie: cookieStr, DNSSECOK: dnssecOK, ClientWantsPadding: wantsPadding, TCPKeepalive: keepalive})
 	return msg
 }
 

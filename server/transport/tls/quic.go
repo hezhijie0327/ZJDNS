@@ -12,10 +12,10 @@ import (
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/doq"
+	"zjdns/internal/hostresolve"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
-	"zjdns/internal/resolv"
-	zpool "zjdns/server/transport/pool"
+	connpool "zjdns/server/transport/pool"
 
 	"codeberg.org/miekg/dns"
 	"github.com/quic-go/quic-go"
@@ -70,7 +70,7 @@ func (c *Client) ExecuteQUIC(ctx context.Context, msg *dns.Msg, server *config.U
 			if err != nil {
 				return nil, fmt.Errorf("proxy ListenPacket: %w", err)
 			}
-			remoteAddr, err := resolv.Default.ResolveUDPAddr(timeoutCtx, key)
+			remoteAddr, err := hostresolve.Default.ResolveUDPAddr(timeoutCtx, key)
 			if err != nil {
 				_ = pconn.Close()
 				return nil, fmt.Errorf("resolve %s: %w", key, err)
@@ -104,7 +104,7 @@ func (c *Client) ExecuteQUIC(ctx context.Context, msg *dns.Msg, server *config.U
 		if host, _, splitErr := net.SplitHostPort(key); splitErr == nil && net.ParseIP(host) == nil && dialTLS.ServerName == "" {
 			dialTLS.ServerName = host
 		}
-		if resolved, rErr := resolv.Default.ResolveUDPAddr(timeoutCtx, key); rErr == nil {
+		if resolved, rErr := hostresolve.Default.ResolveUDPAddr(timeoutCtx, key); rErr == nil {
 			dialAddr = resolved.String()
 		}
 		conn, err := quic.DialAddrEarly(timeoutCtx, dialAddr, dialTLS, c.getQUICConfig(configKey, server.SkipTLSVerify))
@@ -120,9 +120,9 @@ func (c *Client) ExecuteQUIC(ctx context.Context, msg *dns.Msg, server *config.U
 
 	if c.quicPool != nil {
 		pc, err := c.quicPool.Acquire(ctx, poolKey, dialQUIC)
-		if err != nil && (errors.Is(err, zpool.ErrNoAvailableSocket) ||
-			errors.Is(err, zpool.ErrMaxConnsReached) ||
-			errors.Is(err, zpool.ErrPoolShutdown)) {
+		if err != nil && (errors.Is(err, connpool.ErrNoAvailableSocket) ||
+			errors.Is(err, connpool.ErrMaxConnsReached) ||
+			errors.Is(err, connpool.ErrPoolShutdown)) {
 			// The pool's saturation errors exist precisely to bound concurrent
 			// dials — falling through to a per-query dial bypasses the caps
 			// (same gate as the DoT path).

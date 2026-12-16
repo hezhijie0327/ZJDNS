@@ -334,6 +334,34 @@ func TestEvaluator_FileImport_Basic(t *testing.T) {
 	}
 }
 
+// TestEvaluator_FileImport_EmptyDomainIsNODATA pins the cross-path rule: a
+// domain header with no record lines and no rcode is an authoritative
+// NODATA in a zone file, exactly as the inline loader treats it (RFC 9462
+// §6.4 uses one for resolver.arpa) — dropping it would silently lose the
+// denial when a rule migrates from inline config to a file.
+func TestEvaluator_FileImport_EmptyDomainIsNODATA(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "zone.txt")
+	content := ".empty.example.com\n" +
+		".www.empty.example.com\n" +
+		"  1  10.0.0.1  300\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	z := New()
+	if err := z.LoadRules([]config.ZoneRule{{File: path}}); err != nil {
+		t.Fatalf("LoadRules: %v", err)
+	}
+
+	result := z.Evaluate("empty.example.com.", dns.TypeA, dns.ClassINET, nil, nil)
+	if !result.Matched {
+		t.Fatal("records-less domain header must register the NODATA sentinel")
+	}
+	if result.Rcode != dns.RcodeSuccess || len(result.Answer) != 0 {
+		t.Errorf("empty.example.com A: rcode %d, %d answers — want NOERROR with none", result.Rcode, len(result.Answer))
+	}
+}
+
 func TestEvaluator_FileImport_Wildcard(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "zone.txt")

@@ -57,7 +57,7 @@ func DNSSECIncluded(qctx *QueryContext) bool {
 // BuildPrePackedResponse adjusts TTLs in a cache entry's pre-packed response
 // wire, restores the client's original question case, and returns a dns.Msg
 // with Data already populated — the Response middleware serves the wire
-// directly when no EDNS modification is needed (bridge.go then skips
+// directly when no EDNS modification is needed (handler_bridge.go then skips
 // packSafe for such messages).  When isExpired is true the caller should set
 // qctx.EDE after calling.
 func BuildPrePackedResponse(req *dns.Msg, entry *cache.Entry, isExpired bool) *dns.Msg {

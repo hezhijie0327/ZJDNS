@@ -12,7 +12,7 @@
     ],
     "log_level": "debug"
   },
-  "upstream": [
+  "upstreams": [
     {
       "address": "127.0.0.1:10533",
       "proto": "tcp"

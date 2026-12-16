@@ -129,6 +129,47 @@ func TestUnifiedSpillRestartWarmup(t *testing.T) {
 	}
 }
 
+// TestSpillOnlyOnExit pins the spill tier's contract — only an entry leaving
+// memory is written.  Refreshing a resident key (prefetch / stale refresh
+// call Set again) must not queue a disk write per refresh: under the old
+// overwrite-fires-OnEvict rule each refresh rewrote the superseded record.
+func TestSpillOnlyOnExit(t *testing.T) {
+	store, entriesNS, _ := unifiedCacheStore(t)
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
+		defer cancel()
+		_ = store.Close(ctx)
+	}()
+	c := New(config.LimitSettings{Mem: 2, Disk: 0}, config.LimitSettings{}, entriesNS, nil)
+	set := func(name string, ttl uint32) {
+		c.Set(name, dns.TypeA, dns.ClassINET, nil, []dns.RR{aRR(name, ttl)}, nil, nil, false, 0)
+	}
+
+	// Control: the entry evicted by the cap-2 limit does land on disk.
+	set("evicted.example.com.", 300)
+	set("cold.example.com.", 300)
+	set("hot.example.com.", 300)
+	waitNSCount(t, entriesNS, 1)
+
+	for i := range 20 {
+		set("hot.example.com.", uint32(300+i)) //nolint:gosec // G115: test TTL fits uint32
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
+	defer cancel()
+	c.spillW.Drain(ctx)
+
+	var keys []string
+	for _, e := range entriesNS.Entries() {
+		keys = append(keys, e.Key)
+	}
+	if len(keys) != 1 {
+		t.Fatalf("spill records = %d (%q), want only the evicted entry — 20 refreshes of a resident key must not write", len(keys), keys)
+	}
+	if _, ok := decodeCacheKey(keys[0]); !ok {
+		t.Fatalf("spill key %q does not decode", keys[0])
+	}
+}
+
 // TestSpillStaleWindow verifies the spill-tier read semantics over the
 // entries namespace: an entry within the RFC 8767 stale window serves
 // (expired=true); past the window it is a miss and dropped from the index.

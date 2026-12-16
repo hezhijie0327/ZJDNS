@@ -29,9 +29,9 @@ type ProtocolDescriptor struct {
 	// plain-DNS handling and carries server_name/TLS semantics.
 	Secure bool
 	// Listener reports whether the name is valid in server.listeners[].
-	Listener bool
+	IsListener bool
 	// Transport reports whether the name is valid in upstreams[].proto.
-	Transport bool
+	IsTransport bool
 	// DefaultPort is the listener default when an entry omits port.
 	DefaultPort string
 	// NextProtos is the ALPN the listener offers (nil = not TLS-based).
@@ -77,15 +77,15 @@ const (
 var protocolDescriptors = map[string]*ProtocolDescriptor{
 	ProtoUDP: {
 		Name: ProtoUDP, Sockets: []string{SocketUDP},
-		Listener: true, Transport: true, DefaultPort: DefaultUDPPort, Owner: "plain",
+		IsListener: true, IsTransport: true, DefaultPort: DefaultUDPPort, Owner: "plain",
 	},
 	ProtoTCP: {
 		Name: ProtoTCP, Sockets: []string{SocketTCP},
-		Listener: true, Transport: true, DefaultPort: DefaultTCPPort, Owner: "plain",
+		IsListener: true, IsTransport: true, DefaultPort: DefaultTCPPort, Owner: "plain",
 	},
 	ProtoTLS: {
 		Name: ProtoTLS, Sockets: []string{SocketTCP}, Secure: true, CertID: "tls",
-		Listener: true, Transport: true, DefaultPort: DefaultTLSPort,
+		IsListener: true, IsTransport: true, DefaultPort: DefaultTLSPort,
 		NextProtos: NextProtoDOT,
 		Shares:     map[string][]string{SocketTCP: {ProtoTLCP}},
 		DDRAlpn:    []string{"dot"},
@@ -93,7 +93,7 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 	},
 	ProtoQUIC: {
 		Name: ProtoQUIC, Sockets: []string{SocketUDP}, Secure: true, CertID: "tls",
-		Listener: true, Transport: true, DefaultPort: DefaultQUICPort,
+		IsListener: true, IsTransport: true, DefaultPort: DefaultQUICPort,
 		NextProtos:   NextProtoDOQ,
 		Shares:       map[string][]string{SocketUDP: {ProtoDTLS, ProtoDTLCP, ProtoDNSCrypt}},
 		Incompatible: []string{ProtoHTTP3},
@@ -102,7 +102,7 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 	},
 	ProtoHTTPS: {
 		Name: ProtoHTTPS, Sockets: []string{SocketTCP}, Secure: true, CertID: "tls",
-		Listener: true, Transport: true, DefaultPort: DefaultHTTPSPort,
+		IsListener: true, IsTransport: true, DefaultPort: DefaultHTTPSPort,
 		NextProtos: NextProtoDOH,
 		Shares:     map[string][]string{SocketTCP: {ProtoHTTPTLCP, ProtoDNSCrypt}},
 		// (Anchor of the TCP 443 demux group: the other members list only
@@ -113,7 +113,7 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 	},
 	ProtoHTTP3: {
 		Name: ProtoHTTP3, Sockets: []string{SocketUDP}, Secure: true, CertID: "tls",
-		Listener: true, Transport: true, DefaultPort: DefaultHTTP3Port,
+		IsListener: true, IsTransport: true, DefaultPort: DefaultHTTP3Port,
 		NextProtos:    NextProtoDOH3,
 		Shares:        map[string][]string{SocketUDP: {ProtoDTLS, ProtoDTLCP, ProtoDNSCrypt}},
 		Incompatible:  []string{ProtoQUIC},
@@ -123,7 +123,7 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 	},
 	ProtoDTLS: {
 		Name: ProtoDTLS, Sockets: []string{SocketUDP}, Secure: true, CertID: "tls",
-		Listener: true, Transport: true, DefaultPort: DefaultDTLSPort,
+		IsListener: true, IsTransport: true, DefaultPort: DefaultDTLSPort,
 		Shares: map[string][]string{SocketUDP: {ProtoQUIC, ProtoDTLCP, ProtoDNSCrypt, ProtoHTTP3}},
 		// No DDR ALPN: RFC 9461 §4.1 registers "dot" for DoT over TCP (RFC
 		// 7858) — a UDP-only DTLS endpoint advertising it would send DoT
@@ -134,7 +134,7 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 	},
 	ProtoTLCP: {
 		Name: ProtoTLCP, Sockets: []string{SocketTCP}, Secure: true, CertID: "tlcp",
-		Listener: true, Transport: true, DefaultPort: DefaultTLCPPort,
+		IsListener: true, IsTransport: true, DefaultPort: DefaultTLCPPort,
 		NextProtos: NextProtoDOT,
 		Shares:     map[string][]string{SocketTCP: {ProtoTLS}},
 		// No DDR ALPN of its own: a standalone TLCP port cannot serve the
@@ -146,7 +146,7 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 	},
 	ProtoHTTPTLCP: {
 		Name: ProtoHTTPTLCP, Sockets: []string{SocketTCP}, Secure: true, CertID: "tlcp",
-		Listener: true, Transport: true, DefaultPort: DefaultHTTPTLCPPort,
+		IsListener: true, IsTransport: true, DefaultPort: DefaultHTTPTLCPPort,
 		NextProtos:    NextProtoDOH,
 		Shares:        map[string][]string{SocketTCP: {ProtoHTTPS}},
 		AcceptsRiders: []string{"odoh"},
@@ -154,7 +154,7 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 	},
 	ProtoDTLCP: {
 		Name: ProtoDTLCP, Sockets: []string{SocketUDP}, Secure: true, CertID: "tlcp",
-		Listener: true, Transport: true, DefaultPort: DefaultDTLCPPort,
+		IsListener: true, IsTransport: true, DefaultPort: DefaultDTLCPPort,
 		Shares: map[string][]string{SocketUDP: {ProtoQUIC, ProtoDTLS, ProtoDNSCrypt, ProtoHTTP3}},
 		// No DDR ALPN — same RFC 9461 §4.1 rule as DTLS, and a standard-TLS
 		// "dot" client could not complete the TLCP handshake besides.
@@ -166,7 +166,7 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 		// joins the 443 record-layer/length-prefix demux group, the UDP side
 		// the first-datagram group.
 		Name: ProtoDNSCrypt, Sockets: []string{SocketUDP, SocketTCP}, Secure: true, CertID: "dnscrypt",
-		Listener: true, Transport: true, DefaultPort: DefaultDNSCryptPort,
+		IsListener: true, IsTransport: true, DefaultPort: DefaultDNSCryptPort,
 		Shares: map[string][]string{
 			SocketTCP: {ProtoHTTPS},
 			SocketUDP: {ProtoQUIC, ProtoDTLS, ProtoDTLCP, ProtoHTTP3},
@@ -179,28 +179,28 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 		AcceptsRiders: []string{"anonymized"},
 		Owner:         "dnscrypt",
 	},
-	ProtoODOH: {
+	ProtoODoH: {
 		// Standalone-capable TLS listener, or a rider on any HTTP-family
 		// listener (family = the mount's record layer).  Riding is declared
 		// via riders[] on the ridden listener; a standalone odoh entry
 		// conflicts with any other listener on its port (no implicit
 		// port-equality ride).
-		Name: ProtoODOH, Sockets: []string{SocketTCP}, Secure: true, CertID: "tls",
-		Listener: true, Transport: true, DefaultPort: DefaultHTTPSPort,
+		Name: ProtoODoH, Sockets: []string{SocketTCP}, Secure: true, CertID: "tls",
+		IsListener: true, IsTransport: true, DefaultPort: DefaultHTTPSPort,
 		NextProtos: NextProtoDOH,
 		Owner:      "tls",
 	},
 	ProtoDNSCryptTCP: {
-		Name: ProtoDNSCryptTCP, Secure: true, Transport: true, Owner: "dnscrypt",
+		Name: ProtoDNSCryptTCP, Secure: true, IsTransport: true, Owner: "dnscrypt",
 	},
-	ProtoODOH3: {
-		Name: ProtoODOH3, Secure: true, Transport: true, Owner: "tls",
+	ProtoODoH3: {
+		Name: ProtoODoH3, Secure: true, IsTransport: true, Owner: "tls",
 	},
-	ProtoODOHTLCP: {
-		Name: ProtoODOHTLCP, Secure: true, Transport: true, Owner: "tlcp",
+	ProtoODoHTLCP: {
+		Name: ProtoODoHTLCP, Secure: true, IsTransport: true, Owner: "tlcp",
 	},
 	ProtoRecursive: {
-		Name: ProtoRecursive, Transport: true, Owner: "recursive",
+		Name: ProtoRecursive, IsTransport: true, Owner: "recursive",
 	},
 }
 
@@ -212,19 +212,19 @@ func init() {
 		if p.Name != name {
 			panic("config: protocol descriptor key/name mismatch: " + name)
 		}
-		if !p.Listener && !p.Transport {
+		if !p.IsListener && !p.IsTransport {
 			panic("config: protocol descriptor is neither listener nor transport: " + name)
 		}
 		for socket, peers := range p.Shares {
 			if socket != SocketUDP && socket != SocketTCP {
 				panic("config: protocol descriptor " + name + " shares unknown socket " + socket)
 			}
-			if p.Listener && !slices.Contains(p.Sockets, socket) {
+			if p.IsListener && !slices.Contains(p.Sockets, socket) {
 				panic("config: protocol descriptor " + name + " shares socket " + socket + " it does not bind")
 			}
 			for _, peer := range peers {
 				q, ok := protocolDescriptors[peer]
-				if !ok || !q.Listener {
+				if !ok || !q.IsListener {
 					panic("config: protocol descriptor " + name + " shares with non-listener " + peer)
 				}
 				if !slices.Contains(q.Shares[socket], name) {
@@ -234,7 +234,7 @@ func init() {
 		}
 		for _, peer := range p.Incompatible {
 			q, ok := protocolDescriptors[peer]
-			if !ok || !q.Listener {
+			if !ok || !q.IsListener {
 				panic("config: protocol descriptor " + name + " lists non-listener " + peer + " as incompatible")
 			}
 			if !slices.Contains(q.Incompatible, name) {
@@ -278,7 +278,7 @@ func Protocol(name string) (*ProtocolDescriptor, bool) {
 func ListenerProtocols() []*ProtocolDescriptor {
 	var out []*ProtocolDescriptor
 	for _, p := range Protocols() {
-		if p.Listener {
+		if p.IsListener {
 			out = append(out, p)
 		}
 	}
@@ -289,7 +289,7 @@ func ListenerProtocols() []*ProtocolDescriptor {
 func TransportProtocols() []*ProtocolDescriptor {
 	var out []*ProtocolDescriptor
 	for _, p := range Protocols() {
-		if p.Transport {
+		if p.IsTransport {
 			out = append(out, p)
 		}
 	}

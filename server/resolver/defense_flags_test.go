@@ -75,7 +75,7 @@ func TestConfigureServers_DefenseFlagPropagation(t *testing.T) {
 				resolver:    r,
 				ctx:         context.Background(),
 			}
-			r.cname = &CNAME{resolver: r}
+			r.cname = &Chaser{resolver: r}
 
 			r.ConfigureServers(tt.servers)
 
@@ -101,7 +101,7 @@ func TestConfigureServers_DefaultProtocolUDP(t *testing.T) {
 		upstream: &upstreamSet{},
 	}
 	r.recursive = &Recursive{delegations: lrumap.New[string, *delegationEntry](10000), resolver: r, ctx: context.Background()}
-	r.cname = &CNAME{resolver: r}
+	r.cname = &Chaser{resolver: r}
 
 	servers := []config.UpstreamServer{
 		{Address: "8.8.8.8:53"},
@@ -122,7 +122,7 @@ func TestConfigureServers_RecursiveProxyURL(t *testing.T) {
 		upstream: &upstreamSet{},
 	}
 	r.recursive = &Recursive{delegations: lrumap.New[string, *delegationEntry](10000), resolver: r, ctx: context.Background()}
-	r.cname = &CNAME{resolver: r}
+	r.cname = &Chaser{resolver: r}
 
 	// Recursive server sets proxy URL.
 	r.ConfigureServers([]config.UpstreamServer{

@@ -10,8 +10,8 @@ import (
 	"sync"
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
+	"zjdns/internal/hostresolve"
 	"zjdns/internal/log"
-	"zjdns/internal/resolv"
 	proxy "zjdns/server/proxy"
 
 	"codeberg.org/miekg/dns"
@@ -143,7 +143,7 @@ func (c *Client) createDOH3Client(key, host, proxyURL string, tlsConfig *tls.Con
 	if tlsCfg.ServerName == "" {
 		// quic-go derives SNI from the dial-addr hostname when ServerName is
 		// empty — pin it to the URL host before the dial closure switches to
-		// a cached IP (resolv SNI safety contract).  Set once at transport
+		// a cached IP (hostresolve SNI safety contract).  Set once at transport
 		// creation: the Dial closure runs concurrently per connection.
 		tlsCfg.ServerName = host
 	}
@@ -170,7 +170,7 @@ func (c *Client) createDOH3Client(key, host, proxyURL string, tlsConfig *tls.Con
 					if err != nil {
 						return nil, fmt.Errorf("proxy ListenPacket: %w", err)
 					}
-					remoteAddr, err := resolv.Default.ResolveUDPAddr(ctx, host)
+					remoteAddr, err := hostresolve.Default.ResolveUDPAddr(ctx, host)
 					if err != nil {
 						_ = pconn.Close()
 						return nil, fmt.Errorf("resolve %s: %w", host, err)
@@ -198,7 +198,7 @@ func (c *Client) createDOH3Client(key, host, proxyURL string, tlsConfig *tls.Con
 				// Dial an IP literal from the resolution cache (SNI already
 				// pinned to the URL host at transport creation).
 				dialAddr := host
-				if resolved, rErr := resolv.Default.ResolveUDPAddr(ctx, host); rErr == nil {
+				if resolved, rErr := hostresolve.Default.ResolveUDPAddr(ctx, host); rErr == nil {
 					dialAddr = resolved.String()
 				}
 				conn, err := quic.DialAddrEarly(ctx, dialAddr, tlsCfg, cpy)

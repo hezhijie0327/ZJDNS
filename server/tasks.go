@@ -16,7 +16,7 @@ import (
 // startBackgroundTasks launches all background goroutines owned by the server.
 func (s *Server) startBackgroundTasks() {
 	s.startCookieRotation()
-	s.startODOHKeyRotation()
+	s.startODoHKeyRotation()
 	s.startECSRefresh()
 	s.startPrefetchCooldownCleanup()
 	s.startDNSSECUpstreamProbe()
@@ -55,7 +55,7 @@ func (s *Server) startStateMaintenance() {
 // recovers INSIDE the tick loop (HandlePanic logs + samples) and the next
 // tick still runs: the deferred recover sits on the loop, not the goroutine,
 // so one panicking tick cannot permanently kill a periodic task (cookie
-// rotation, state compaction, pool reaping, oDoH key rotation) — the task
+// rotation, state compaction, pool reaping, ODoH key rotation) — the task
 // outlives the crash and returns via backgroundCtx cancellation.
 func (s *Server) runBackgroundTicker(name string, interval time.Duration, fn func()) {
 	s.backgroundGroup.Go(func() error {
@@ -75,18 +75,18 @@ func (s *Server) runBackgroundTicker(name string, interval time.Duration, fn fun
 	})
 }
 
-// startODOHKeyRotation ticks the shared oDoH target-key rotator (RFC 9230
+// startODoHKeyRotation ticks the shared ODoH target-key rotator (RFC 9230
 // §5 daily-rotation recommendation): a fresh keypair per period, retired
-// keys stay decryptable for the overlap.  No-op when the oDoH service is
+// keys stay decryptable for the overlap.  No-op when the ODoH service is
 // absent or rotation is off.
-func (s *Server) startODOHKeyRotation() {
+func (s *Server) startODoHKeyRotation() {
 	rotator, period := s.odoh.KeyRotation()
 	if rotator == nil {
 		return
 	}
-	s.runBackgroundTicker("oDoH key rotation", period, func() {
+	s.runBackgroundTicker("ODoH key rotation", period, func() {
 		fresh := rotator.Rotate(time.Now())
-		log.Infof("TLS: oDoH target key rotated (key_id %x, %d retired key(s) decryptable)", fresh.KeyID(), rotator.RetiredCount())
+		log.Infof("TLS: ODoH target key rotated (key_id %x, %d retired key(s) decryptable)", fresh.KeyID(), rotator.RetiredCount())
 	})
 }
 
@@ -315,10 +315,18 @@ func (s *Server) shutdownServer() {
 		}()
 		select {
 		case <-saveDone:
+			// The goroutine finished (unified state closed last), so the
+			// cache close cannot race a still-running flush.
+			zdnsutil.CloseWithLog(cacheStore, "Cache store", "SERVER")
 		case <-time.After(config.DefaultShutdownTimeout):
-			log.Warnf("SERVER: state flush timed out — exiting without final spill flush")
+			// Skip the cache close: the abandoned goroutine may still be
+			// inside Flush()/FlushDelegationSpill()/closeUnifiedState(), and
+			// closing the cache (or the state store) under it is a
+			// nondeterministic shutdown-path data race.  The process is
+			// exiting — leak-on-exit is the intended end state of a shutdown
+			// close sweep, so the goroutine owns the remaining teardown.
+			log.Warnf("SERVER: state flush timed out — skipping the cache close, the flush goroutine owns the exit")
 		}
-		zdnsutil.CloseWithLog(cacheStore, "Cache store", "SERVER")
 	}
 
 	if s.shutdown != nil {

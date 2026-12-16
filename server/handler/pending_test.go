@@ -169,46 +169,43 @@ func TestPendingRequests_ConcurrentSameKey(t *testing.T) {
 	qclass := uint16(dns.ClassINET)
 
 	const goroutines = 50
-	var leaders atomic.Int32
-	var followers atomic.Int32
-	entered := make(chan struct{}, goroutines)
+	type outcome struct {
+		tok      pending.Token[PendingKey, *resolver.QueryResult]
+		follower bool
+	}
 	allSpawned := make(chan struct{})
-	leaderDone := make(chan pending.Token[PendingKey, *resolver.QueryResult], 1)
-
-	var wg sync.WaitGroup
-	wg.Add(goroutines)
+	joined := make(chan outcome, goroutines)
 	for range goroutines {
 		go func() {
-			defer wg.Done()
 			<-allSpawned
-			entered <- struct{}{}
 			tok, _, f := pr.Join(qname, dns.TypeA, qclass, nil, false)
-			if f {
-				followers.Add(1)
-			} else {
-				leaders.Add(1)
-				leaderDone <- tok
-			}
+			joined <- outcome{tok: tok, follower: f}
 		}()
 	}
-
 	close(allSpawned)
 
+	// Every goroutine has JOINED before the leader completes: a Join that
+	// arrives after Done starts a second flight by design, so the count is
+	// taken from the joins themselves, never from a sleep.
+	var leaders, followers int
+	var leaderTok pending.Token[PendingKey, *resolver.QueryResult]
 	for range goroutines {
-		<-entered
+		o := <-joined
+		if o.follower {
+			followers++
+			continue
+		}
+		leaders++
+		leaderTok = o.tok
 	}
-	time.Sleep(time.Millisecond)
-
-	if n := leaders.Load(); n != 1 {
-		t.Errorf("expected exactly 1 leader, got %d", n)
+	if leaders != 1 {
+		t.Errorf("expected exactly 1 leader, got %d", leaders)
 	}
 
-	pr.Done(<-leaderDone, &resolver.QueryResult{Server: "upstream"})
+	pr.Done(leaderTok, &resolver.QueryResult{Server: "upstream"})
 
-	wg.Wait()
-
-	if n := followers.Load(); n != int32(goroutines-1) {
-		t.Errorf("expected %d followers, got %d", goroutines-1, n)
+	if followers != goroutines-1 {
+		t.Errorf("expected %d followers, got %d", goroutines-1, followers)
 	}
 }
 
@@ -389,22 +386,22 @@ func TestPendingRefreshes_DoneWithoutStart(t *testing.T) {
 	pr.Done(BuildPendingKey("no-such-key.", dns.TypeA, uint16(dns.ClassINET), nil, false))
 }
 
-func TestPendingRefreshes_DNSSECKeyIsolation(t *testing.T) {
+func TestPendingRefreshes_CDKeyIsolation(t *testing.T) {
 	pr := pending.NewGroup[PendingKey]()
 	qclass := uint16(dns.ClassINET)
 
-	keyWithDNSSEC := BuildPendingKey("example.com.", dns.TypeA, qclass, nil, true)
-	keyWithoutDNSSEC := BuildPendingKey("example.com.", dns.TypeA, qclass, nil, false)
+	keyWithCD := BuildPendingKey("example.com.", dns.TypeA, qclass, nil, true)
+	keyWithoutCD := BuildPendingKey("example.com.", dns.TypeA, qclass, nil, false)
 
-	if !pr.Start(keyWithDNSSEC) {
-		t.Fatal("expected leader for dnssecOK=true")
+	if !pr.Start(keyWithCD) {
+		t.Fatal("expected leader for cd=true")
 	}
-	if !pr.Start(keyWithoutDNSSEC) {
-		t.Fatal("expected leader for dnssecOK=false (different key)")
+	if !pr.Start(keyWithoutCD) {
+		t.Fatal("expected leader for cd=false (different key)")
 	}
 
-	pr.Done(keyWithDNSSEC)
-	pr.Done(keyWithoutDNSSEC)
+	pr.Done(keyWithCD)
+	pr.Done(keyWithoutCD)
 }
 
 func TestPendingRefreshes_LeaderDoneFollowerCanProceed(t *testing.T) {

@@ -157,11 +157,12 @@ func soaTTL(authority []dns.RR) (uint32, bool) {
 // A RRset's TTLs and the SOA TTL; the 600-second cap is sanctioned only for
 // the SOA-less fallback.
 func minTTL(answer []dns.RR, soa uint32, hasSOA bool) uint32 {
-	minA := uint32(0)
+	var minA uint32
+	hasA := false // 0 is a legal TTL — it cannot double as "unset"
 	for _, rr := range answer {
 		if a, ok := rr.(*dns.A); ok {
-			if minA == 0 || a.Hdr.TTL < minA {
-				minA = a.Hdr.TTL
+			if !hasA || a.Hdr.TTL < minA {
+				minA, hasA = a.Hdr.TTL, true
 			}
 		}
 	}

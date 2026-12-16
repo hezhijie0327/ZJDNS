@@ -1,4 +1,4 @@
-package resolv
+package hostresolve
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// fakeDialer implements the DialContext subset resolv needs.
+// fakeDialer implements the DialContext subset hostresolve needs.
 type fakeDialer struct {
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
@@ -102,6 +102,26 @@ func TestLookupHost_ErrorNotCached(t *testing.T) {
 	}
 	if c.entries.Len() != 0 {
 		t.Errorf("entries = %d, want 0 (errors must not be cached)", c.entries.Len())
+	}
+}
+
+func TestLookupHost_EmptyNotCached(t *testing.T) {
+	var calls atomic.Int64
+	c := newTestCache(t, func(_ context.Context, host string) ([]net.IP, error) {
+		calls.Add(1)
+		return nil, nil
+	})
+
+	for range 2 {
+		if _, err := c.LookupHost(context.Background(), "ns.example."); err == nil {
+			t.Fatal("empty resolution must fail the lookup")
+		}
+	}
+	if calls.Load() != 2 {
+		t.Errorf("lookup calls = %d, want 2 (an empty answer must not be cached)", calls.Load())
+	}
+	if c.entries.Len() != 0 {
+		t.Errorf("entries = %d, want 0 (an empty answer must not be cached)", c.entries.Len())
 	}
 }
 

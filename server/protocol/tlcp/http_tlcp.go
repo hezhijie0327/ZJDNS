@@ -49,18 +49,23 @@ func (s *Server) startDOHServer() error {
 			// startup policy.
 			return fmt.Errorf("TLCP DoH listen on %s: %w", addr, err)
 		}
-		keepAliveListener := &tcpKeepAliveListener{Listener: rawListener}
+		keepAliveListener := &zdnsutil.TCPKeepAliveListener{Listener: rawListener, KeepAlivePeriod: config.DefaultTCPKeepAlivePeriod}
 
 		tlcpCfg := s.tlcpConfig.Clone()
 		tlcpCfg.NextProtos = config.NextProtoDOH
 		tlcpListener := tlcp.NewListener(keepAliveListener, tlcpCfg)
 
 		dohSrv := &http.Server{
-			Handler:           s.dohHandler(),
-			ConnContext:       StashConn,
+			Handler:     s.dohHandler(),
+			ConnContext: StashConn,
+			// ReadTimeout bounds the POST body (IdleTimeout does not apply
+			// mid-request); MaxHeaderBytes admits the widest legal RFC 8484
+			// §4.1 GET while capping header floods.
+			ReadTimeout:       config.DefaultHTTPReadTimeout,
 			ReadHeaderTimeout: config.DefaultHTTPReadHeaderTimeout,
 			WriteTimeout:      config.DefaultHTTPServerWriteTimeout,
 			IdleTimeout:       config.DefaultHTTPServerIdleTimeout,
+			MaxHeaderBytes:    config.DefaultHTTPMaxHeaderBytes,
 			TLSNextProto:      make(map[string]func(*http.Server, *tls.Conn, http.Handler)),
 		}
 		s.listenerMu.Lock()
@@ -182,10 +187,15 @@ func (s *Server) serveDOH(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", dnshttp.MimeType)
-	// RFC 8484 §5.1 (SHOULD): the smallest answer TTL (SOA MINIMUM for
-	// negative responses) — shared with the TLS DoH handler via
-	// dnsutil.DOHCacheControl.
-	w.Header().Set("Cache-Control", zdnsutil.DOHCacheControl(resp))
+	// RFC 8484 §5.1 (SHOULD): on GET, the smallest answer TTL (SOA MINIMUM
+	// for negative responses) — shared with the TLS DoH handler via
+	// dnsutil.DOHCacheControl.  POST responses are not cacheable ("not
+	// advised for DoH", §5.1), so they never advertise a freshness lifetime.
+	if r.Method == http.MethodGet {
+		w.Header().Set("Cache-Control", zdnsutil.DOHCacheControl(resp))
+	} else {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	// Write error is intentionally ignored — partial response cannot be
 	// recovered. Client will detect truncation via connection close.
 	// RFC 8484 body = bare DNS message — strip Msg.Data's length prefix.

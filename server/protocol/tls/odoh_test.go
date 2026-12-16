@@ -1,7 +1,7 @@
-// The oDoH integration points of this server: the wiring injects plain
+// The ODoH integration points of this server: the wiring injects plain
 // HTTP middlewares (DOHRiders / H3Riders) that wrap the DoH and DoH3
 // handlers.  These tests pin the wrap mechanics with stand-in middlewares
-// — the real oDoH routing semantics live in server/protocol/odoh, and the
+// — the real ODoH routing semantics live in server/protocol/odoh, and the
 // TLS family's standalone site is the odoh package's first-class Listener.
 
 package tls
@@ -21,14 +21,14 @@ type odohNilHandler struct{}
 
 func (odohNilHandler) ServeDNS(*dns.Msg, *edns.RequestMeta) *dns.Msg { return nil }
 
-// TestODOHMiddlewareWrapsHandlers pins the composition contract: the
+// TestODoHMiddlewareWrapsHandlers pins the composition contract: the
 // injected middlewares wrap the DoH and DoH3 handlers (each stack routes
-// its own oDoH family), and a nil middleware leaves the handlers untouched.
-func TestODOHMiddlewareWrapsHandlers(t *testing.T) {
+// its own ODoH family), and a nil middleware leaves the handlers untouched.
+func TestODoHMiddlewareWrapsHandlers(t *testing.T) {
 	marker := func(name string) func(http.Handler) http.Handler {
 		return func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("X-ODOH-Stack", name)
+				w.Header().Set("X-ODoH-Stack", name)
 				next.ServeHTTP(w, r)
 			})
 		}
@@ -49,12 +49,12 @@ func TestODOHMiddlewareWrapsHandlers(t *testing.T) {
 	// and observe the marker.
 	rec := httptest.NewRecorder()
 	s.dohHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dns-query?dns=x", http.NoBody))
-	if got := rec.Header().Get("X-ODOH-Stack"); got != "doh" {
+	if got := rec.Header().Get("X-ODoH-Stack"); got != "doh" {
 		t.Fatalf("DoH handler stack marker = %q, want the DOHRiders middleware", got)
 	}
 	rec = httptest.NewRecorder()
 	s.h3Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/dns-query", http.NoBody))
-	if got := rec.Header().Get("X-ODOH-Stack"); got != "h3" {
+	if got := rec.Header().Get("X-ODoH-Stack"); got != "h3" {
 		t.Fatalf("DoH3 handler stack marker = %q, want the H3Riders middleware", got)
 	}
 

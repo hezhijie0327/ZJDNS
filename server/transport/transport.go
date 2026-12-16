@@ -40,7 +40,7 @@ type Response struct {
 	Error    error
 }
 
-// Hop carries the oDoH HTTP hops — target config discovery, direct POSTs,
+// Hop carries the ODoH HTTP hops — target config discovery, direct POSTs,
 // relay POSTs.  Invalidate is nil when the transport keeps no connection
 // pool to drop; a nil Retryable selects the shared HTTP policy.  Defined
 // here so the Deps wiring slots can reference the shape without importing
@@ -90,14 +90,14 @@ type Deps struct {
 	// —— factory wiring slots —————————————————————————————————
 	// The record-layer factories populate these during Stack build; the
 	// odoh factories (built later in the fixed line order) consume them.
-	// Contracts: ODOHTLSHops / ODOHH3Hops hold func(*config.UpstreamServer)
-	// odoh.HopBuilder; ODOHTLCPHop holds func(*config.UpstreamServer)
-	// func(host, name string) *http.Client; ODOHETLSConfig holds
+	// Contracts: ODoHTLSHops / ODoHH3Hops hold func(*config.UpstreamServer)
+	// odoh.HopBuilder; ODoHTLCPHop holds func(*config.UpstreamServer)
+	// func(host, name string) *http.Client; ODoHETLSConfig holds
 	// func(*config.UpstreamServer) *eTLS.Config.
-	ODOHTLSHops    any
-	ODOHH3Hops     any
-	ODOHTLCPHop    any
-	ODOHETLSConfig any
+	ODoHTLSHops    any
+	ODoHH3Hops     any
+	ODoHTLCPHop    any
+	ODoHETLSConfig any
 
 	capabilities []any
 }

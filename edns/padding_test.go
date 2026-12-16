@@ -53,10 +53,12 @@ func TestAddPadding_NotSecure(t *testing.T) {
 	}
 }
 
-// TestPadResponse_SecureAligned pins the short-circuit-response padding rule
-// (P1): on a secure transport with the client opted in, the message is
-// block-aligned to the RFC 8467 §4.1 response block (468); on plaintext a
-// zero-length PADDING carrier is attached instead (RFC 7830 §4).
+// TestPadResponse_SecureAligned pins the short-circuit-response padding rule:
+// on a secure transport with the client opted in, the message is block-aligned
+// to the RFC 8467 §4.1 response block (468).  Every other combination adds
+// nothing — RFC 7830 §6 forbids the option on an unencrypted transport and §4
+// ties the MUST to a query that carried it — the same rule as the finalize
+// path (addPadding).
 func TestPadResponse_SecureAligned(t *testing.T) {
 	secure := paddedMsg("example.com.")
 	if n := PadResponse(secure, true, true); n <= 0 {
@@ -67,23 +69,29 @@ func TestPadResponse_SecureAligned(t *testing.T) {
 			len(secure.Data)-dns.MsgPrefixSize, config.DefaultPaddingResponseBlockSize)
 	}
 
-	plain := paddedMsg("example.com.")
-	if n := PadResponse(plain, false, true); n != 0 {
-		t.Errorf("plaintext response padding = %d bytes, want the zero-length carrier", n)
+	// The BADVERS short-circuit: its OPT needs no zero-length carrier — Pack
+	// emits it for the extended rcode and the payload size.
+	plain := new(dns.Msg)
+	_ = dnsutil.SetQuestion(plain, "example.com.", dns.TypeA)
+	plain.Rcode, plain.UDPSize = dns.RcodeBadVers, 1232
+	if n := PadResponse(plain, false, true); n != 0 || len(plain.Pseudo) != 0 {
+		t.Errorf("plaintext response: %d padding bytes, %d options — want none (RFC 7830 §6)", n, len(plain.Pseudo))
 	}
-	foundCarrier := false
-	for _, o := range plain.Pseudo {
-		if p, ok := o.(*dns.PADDING); ok && p.Padding == "" {
-			foundCarrier = true
-		}
+	if err := plain.Pack(); err != nil {
+		t.Fatalf("plaintext BADVERS pack failed: %v", err)
 	}
-	if !foundCarrier {
-		t.Error("plaintext response must keep the zero-length PADDING carrier")
+	var wire dns.Msg
+	wire.Data = plain.Data
+	if err := wire.Unpack(); err != nil {
+		t.Fatalf("plaintext BADVERS unpack failed: %v", err)
+	}
+	if wire.Rcode != dns.RcodeBadVers || wire.UDPSize != 1232 {
+		t.Errorf("plaintext BADVERS round trip: rcode %d, udpsize %d — the OPT must survive without a carrier", wire.Rcode, wire.UDPSize)
 	}
 
 	optOut := paddedMsg("example.com.")
-	if n := PadResponse(optOut, true, false); n != 0 {
-		t.Errorf("client opted out — got %d padding bytes, want the zero-length carrier", n)
+	if n := PadResponse(optOut, true, false); n != 0 || len(optOut.Pseudo) != 1 {
+		t.Errorf("client opted out: %d padding bytes, %d options — want 0 and the original 1", n, len(optOut.Pseudo))
 	}
 }
 

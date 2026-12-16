@@ -33,17 +33,22 @@ type DatagramConfig struct {
 	// connection is closed instead of holding its goroutine forever.
 	IdleTimeout time.Duration
 	// Write sends one response and returns false to close the connection.
-	// It owns the response — returning it to its pool.
-	Write func(conn net.Conn, resp *dns.Msg) bool
+	// framed selects the wire form the query used (RFC 1035 §4.2.2 length
+	// prefix or RFC 8094 §3.3 bare).  It owns the response — returning it
+	// to its pool.
+	Write func(conn net.Conn, resp *dns.Msg, framed bool) bool
 }
 
-// ServeDatagrams reads RFC 8094 datagrams from conn.  Each carries one framed
-// DNS message — a 2-byte big-endian length prefix (RFC 1035 §4.2.2) followed
-// by the payload — and must arrive in a single Read.  Queries are served on
-// bounded worker goroutines (DefaultMaxPipe) so one slow upstream does not
-// stall the connection; writes are serialized by a per-connection mutex
-// (datagram protocol — no stream-ordering hazard).  It returns on idle
-// timeout, a fatal read error or a failed write.  The caller owns conn.
+// ServeDatagrams reads DNS datagrams from conn.  Each carries one DNS
+// message in either form: the RFC 1035 §4.2.2 2-byte length prefix (the
+// DoT-style frame) or the bare message RFC 8094 §3.3 delivers as ordinary
+// application data — a record counts as framed only when the prefix
+// accounts for the whole datagram.  The reply mirrors the query's framing.
+// Queries are served on bounded worker goroutines (DefaultMaxPipe) so one
+// slow upstream does not stall the connection; writes are serialized by a
+// per-connection mutex (datagram protocol — no stream-ordering hazard).
+// It returns on idle timeout, a fatal read error or a failed write.  The
+// caller owns conn.
 func ServeDatagrams(conn net.Conn, handler edns.DNSHandler, cfg *DatagramConfig) {
 	prefix, name := cfg.Prefix, cfg.Name
 	remote := conn.RemoteAddr()
@@ -59,7 +64,9 @@ func ServeDatagrams(conn net.Conn, handler edns.DNSHandler, cfg *DatagramConfig)
 
 	for {
 		// When the deadline fires, Read returns a timeout error and the
-		// connection is closed.  pion/dtls sends a fatal alert on close.
+		// connection is closed.  RFC 8094 §3 wants a fatal alert before the
+		// state is destroyed — pion/dtls v4 and gotlcp both emit
+		// close_notify on Close and export no way to send a fatal alert.
 		if err := conn.SetReadDeadline(time.Now().Add(cfg.IdleTimeout)); err != nil {
 			// A closed/underlying-dead conn fails every deadline set — retrying
 			// would spin the loop at 100% CPU forever; the conn is done.
@@ -98,25 +105,30 @@ func ServeDatagrams(conn net.Conn, handler edns.DNSHandler, cfg *DatagramConfig)
 			continue
 		}
 
-		// Parse 2-byte length prefix (RFC 1035 §4.2.2).  DTLS records provide
-		// datagram boundaries — the inner prefix mirrors DoT framing and is
-		// not required by RFC 8094.
-		if n < zdnsutil.DNSFramePrefixLen {
-			pool.DefaultBuffer.Put(buf)
-			continue
-		}
-		msgLen := binary.BigEndian.Uint16(buf[:zdnsutil.DNSFramePrefixLen])
-		if int(msgLen)+zdnsutil.DNSFramePrefixLen > n {
-			if log.IsDebug() {
-				log.Debugf("%s: %s short read: want %d + 2, got %d", prefix, name, msgLen, n)
+		// A record is RFC 1035 §4.2.2-framed only when the 2-byte prefix
+		// accounts for the whole datagram; RFC 8094 §3.3 clients send the
+		// bare DNS message instead.  Bare messages are wrapped in the
+		// fork-style prefix in place (the pooled buffer carries room for
+		// the 2-byte shift — zero alloc), and the reply mirrors the query.
+		framed := n >= int(zdnsutil.DNSFramePrefixLen) &&
+			int(binary.BigEndian.Uint16(buf))+int(zdnsutil.DNSFramePrefixLen) == n
+		if !framed {
+			if n+int(zdnsutil.DNSFramePrefixLen) > len(buf) {
+				if log.IsDebug() {
+					log.Debugf("%s: %s bare message too large to frame: %d bytes", prefix, name, n)
+				}
+				pool.DefaultBuffer.Put(buf)
+				continue
 			}
-			pool.DefaultBuffer.Put(buf)
-			continue
+			copy(buf[zdnsutil.DNSFramePrefixLen:], buf[:n])
+			//nolint:gosec // G115: DNS datagram — read length is bounded by the pooled buffer (SecureBufferSize)
+			binary.BigEndian.PutUint16(buf, uint16(n))
+			n += int(zdnsutil.DNSFramePrefixLen)
 		}
 
 		query := pool.DefaultMessage.Get()
 		// Keep prefix + body together — the fork-style frame is what Unpack wants.
-		query.Data = buf[:zdnsutil.DNSFramePrefixLen+msgLen]
+		query.Data = buf[:n]
 		if err := query.Unpack(); err != nil {
 			if log.IsDebug() {
 				log.Debugf("%s: %s unpack failed: %v", prefix, name, err)
@@ -138,7 +150,7 @@ func ServeDatagrams(conn net.Conn, handler edns.DNSHandler, cfg *DatagramConfig)
 		}
 
 		wg.Add(1)
-		go func(query *dns.Msg, buf []byte) {
+		go func(query *dns.Msg, buf []byte, framed bool) {
 			defer zdnsutil.HandlePanic(workerLabel)
 			defer wg.Done()
 			defer pool.DefaultMessage.Put(query)
@@ -162,13 +174,53 @@ func ServeDatagrams(conn net.Conn, handler edns.DNSHandler, cfg *DatagramConfig)
 				return
 			}
 			writeMu.Lock()
-			ok := write(conn, response)
+			ok := write(conn, response, framed)
 			writeMu.Unlock()
 			if !ok {
 				// Write error — close so the read loop exits and queued
 				// workers fail fast.
 				_ = conn.Close()
 			}
-		}(query, buf)
+		}(query, buf, framed)
 	}
+}
+
+// WriteBareDTLSFrame is zdnsutil.WriteDTLSFrame's bare twin for RFC 8094
+// §3.3 clients that sent a bare query: resp.Data is fork-style (2-byte
+// prefix + message), so the same PMTU truncation runs and the message bytes
+// are written WITHOUT the prefix.  safeMax is the transport payload budget
+// (PMTU minus overhead, computed by the caller); maxLen caps the 16-bit
+// message length.  Returns false only on a write error (the connection is
+// unusable); dropped responses return true so the connection keeps serving.
+func WriteBareDTLSFrame(conn net.Conn, resp *dns.Msg, safeMax, maxLen int, label string) bool {
+	if resp == nil {
+		return true
+	}
+	wire := resp.Data
+	if len(wire) == 0 {
+		if err := resp.Pack(); err != nil {
+			if log.IsDebug() {
+				log.Debugf("%s pack failed: %v", label, err)
+			}
+			return true
+		}
+		wire = resp.Data
+	}
+	if len(wire)-dns.MsgPrefixSize > safeMax {
+		wire = zdnsutil.TruncateWire(wire)
+	}
+	if len(wire)-dns.MsgPrefixSize > maxLen {
+		if log.IsDebug() {
+			log.Debugf("%s response too large (%d bytes)", label, len(wire)-dns.MsgPrefixSize)
+		}
+		return true
+	}
+
+	if _, err := conn.Write(wire[dns.MsgPrefixSize:]); err != nil {
+		if log.IsDebug() {
+			log.Debugf("%s write failed: %v", label, err)
+		}
+		return false
+	}
+	return true
 }

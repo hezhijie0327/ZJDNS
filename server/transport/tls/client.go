@@ -5,6 +5,7 @@ package tls
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"zjdns/internal/log"
 	"zjdns/internal/lrumap"
 	"zjdns/server/proxy"
+	ztransport "zjdns/server/transport"
 	"zjdns/server/transport/pool"
 
 	"github.com/quic-go/quic-go"
@@ -157,6 +159,7 @@ func (c *Client) Close() {
 // eTLSClientConfig builds a go-extension/tls Config with kernel TLS offload
 // (KTLS) for TCP-based upstream protocols (DoT, DoH).
 func (c *Client) eTLSClientConfig(server *config.UpstreamServer) *eTLS.Config {
+	certPins, pinName := server.CertHashes, ztransport.StampPinnedName(server)
 	return &eTLS.Config{
 		KernelOptions: ktls.Options(c.ktlsTX, c.ktlsRX),
 		// RFC 8998: offer SM cipher suites (TLS_SM4_GCM_SM3/CCM_SM3) and
@@ -174,14 +177,26 @@ func (c *Client) eTLSClientConfig(server *config.UpstreamServer) *eTLS.Config {
 		ServerName:         server.ServerName,
 		ClientSessionCache: c.sessionCache,
 		VerifyConnection: func(cs eTLS.ConnectionState) error {
-			zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
-				Role:       "UPSTREAM",
-				Direction:  "negotiated for",
-				RemoteAddr: server.Address,
-				Version:    cs.Version,
-				Cipher:     eTLS.CipherSuiteName(cs.CipherSuite),
-				Group:      cs.CurveID.String(),
-			})
+			// Stamp certificate pins (draft-denis-dns-stamps §6.2.1) after the
+			// normal chain validation, also with skip_tls_verify.  Gated on the
+			// pinned name: the pins belong to the target, so an ODoH relay hop
+			// (verified as its own hostname) never inherits them.
+			if len(certPins) > 0 && cs.ServerName == pinName {
+				if err := ztransport.VerifyCertPins(cs.PeerCertificates, func(cert *x509.Certificate) []byte { return cert.Raw }, certPins); err != nil {
+					log.Warnf("TLS: certificate pin verification failed for %s: %v", server.Address, err)
+					return err
+				}
+			}
+			if log.IsDebug() {
+				zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
+					Role:       "UPSTREAM",
+					Direction:  "negotiated for",
+					RemoteAddr: server.Address,
+					Version:    cs.Version,
+					Cipher:     eTLS.CipherSuiteName(cs.CipherSuite),
+					Group:      cs.CurveID.String(),
+				})
+			}
 			return nil
 		},
 	}
@@ -190,6 +205,7 @@ func (c *Client) eTLSClientConfig(server *config.UpstreamServer) *eTLS.Config {
 // stdTLSConfig builds a standard crypto/tls Config for QUIC-based upstream
 // protocols (DoQ, DoH3). KTLS does not apply to QUIC.
 func (c *Client) stdTLSConfig(server *config.UpstreamServer) *tls.Config {
+	certPins, pinName := server.CertHashes, ztransport.StampPinnedName(server)
 	return &tls.Config{
 		CurvePreferences:   []tls.CurveID{},
 		InsecureSkipVerify: server.SkipTLSVerify, //nolint:gosec // G402: user-configured TLS verification
@@ -197,15 +213,26 @@ func (c *Client) stdTLSConfig(server *config.UpstreamServer) *tls.Config {
 		ServerName:         server.ServerName,
 		ClientSessionCache: c.quicSessionCache,
 		VerifyConnection: func(cs tls.ConnectionState) error {
-			zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
-				Role:       "UPSTREAM",
-				Direction:  "negotiated for",
-				RemoteAddr: server.Address,
-				Version:    cs.Version,
-				Cipher:     tls.CipherSuiteName(cs.CipherSuite),
-				Group:      cs.CurveID.String(),
-				Resumed:    cs.DidResume,
-			})
+			// Stamp certificate pins (draft-denis-dns-stamps §6.2.1) — same
+			// gate as eTLSClientConfig (the ODoH H3 relay hop never inherits
+			// the target's pins).
+			if len(certPins) > 0 && cs.ServerName == pinName {
+				if err := ztransport.VerifyCertPins(cs.PeerCertificates, func(cert *x509.Certificate) []byte { return cert.Raw }, certPins); err != nil {
+					log.Warnf("TLS: certificate pin verification failed for %s: %v", server.Address, err)
+					return err
+				}
+			}
+			if log.IsDebug() {
+				zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
+					Role:       "UPSTREAM",
+					Direction:  "negotiated for",
+					RemoteAddr: server.Address,
+					Version:    cs.Version,
+					Cipher:     tls.CipherSuiteName(cs.CipherSuite),
+					Group:      cs.CurveID.String(),
+					Resumed:    cs.DidResume,
+				})
+			}
 			return nil
 		},
 	}

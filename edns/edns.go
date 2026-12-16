@@ -59,7 +59,7 @@ type MessageOptions struct {
 	// Security echoes the query's DO bit into a response OPT (RFC 3225 §3:
 	// the responder must copy the DO state) — ignored on the IsRequest
 	// path, which always sets DO.
-	Security bool
+	DNSSECOK bool
 	// ClientWantsPadding, parsed via HasPaddingOption, lets the client opt
 	// out via +nopadding / +noalignment.
 	ClientWantsPadding bool
@@ -150,6 +150,10 @@ func NewHandler(defaultECS config.ECSConfig) (*Handler, error) {
 		},
 		CookieGenerator: cg,
 	}
+	// Publish the cache scope before the defaults are parsed — a bare-IP
+	// default derives its prefix from it, and the cache keys on the same
+	// value for the process lifetime.
+	config.SetECSScope(defaultECS)
 
 	if !defaultECS.IsEmpty() {
 		if defaultECS.IPv4 != "" {
@@ -158,7 +162,7 @@ func NewHandler(defaultECS config.ECSConfig) (*Handler, error) {
 			} else {
 				ecs, err := h.parseECSConfig(defaultECS.IPv4, false)
 				if err != nil {
-					return nil, fmt.Errorf("parse ecs_subnet.ipv4: %w", err)
+					return nil, fmt.Errorf("parse ecs.ipv4: %w", err)
 				}
 				if ecs != nil {
 					h.defaultECSIPv4.Store(ecs)
@@ -172,7 +176,7 @@ func NewHandler(defaultECS config.ECSConfig) (*Handler, error) {
 			} else {
 				ecs, err := h.parseECSConfig(defaultECS.IPv6, true)
 				if err != nil {
-					return nil, fmt.Errorf("parse ecs_subnet.ipv6: %w", err)
+					return nil, fmt.Errorf("parse ecs.ipv6: %w", err)
 				}
 				if ecs != nil {
 					h.defaultECSIPv6.Store(ecs)
@@ -187,14 +191,25 @@ func NewHandler(defaultECS config.ECSConfig) (*Handler, error) {
 
 // writeECS serializes the ECS option: invalid addresses skip (RFC 7871 §6),
 // response scope echoes the authoritative's clamped to the family width
-// (§7.3.2), request source prefixes clamp to the cacheable maximum (§7.1.1).
+// (§7.3.2), request source prefixes clamp to the maximum cacheable prefix
+// (§7.1.1).
 func writeECS(msg *dns.Msg, opt *MessageOptions) bool {
 	ecs := opt.ECS
 	if ecs == nil {
 		return false
 	}
+	if opt.IsRequest {
+		// RFC 7871 §7.1.1: the outgoing SOURCE PREFIX-LENGTH is the shorter
+		// of the client's and the maximum the resolver caches; the ADDRESS is
+		// truncated to match.  The caller's option is untouched — the clamped
+		// copy is what gets serialized, and nil (a /0 option, §7.1.2) means
+		// no option at all.
+		if ecs = OutboundECS(ecs); ecs == nil {
+			return false
+		}
+	}
 	if addr := addrToNetip(ecs.Address); !addr.IsValid() {
-		// RFC 7871 §6: never serialize an option whose netmask claims
+		// RFC 7871 §6: never serialize an option whose SOURCE PREFIX-LENGTH claims
 		// address bytes that are not present.
 		if log.IsDebug() {
 			log.Debugf("EDNS: skipping ECS option with invalid address")
@@ -215,17 +230,6 @@ func writeECS(msg *dns.Msg, opt *MessageOptions) bool {
 			scopeBits = 32
 		}
 		scope = min(ecs.ScopePrefix, scopeBits)
-	}
-	if opt.IsRequest {
-		// RFC 7871 §7.1.1: the outgoing SOURCE PREFIX-LENGTH is the
-		// shorter of the client's and the maximum the resolver caches
-		// (/24 v4, /56 v6); the ADDRESS is truncated to match.  The
-		// caller's original option is untouched — OutboundECS returns
-		// the clamped copy that is actually serialized.
-		if outbound := OutboundECS(ecs); outbound != nil {
-			sourcePrefix = outbound.SourcePrefix
-			address = addrToNetip(outbound.Address)
-		}
 	}
 	msg.Pseudo = append(msg.Pseudo, &dns.SUBNET{
 		Family:  ecs.Family,
@@ -263,7 +267,7 @@ func (h *Handler) ApplyToMessage(msg *dns.Msg, opt MessageOptions) {
 		// signal) instead of NXDOMAIN — smaller responses, no zone
 		// enumeration.  §5.1 restoration is handled by the resolver.
 		msg.CompactAnswers = true
-	} else if opt.Security {
+	} else if opt.DNSSECOK {
 		// RFC 3225 §3: the response DO bit mirrors the query's DO bit.
 		// Pre-packed cache wire never carries it (the cache packs a
 		// synthetic query), so the echo is applied at re-pack time.
@@ -288,25 +292,29 @@ func (h *Handler) ApplyToMessage(msg *dns.Msg, opt MessageOptions) {
 }
 
 // OutboundECS returns the ECS option as it is serialized onto an outbound
-// query: the SOURCE PREFIX-LENGTH is clamped to the family's cacheable
-// maximum (/24 v4, /56 v6, RFC 7871 §7.1.1) and the ADDRESS is truncated to
-// match (§6: never serialize bits beyond the prefix).  It returns nil when
-// ecs is nil or its address cannot be represented — the same conditions
-// under which ApplyToMessage would omit the option.  Response-echo and
+// query: the SOURCE PREFIX-LENGTH is clamped to the family's maximum
+// cacheable prefix (RFC 7871 §7.1.1; config.ECSScope) and the ADDRESS is
+// truncated to match (§6: never serialize bits beyond the prefix).  A /0
+// option yields nil: the client asked to hide its address and the resolver
+// MUST NOT add it (§7.1.2), so no option goes out and the answer takes the
+// family-independent no-ECS cache key.  Nil also when ecs is nil or its
+// address cannot be represented — the same conditions under which
+// ApplyToMessage would omit the option.  Response-echo and
 // response-verification callers use this copy: RFC 7871 §7.3's echo
 // verification compares against the query WE sent, not the client's wider
 // original.
 func OutboundECS(ecs *ECSOption) *ECSOption {
-	if ecs == nil {
+	if ecs == nil || ecs.SourcePrefix == 0 {
 		return nil
 	}
 	address := addrToNetip(ecs.Address)
 	if !address.IsValid() {
 		return nil
 	}
-	prefixCap := uint8(DefaultECSv6Len) //nolint:gosec // G115: ECS prefix 0-128 fits uint8
+	v4Cap, v6Cap := config.ECSScope()
+	prefixCap := v6Cap
 	if address.Is4() || address.Is4In6() {
-		prefixCap = uint8(DefaultECSv4Len)
+		prefixCap = v4Cap
 	}
 	sourcePrefix := ecs.SourcePrefix
 	if sourcePrefix > prefixCap {

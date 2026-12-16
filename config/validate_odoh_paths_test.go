@@ -2,7 +2,7 @@ package config
 
 import "testing"
 
-// TestValidateODoHSites pins the oDoH serving-site rules: routeODOH matches
+// TestValidateODoHSites pins the ODoH serving-site rules: routeODoH matches
 // the relay and configs endpoints by path before the media-type dispatch,
 // so those two must differ from each other and from the target path always,
 // and — for rider mounts sharing the ridden listener's path space — from
@@ -26,22 +26,22 @@ func TestValidateODoHSites(t *testing.T) {
 		wantOK bool
 	}{
 		{"standalone defaults", func(cfg *ServerConfig) {
-			cfg.Server.Listeners = append(cfg.Server.Listeners, ListenerConfig{Proto: ProtoODOH, Port: "8443"})
+			cfg.Server.Listeners = append(cfg.Server.Listeners, ListenerConfig{Proto: ProtoODoH, Port: "8443"})
 		}, true},
 		{"standalone relay collides with target", func(cfg *ServerConfig) {
 			cfg.Server.Listeners = append(cfg.Server.Listeners,
-				ListenerConfig{Proto: ProtoODOH, Port: "8443", Paths: &ODoHPaths{RelayPath: "/dns-query"}})
+				ListenerConfig{Proto: ProtoODoH, Port: "8443", Paths: &ODoHPaths{RelayPath: "/dns-query"}})
 		}, false},
 		{"standalone relay collides with configs", func(cfg *ServerConfig) {
 			cfg.Server.Listeners = append(cfg.Server.Listeners,
-				ListenerConfig{Proto: ProtoODOH, Port: "8443", Paths: &ODoHPaths{RelayPath: DefaultODoHConfigsPath}})
+				ListenerConfig{Proto: ProtoODoH, Port: "8443", Paths: &ODoHPaths{RelayPath: DefaultODoHConfigsPath}})
 		}, false},
 		{"standalone target collides with configs", func(cfg *ServerConfig) {
 			cfg.Server.Listeners = append(cfg.Server.Listeners,
-				ListenerConfig{Proto: ProtoODOH, Port: "8443", Paths: &ODoHPaths{TargetPath: "/keys", ConfigsPath: "/keys"}})
+				ListenerConfig{Proto: ProtoODoH, Port: "8443", Paths: &ODoHPaths{TargetPath: "/keys", ConfigsPath: "/keys"}})
 		}, false},
 		{"standalone on the doh port conflicts", func(cfg *ServerConfig) {
-			cfg.Server.Listeners = append(cfg.Server.Listeners, ListenerConfig{Proto: ProtoODOH, Port: "443"})
+			cfg.Server.Listeners = append(cfg.Server.Listeners, ListenerConfig{Proto: ProtoODoH, Port: "443"})
 		}, false},
 		{"rider defaults", func(cfg *ServerConfig) {
 			l := cfg.Listener(ProtoHTTPS)
@@ -73,7 +73,7 @@ func TestValidateODoHSites(t *testing.T) {
 		}, false},
 		{"standalone bad mode", func(cfg *ServerConfig) {
 			cfg.Server.Listeners = append(cfg.Server.Listeners,
-				ListenerConfig{Proto: ProtoODOH, Port: "8443", Mode: "sideways"})
+				ListenerConfig{Proto: ProtoODoH, Port: "8443", Mode: "sideways"})
 		}, false},
 	}
 	for _, tc := range tests {

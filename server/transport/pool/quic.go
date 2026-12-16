@@ -34,7 +34,7 @@ type QUIC struct {
 // caps the live connection count across all keys; <= 0 applies the config
 // default.
 func NewQUIC(maxConns, maxTotal int) *QUIC {
-	return &QUIC{poolCore: newPoolCore[*QUICConn](maxConns, 0, maxTotal, "UPSTREAM", "QUIC connection")}
+	return &QUIC{poolCore: newPoolCore[*QUICConn](maxConns, 0, maxTotal, "UDPPOOL", "QUIC connection")}
 }
 
 func (c *QUICConn) close() {

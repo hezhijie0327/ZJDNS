@@ -41,29 +41,39 @@ func readVLP(bin []byte, pos, binLen int) (elements [][]byte, newPos int, err er
 // and appends defPort when the port is missing (requirePort=false) or
 // rejects a missing port (requirePort=true, relay stamps).  Shared by the
 // plain, DNSCrypt and relay parsers — the bound operator must not diverge
-// between them.
+// between them.  The address is stored in its canonical form: the port in
+// decimal without leading zeros, an IPv6 literal bracketed.
 func (s *DNSStamp) normaliseStampAddr(label string, defPort int, requirePort bool) error {
-	colIndex := strings.LastIndex(s.Address, ":")
-	if bracketIndex := strings.LastIndex(s.Address, "]"); colIndex < bracketIndex {
-		colIndex = -1
+	// An IPv6 literal is bracketed (draft-denis-dns-stamps §4.1).  Colons
+	// outside brackets never name an address: splitting "::1:53" at the last
+	// colon would read it as the address ::1 — a different host than the
+	// literal names.
+	if !strings.HasPrefix(s.Address, "[") && strings.Count(s.Address, ":") > 1 {
+		return fmt.Errorf("%s address must be an IP address — bracket an IPv6 literal", label)
 	}
-	if colIndex < 0 {
-		if requirePort {
-			return fmt.Errorf("%s address must include a port", label)
-		}
-		colIndex = len(s.Address)
-		s.Address = net.JoinHostPort(s.Address, strconv.Itoa(defPort))
+	host := s.Address
+	var port string
+	// The last ":" splits host from port unless it sits inside "[…]" — a
+	// bracketed literal without a port carries no separator.
+	if colIndex := strings.LastIndex(s.Address, ":"); colIndex > strings.LastIndex(s.Address, "]") {
+		host, port = s.Address[:colIndex], s.Address[colIndex+1:]
+	} else if requirePort {
+		return fmt.Errorf("%s address must include a port", label)
+	} else {
+		port = strconv.Itoa(defPort)
 	}
-	if colIndex >= len(s.Address)-1 {
+	if port == "" {
 		return errors.New("stamp: empty port")
 	}
-	ipOnly := s.Address[:colIndex]
-	if err := validatePort(s.Address[colIndex+1:]); err != nil {
+	p, err := parsePort(port)
+	if err != nil {
 		return err
 	}
-	if net.ParseIP(strings.TrimRight(strings.TrimLeft(ipOnly, "["), "]")) == nil {
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	if net.ParseIP(host) == nil {
 		return fmt.Errorf("%s address must be an IP address", label)
 	}
+	s.Address = net.JoinHostPort(host, strconv.Itoa(p))
 	return nil
 }
 
@@ -146,6 +156,9 @@ func (s *DNSStamp) parseDNSCrypt(bin []byte) error {
 	s.ProviderName = string(bin[pos : pos+length])
 	pos += length
 
+	if err := s.normaliseProviderName(); err != nil {
+		return err
+	}
 	if err := validateDNSName(s.ProviderName); err != nil {
 		return err
 	}
@@ -194,6 +207,9 @@ func (s *DNSStamp) parseSecure(bin []byte, name string, hasPath, skipAddr bool) 
 	pos++
 	s.ProviderName = string(bin[pos : pos+length])
 	pos += length
+	if err := s.normaliseProviderName(); err != nil {
+		return err
+	}
 
 	if hasPath {
 		if pos >= binLen {
@@ -214,6 +230,10 @@ func (s *DNSStamp) parseSecure(bin []byte, name string, hasPath, skipAddr bool) 
 			return fmt.Errorf("%s bootstrap IPs: %w", name, bpErr)
 		}
 		for _, ip := range bootstrapIPs {
+			// §4.3.3: bootstrap addresses follow the addr format.
+			if _, err := canonicalIPField(string(ip)); err != nil {
+				return fmt.Errorf("%s bootstrap IPs: %w", name, err)
+			}
 			s.BootstrapIPs = append(s.BootstrapIPs, string(ip))
 		}
 		pos = bpPos
@@ -224,8 +244,16 @@ func (s *DNSStamp) parseSecure(bin []byte, name string, hasPath, skipAddr bool) 
 	}
 
 	if !skipAddr {
-		if err := validateAddrAndHostname(s.Address, s.ProviderName); err != nil {
-			return err
+		// The address may be empty only when the name can be resolved
+		// (§4.3.2) — a stamp naming neither dials nothing.
+		if s.Address != "" {
+			canonical, err := canonicalIPField(s.Address)
+			if err != nil {
+				return err
+			}
+			s.Address = canonical
+		} else if s.ProviderName == "" {
+			return fmt.Errorf("%s stamp has no address or host name", name)
 		}
 	}
 	return nil

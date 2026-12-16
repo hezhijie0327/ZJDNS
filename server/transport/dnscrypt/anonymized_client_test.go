@@ -38,13 +38,16 @@ func isCertResponse(resp, query []byte) bool {
 // exchanges; tcpHits counts only the client→relay TCP leg.
 func startTestAnonymizedRelay(t *testing.T) (addr string, udpHits, tcpHits func() int) {
 	t.Helper()
-	tl, err := net.Listen("tcp", "127.0.0.1:0")
+	// UDP and TCP share one number: freeDualPort hands out one that binds on
+	// both transports.
+	port := freeDualPort(t)
+	tl, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
 		t.Fatalf("relay tcp listen: %v", err)
 	}
-	port := tl.Addr().(*net.TCPAddr).Port
 	pc, err := net.ListenPacket("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
+		_ = tl.Close()
 		t.Fatalf("relay udp listen: %v", err)
 	}
 	t.Cleanup(func() { _ = pc.Close(); _ = tl.Close() })

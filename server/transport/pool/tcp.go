@@ -21,6 +21,13 @@ func (p *ConnPool) Acquire(ctx context.Context, key, dialAddr string, dial dialF
 	return p.acquire(ctx, key, dialAddr, dial, newConn)
 }
 
+// AcquireBare gets a reusable pipelined connection speaking bare DNS
+// records (RFC 8094 §3.3 — the DTLS line) instead of length-prefixed
+// frames (RFC 1035 §4.2.2 / RFC 7766).
+func (p *ConnPool) AcquireBare(ctx context.Context, key, dialAddr string, dial dialFunc) (*Conn, error) {
+	return p.acquire(ctx, key, dialAddr, dial, newBareConn)
+}
+
 // WarmUp dials a new connection and adds it to the pool without returning it.
 // This is used to pre-establish connections (e.g. TLS handshakes) so the first
 // real query doesn't pay the dial latency.  When the pool is at capacity the

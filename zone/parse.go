@@ -64,7 +64,11 @@ func (e *Evaluator) loadFile(table *zoneTable, parent *config.ZoneRule) (int, er
 				})
 				count++
 			}
-		} else if curRcode != dns.RcodeSuccess {
+		} else {
+			// A records-less domain registers the (qtype 0, qclass 0)
+			// sentinel whatever its rcode — Rcode=0 with no records is an
+			// authoritative NODATA, the same shape loadInline registers
+			// (RFC 9462 §6.4 uses one for resolver.arpa).
 			auth := buildRRs(curRawName, curAuth)
 			addl := buildRRs(curRawName, curAddl)
 			addRule(table, &zoneRule{

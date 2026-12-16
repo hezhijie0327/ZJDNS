@@ -49,6 +49,14 @@ type chainValidation struct {
 	lastKeyTag uint16
 }
 
+// EDEZJDNSValidationLimit is the ZJDNS private-use EDE (RFC 8914 §5.2
+// reserved range) reported when a response's local validation gives up on
+// its work budget or wall-clock deadline — a limit of the validator, never
+// a verdict about the data.  Sits next to edns.EDEZJDNSFallback (65280) in
+// the same private block; defined here so the mapping stays beside
+// ErrorToEDE.
+const EDEZJDNSValidationLimit uint16 = 65281
+
 const (
 	// ChainSkipped means the response is outside DNSSEC validation scope (e.g.
 	// non-IN class, QTYPE=RRSIG, or rcodes other than NOERROR/NXDOMAIN).
@@ -87,6 +95,15 @@ func ErrorToEDE(err error) uint16 {
 		return dns.ExtendedErrorRRSIGsMissing
 	case errors.Is(err, ErrNoDNSKEY), errors.Is(err, ErrNoTrustAnchor):
 		return dns.ExtendedErrorDNSKEYMissing
+	case errors.Is(err, ErrUnsupportedNSEC3Iterations):
+		return dns.ExtendedErrorUnsupportedNSEC3IterValue
+	case errors.Is(err, ErrLimitExceeded), errors.Is(err, ErrValidationDeadline):
+		// A validator resource limit — the work budget or the wall-clock
+		// deadline — says nothing about the data.  RFC 8914 has no assigned
+		// code for it and DNSSEC Bogus (6) would misreport a verdict the
+		// validator never reached, so the ZJDNS private-use range carries it
+		// (EDEZJDNSValidationLimit, RFC 8914 §5.2).
+		return EDEZJDNSValidationLimit
 	default:
 		return dns.ExtendedErrorDNSBogus
 	}
@@ -137,9 +154,17 @@ func (c *CryptoValidator) ValidateResponse(ctx context.Context, resp *dns.Msg, s
 	}
 
 	nsRRsets, nsSigs := groupSection(resp.Ns)
+	// Wall-clock deadline for the whole validation (RFC 1035 §7.3.1 spirit of
+	// bounded work): without it an attacker replaying genuinely-signed deep
+	// delegation chains sustains the walk at up to
+	// DefaultMaxDNSSECLookups × DefaultDNSQueryTimeout per client datagram.
+	// Derived from the caller's context — a shorter caller deadline binds
+	// tighter (context.WithTimeout takes the minimum).
+	vctx, cancel := context.WithTimeout(ctx, config.DefaultDNSSECValidationTimeout)
+	defer cancel()
 	val := &chainValidation{
 		cv:       c,
-		ctx:      ctx,
+		ctx:      vctx,
 		scope:    scope,
 		lookup:   lookup,
 		budget:   newWorkBudget(),
@@ -481,6 +506,12 @@ func (v *chainValidation) fetchRaw(ctx context.Context, name string, qtype uint1
 	}
 	resp, err := v.lookup(ctx, name, qtype)
 	if err != nil {
+		// A lookup aborted by the validation deadline (the budget ctx or the
+		// caller's own) is a validator limit, not evidence about the data —
+		// report the sentinel so it never reads as a bogus verdict.
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, nil, nil, ErrValidationDeadline
+		}
 		return nil, nil, nil, fmt.Errorf("lookup %s %s failed: %w", name, dns.TypeToString[qtype], err)
 	}
 	if resp == nil {

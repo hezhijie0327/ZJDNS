@@ -31,6 +31,23 @@ type doqSlowCountingHandler struct {
 	delay time.Duration
 }
 
+// doqOversizedHandler answers with a response above the 64 KiB DoQ ceiling.
+// The dns fork's Pack saturates at MaxMsgSize, so the oversized wire is
+// composed by hand — pack the reply, then extend Data past the ceiling; the
+// server's size gate fires before the wire ever reaches the client.
+type doqOversizedHandler struct{}
+
+func (doqOversizedHandler) ServeDNS(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
+	resp := zdnsutil.SetReply(new(dns.Msg), req)
+	if err := resp.Pack(); err != nil {
+		panic(err) // test data error: the base reply packs fine
+	}
+	data := make([]byte, zdnsutil.DNSFramePrefixLen+65535+16)
+	copy(data, resp.Data)
+	resp.Data = data
+	return resp
+}
+
 func (doqEchoHandler) ServeDNS(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
 	return zdnsutil.SetReply(new(dns.Msg), req)
 }
@@ -253,6 +270,176 @@ func doqReadResponse(t *testing.T, stream *quic.Stream) *dns.Msg {
 	}
 	resp.Data = nil
 	return resp
+}
+
+// TestQUICServerConfigBounds pins the server-side quic.Config posture shared
+// by the DoQ and DoH3 paths: no server keep-alive (a server PING keeps silent
+// clients alive and pins their quicConnSem admission slot — idle reaping
+// belongs to MaxIdleTimeout alone), no incoming uni streams on DoQ (RFC 9250
+// §4.1: clients open only bidirectional streams; uni streams are pure memory
+// exhaustion), a bounded uni-stream allowance on DoH3 (control + QPACK),
+// and receive windows sized to DNS (≤64 KiB per message) instead of the
+// quic-go 6 MB per-stream default.
+func TestQUICServerConfigBounds(t *testing.T) {
+	doqCfg := doqQUICConfig(config.DefaultQUICServerIdleTimeout)
+	if doqCfg.KeepAlivePeriod != 0 {
+		t.Errorf("DoQ server KeepAlivePeriod = %v, want 0 — a server PING defeats MaxIdleTimeout and pins admission slots", doqCfg.KeepAlivePeriod)
+	}
+	if doqCfg.MaxIncomingUniStreams != config.DefaultQUICMaxIncomingUniStreams {
+		t.Errorf("DoQ MaxIncomingUniStreams = %d, want %d", doqCfg.MaxIncomingUniStreams, config.DefaultQUICMaxIncomingUniStreams)
+	}
+	if doqCfg.MaxStreamReceiveWindow != config.DefaultQUICStreamReceiveWindow || doqCfg.InitialStreamReceiveWindow != config.DefaultQUICStreamReceiveWindow {
+		t.Errorf("DoQ stream receive windows = init %d / max %d, want %d", doqCfg.InitialStreamReceiveWindow, doqCfg.MaxStreamReceiveWindow, config.DefaultQUICStreamReceiveWindow)
+	}
+	if doqCfg.MaxConnectionReceiveWindow != config.DefaultQUICConnectionReceiveWindow || doqCfg.InitialConnectionReceiveWindow != config.DefaultQUICConnectionReceiveWindow {
+		t.Errorf("DoQ connection receive windows = init %d / max %d, want %d", doqCfg.InitialConnectionReceiveWindow, doqCfg.MaxConnectionReceiveWindow, config.DefaultQUICConnectionReceiveWindow)
+	}
+
+	h3 := h3QUICConfig(config.DefaultQUICServerIdleTimeout)
+	if h3.KeepAlivePeriod != 0 {
+		t.Errorf("DoH3 server KeepAlivePeriod = %v, want 0", h3.KeepAlivePeriod)
+	}
+	if h3.MaxIncomingUniStreams != config.DefaultHTTP3MaxIncomingUniStreams {
+		t.Errorf("DoH3 MaxIncomingUniStreams = %d, want %d", h3.MaxIncomingUniStreams, config.DefaultHTTP3MaxIncomingUniStreams)
+	}
+}
+
+// startDOQConfigTestServer serves a loopback DoQ listener through the
+// production handleDOQConnections path with an explicit quic.Config — the
+// variant of startDOQTestServer for tests that must control the server
+// config (shortened idle timeout, production stream bounds).
+func startDOQConfigTestServer(t *testing.T, quicConfig *quic.Config) (*Server, *net.UDPAddr) {
+	t.Helper()
+	s, err := New(doqEchoHandler{}, &Config{SelfSigned: true, Domain: "doq.test"})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("listen UDP: %v", err)
+	}
+
+	addrCache := lrumap.New[string, time.Time](config.DefaultQUICAddrCacheSize)
+	transport := &quic.Transport{
+		Conn:                udpConn,
+		VerifySourceAddress: makeAddrValidator(addrCache),
+	}
+
+	quicTLSConfig := s.QUICTLSConfig().Clone()
+	quicTLSConfig.NextProtos = config.NextProtoDOQ
+	listener, err := transport.ListenEarly(quicTLSConfig, quicConfig)
+	if err != nil {
+		t.Fatalf("listen early: %v", err)
+	}
+
+	s.groups.quic.Go(func() error {
+		defer zdnsutil.HandlePanic("DoQ server")
+		s.handleDOQConnections(listener, addrCache)
+		return nil
+	})
+	t.Cleanup(func() {
+		s.cancel(nil)
+		_ = listener.Close()
+		_ = transport.Close()
+		_ = udpConn.Close()
+	})
+	return s, listener.Addr().(*net.UDPAddr)
+}
+
+// TestDOQIdleConnectionReleasesAdmission pins the idle-reaping property the
+// admission cap depends on: a connection that completes the handshake and
+// then sends NOTHING must be closed by MaxIdleTimeout and release its
+// quicConnSem slot.  A server-side KeepAlivePeriod defeats exactly this —
+// the PING elicits the client's ACK, the ACK resets the idle timer, and 128
+// silent clients lock the shared DoQ/DoH3 admission semaphore.
+func TestDOQIdleConnectionReleasesAdmission(t *testing.T) {
+	// Production builder with a shortened idle timeout so reaping is
+	// observable in seconds (the keepalive clamp is min(period, idle/2), so
+	// a set KeepAlivePeriod still pins the slot at this scale).
+	s, addr := startDOQConfigTestServer(t, doqQUICConfig(2*time.Second))
+	_, _ = dialDOQ(t, addr, doqTLSConfig(nil), false)
+
+	// Admission: the accepted idle conn holds exactly one sem slot.
+	deadline := time.Now().Add(2 * time.Second)
+	for len(s.quicConnSem) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := len(s.quicConnSem); got != 1 {
+		t.Fatalf("admission slots held after handshake = %d, want 1", got)
+	}
+
+	// Idle reaping: with no traffic in either direction the server must
+	// close the conn at the negotiated idle timeout (~2s + PTO) and free
+	// the slot.  A keepalive-configured server keeps it alive indefinitely.
+	deadline = time.Now().Add(8 * time.Second)
+	for len(s.quicConnSem) == 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := len(s.quicConnSem); got != 0 {
+		t.Fatalf("idle DoQ connection still holds its admission slot 8s after handshake (slots=%d) — server keep-alive defeats MaxIdleTimeout", got)
+	}
+}
+
+// TestDOQUniStreamsRejectedAndQueriesWork pins the RFC 9250 §4.1 posture:
+// the server grants zero unidirectional streams (clients open only
+// bidirectional streams on DoQ), so a client uni-stream attempt is refused,
+// while a normal bidirectional query on the same connection is served.
+func TestDOQUniStreamsRejectedAndQueriesWork(t *testing.T) {
+	_, addr := startDOQConfigTestServer(t, doqQUICConfig(config.DefaultQUICServerIdleTimeout))
+	_, conn := dialDOQ(t, addr, doqTLSConfig(nil), false)
+
+	if uni, err := conn.OpenUniStream(); err == nil {
+		// The server advertised no uni-stream credit — a local open must
+		// fail.  If it somehow succeeded, the first write is answered with
+		// a STREAM_LIMIT_ERROR connection close; both are refusals.
+		_, _ = uni.Write([]byte{0})
+		t.Fatal("client opened a unidirectional stream — server grants uni-stream credit (memory-exhaustion surface)")
+	}
+
+	// A normal bidirectional query on the same connection still works.
+	stream, err := conn.OpenStream()
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	if _, err := stream.Write(doqQueryFrame(t, 0, dns.OpcodeQuery)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	_ = stream.Close()
+	_ = stream.SetReadDeadline(time.Now().Add(3 * time.Second))
+	resp := doqReadResponse(t, stream)
+	if resp.Rcode != dns.RcodeSuccess {
+		t.Fatalf("query rcode = %d, want NOERROR", resp.Rcode)
+	}
+}
+
+// TestDOQOversizedResponseResetsStream pins RFC 9250 §4.3.2: an oversized
+// response abandons the transaction with RESET_STREAM / DOQ_INTERNAL_ERROR —
+// returning without the reset leaves the stream open with no FIN and the
+// client hangs until its own timeout.
+func TestDOQOversizedResponseResetsStream(t *testing.T) {
+	addr := startDOQTestServer(t, doqOversizedHandler{})
+	_, conn := dialDOQ(t, addr, doqTLSConfig(nil), false)
+
+	stream, err := conn.OpenStream()
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	if _, err := stream.Write(doqQueryFrame(t, 0, dns.OpcodeQuery)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	_ = stream.Close()
+
+	_ = stream.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 1024)
+	_, rerr := stream.Read(buf)
+	var sErr *quic.StreamError
+	if !errors.As(rerr, &sErr) {
+		t.Fatalf("read after oversized response = %v, want a stream reset (RFC 9250 §4.3.2 DOQ_INTERNAL_ERROR)", rerr)
+	}
+	if sErr.ErrorCode != quic.StreamErrorCode(doq.QUICCodeInternalError) || !sErr.Remote {
+		t.Fatalf("stream error code = %d remote=%v, want remote DOQ_INTERNAL_ERROR (%d)", sErr.ErrorCode, sErr.Remote, doq.QUICCodeInternalError)
+	}
 }
 
 // TestDOQZeroMessageIDServed pins the compliant path: a query with ID=0 is

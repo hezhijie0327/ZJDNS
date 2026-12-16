@@ -93,7 +93,7 @@ func (s *Server) buildListeners(dc dnsCryptWiring) []protocol.Listener {
 		})
 	}
 
-	// ── tls family (DoT/DoQ/DoH/DoH3/DTLS + oDoH standalone) ───────────
+	// ── tls family (DoT/DoQ/DoH/DoH3/DTLS + ODoH standalone) ───────────
 	if s.tls != nil {
 		listeners = append(listeners, listenerAdapter{
 			name: "tls",

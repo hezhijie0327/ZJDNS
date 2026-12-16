@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"zjdns/internal/log"
@@ -82,6 +83,47 @@ func TestHandlePanic_Recovers(t *testing.T) {
 func TestIsValidFilePath_NonExistent(t *testing.T) {
 	if IsValidFilePath("/nonexistent/path/12345/file.txt") {
 		t.Error("non-existent file should be invalid")
+	}
+}
+
+// TestIsValidFilePath_DangerousRoots pins the platform deny-list on every
+// platform: a system tree's own directory is rejected like a file inside it
+// (the POSIX-only prefix list was vacuous against C:\... paths and let the
+// bare "/etc" through).
+func TestIsValidFilePath_DangerousRoots(t *testing.T) {
+	checked := 0
+	for _, root := range dangerousRoots {
+		if info, err := os.Stat(root); err != nil || !info.IsDir() {
+			continue // not present on this machine
+		}
+		checked++
+		if IsValidFilePath(root) {
+			t.Errorf("%s: the dangerous directory itself must be rejected", root)
+		}
+	}
+	if checked == 0 {
+		t.Skip("no dangerous root exists on this machine")
+	}
+}
+
+// TestIsUnderDir pins the directory-containment rule the deny-list uses: a
+// sibling sharing the prefix is outside the tree.
+func TestIsUnderDir(t *testing.T) {
+	parent := t.TempDir()
+	base := filepath.Join(parent, "tree")
+	if err := os.MkdirAll(filepath.Join(base, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{
+		base:                                true,
+		filepath.Join(base, "sub", "f.txt"): true,
+		filepath.Join(base, "..", "tree"):   true, // cleaned back inside
+		filepath.Join(base, "..", "other"):  false,
+		base + "-misc":                      false,
+	} {
+		if got := isUnderDir(filepath.Clean(path), base); got != want {
+			t.Errorf("isUnderDir(%q, %q) = %t, want %t", path, base, got, want)
+		}
 	}
 }
 

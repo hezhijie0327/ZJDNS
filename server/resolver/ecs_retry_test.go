@@ -57,7 +57,7 @@ func TestRemoveSUBNET(t *testing.T) {
 	}
 }
 
-// TestQueryUpstream_REFUSEDWithECSRetriesOptionless verifies RFC 7871 §7.1.2
+// TestQueryUpstream_REFUSEDWithECSRetriesOptionless verifies RFC 7871 §7.1.3
 // on the forwarding path: the first (ECS-bearing) query is REFUSED, the retry
 // is ECS-free, and the optionless answer wins.
 func TestQueryUpstream_REFUSEDWithECSRetriesOptionless(t *testing.T) {
@@ -71,7 +71,7 @@ func TestQueryUpstream_REFUSEDWithECSRetriesOptionless(t *testing.T) {
 				return nsReply(msg, dns.RcodeRefused)
 			}
 			if hasSUBNET(msg.Pseudo) {
-				t.Error("optionless retry still carries the ECS SUBNET (RFC 7871 §7.1.2)")
+				t.Error("optionless retry still carries the ECS SUBNET (RFC 7871 §7.1.3)")
 			}
 			return nsReply(msg, dns.RcodeSuccess)
 		},

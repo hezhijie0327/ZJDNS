@@ -123,7 +123,12 @@ func (s *Store) scan() error {
 	if err != nil {
 		return err
 	}
-	if sortedEnd < headerLen || sortedEnd > fi.Size() || blockCount < 0 {
+	// The block count sizes the index allocation below, so it is bounded by
+	// what the sorted region can hold — one record at least per block.
+	// Unbounded, a corrupt or tampered header made Open die in an oversized
+	// make instead of rejecting the file.
+	if sortedEnd < headerLen || sortedEnd > fi.Size() || blockCount < 0 ||
+		int64(blockCount)*recordHeaderLen > sortedEnd-headerLen {
 		return errors.New("corrupt header fields")
 	}
 

@@ -25,7 +25,7 @@ func TestSecondary_LookupKeepsADSuppression(t *testing.T) {
 
 	// Nil resolver: the cache-hit path never reaches it.
 	s := NewSecondary(mc, nil, nil)
-	qr := s.Lookup(context.Background(), name, dns.TypeA, dns.ClassINET, nil, false)
+	qr := s.Lookup(context.Background(), name, dns.TypeA, dns.ClassINET, nil)
 	if qr == nil {
 		t.Fatal("fresh cache entry expected")
 	}

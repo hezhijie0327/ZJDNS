@@ -188,7 +188,7 @@ func TestApplyToMessage_ResponseDOEcho(t *testing.T) {
 	h := &Handler{}
 
 	doMsg := new(dns.Msg)
-	h.ApplyToMessage(doMsg, MessageOptions{Security: true})
+	h.ApplyToMessage(doMsg, MessageOptions{DNSSECOK: true})
 	if !doMsg.Security {
 		t.Error("response OPT must echo the query's DO bit (RFC 3225 §3)")
 	}

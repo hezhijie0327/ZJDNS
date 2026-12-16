@@ -103,7 +103,7 @@ func launchUDPShardRuntime(t *testing.T, m *Mux, host *testHost, g *UDPGroup, bi
 
 	rt := &udpRuntime{cfg: g, conn: conn, clientSem: clientSem}
 	if g.DTLSHandler != nil {
-		rt.dtlsPL = newDTLSPacketListener(conn)
+		rt.dtlsPL = newDTLSPacketListener(conn, rt.admit, rt.release)
 	}
 	if g.ServeDNSCrypt != nil {
 		rt.dcState = &sharedDNSCryptClient{conns: make(map[addrKey]*DemuxPacketConn)}

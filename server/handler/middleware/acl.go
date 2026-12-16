@@ -6,6 +6,7 @@ import (
 	"slices"
 	"zjdns/config"
 	"zjdns/internal/log"
+	"zjdns/internal/stats"
 	"zjdns/server/handler"
 
 	"codeberg.org/miekg/dns"
@@ -52,7 +53,7 @@ func (m *ACL) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		msg := handler.BuildResponseMsg(qctx.Req)
 		msg.Rcode = dns.RcodeRefused
 		qctx.Res = msg
-		qctx.Result = "acl"
+		qctx.Result = stats.ResultACL
 		qctx.EDE = &dns.EDE{InfoCode: dns.ExtendedErrorProhibited}
 		if log.IsDebug() {
 			log.Debugf("SECURITY: ACL refused %s query for %s from %s (name=%q)",

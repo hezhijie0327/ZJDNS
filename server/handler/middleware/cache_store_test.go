@@ -78,7 +78,7 @@ func TestCacheStore_ADSuppressedFreshGate(t *testing.T) {
 			Req:              testQuery(t),
 			Qname:            "example.com.",
 			Qtype:            dns.TypeA,
-			StartTime:        time.Now().Unix(),
+			StartTime:        time.Now(),
 			Protocol:         "udp",
 			ResolutionResult: qr,
 		})
@@ -120,7 +120,7 @@ func TestCacheStore_BogusEDENotCached(t *testing.T) {
 		Req:       testQuery(t),
 		Qname:     "example.com.",
 		Qtype:     dns.TypeA,
-		StartTime: time.Now().Unix(),
+		StartTime: time.Now(),
 		Protocol:  "udp",
 		ResolutionResult: &resolver.QueryResult{
 			Answer:    []dns.RR{testARecord("192.0.2.1")},
@@ -157,7 +157,7 @@ func TestCacheStore_RRSIGsMissingNotCached(t *testing.T) {
 		Req:       testQuery(t),
 		Qname:     "example.com.",
 		Qtype:     dns.TypeA,
-		StartTime: time.Now().Unix(),
+		StartTime: time.Now(),
 		Protocol:  "udp",
 		ResolutionResult: &resolver.QueryResult{
 			Answer:    []dns.RR{testARecord("192.0.2.1")},
@@ -183,7 +183,7 @@ func TestCacheStore_NoEDECached(t *testing.T) {
 		Req:       testQuery(t),
 		Qname:     "example.com.",
 		Qtype:     dns.TypeA,
-		StartTime: time.Now().Unix(),
+		StartTime: time.Now(),
 		Protocol:  "udp",
 		ResolutionResult: &resolver.QueryResult{
 			Answer:    []dns.RR{testARecord("192.0.2.1")},
@@ -216,7 +216,7 @@ func TestCacheStore_ValidatedStickyBogusEDE(t *testing.T) {
 		Req:       testQuery(t),
 		Qname:     "example.com.",
 		Qtype:     dns.TypeA,
-		StartTime: time.Now().Unix(),
+		StartTime: time.Now(),
 		Protocol:  "udp",
 		ResolutionResult: &resolver.QueryResult{
 			Answer:    []dns.RR{testARecord("192.0.2.1")},
@@ -244,7 +244,7 @@ func TestCacheStore_UnvalidatedNoEDECached(t *testing.T) {
 		Req:       testQuery(t),
 		Qname:     "example.com.",
 		Qtype:     dns.TypeA,
-		StartTime: time.Now().Unix(),
+		StartTime: time.Now(),
 		Protocol:  "udp",
 		ResolutionResult: &resolver.QueryResult{
 			Answer:    []dns.RR{testARecord("192.0.2.1")},
@@ -284,7 +284,7 @@ func TestCacheStore_UnvalidatedBogusEDENotCached(t *testing.T) {
 				Req:       testQuery(t),
 				Qname:     "example.com.",
 				Qtype:     dns.TypeA,
-				StartTime: time.Now().Unix(),
+				StartTime: time.Now(),
 				Protocol:  "udp",
 				ResolutionResult: &resolver.QueryResult{
 					Answer:    []dns.RR{testARecord("192.0.2.1")},
@@ -315,7 +315,7 @@ func TestCacheStore_TruncatedPassthroughNotCached(t *testing.T) {
 		Req:       testQuery(t),
 		Qname:     "example.com.",
 		Qtype:     dns.TypeA,
-		StartTime: time.Now().Unix(),
+		StartTime: time.Now(),
 		Protocol:  "udp",
 		ResolutionResult: &resolver.QueryResult{
 			Answer:    []dns.RR{testARecord("192.0.2.1")}, // partial RRset — the rest never made it into the UDP datagram
@@ -353,7 +353,7 @@ func TestCacheStore_ECSVerifiedAgainstOutboundPrefix(t *testing.T) {
 			ECSOutbound: edns.OutboundECS(clientECS), // what the wire carried: /24, 192.0.2.0
 			Qname:       "example.com.",
 			Qtype:       dns.TypeA,
-			StartTime:   time.Now().Unix(),
+			StartTime:   time.Now(),
 			Protocol:    "udp",
 			ResolutionResult: &resolver.QueryResult{
 				Answer:    []dns.RR{testARecord("192.0.2.1")},
@@ -386,7 +386,7 @@ func TestCacheStore_ECSVerifiedAgainstOutboundPrefix(t *testing.T) {
 			ECSOutbound: edns.OutboundECS(clientECS),
 			Qname:       "example.com.",
 			Qtype:       dns.TypeA,
-			StartTime:   time.Now().Unix(),
+			StartTime:   time.Now(),
 			Protocol:    "udp",
 			ResolutionResult: &resolver.QueryResult{
 				Answer:    []dns.RR{testARecord("192.0.2.1")},
@@ -409,7 +409,7 @@ func TestCacheStore_ECSVerifiedAgainstOutboundPrefix(t *testing.T) {
 
 // TestCacheStore_MissRecordsRealRcode verifies the miss path records the real
 // resolution rcode into the in-memory stats journal: an NXDOMAIN must land in
-// the top-rcode3 group, not top-rcode0 (the pre-fix behaviour hardcoded
+// the nxdomain group, not noerror (the pre-fix behaviour hardcoded
 // RcodeSuccess, hiding SERVFAIL/NXDOMAIN domains from the debug journal).
 func TestCacheStore_MissRecordsRealRcode(t *testing.T) {
 	store := testStore(t)
@@ -419,7 +419,7 @@ func TestCacheStore_MissRecordsRealRcode(t *testing.T) {
 		Req:       testQuery(t),
 		Qname:     "example.com.",
 		Qtype:     dns.TypeA,
-		StartTime: time.Now().Unix(),
+		StartTime: time.Now(),
 		Protocol:  "udp",
 		ResolutionResult: &resolver.QueryResult{
 			Rcode:     dns.RcodeNameError, // NXDOMAIN
@@ -439,16 +439,16 @@ func TestCacheStore_MissRecordsRealRcode(t *testing.T) {
 	lines := store.StatsRcode()
 	var journalLine string
 	for _, line := range lines {
-		if strings.HasPrefix(line, "top-rcode3:") {
+		if strings.HasPrefix(line, "nxdomain:") {
 			journalLine = line
 			break
 		}
 	}
 	if journalLine == "" {
-		t.Fatalf("no top-rcode3 journal line in StatsRcode(): %v", lines)
+		t.Fatalf("no nxdomain journal line in StatsRcode(): %v", lines)
 	}
 	if !strings.Contains(journalLine, "example.com.=1") {
-		t.Errorf("top-rcode3 line = %q, want it to contain example.com.=1", journalLine)
+		t.Errorf("nxdomain line = %q, want it to contain example.com.=1", journalLine)
 	}
 }
 
@@ -481,5 +481,49 @@ func TestBuildError_EDETextCarriesUpstreamHint(t *testing.T) {
 	}
 	if qctx.EDE.ExtraText != hint {
 		t.Fatalf("EDE text = %q, want the upstream hint", qctx.EDE.ExtraText)
+	}
+}
+
+// TestFreshResponse_CompactRestoredNonCO pins RFC 9824 §5.1 on the miss
+// path: a compact-restored NXDOMAIN may be shown as NXDOMAIN only to
+// clients that signaled the Compact Answers OK bit — everyone else gets
+// the rcode reset to NOERROR (the NSEC/NXNAME proof stays in the answer).
+func TestFreshResponse_CompactRestoredNonCO(t *testing.T) {
+	store := testStore(t)
+	defer func() { _ = store.Close() }()
+
+	qr := &resolver.QueryResult{
+		Authority:       []dns.RR{&dns.NSEC{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}}},
+		Rcode:           dns.RcodeNameError,
+		CompactRestored: true,
+		Cacheable:       true,
+	}
+
+	// DO=1 clients: the RFC 4035 §3.2.1 serve filter keeps DNSSEC proofs,
+	// so the NXNAME NSEC stays visible in both responses.
+	build := func(co bool) *dns.Msg {
+		qctx := initQuestion(&handler.QueryContext{
+			Req:                   testQuery(t),
+			Qname:                 "example.com.",
+			Qtype:                 dns.TypeA,
+			Protocol:              "udp",
+			ClientRequestedDNSSEC: true,
+			ResolutionResult:      qr,
+		})
+		qctx.Req.CompactAnswers = co
+		return buildFreshResponse(qctx, qr, store, nil)
+	}
+
+	nonCO := build(false)
+	if nonCO.Rcode != dns.RcodeSuccess {
+		t.Errorf("non-CO client rcode = %s, want NOERROR (RFC 9824 §5.1 rcode reset)", dns.RcodeToString[nonCO.Rcode])
+	}
+	if len(nonCO.Ns) == 0 {
+		t.Error("non-CO client must still receive the NXNAME NSEC proof in the authority section")
+	}
+
+	co := build(true)
+	if co.Rcode != dns.RcodeNameError {
+		t.Errorf("CO client rcode = %s, want NXDOMAIN (compact answer shown as-is)", dns.RcodeToString[co.Rcode])
 	}
 }

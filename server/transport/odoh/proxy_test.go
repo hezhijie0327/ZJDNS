@@ -69,9 +69,9 @@ func TestExecuteViaSOCKS5(t *testing.T) {
 	}
 }
 
-// TestExecuteODOH3ViaSOCKS5 pins the odoh3 (HTTP/3 family) proxy path: the
+// TestExecuteODoH3ViaSOCKS5 pins the odoh3 (HTTP/3 family) proxy path: the
 // QUIC connections dial through the proxy's UDP ASSOCIATE relay.
-func TestExecuteODOH3ViaSOCKS5(t *testing.T) {
+func TestExecuteODoH3ViaSOCKS5(t *testing.T) {
 	stub := newODoHTargetStub(t)
 	addr := newODoHH3Server(t, stub.mux())
 	proxy := testsocks5.Start(t)
@@ -105,7 +105,7 @@ func TestExecuteODOH3ViaSOCKS5(t *testing.T) {
 	msg := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
 	out, err := c.Execute(context.Background(), msg, &config.UpstreamServer{
 		Address:       "https://" + addr + "/dns-query",
-		Protocol:      config.ProtoODOH3,
+		Protocol:      config.ProtoODoH3,
 		SkipTLSVerify: true,
 		Proxy:         proxy.Addr(),
 	})

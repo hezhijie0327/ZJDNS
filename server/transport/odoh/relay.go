@@ -62,13 +62,27 @@ func expandODoHRelay(tmpl string, targetURL *url.URL) (*url.URL, error) {
 		}
 		var parts []string
 		for v := range strings.SplitSeq(group, ",") {
+			// RFC 6570 §1.5: values are pct-encoded outside the unreserved
+			// set — QueryEscape in the form-style query expansion (§3.2.7),
+			// PathEscape in the simple string expansion (§3.2.1, the ":"
+			// of a host:port stays a legal path-segment character, RFC 3986
+			// §3.3).  targetpath keeps its leading slash, which §3.2.1
+			// encodes as %2F.  The de-facto interop form is the query form:
+			// routedns, dnscrypt-proxy and ZJDNS's own relay all parse it
+			// exclusively.
+			var value string
 			switch v {
 			case "targethost":
-				parts = append(parts, "targethost="+url.QueryEscape(targetHost))
+				value = targetHost
 			case "targetpath":
-				parts = append(parts, "targetpath="+url.QueryEscape(targetPath))
+				value = targetPath
 			default:
 				return nil, fmt.Errorf("unsupported variable %q (want targethost, targetpath)", v)
+			}
+			if queryForm {
+				parts = append(parts, v+"="+url.QueryEscape(value))
+			} else {
+				parts = append(parts, url.PathEscape(value))
 			}
 		}
 		if queryForm {

@@ -1,4 +1,4 @@
-// The oDoH relay role (RFC 9230 §4.1, §4.3): forwards sealed queries to
+// The ODoH relay role (RFC 9230 §4.1, §4.3): forwards sealed queries to
 // their target without ever seeing the plaintext.  Routing arrives entirely
 // in the URL query: targethost / targetpath name the target this relay
 // forwards to.
@@ -20,9 +20,9 @@ import (
 	"strconv"
 	"strings"
 	"zjdns/config"
+	"zjdns/internal/hostresolve"
 	"zjdns/internal/log"
 	"zjdns/internal/odoh"
-	"zjdns/internal/resolv"
 )
 
 // relayTarget is the validated routing of one relay request, parsed once
@@ -84,7 +84,7 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 		s.rejectRelay(w, http.StatusMethodNotAllowed, proxyStatusRequestError, "only POST is allowed")
 		return
 	}
-	if !odoh.IsMediaType(r.Header.Get("Content-Type"), config.MimeTypeODOH) {
+	if !odoh.IsMediaType(r.Header.Get("Content-Type"), config.MimeTypeODoH) {
 		s.rejectRelay(w, http.StatusUnsupportedMediaType, proxyStatusRequestError, "only contentType oblivious-dns-message allowed")
 		return
 	}
@@ -93,7 +93,7 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 		status, msg := http.StatusBadRequest, "invalid targethost or targetpath"
 		if errors.Is(err, errHopLoop) {
 			// 508 Loop Detected — the request names this relay as its own
-			// target, which an oDoH chain must never do.
+			// target, which an ODoH chain must never do.
 			status, msg = http.StatusLoopDetected, "routing loop detected"
 		}
 		s.rejectRelay(w, status, proxyStatusRequestError, msg)
@@ -127,7 +127,7 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 	dialIP, err := s.resolveTarget(r.Context(), target.name, f)
 	if err != nil {
 		if log.IsDebug() {
-			log.Debugf("TLS: oDoH relay target %s denied: %v", target.host, err)
+			log.Debugf("TLS: ODoH relay target %s denied: %v", target.host, err)
 		}
 		if errors.Is(err, errTargetDenied) {
 			s.rejectRelay(w, http.StatusForbidden, proxyStatusRequestDenied, "target denied by relay policy")
@@ -137,7 +137,7 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 		return
 	}
 	next := &url.URL{Scheme: "https", Host: net.JoinHostPort(dialIP.String(), strconv.Itoa(target.port)), Path: target.path}
-	//nolint:gosec // G704: forwarding to the client-named target IS the oDoH relay contract (RFC 9230 §4.1); the URL host is the relay-validated address, the hostname rides the dial context for certificate verification, and the payload is HPKE ciphertext this relay cannot read.
+	//nolint:gosec // G704: forwarding to the client-named target IS the ODoH relay contract (RFC 9230 §4.1); the URL host is the relay-validated address, the hostname rides the dial context for certificate verification, and the payload is HPKE ciphertext this relay cannot read.
 	// targetName is the bare hostname — a port-suffixed name breaks the
 	// handshake.
 	req, err := http.NewRequestWithContext(relayTargetContext(r.Context(), target.name), http.MethodPost, next.String(), bytes.NewReader(body))
@@ -145,8 +145,8 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 		s.rejectRelay(w, http.StatusBadRequest, proxyStatusRequestError, "invalid targethost or targetpath")
 		return
 	}
-	req.Header.Set("Content-Type", config.MimeTypeODOH)
-	req.Header.Set("Accept", config.MimeTypeODOH)
+	req.Header.Set("Content-Type", config.MimeTypeODoH)
+	req.Header.Set("Accept", config.MimeTypeODoH)
 	req.Header.Set("Cache-Control", relayCacheControl)
 	req.Header.Set("User-Agent", config.DefaultProjectName+"/"+config.DefaultVersion)
 
@@ -154,7 +154,7 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 	resp, err := f.relayClient.Do(req)
 	if err != nil {
 		if log.IsDebug() {
-			log.Debugf("TLS: oDoH relay forward to %s failed: %v", next.Host, err)
+			log.Debugf("TLS: ODoH relay forward to %s failed: %v", next.Host, err)
 		}
 		if errors.Is(err, errTargetDenied) {
 			s.rejectRelay(w, http.StatusForbidden, proxyStatusRequestDenied, "target denied by relay policy")
@@ -167,9 +167,9 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 
 	// RFC 9230 §4.3: the target's status reaches the client unmodified — a
 	// 401 from a rotated target key must trigger a config refetch — and
-	// successful responses carry the oDoH media type.
+	// successful responses carry the ODoH media type.
 	proxyStatus := "received-status=" + strconv.Itoa(resp.StatusCode)
-	if !odoh.IsMediaType(resp.Header.Get("Content-Type"), config.MimeTypeODOH) {
+	if !odoh.IsMediaType(resp.Header.Get("Content-Type"), config.MimeTypeODoH) {
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			s.rejectRelay(w, http.StatusBadGateway, proxyStatusResponseError, "target response missing oblivious content type")
 			return
@@ -181,7 +181,7 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 		return
 	}
 	h := w.Header()
-	h.Set("Content-Type", config.MimeTypeODOH)
+	h.Set("Content-Type", config.MimeTypeODoH)
 	h.Set("Cache-Control", relayCacheControl)
 	h.Set("Proxy-Status", proxyStatus)
 	w.WriteHeader(resp.StatusCode)
@@ -261,7 +261,7 @@ func (s *Service) dialRelay(f *familyState, ctx context.Context, network, addr s
 	if err := denyNonPublic(ctx, addr, f.relayTargets); err != nil {
 		return nil, err
 	}
-	return resolv.Default.DialContext(ctx, network, addr, relayDialer)
+	return hostresolve.Default.DialContext(ctx, network, addr, relayDialer)
 }
 
 // denyNonPublic rejects addr when it is, or resolves to, a denied target:
@@ -278,7 +278,7 @@ func denyNonPublic(ctx context.Context, addr string, targets *config.CompiledRel
 		}
 		return nil
 	}
-	ips, err := resolv.Default.LookupHost(ctx, host)
+	ips, err := hostresolve.Default.LookupHost(ctx, host)
 	if err != nil {
 		return err
 	}
@@ -310,7 +310,7 @@ func (s *Service) resolveTarget(ctx context.Context, name string, f *familyState
 		}
 		return ip, nil
 	}
-	ips, err := resolv.Default.LookupHost(ctx, name)
+	ips, err := hostresolve.Default.LookupHost(ctx, name)
 	if err != nil {
 		return netip.Addr{}, fmt.Errorf("resolving target %s: %w", name, err)
 	}
@@ -330,9 +330,10 @@ func (s *Service) resolveTarget(ctx context.Context, name string, f *familyState
 
 // parseRelayTarget validates the routing query of a relay request: exactly
 // the targethost and targetpath parameters — unknown names, empty segments
-// (a trailing "&"), and percent-encoded parameter names are rejected as the
-// non-conforming client they are; a REPEATED parameter passes with the last
-// value winning (deterministic, and the winner still passes parseHopHost) (the template contract is {?targethost,targetpath}, RFC
+// (a trailing "&"), percent-encoded parameter names, and REPEATED
+// parameters (any pair count other than two) are rejected as the
+// non-conforming client they are — each template variable must appear
+// exactly once (the template contract is {?targethost,targetpath}, RFC
 // 9230 §4.1; url.ParseQuery's leniency toward malformed pairs is not
 // honored).  self is the authority the client used to reach this relay — a
 // request naming it again is a loop.  The routing is parsed once into the

@@ -161,7 +161,7 @@ func TestFindChainStep_DNAMESynthesis(t *testing.T) {
 // dropped en route): the client-visible chain must contain the synthesized
 // CNAME plus the followed target's answer.
 func TestResolveInner_BareDNAMESynthesizesCNAME(t *testing.T) {
-	rootHintsOnce.Do(func() {})
+	rootHintsLoaded = true
 	oldHints := rootHints
 	rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 	t.Cleanup(func() { rootHints = oldHints })
@@ -238,7 +238,7 @@ func TestResolveInner_BareDNAMESynthesizesCNAME(t *testing.T) {
 		recursive: &Recursive{delegations: lrumap.New[string, *delegationEntry](64)},
 	}
 	r.recursive.resolver = r
-	c := &CNAME{resolver: r}
+	c := &Chaser{resolver: r}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -271,7 +271,7 @@ func TestResolveInner_BareDNAMESynthesizesCNAME(t *testing.T) {
 func TestResolveInner_DNAMEOverflowYXDOMAIN(t *testing.T) {
 	// 253 string bytes + the "a." prefix → 256 wire octets, one past the limit.
 	longTarget := strings.Repeat("t", 63) + "." + strings.Repeat("u", 62) + "." + strings.Repeat("v", 62) + "." + strings.Repeat("w", 62) + "."
-	rootHintsOnce.Do(func() {})
+	rootHintsLoaded = true
 	oldHints := rootHints
 	rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 	t.Cleanup(func() { rootHints = oldHints })
@@ -312,7 +312,7 @@ func TestResolveInner_DNAMEOverflowYXDOMAIN(t *testing.T) {
 		recursive: &Recursive{delegations: lrumap.New[string, *delegationEntry](64)},
 	}
 	r.recursive.resolver = r
-	c := &CNAME{resolver: r}
+	c := &Chaser{resolver: r}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -356,7 +356,7 @@ func TestProcessAnswerWithDNSSEC_CDBitServesBogus(t *testing.T) {
 
 	// CD=0: enforce turns the bogus answer into an error (SERVFAIL upstream).
 	validated := false
-	termRes := r.processAnswerWithDNSSEC(context.Background(), response, nil, q, "example.com.", nil, false, chain, &validated, ecsResponse, 0)
+	termRes := r.processAnswerWithDNSSEC(context.Background(), response, nil, q, "example.com.", nil, false, false, chain, &validated, ecsResponse, 0)
 	if termRes == nil || termRes.Err == nil {
 		t.Fatal("CD=0 enforce must fail closed on a bogus answer")
 	}
@@ -369,7 +369,7 @@ func TestProcessAnswerWithDNSSEC_CDBitServesBogus(t *testing.T) {
 	qcd := q
 	qcd.CD = true
 	validated2 := false
-	termRes = r.processAnswerWithDNSSEC(context.Background(), response2, nil, qcd, "example.com.", nil, false, chain2, &validated2, ecsResponse, 0)
+	termRes = r.processAnswerWithDNSSEC(context.Background(), response2, nil, qcd, "example.com.", nil, false, false, chain2, &validated2, ecsResponse, 0)
 	if termRes == nil {
 		t.Fatal("CD=1 must produce a terminal result")
 	}

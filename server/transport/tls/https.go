@@ -9,8 +9,8 @@ import (
 	"strings"
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
+	"zjdns/internal/hostresolve"
 	"zjdns/internal/log"
-	"zjdns/internal/resolv"
 	odohclient "zjdns/server/transport/odoh"
 
 	"codeberg.org/miekg/dns"
@@ -114,7 +114,7 @@ func transportKey(host, serverName string, skipVerify bool, proxyURL string) str
 }
 
 // shouldRetryHTTP checks whether an HTTP/2 error warrants recreating the
-// client and retrying — the shared policy lives with the oDoH hop transports
+// client and retrying — the shared policy lives with the ODoH hop transports
 // (odoh.ShouldRetryHTTP), which this package also feeds as the TLS-family
 // retryable predicate.
 func shouldRetryHTTP(err error) bool {
@@ -153,7 +153,7 @@ func (c *Client) createDOHClient(host, serverName string, skipVerify bool, proxy
 		}
 	} else {
 		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := resolv.Default.DialContext(ctx, network, addr, &net.Dialer{})
+			conn, err := hostresolve.Default.DialContext(ctx, network, addr, &net.Dialer{})
 			if err != nil {
 				return nil, err
 			}

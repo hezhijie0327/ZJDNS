@@ -111,6 +111,11 @@ func generateSelfSignedSMCerts(domain string) (signCert, encCert tlcp.Certificat
 
 	encTmpl := serverTemplate(caCert.NotAfter)
 	encTmpl.SerialNumber = encSerial
+	// GB/T 38636-2020 dual-certificate profile: the enc cert carries the
+	// key-encipherment/data-encipherment bits — a strict peer validating
+	// the encryption certificate's key usage rejects a signature-only cert
+	// (gotlcp does not enforce KU, so only strict third-party peers see it).
+	encTmpl.KeyUsage = smx509.KeyUsageKeyEncipherment | smx509.KeyUsageDataEncipherment
 	encDER, err := smx509.CreateCertificate(rand.Reader, encTmpl, caCert, &encKey.PublicKey, caKey)
 	if err != nil {
 		err = fmt.Errorf("create enc cert: %w", err)

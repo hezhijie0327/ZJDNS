@@ -1,4 +1,4 @@
-// The oDoH target role: decrypt the sealed query, resolve it through the
+// The ODoH target role: decrypt the sealed query, resolve it through the
 // DNS pipeline, and encrypt the answer under the query's HPKE context.
 
 package odoh
@@ -18,7 +18,7 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
-// serveTargetQuery handles an oDoH target exchange: validate the HTTP
+// serveTargetQuery handles an ODoH target exchange: validate the HTTP
 // envelope (RFC 9230 §4.1), decrypt the query under the service's key ring,
 // resolve it through the middleware chain, and encrypt the answer under the
 // query's HPKE context (§8).  DNS failures (SERVFAIL etc.) stay inside the
@@ -30,9 +30,9 @@ func (s *Service) serveTargetQuery(w http.ResponseWriter, r *http.Request, f *fa
 		http.Error(w, "only POST is allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	// RFC 9230 §4.1: the target validates the oDoH media type strictly —
+	// RFC 9230 §4.1: the target validates the ODoH media type strictly —
 	// case and parameters tolerated, suffix extensions rejected.
-	if ct := r.Header.Get("Content-Type"); !odoh.IsMediaType(ct, config.MimeTypeODOH) {
+	if ct := r.Header.Get("Content-Type"); !odoh.IsMediaType(ct, config.MimeTypeODoH) {
 		http.Error(w, "only contentType oblivious-dns-message allowed", http.StatusUnsupportedMediaType)
 		return
 	}
@@ -55,13 +55,13 @@ func (s *Service) serveTargetQuery(w http.ResponseWriter, r *http.Request, f *fa
 	}
 	if err != nil {
 		if log.IsDebug() {
-			log.Debugf("TLS: oDoH decrypt failed from %s: %v", r.RemoteAddr, err)
+			log.Debugf("TLS: ODoH decrypt failed from %s: %v", r.RemoteAddr, err)
 		}
 		http.Error(w, "error while decrypting oblivious query", http.StatusBadRequest)
 		return
 	}
 	// The fork-style Msg.Data carries the 2-byte length prefix — rebuild it
-	// around the bare oDoH plaintext before Unpack (same convention as the
+	// around the bare ODoH plaintext before Unpack (same convention as the
 	// TCP frame path).
 	req := new(dns.Msg)
 	req.Data = make([]byte, 0, dns.MsgPrefixSize+len(plain.DNSMessage))
@@ -101,15 +101,15 @@ func (s *Service) serveTargetQuery(w http.ResponseWriter, r *http.Request, f *fa
 	sealed, err := replyCtx.SealResponse(response.Data[dns.MsgPrefixSize:])
 	if err != nil {
 		if log.IsDebug() {
-			log.Debugf("TLS: oDoH seal response failed for %s: %v", r.URL.String(), err)
+			log.Debugf("TLS: ODoH seal response failed for %s: %v", r.URL.String(), err)
 		}
 		http.Error(w, "failed to encrypt oblivious response", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", config.MimeTypeODOH)
+	w.Header().Set("Content-Type", config.MimeTypeODoH)
 	// Encrypted with ephemeral key material — no intermediary may cache it
 	// (RFC 9230 §4.1).
 	w.Header().Set("Cache-Control", "no-store")
-	//nolint:gosec // G705: oDoH wire format, not user-facing HTML
+	//nolint:gosec // G705: ODoH wire format, not user-facing HTML
 	_, _ = w.Write(sealed.Marshal())
 }

@@ -150,6 +150,7 @@ func (s *Server) handleDTLCPConnections(l *dtlcpListener) {
 	// dispatcher must accept any record the client can send (RFC 8094
 	// framing allows 65535; DTLS reads 8192) — a 1232-byte buffer silently
 	// drops larger DTLCP datagrams at the socket read.
+	var acceptStreak zdnsutil.AcceptStreak
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -167,13 +168,7 @@ func (s *Server) handleDTLCPConnections(l *dtlcpListener) {
 			default:
 			}
 			backoff := config.DefaultAcceptRetryDelay
-			if zdnsutil.IsTemporaryError(err) {
-				if log.IsDebug() {
-					log.Debugf("TLCP: DTLCP accept failed (temporary): %v", err)
-				}
-			} else {
-				log.Warnf("TLCP: DTLCP accept failed: %v", err)
-			}
+			acceptStreak.Failure("TLCP", "DTLCP accept", err)
 			timer := time.NewTimer(backoff)
 			select {
 			case <-timer.C:
@@ -183,6 +178,7 @@ func (s *Server) handleDTLCPConnections(l *dtlcpListener) {
 			}
 			continue
 		}
+		acceptStreak.Success()
 
 		key := newDTLCPAddrKey(src)
 		l.mu.Lock()
@@ -296,10 +292,12 @@ func (s *Server) serveDTLCPClient(cfg *dtlcp.Config, dc *shared.DemuxPacketConn,
 	})
 }
 
-// sendDTLCPResponse packs and writes a DTLCP response with 2-byte length prefix.
-// Returns true to continue the connection loop, false to close the connection.
-// The response is always returned to the pool (defer-protected).
-func (s *Server) sendDTLCPResponse(conn net.Conn, response *dns.Msg) bool {
+// sendDTLCPResponse writes a DTLCP response in the framing the query used:
+// RFC 1035 §4.2.2 length-prefixed, or bare when the query was bare (the
+// RFC 8094 §3.3 mirror rule).  Returns true to continue the connection
+// loop, false to close the connection.  The response is always returned to
+// the pool (defer-protected).
+func (s *Server) sendDTLCPResponse(conn net.Conn, response *dns.Msg, framed bool) bool {
 	// The per-connection loop only refreshes the READ deadline; the write
 	// deadline was set once at accept time and would expire mid-conversation
 	// for any connection alive longer than the idle timeout. Refresh it per
@@ -316,7 +314,10 @@ func (s *Server) sendDTLCPResponse(conn net.Conn, response *dns.Msg) bool {
 	defer pool.DefaultMessage.Put(response)
 
 	safeMax := config.DefaultPMTU - config.DTLSDNSOverhead - zdnsutil.DNSFramePrefixLen
-	return zdnsutil.WriteDTLSFrame(conn, response, safeMax, config.MaxDNSMessageSize, "TLCP: DTLCP")
+	if framed {
+		return zdnsutil.WriteDTLSFrame(conn, response, safeMax, config.MaxDNSMessageSize, "TLCP: DTLCP")
+	}
+	return shared.WriteBareDTLSFrame(conn, response, safeMax, config.MaxDNSMessageSize, "TLCP: DTLCP")
 }
 
 // Close shuts down the listener: close every client queue (unblocking

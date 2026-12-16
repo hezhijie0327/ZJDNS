@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 	zdnsutil "zjdns/internal/dnsutil"
-	"zjdns/internal/resolv"
+	"zjdns/internal/hostresolve"
 )
 
 // ---------------------------------------------------------------------------
@@ -250,7 +250,7 @@ func (d *Dialer) DialUDP(ctx context.Context, targetAddr string) (net.Conn, erro
 	// Note: the SOCKS5 UDP header carries the resolved IP instead of the
 	// domain — standard proxies are indifferent; only proxies that resolve
 	// targets themselves see a change.
-	udpAddr, err := resolv.Default.ResolveUDPAddr(ctx, targetAddr)
+	udpAddr, err := hostresolve.Default.ResolveUDPAddr(ctx, targetAddr)
 	if err != nil {
 		_ = fresh.Close()
 		return nil, fmt.Errorf("resolve target %s: %w", targetAddr, err)
@@ -286,7 +286,10 @@ func (c *socks5PacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) 
 
 	dg, srcAddr, err := parseDatagram((*buf)[:nr])
 	if err != nil {
-		return 0, nil, fmt.Errorf("parse UDP datagram: %w", err)
+		// The datagram is consumed — the caller can only skip it (the DNS
+		// consumer loop discards strays; a DTLCP record layer treats the
+		// non-net.Error sentinel as fatal, same as the wrapped form).
+		return 0, nil, ErrSOCKS5Datagram
 	}
 	// The datagram is already consumed from the socket; copy the prefix that
 	// fits (net.UDPConn truncation semantics) rather than dropping it — a
@@ -378,7 +381,7 @@ func (c *socks5UDPConn) Read(p []byte) (n int, err error) {
 
 	dg, _, err := parseDatagram((*buf)[:nr])
 	if err != nil {
-		return 0, fmt.Errorf("parse datagram: %w", err)
+		return 0, ErrSOCKS5Datagram
 	}
 	// Copy the prefix that fits (net.UDPConn truncation semantics); the
 	// datagram is already consumed and cannot be retried.

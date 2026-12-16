@@ -2,6 +2,7 @@ package dnscert
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 	"time"
 
@@ -162,5 +163,22 @@ func TestNewPQCertDerivesFromSigningSeed(t *testing.T) {
 	}
 	if bytes.Equal(pqA.PqPublicKey, pqLaterWindow.PqPublicKey) {
 		t.Fatal("a different ts_start must derive a different PQ keypair")
+	}
+}
+
+// TestNewCertRejectsReservedClientMagic: a resolver public key whose first 8
+// bytes are the anonymized-relay magic would make every classical query look
+// like a relay frame — the mint refuses it with the cause instead of signing
+// a certificate that can never decrypt.
+func TestNewCertRejectsReservedClientMagic(t *testing.T) {
+	rc, err := GenerateResolverConfig("example.com", nil)
+	if err != nil {
+		t.Fatalf("GenerateResolverConfig: %v", err)
+	}
+	pk := make([]byte, dnscryptcrypto.KeySize)
+	copy(pk[:dnscryptcrypto.ClientMagicSize], dnscryptcrypto.AnonymizedMagic[:dnscryptcrypto.ClientMagicSize])
+	rc.ResolverPk = dnscryptcrypto.HexEncodeKey(pk)
+	if _, err := rc.NewCert(1, 2); !errors.Is(err, dnscryptcrypto.ErrClientMagicReserved) {
+		t.Fatalf("err = %v, want ErrClientMagicReserved", err)
 	}
 }

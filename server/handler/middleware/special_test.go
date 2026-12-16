@@ -122,10 +122,26 @@ func TestSpecialDomain_Negative(t *testing.T) {
 		if qctx.Res == nil || qctx.Res.Rcode != dns.RcodeNameError {
 			t.Errorf("%s: rcode = %v, want NXDOMAIN (RFC 6761)", name, qctx.Res)
 		}
-		if qctx.Res != nil && qctx.Res.Authoritative {
-			t.Errorf("%s: NXDOMAIN must not carry AA (cache-resolver denial, not authority)", name)
+		// RFC 6303 §3: the resolver answers these zones authoritatively, and
+		// RFC 2308 §2.1.1/§3: the SOA in the authority section is what makes
+		// the denial negatively cacheable downstream.
+		if qctx.Res != nil && !qctx.Res.Authoritative {
+			t.Errorf("%s: NXDOMAIN must carry AA (RFC 6303 §3 authoritative denial)", name)
+		}
+		if qctx.Res != nil && !hasSOA(qctx.Res.Ns) {
+			t.Errorf("%s: NXDOMAIN must carry an SOA for negative caching (RFC 2308 §2.1.1)", name)
 		}
 	}
+}
+
+// hasSOA reports whether the section contains an SOA record.
+func hasSOA(section []dns.RR) bool {
+	for _, rr := range section {
+		if dns.RRToType(rr) == dns.TypeSOA {
+			return true
+		}
+	}
+	return false
 }
 
 // TestSpecialDomain_RFC6303Zones verifies the locally served zones of

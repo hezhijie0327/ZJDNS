@@ -354,3 +354,49 @@ func TestRemoteClientIP_TypedAddresses(t *testing.T) {
 		})
 	}
 }
+
+// TestServfailWire pins the header-only SERVFAIL wire built on pack failure
+// (A6-13): ID, QR=1, opcode and RD echoed from the request, RCODE=SERVFAIL,
+// no sections — a dropped answer would make the client retransmit to its
+// timeout instead of learning the server failed.
+func TestServfailWire(t *testing.T) {
+	req := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
+	req.ID = 0x1234
+	req.RecursionDesired = true
+	if err := req.Pack(); err != nil {
+		t.Fatal(err)
+	}
+
+	m := servfailWire(req)
+	if len(m.Data) < dns.MsgPrefixSize+dns.MsgHeaderSize {
+		t.Fatalf("servfail wire = %d bytes, want prefix + header", len(m.Data))
+	}
+	h := m.Data[dns.MsgPrefixSize:]
+	if got := binary.BigEndian.Uint16(h); got != 0x1234 {
+		t.Errorf("ID = %x, want echoed 0x1234", got)
+	}
+	bits := binary.BigEndian.Uint16(h[2:])
+	if bits&0x8000 == 0 {
+		t.Errorf("QR not set")
+	}
+	if got := (bits >> 11) & 0xF; got != uint16(dns.OpcodeQuery) {
+		t.Errorf("opcode = %d, want echoed %d", got, dns.OpcodeQuery)
+	}
+	if bits&0x0100 == 0 {
+		t.Errorf("RD not echoed")
+	}
+	if got := bits & 0xF; got != uint16(dns.RcodeServerFailure) {
+		t.Errorf("rcode = %d, want SERVFAIL (%d)", got, dns.RcodeServerFailure)
+	}
+	if qd := binary.BigEndian.Uint16(h[4:6]); qd != 0 {
+		t.Errorf("QDCOUNT = %d, want 0 (header only)", qd)
+	}
+	// The wire parses back as a valid DNS message.
+	msg := &dns.Msg{Data: m.Data}
+	if err := msg.Unpack(); err != nil {
+		t.Errorf("unpack servfail wire: %v", err)
+	}
+	if !msg.Response || msg.Rcode != dns.RcodeServerFailure {
+		t.Errorf("unpacked response flag/rcode = %v/%d, want true/2", msg.Response, msg.Rcode)
+	}
+}

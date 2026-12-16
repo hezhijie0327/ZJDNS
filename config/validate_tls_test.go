@@ -17,7 +17,7 @@ func TestValidateListeners_NoCertWithTLSFamily(t *testing.T) {
 		"https": ProtoHTTPS,
 		"http3": ProtoHTTP3,
 		"dtls":  ProtoDTLS,
-		"odoh":  ProtoODOH,
+		"odoh":  ProtoODoH,
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := &ServerConfig{}

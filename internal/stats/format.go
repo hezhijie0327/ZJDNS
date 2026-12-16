@@ -2,8 +2,11 @@ package stats
 
 import (
 	"fmt"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 	"zjdns/internal/topk"
 )
 
@@ -15,19 +18,28 @@ type statsMetric struct {
 	pct   float64
 }
 
+// rcodeMnemonics are the RFC 1035 §4.1.1 RCODE mnemonics for the standard
+// codes 0-5, lowercase for the stats output; everything beyond refused
+// renders as "other".
+var rcodeMnemonics = [6]string{"noerror", "formerr", "servfail", "nxdomain", "notimp", "refused"}
+
+// rcodeMnemonic maps a journal RCODE bucket to its stats label.
+func rcodeMnemonic(rcode int) string {
+	if rcode >= 0 && rcode < len(rcodeMnemonics) {
+		return rcodeMnemonics[rcode]
+	}
+	return "other"
+}
+
 // FormatLines returns aggregated query statistics as formatted TXT records:
-// the totals, result classes, rcodes, transport protocols, and DNSSEC
-// validation classes, zero-count entries omitted.  entryCount (the cache's
-// entry count) is passed through by the caller.
+// the totals with a latency summary, result classes, rcodes, transport
+// protocols, and DNSSEC validation classes, zero-count entries omitted.
+// The result and protocol lines each sum to total by construction (Other
+// included).  entryCount (the cache's entry count) is passed through by the
+// caller.
 func (m *Journal) FormatLines(entryCount int64) []string {
 	snap := m.Snapshot(entryCount)
 	total := snap.Total
-	totalMS := snap.TotalMS
-
-	var avgMs float64
-	if total > 0 {
-		avgMs = float64(totalMS) / float64(total)
-	}
 
 	// Percentages relative to total (DNSSEC rows relative to the validated
 	// subset).
@@ -37,15 +49,18 @@ func (m *Journal) FormatLines(entryCount int64) []string {
 		}
 		return float64(v) / float64(total) * 100
 	}
-	hitR, missR, staleR, zoneR := pct(snap.Hits), pct(snap.Misses), pct(snap.Stales), pct(snap.Zones)
-	blockedR, badcookieR, errorR := pct(snap.Blocked), pct(snap.Badcookie), pct(snap.Errors)
-	noerrR, formerrR, servfailR := pct(snap.Noerr), pct(snap.Formerr), pct(snap.Servfail)
-	nxR, nimpR, refR, otherR := pct(snap.NXDomain), pct(snap.Notimp), pct(snap.Refused), pct(snap.Other)
-	udpR, tcpR, tlsR, quicR := pct(snap.UDP), pct(snap.TCP), pct(snap.TLS), pct(snap.QUIC)
-	httpsR, http3R, dtlsR := pct(snap.HTTPS), pct(snap.HTTP3), pct(snap.DTLS)
-	dnscryptR, dnscryptTCPR, tlcpR, httpTLCPR, dtlcpR := pct(snap.DNSCrypt), pct(snap.DNSCryptTCP), pct(snap.TLCP), pct(snap.HTTPTLCP), pct(snap.DTLCP)
+
+	// Latency summary: avg exact in the histogram's microsecond unit; the
+	// percentiles as the upper bound of the bucket whose cumulative count
+	// first reaches the rank — the bound is the honest resolution, no
+	// interpolation.
+	avgUS := int64(0)
+	if total > 0 {
+		avgUS = int64(math.Round(float64(snap.TotalElapsedUS) / float64(total)))
+	}
+	p50US, p50Overflow := percentileBound(&snap.Latency, total, 50)
+	p99US, p99Overflow := percentileBound(&snap.Latency, total, 99)
 	dnssecTotal := snap.Secure + snap.Insecure + snap.Bogus
-	poisonedR := pct(snap.Poisoned)
 	var dnssecR, dnssecIR, dnssecBR float64
 	if dnssecTotal > 0 {
 		dt := float64(dnssecTotal)
@@ -55,39 +70,46 @@ func (m *Journal) FormatLines(entryCount int64) []string {
 	}
 
 	out := make([]string, 0, 7)
-	out = append(out, fmt.Sprintf("entries=%d total=%d avg=%.1fms",
-		snap.Entries, total, avgMs))
+	out = append(out, fmt.Sprintf("entries=%d total=%d avg=%s p50<=%s p99<=%s uptime=%ds",
+		snap.Entries, total, formatUS(avgUS),
+		percentileLabel(p50US, p50Overflow), percentileLabel(p99US, p99Overflow),
+		int64(snap.Uptime/time.Second)))
 
-	// Results — omit zero-count entries.  "any" (RFC 8482) and "acl"
-	// (REFUSED) are explicit result classes so the buckets sum to total.
+	// Results — omit zero-count entries.  Every class plus "other" renders,
+	// so the line always sums to total.
 	if s := formatStatsLine(
-		statsMetric{"hit", snap.Hits, hitR}, statsMetric{"miss", snap.Misses, missR},
-		statsMetric{"stale", snap.Stales, staleR}, statsMetric{"zone", snap.Zones, zoneR},
-		statsMetric{"any", snap.Any, pct(snap.Any)}, statsMetric{"acl", snap.ACL, pct(snap.ACL)},
-		statsMetric{"blocked", snap.Blocked, blockedR}, statsMetric{"badcookie", snap.Badcookie, badcookieR},
-		statsMetric{"error", snap.Errors, errorR},
+		statsMetric{ResultHit, snap.Hits, pct(snap.Hits)}, statsMetric{ResultMiss, snap.Misses, pct(snap.Misses)},
+		statsMetric{ResultStale, snap.Stales, pct(snap.Stales)}, statsMetric{ResultZone, snap.Zones, pct(snap.Zones)},
+		statsMetric{ResultAny, snap.Any, pct(snap.Any)}, statsMetric{ResultACL, snap.ACL, pct(snap.ACL)},
+		statsMetric{ResultSpecial, snap.Special, pct(snap.Special)}, statsMetric{ResultRejected, snap.Rejected, pct(snap.Rejected)},
+		statsMetric{ResultBlocked, snap.Blocked, pct(snap.Blocked)}, statsMetric{ResultBadcookie, snap.Badcookie, pct(snap.Badcookie)},
+		statsMetric{ResultError, snap.Errors, pct(snap.Errors)}, statsMetric{"other", snap.OtherResult, pct(snap.OtherResult)},
 	); s != "" {
 		out = append(out, s)
 	}
 
-	// Rcodes.
+	// Rcodes — RFC 1035 §4.1.1 mnemonics; the fold bucket renders as
+	// "other".
 	if s := formatStatsLine(
-		statsMetric{"noerr", snap.Noerr, noerrR}, statsMetric{"formerr", snap.Formerr, formerrR},
-		statsMetric{"servfail", snap.Servfail, servfailR}, statsMetric{"nx", snap.NXDomain, nxR},
-		statsMetric{"nimp", snap.Notimp, nimpR}, statsMetric{"ref", snap.Refused, refR},
-		statsMetric{"other", snap.Other, otherR},
+		statsMetric{"noerror", snap.Noerror, pct(snap.Noerror)}, statsMetric{"formerr", snap.Formerr, pct(snap.Formerr)},
+		statsMetric{"servfail", snap.Servfail, pct(snap.Servfail)}, statsMetric{"nxdomain", snap.NXDomain, pct(snap.NXDomain)},
+		statsMetric{"notimp", snap.Notimp, pct(snap.Notimp)}, statsMetric{"refused", snap.Refused, pct(snap.Refused)},
+		statsMetric{"other", snap.Other, pct(snap.Other)},
 	); s != "" {
 		out = append(out, s)
 	}
 
-	// Transport protocols.
+	// Transport protocols — "other" renders too, so the line always sums to
+	// total.
 	if s := formatStatsLine(
-		statsMetric{"udp", snap.UDP, udpR}, statsMetric{"tcp", snap.TCP, tcpR},
-		statsMetric{"tls", snap.TLS, tlsR}, statsMetric{"quic", snap.QUIC, quicR},
-		statsMetric{"https", snap.HTTPS, httpsR}, statsMetric{"http3", snap.HTTP3, http3R},
-		statsMetric{"dtls", snap.DTLS, dtlsR}, statsMetric{"dnscrypt", snap.DNSCrypt, dnscryptR},
-		statsMetric{"dnscrypt-tcp", snap.DNSCryptTCP, dnscryptTCPR}, statsMetric{"tlcp", snap.TLCP, tlcpR},
-		statsMetric{"http-tlcp", snap.HTTPTLCP, httpTLCPR}, statsMetric{"dtlcp", snap.DTLCP, dtlcpR},
+		statsMetric{"udp", snap.UDP, pct(snap.UDP)}, statsMetric{"tcp", snap.TCP, pct(snap.TCP)},
+		statsMetric{"tls", snap.TLS, pct(snap.TLS)}, statsMetric{"quic", snap.QUIC, pct(snap.QUIC)},
+		statsMetric{"https", snap.HTTPS, pct(snap.HTTPS)}, statsMetric{"http3", snap.HTTP3, pct(snap.HTTP3)},
+		statsMetric{"dtls", snap.DTLS, pct(snap.DTLS)}, statsMetric{"dnscrypt", snap.DNSCrypt, pct(snap.DNSCrypt)},
+		statsMetric{"dnscrypt-tcp", snap.DNSCryptTCP, pct(snap.DNSCryptTCP)}, statsMetric{"tlcp", snap.TLCP, pct(snap.TLCP)},
+		statsMetric{"http-tlcp", snap.HTTPTLCP, pct(snap.HTTPTLCP)}, statsMetric{"dtlcp", snap.DTLCP, pct(snap.DTLCP)},
+		statsMetric{"odoh", snap.ODoH, pct(snap.ODoH)}, statsMetric{"odoh3", snap.ODoH3, pct(snap.ODoH3)},
+		statsMetric{"odoh-tlcp", snap.ODoHTLCP, pct(snap.ODoHTLCP)}, statsMetric{"other", snap.OtherProto, pct(snap.OtherProto)},
 	); s != "" {
 		out = append(out, s)
 	}
@@ -102,27 +124,106 @@ func (m *Journal) FormatLines(entryCount int64) []string {
 
 	// Poisoned stands alone — it is orthogonal to DNSSEC status, so mixing
 	// it into the DNSSEC line would break that line's 100% invariant.
-	if s := formatStatsLine(statsMetric{"poisoned", snap.Poisoned, poisonedR}); s != "" {
+	if s := formatStatsLine(statsMetric{"poisoned", snap.Poisoned, pct(snap.Poisoned)}); s != "" {
 		out = append(out, s)
 	}
 
 	return out
 }
 
+// percentileBound returns the upper bound (in microseconds) of the
+// histogram bucket whose cumulative count first reaches the percentile
+// rank, and whether that bucket is the overflow (no upper bound — ">5s").
+// The bound is the honest resolution of a histogram: no interpolation.
+func percentileBound(hist *[latencyBucketCount]int64, total, pct int64) (us int64, overflow bool) {
+	if total <= 0 {
+		return 0, false
+	}
+	rank := (pct*total + 99) / 100 // ceil(pct/100 · total)
+	cum := int64(0)
+	for i, count := range hist {
+		cum += count
+		if cum >= rank {
+			if i >= len(latencyBucketBounds) {
+				return 0, true
+			}
+			return latencyBucketBounds[i], false
+		}
+	}
+	// Snapshot reads are not atomic against writers — the histogram sum can
+	// trail total by in-flight queries; the overflow bound is the best
+	// remaining answer.
+	return 0, true
+}
+
+// percentileLabel renders the percentile bound value: ">5s" when the rank
+// lands in the overflow bucket.
+func percentileLabel(us int64, overflow bool) string {
+	if overflow {
+		return ">5s"
+	}
+	return formatUS(us)
+}
+
+// formatUS renders a microsecond count for the stats output: microseconds
+// below 1000 ("250us"), milliseconds with up to three decimals and trailing
+// zeros trimmed ("1.5ms") below one million, seconds above ("2s").
+func formatUS(us int64) string {
+	switch {
+	case us < 1000:
+		return strconv.FormatInt(us, 10) + "us"
+	case us < 1_000_000:
+		return trimFractionZeros(strconv.FormatFloat(float64(us)/1000, 'f', 3, 64)) + "ms"
+	default:
+		return trimFractionZeros(strconv.FormatFloat(float64(us)/1_000_000, 'f', 3, 64)) + "s"
+	}
+}
+
+// trimFractionZeros strips trailing zeros (and a dangling decimal point)
+// from a fixed-decimal formatted number: "1.500" → "1.5", "2.000" → "2".
+// The dot guard keeps pure integers intact ("100" stays "100").
+func trimFractionZeros(s string) string {
+	if strings.IndexByte(s, '.') >= 0 {
+		s = strings.TrimRight(s, "0")
+		s = strings.TrimRight(s, ".")
+	}
+	return s
+}
+
 // FormatRcodeLines returns the per-RCODE top-N domain journal lines — the
 // highest-count domain names per RCODE, for debugging which domains produce
-// the most NXDOMAIN/SERVFAIL etc.  Served by the zjdns.stats.rcode CHAOS
+// the most NXDOMAIN/SERVFAIL etc.  Each line is labelled with the RCODE's
+// RFC 1035 §4.1.1 mnemonic; buckets 6-24 (extended RCODEs and the fold
+// bucket) share one "other" line.  Served by the zjdns.stats.rcode CHAOS
 // query, separate from the aggregated FormatLines output.
 func (m *Journal) FormatRcodeLines() []string {
 	snap := m.Snapshot(0)
 	var out []string
+	var other strings.Builder
+	started := false
 	for _, rcode := range sortedRcodes(snap.TopByRcode) {
+		label := rcodeMnemonic(rcode)
+		if label == "other" {
+			// Extended RCODEs share one line — the mnemonic, not the bucket
+			// number, is the reader-facing label.
+			if !started {
+				other.WriteString("other:")
+				started = true
+			}
+			for _, e := range snap.TopByRcode[rcode] {
+				fmt.Fprintf(&other, " %s=%d", e.Key, e.Count)
+			}
+			continue
+		}
 		var b strings.Builder
-		fmt.Fprintf(&b, "top-rcode%d:", rcode)
+		fmt.Fprintf(&b, "%s:", label)
 		for _, e := range snap.TopByRcode[rcode] {
 			fmt.Fprintf(&b, " %s=%d", e.Key, e.Count)
 		}
 		out = append(out, b.String())
+	}
+	if started {
+		out = append(out, other.String())
 	}
 	return out
 }

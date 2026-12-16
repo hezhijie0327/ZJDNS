@@ -55,7 +55,7 @@ func TestProcessAnswerWithDNSSEC_EnforceInterceptsMissingRRSIG(t *testing.T) {
 
 	q := Question{Name: dnsutil.Fqdn("www." + zone), Qtype: dns.TypeA, Qclass: dns.ClassINET}
 	var validated bool
-	term := rr.processAnswerWithDNSSEC(context.Background(), msg, []string{"stub:53"}, q, dnsutil.Fqdn(zone), nil, false, chain, &validated, nil, 0)
+	term := rr.processAnswerWithDNSSEC(context.Background(), msg, []string{"stub:53"}, q, dnsutil.Fqdn(zone), nil, false, false, chain, &validated, nil, 0)
 
 	if term == nil || term.Err == nil {
 		t.Fatalf("enforce must intercept the signature-stripped answer of a signed zone, got %+v", term)
@@ -83,7 +83,7 @@ func TestProcessAnswerWithDNSSEC_MissingRRSIGWithoutEnforce(t *testing.T) {
 
 	q := Question{Name: dnsutil.Fqdn("www." + zone), Qtype: dns.TypeA, Qclass: dns.ClassINET}
 	var validated bool
-	term := rr.processAnswerWithDNSSEC(context.Background(), msg, []string{"stub:53"}, q, dnsutil.Fqdn(zone), nil, false, chain, &validated, nil, 0)
+	term := rr.processAnswerWithDNSSEC(context.Background(), msg, []string{"stub:53"}, q, dnsutil.Fqdn(zone), nil, false, false, chain, &validated, nil, 0)
 
 	if term == nil || term.Err != nil {
 		t.Fatalf("without enforce the answer is served, got err=%v", term)
@@ -116,7 +116,7 @@ func TestProcessAnswerWithDNSSEC_PropagatesADSuppression(t *testing.T) {
 
 	q := Question{Name: dnsutil.Fqdn("www." + zone), Qtype: dns.TypeA, Qclass: dns.ClassINET}
 	var validated bool
-	term := rr.processAnswerWithDNSSEC(context.Background(), msg, []string{"stub:53"}, q, dnsutil.Fqdn(zone), nil, false, chain, &validated, nil, 0)
+	term := rr.processAnswerWithDNSSEC(context.Background(), msg, []string{"stub:53"}, q, dnsutil.Fqdn(zone), nil, false, false, chain, &validated, nil, 0)
 
 	if term == nil || term.Err != nil {
 		t.Fatalf("without enforce the answer is served, got err=%v", term)
@@ -141,7 +141,7 @@ func TestProcessAnswerWithDNSSEC_MissingRRSIGCDServed(t *testing.T) {
 
 	q := Question{Name: dnsutil.Fqdn("www." + zone), Qtype: dns.TypeA, Qclass: dns.ClassINET, CD: true}
 	var validated bool
-	term := rr.processAnswerWithDNSSEC(context.Background(), msg, []string{"stub:53"}, q, dnsutil.Fqdn(zone), nil, false, chain, &validated, nil, 0)
+	term := rr.processAnswerWithDNSSEC(context.Background(), msg, []string{"stub:53"}, q, dnsutil.Fqdn(zone), nil, false, false, chain, &validated, nil, 0)
 
 	if term == nil || term.Err != nil {
 		t.Fatalf("CD=1 must serve the full response under enforce, got err=%v", term)

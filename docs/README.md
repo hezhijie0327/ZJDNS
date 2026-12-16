@@ -16,7 +16,7 @@ the table below as needed.
 | [benchmark/loadtest.md](benchmark/loadtest.md) | benchclient direct-connect single-end all-protocol load test + pprof analysis | Protocol-stack egress load test |
 | [benchmark/benchmark-baseline.txt](benchmark/benchmark-baseline.txt) | `go test -bench` unit/integration baseline (with `-benchmem`) | Refreshing/comparing baselines |
 | [benchmark/loadtest-baseline.txt](benchmark/loadtest-baseline.txt) | benchclient all-protocol QPS/latency baseline (12 protocols) | Refreshing/comparing baselines |
-| [benchmark/loadtest/](benchmark/loadtest/) | benchclient load-test tool source (reuses production `upstream.Client`) | Load testing |
+| [benchmark/loadtest/](benchmark/loadtest/) | benchclient load-test tool source (reuses production `transport.Stack`) | Load testing |
 | [poc/](poc/README.md) | Defense mechanism proof-of-concept programs (hopguard/spoofguard/splitguard/poisonguard/capsguard) | Demo/teaching |
 | [rfc/](rfc/guideline.md) | Mirrored RFC/draft archive + digest guide | Looking up protocol specs |
 
@@ -25,7 +25,7 @@ the table below as needed.
 | Doc | Scenario | Tools | Verification target |
 |------|------|------|----------|
 | benchmark.md | Go unit/integration benchmarks + external-client E2E | `go test -bench`, dnsperf, dnscrypt-proxy | Single function / single protocol stack |
-| loadtest.md | benchclient direct-connect single-end, all-protocol egress load test | benchclient + pprof on both ends | `upstream.Client` egress + server pipeline |
+| loadtest.md | benchclient direct-connect single-end, all-protocol egress load test | benchclient + pprof on both ends | `transport.Stack` egress + server pipeline |
 | debug.md "Dual-end load test" | ZJDNS forwarding client → ZJDNS server full chain | `pprof-dual.sh` + benchclient | Protocol E2E, connection-pool reuse, leaks |
 
 > Standard post-audit-fix re-verification flow: run `pprof-dual.sh` (pass criteria in the debug.md

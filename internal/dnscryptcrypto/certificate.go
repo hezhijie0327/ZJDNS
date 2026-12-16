@@ -218,6 +218,13 @@ func (c *Certificate) UnmarshalBinary(b []byte) (err error) {
 	default:
 		return ErrESVersion
 	}
+	// <protocol-minor-version> is 0x00 0x00 in the only defined revision
+	// (draft-denis-dprive-dnscrypt §10.2) and sits ahead of the signature:
+	// an unsigned value with no defined meaning is not accepted — still less
+	// silently rewritten to zero on re-serialization.
+	if b[CertMinorOff] != 0 || b[CertMinorOff+1] != 0 {
+		return ErrCertMinorVersion
+	}
 
 	// PQ certificate: 1320-byte layout with X-Wing public key and profile extension.
 	if esVersion.IsPQ() {
@@ -230,8 +237,8 @@ func (c *Certificate) UnmarshalBinary(b []byte) (err error) {
 
 	var magic [ClientMagicSize]byte
 	copy(magic[:], b[CertClassicalMagicOff:CertClassicalMagicOff+ClientMagicSize])
-	if !isClientMagicValid(magic) {
-		return ErrClientMagicQUIC
+	if err := ValidateClientMagic(magic); err != nil {
+		return err
 	}
 
 	c.ESVersion = esVersion
@@ -267,8 +274,8 @@ func (c *Certificate) unmarshalPQ(b []byte) error {
 	// field writes start only after every check has passed.
 	var magic [ClientMagicSize]byte
 	copy(magic[:], b[CertPQMagicOff:CertPQMagicOff+ClientMagicSize])
-	if !isClientMagicValid(magic) {
-		return ErrClientMagicQUIC
+	if err := ValidateClientMagic(magic); err != nil {
+		return err
 	}
 
 	copy(c.Signature[:], b[CertSigOff:CertSigOff+CertSigLen])
@@ -330,10 +337,11 @@ func (c *Certificate) VerifySignature(publicKey ed25519.PublicKey) (ok bool) {
 }
 
 // Sign creates the certificate's Ed25519 signature using the given private key.
-// It panics if ClientMagic breaks the spec §5.5 constraint (seven leading zeros).
+// It panics if ClientMagic is a reserved wire value (§5.5) — callers mint
+// certificates through code that rejects such a magic first.
 func (c *Certificate) Sign(privateKey ed25519.PrivateKey) {
-	if !isClientMagicValid(c.ClientMagic) {
-		panic("dnscrypt: ClientMagic starts with seven zero bytes — collides with QUIC")
+	if err := ValidateClientMagic(c.ClientMagic); err != nil {
+		panic("dnscrypt: " + err.Error())
 	}
 	if c.ESVersion.IsPQ() && len(c.PqPublicKey) != PQPublicKeySize {
 		// Never sign a structurally valid cert with a broken X-Wing key.
@@ -345,11 +353,22 @@ func (c *Certificate) Sign(privateKey ed25519.PrivateKey) {
 	copy(c.Signature[:64], signature[:64])
 }
 
-// isClientMagicValid checks that the ClientMagic does not start with seven
-// zero bytes, which would collide with QUIC per the specification.
-func isClientMagicValid(magic [ClientMagicSize]byte) bool {
+// ValidateClientMagic reports why a certificate's client magic is unusable,
+// or nil.  The draft (draft-denis-dprive-dnscrypt §5.5) reserves two shapes:
+// seven leading zero bytes collide with QUIC 0-RTT demultiplexing, and
+// <resume-magic> ("PQResume") would send every query down the resumed-PQ
+// path.  The anonymized-relay magic (ff×8) is reserved the same way: a
+// resolver magic equal to it routes the resolver's own classical queries
+// into the relay branch.
+func ValidateClientMagic(magic [ClientMagicSize]byte) error {
 	zeroes := [7]byte{}
-	return !bytes.Equal(magic[:7], zeroes[:])
+	if bytes.Equal(magic[:7], zeroes[:]) {
+		return ErrClientMagicQUIC
+	}
+	if magic == PQResumeMagic || bytes.Equal(magic[:], AnonymizedMagic[:ClientMagicSize]) {
+		return ErrClientMagicReserved
+	}
+	return nil
 }
 
 // String implements the fmt.Stringer interface.

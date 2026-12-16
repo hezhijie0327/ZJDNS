@@ -12,7 +12,9 @@ import (
 )
 
 // captureStdout runs fn with os.Stdout redirected to a pipe and returns what
-// it printed.
+// it printed.  The pipe is drained concurrently: the OS pipe buffer is small
+// (4 KiB on Windows), so a print larger than the buffer would block forever
+// if nothing read it until fn returned.
 func captureStdout(t *testing.T, fn func() error) (string, error) {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -21,11 +23,20 @@ func captureStdout(t *testing.T, fn func() error) (string, error) {
 	}
 	saved := os.Stdout
 	os.Stdout = w
-	defer func() { os.Stdout = saved }()
+	// A deferred restore + close also unwinds a t.Fatal inside fn (Goexit).
+	defer func() {
+		os.Stdout = saved
+		_ = w.Close()
+	}()
+	var buf bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		_, _ = buf.ReadFrom(r)
+		close(done)
+	}()
 	fnErr := fn()
 	_ = w.Close()
-	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(r)
+	<-done
 	return buf.String(), fnErr
 }
 
@@ -51,8 +62,8 @@ func TestRunDNSStampDecodeODoH(t *testing.T) {
 			if err := json.Unmarshal([]byte(out), &entry); err != nil {
 				t.Fatalf("output is not an upstream entry: %v\n%s", err, out)
 			}
-			if entry.Protocol != config.ProtoODOH {
-				t.Errorf("protocol = %q, want %q", entry.Protocol, config.ProtoODOH)
+			if entry.Protocol != config.ProtoODoH {
+				t.Errorf("protocol = %q, want %q", entry.Protocol, config.ProtoODoH)
 			}
 			if entry.Address != "https://odoh.example.com/dns-query" {
 				t.Errorf("address = %q", entry.Address)
@@ -107,5 +118,18 @@ func TestRunDNSStampDecodeRejectsRelayStamps(t *testing.T) {
 	_, err := captureStdout(t, func() error { return RunDNSStampDecode(cryptRelay.String()) })
 	if err == nil || !strings.Contains(err.Error(), "name no upstream") {
 		t.Errorf("RunDNSStampDecode() error = %v, want it to contain %q", err, "name no upstream")
+	}
+}
+
+func TestRunDNSStampDecodeRejectsMismatchedRelay(t *testing.T) {
+	// A DNSCrypt relay ahead of an ODoH target: the config loader rejects
+	// the pair, so a decoded entry would never reload.
+	relay := &zstamp.DNSStamp{Proto: zstamp.ProtoDNSCryptRelay, Address: "5.6.7.8:5443"}
+	target := &zstamp.DNSStamp{Proto: zstamp.ProtoODoHTarget, ProviderName: "odoh.example.com", Path: "/dns-query"}
+	_, err := captureStdout(t, func() error {
+		return RunDNSStampDecode(relay.String() + "/" + strings.TrimPrefix(target.String(), "sdns://"))
+	})
+	if err == nil || !strings.Contains(err.Error(), "does not apply to") {
+		t.Errorf("RunDNSStampDecode() error = %v, want it to contain %q", err, "does not apply to")
 	}
 }

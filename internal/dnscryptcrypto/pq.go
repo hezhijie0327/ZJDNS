@@ -44,12 +44,7 @@ var pqProfileExt = func() []byte {
 }()
 
 // Pre-computed SHA-256 of the PQ profile extension bytes — deterministic.
-var (
-	cachedProfileExtensionHash = sha256.Sum256(PQProfileExtension())
-	// zeroPrefix is a ClientMagicSize-1 zero array used by the PQ
-	// client-magic QUIC-collision check.
-	zeroPrefix [ClientMagicSize - 1]byte
-)
+var cachedProfileExtensionHash = sha256.Sum256(PQProfileExtension())
 
 // HKDFSHA256 derives outLen bytes from ikm via HKDF-SHA256 with the given salt and info.
 func HKDFSHA256(salt, ikm, info []byte, outLen int) ([]byte, error) {
@@ -196,13 +191,14 @@ func DerivePQKeysFromSigningSeed(signingSeed []byte, tsStart uint32) (pk, sk []b
 // the first 8 bytes of SHA-256(pq_public_key).  A magic whose first 7 bytes
 // are zero (collides with QUIC 0-RTT demultiplexing — RFC 9443 §3, which
 // assigns first-byte ranges on shared UDP sockets; the DNSCrypt spec cites
-// RFC 9000 for the same concern) or that equals PQResumeMagic
-// (would misroute resumed queries) is flipped to a safe alternative.
+// RFC 9000 for the same concern) or that equals a reserved value
+// (PQResumeMagic would misroute resumed queries; AnonymizedMagic would route
+// queries into the relay branch) is flipped to a safe alternative.
 func PQCertClientMagic(pqPublicKey []byte) [ClientMagicSize]byte {
 	var magic [ClientMagicSize]byte
 	h := sha256.Sum256(pqPublicKey)
 	copy(magic[:], h[:ClientMagicSize])
-	if bytes.Equal(magic[:ClientMagicSize-1], zeroPrefix[:]) || magic == PQResumeMagic {
+	if ValidateClientMagic(magic) != nil {
 		magic[0] ^= 0xff
 	}
 	return magic

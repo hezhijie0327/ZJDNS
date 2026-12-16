@@ -29,14 +29,17 @@ type PendingRequests struct {
 
 // PendingKey is a pre-computed cache key for deduplicating concurrent identical
 // queries.  It mirrors the cache lookup key (qname, qtype, qclass, ecs_addr,
-// ecs_prefix, dnssec_ok).
+// ecs_prefix) plus the resolution CD bit — the only per-client flag that
+// changes the resolver's verdict (dnssec_enforce masks a bogus response into
+// SERVFAIL for CD=0 and serves it for CD=1), so a CD=0 and a CD=1 query for
+// the same name must never share one dedup result.
 type PendingKey struct {
 	qname     string
 	qtype     uint16
 	qclass    uint16
 	ecsAddr   string
 	ecsPrefix uint8
-	dnssecOK  bool
+	cd        bool
 }
 
 const pendingRequestCapacity = 10000 // safety bound against unbounded growth
@@ -64,8 +67,8 @@ func NewPendingRequests() *PendingRequests {
 // follower=true.  If not, the caller becomes the leader: Join returns
 // (token, nil, false) and the leader must call Done with that same token
 // after the upstream query completes.
-func (p *PendingRequests) Join(qname string, qtype, qclass uint16, ecsOpt *edns.ECSOption, dnssecOK bool) (pending.Token[PendingKey, *resolver.QueryResult], *resolver.QueryResult, bool) {
-	key := BuildPendingKey(qname, qtype, qclass, ecsOpt, dnssecOK)
+func (p *PendingRequests) Join(qname string, qtype, qclass uint16, ecsOpt *edns.ECSOption, cd bool) (pending.Token[PendingKey, *resolver.QueryResult], *resolver.QueryResult, bool) {
+	key := BuildPendingKey(qname, qtype, qclass, ecsOpt, cd)
 
 	tok, qr, err, follower := p.cg.Join(key)
 	if !follower {
@@ -73,7 +76,9 @@ func (p *PendingRequests) Join(qname string, qtype, qclass uint16, ecsOpt *edns.
 	}
 
 	if errors.Is(err, pending.ErrTimeout) {
-		log.Debugf("CACHE: pending-request follower timeout for %s (type=%s)", qname, dns.TypeToString[qtype])
+		if log.IsDebug() {
+			log.Debugf("CACHE: pending-request follower timeout for %s (type=%s)", qname, dns.TypeToString[qtype])
+		}
 		return pending.Token[PendingKey, *resolver.QueryResult]{}, &resolver.QueryResult{Err: fmt.Errorf("pending request timeout for %s %s", qname, dns.TypeToString[qtype])}, true
 	}
 	if errors.Is(err, pending.ErrEvicted) {
@@ -96,8 +101,8 @@ func (p *PendingRequests) Done(tok pending.Token[PendingKey, *resolver.QueryResu
 // DoJoin handles the leader/follower pattern for singleflight dedup.  If a
 // follower, it returns the shared result from an in-flight query.  If the
 // caller is the leader, it executes fn, stores the result, and returns it.
-func (p *PendingRequests) DoJoin(qname string, qtype, qclass uint16, ecsOpt *edns.ECSOption, dnssecOK bool, fn func() *resolver.QueryResult) *resolver.QueryResult {
-	tok, qr, follower := p.Join(qname, qtype, qclass, ecsOpt, dnssecOK)
+func (p *PendingRequests) DoJoin(qname string, qtype, qclass uint16, ecsOpt *edns.ECSOption, cd bool, fn func() *resolver.QueryResult) *resolver.QueryResult {
+	tok, qr, follower := p.Join(qname, qtype, qclass, ecsOpt, cd)
 	if follower {
 		return qr
 	}
@@ -133,7 +138,7 @@ func cloneQueryResult(qr *resolver.QueryResult) *resolver.QueryResult {
 // --- Unexported helpers ---
 
 // BuildPendingKey constructs a PendingKey from the given parameters.
-func BuildPendingKey(qname string, qtype, qclass uint16, ecsOpt *edns.ECSOption, dnssecOK bool) PendingKey {
+func BuildPendingKey(qname string, qtype, qclass uint16, ecsOpt *edns.ECSOption, cd bool) PendingKey {
 	ecsAddr, ecsPrefix := "", uint8(0)
 	if ecsOpt != nil && ecsOpt.Address != nil {
 		ecsAddr = ecsOpt.Address.String()
@@ -145,6 +150,6 @@ func BuildPendingKey(qname string, qtype, qclass uint16, ecsOpt *edns.ECSOption,
 		qclass:    qclass,
 		ecsAddr:   ecsAddr,
 		ecsPrefix: ecsPrefix,
-		dnssecOK:  dnssecOK,
+		cd:        cd,
 	}
 }

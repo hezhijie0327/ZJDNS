@@ -224,6 +224,11 @@ func (v *chainValidation) chainNSEC3ProvesDenial(nsec3s []*dns.NSEC3, qname stri
 	}
 	switch rcode {
 	case dns.RcodeNameError:
+		// RFC 9824 §5.1: a compact answer's restored NXDOMAIN proof is a
+		// single NSEC3 matching H(qname) with the NXNAME pseudo-type set.
+		if r := v.nsec3Matching(nsec3s, qname); r != nil && slices.Contains(r.TypeBitMap, dns.TypeNXNAME) {
+			return false, false
+		}
 		ce, cover := v.nsec3ClosestEncloser(nsec3s, qname)
 		if cover == nil {
 			return false, false

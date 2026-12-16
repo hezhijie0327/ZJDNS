@@ -39,7 +39,7 @@ type Config struct {
 	HTTP3Port     string // DoH3
 	HTTPSEndpoint string
 	HTTP3Endpoint string
-	// Riders wrap the family HTTP stacks (oDoH routes its families here,
+	// Riders wrap the family HTTP stacks (ODoH routes its families here,
 	// injected by the wiring as plain HTTP middlewares — the tls server
 	// knows nothing about the services behind them).  Applied in slice
 	// order, first entry outermost.  The TLS family without a DoH listener
@@ -83,7 +83,7 @@ type Server struct {
 	baseTLSConfig  *eTLS.Config   // base config for per-listener GetConfigForClient clones
 	quicTLSConfig  *stdtls.Config // QUIC-based protocols (DoQ, DoH3)
 	dohHandler     http.Handler   // shared-port DOH handler (plain net/http — consumed by the shared-port demux)
-	h3Handler      http.Handler   // DoH3 request handler: ServeHTTP wrapped with the injected oDoH QUIC-family middleware when configured
+	h3Handler      http.Handler   // DoH3 request handler: ServeHTTP wrapped with the injected ODoH QUIC-family middleware when configured
 	ctx            context.Context
 	cancel         context.CancelCauseFunc
 	// groups holds one errgroup per secure-protocol family — a single
@@ -248,7 +248,7 @@ func New(dnsHandler edns.DNSHandler, cfg *Config) (*Server, error) {
 	// Pre-build the DOH handler so the TLCP server can reuse it for
 	// shared-port HTTPS+HTTPoverTLCP demux (server.go constructs the
 	// demux and passes this handler to the TLS side), wrapping the
-	// injected oDoH middlewares around each HTTP stack (DoH on TCP, DoH3
+	// injected ODoH middlewares around each HTTP stack (DoH on TCP, DoH3
 	// on QUIC) — the transports only ever see a plain http.Handler.
 	s.dohHandler = http.HandlerFunc(s.ServeHTTP)
 	for _, rider := range cfg.DOHRiders {
@@ -283,7 +283,7 @@ func (s *Server) Start() error {
 		})
 	}
 
-	// The oDoH family logs and the key-rotation tick live with the wiring
+	// The ODoH family logs and the key-rotation tick live with the wiring
 	// (protocols.go / tasks.go); the TLS family without a DoH listener to
 	// ride is the odoh package's first-class standalone Listener.
 	if s.cfg.HTTP3Port != "" && !s.cfg.SkipHTTP3 {

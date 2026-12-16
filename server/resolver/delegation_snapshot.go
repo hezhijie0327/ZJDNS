@@ -228,14 +228,22 @@ func (r *Recursive) flushDelegationSpill() {
 		rows = append(rows, row{zone, de})
 		return true
 	})
+	var failed int
+	var firstErr error
 	for _, rw := range rows {
 		if rw.de.ts > 0 && !ttl.IsExpired(rw.de.ts, rw.de.ttl) && !r.spill.Indexed(rw.zone, rw.de.ts) {
 			if err := r.spill.Put(rw.zone, rw.de.ts, rw.de.ttl, false, packDelegationEntry(rw.de)); err != nil {
-				// Persistence failures must be visible — a full disk
-				// otherwise silently degrades the disk tier.
-				log.Warnf("RESOLVER: delegation spill flush %s: %v", rw.zone, err)
+				failed++
+				if firstErr == nil {
+					firstErr = err
+				}
 			}
 		}
+	}
+	// Persistence failures must be visible — a full disk otherwise silently
+	// degrades the disk tier — as one line per flush, not one per zone.
+	if failed > 0 {
+		log.Warnf("RESOLVER: delegation spill flush failed for %d of %d zones: %v", failed, len(rows), firstErr)
 	}
 }
 

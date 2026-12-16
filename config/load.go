@@ -1,38 +1,40 @@
 package config
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
+	"zjdns/internal/hostresolve"
 	"zjdns/internal/log"
 	zstamp "zjdns/internal/stamp"
 )
 
 // LoadConfig reads, parses, validates, and enriches the configuration from a
-// JSON file.
+// JSON file.  An empty path runs the built-in default configuration through
+// the same validation and enrichment, so a file-less instance serves the same
+// CH TXT and special-use records as a configured one.
 func LoadConfig(configFile string) (*ServerConfig, error) {
+	var cfg *ServerConfig
 	if configFile == "" {
-		return NewDefaultServerConfig(), nil
-	}
-
-	data, err := os.ReadFile(configFile) //nolint:gosec // G304: config file path from user
-	if err != nil {
-		return nil, fmt.Errorf("read config: %w", err)
-	}
-	// Warn if config file has group/other read permissions — it may contain
-	// SOCKS5 proxy credentials and other sensitive values.
-	if info, err := os.Stat(configFile); err == nil {
-		if info.Mode().Perm()&GroupOtherPermMask != 0 {
-			log.Warnf("CONFIG: config file has insecure permissions (%04o). Consider 'chmod 600 %s'",
-				info.Mode().Perm(), configFile)
+		cfg = NewDefaultServerConfig()
+	} else {
+		data, err := os.ReadFile(configFile) //nolint:gosec // G304: config file path from user
+		if err != nil {
+			return nil, fmt.Errorf("read config: %w", err)
 		}
-	}
-
-	cfg := &ServerConfig{}
-	if err := json.Unmarshal(data, cfg); err != nil {
-		return nil, fmt.Errorf("parse config: %w", err)
+		warnInsecurePerm(configFile, "config file")
+		cfg = &ServerConfig{}
+		// Unknown keys are a hard error: a typo in a security-relevant block
+		// (server.acl, relay.addresses.deny, ...) would otherwise be dropped
+		// silently while startup reports success.
+		if err := decodeStrict(data, cfg); err != nil {
+			return nil, fmt.Errorf("parse config: %w", err)
+		}
 	}
 
 	if err := validateConfig(cfg); err != nil {
@@ -62,6 +64,41 @@ func LoadConfig(configFile string) (*ServerConfig, error) {
 	return cfg, nil
 }
 
+// decodeStrict unmarshals data into v, rejecting unknown object keys.  The
+// loader and every custom UnmarshalJSON go through it, so strictness holds
+// at every nesting level (a custom unmarshaler takes the sub-value away from
+// the outer decoder).  The input must hold exactly one JSON value: Decode
+// reads the first and never looks past it, so a second document would carry
+// its keys past the gate unseen.
+func decodeStrict(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if dec.More() {
+		return errors.New("multiple JSON values")
+	}
+	return nil
+}
+
+// warnInsecurePerm warns when a key-bearing file — the configuration, a TLS
+// or TLCP key — is readable by group or other: it may carry SOCKS5 proxy
+// credentials or a private key.  Permission bits are not meaningful on
+// Windows (every regular file reports 0666), so the check is skipped there.
+func warnInsecurePerm(path, what string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return
+	}
+	if perm := info.Mode().Perm(); perm&GroupOtherPermMask != 0 {
+		log.Warnf("CONFIG: %s %s is group/other readable (%04o) — run chmod 600 %s", what, path, perm, path)
+	}
+}
+
 // NewDefaultServerConfig returns a ServerConfig with sensible defaults.
 func NewDefaultServerConfig() *ServerConfig {
 	cfg := &ServerConfig{}
@@ -84,7 +121,7 @@ func NewDefaultServerConfig() *ServerConfig {
 // Servers without an sdns:// address are left unchanged.
 func normalizeStamps(cfg *ServerConfig) error {
 	for i := range cfg.Upstream {
-		if err := resolveStamp(&cfg.Upstream[i], i, "upstream"); err != nil {
+		if err := resolveStamp(&cfg.Upstream[i], i, "upstreams"); err != nil {
 			return err
 		}
 	}
@@ -117,18 +154,10 @@ func resolveStamp(server *UpstreamServer, index int, category string) error {
 		)
 	}
 
-	// Address: for DoH and ODoH targets, reconstruct the full URL from
-	// stamp fields.
-	switch s.Proto {
-	case zstamp.ProtoDOH:
-		server.Address = s.BuildDoHURL()
-	case zstamp.ProtoODoHTarget:
-		// An ODoH target stamp names no address: the provider name is the
-		// URL host.
-		server.Address = s.BuildODoHURL()
-	default:
-		server.Address = s.Address
-	}
+	// Address: the DoH and ODoH target URLs, a host:port for every other
+	// protocol — derived by the stamp package, the one site the CLI decoder
+	// shares.
+	server.Address = s.UpstreamAddr()
 
 	// ServerName: the stamp's provider name minus its port, only if not
 	// explicitly set.  The port is part of the provider name for stamps on a
@@ -136,6 +165,19 @@ func resolveStamp(server *UpstreamServer, index int, category string) error {
 	// in, certificate verification fails against the bare hostname.
 	if server.ServerName == "" && s.ProviderName != "" {
 		server.ServerName = s.Hostname()
+	}
+
+	// draft-denis-dns-stamps §4.3.2: the stamp address is the server's own
+	// and the bootstrap list resolves the name — bind the provider name to
+	// them, so no upstream dial has to ask the system resolver first (the
+	// bootstrap dependency a stamp exists to remove).  Every upstream
+	// transport resolves through the shared cache.
+	name := s.Hostname()
+	if ips := s.Addresses(); name != "" && len(ips) > 0 {
+		hostresolve.Default.Pin(name, ips)
+		if log.IsDebug() {
+			log.Debugf("CONFIG: %s server %d stamp pins %s to %v", category, index, name, ips)
+		}
 	}
 
 	// Relay stamps ahead of the target: an ODoH relay becomes the relay URI
@@ -165,6 +207,10 @@ func resolveStamp(server *UpstreamServer, index int, category string) error {
 			server.PublicKey = hex.EncodeToString(s.PublicKey)
 		}
 	}
+	// CertHashes: the DoT/DoQ/DoH certificate pins ride the target stamp —
+	// dropping them would leave a pinned upstream with plain WebPKI
+	// validation (draft-denis-dns-stamps §6.2.1).
+	server.CertHashes = s.Hashes
 
 	return nil
 }
@@ -186,8 +232,8 @@ func protocolMatchesStamp(userProto string, stampProto zstamp.ProtoType) bool {
 	case zstamp.ProtoDOQ:
 		return userProto == ProtoQUIC
 	case zstamp.ProtoODoHTarget:
-		// The target is reached over whichever oDoH transport is chosen.
-		return userProto == ProtoODOH || userProto == ProtoODOHTLCP || userProto == ProtoODOH3
+		// The target is reached over whichever ODoH transport is chosen.
+		return userProto == ProtoODoH || userProto == ProtoODoHTLCP || userProto == ProtoODoH3
 	default:
 		return false
 	}

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"zjdns/edns"
 	"zjdns/internal/log"
 
 	"codeberg.org/miekg/dns"
@@ -21,18 +22,52 @@ import (
 	"github.com/emmansun/gmsm/sm3"
 )
 
+// SupportedAlgorithms is the validator's own RFC 6975 understanding: the
+// signing algorithms (DAU), DS digest algorithms (DHU) and NSEC3 hash
+// algorithms (N3U) it verifies.  Derived from the predicates themselves, so
+// the list cannot drift from what the validator accepts.  A validating
+// resolver unions it with the stub's lists on its outgoing queries
+// (RFC 6975 §4.2.1).
+var SupportedAlgorithms = edns.AlgoSignal{
+	DAU: supportedAlgorithms(isVerifiedAlgorithm),
+	DHU: supportedAlgorithms(isSupportedDSDigest),
+	N3U: supportedAlgorithms(isSupportedNSEC3Hash),
+}
+
 // isSupportedDS reports whether this validator supports both the digest type
 // and the DNSKEY algorithm referenced by ds (RFC 4035 §5.2).
 func isSupportedDS(ds *dns.DS) bool {
 	if ds == nil {
 		return false
 	}
-	switch ds.DigestType {
-	case dns.SHA1, dns.SHA256, dns.SHA384, dns.SM3:
-	default:
-		return false
+	return isSupportedDSDigest(ds.DigestType) && isVerifiedAlgorithm(ds.Algorithm)
+}
+
+// supportedAlgorithms lists every algorithm number ok accepts.
+func supportedAlgorithms(ok func(uint8) bool) []byte {
+	var out []byte
+	for alg := range 256 {
+		if ok(uint8(alg)) {
+			out = append(out, byte(alg))
+		}
 	}
-	return nativelyVerified(ds.Algorithm) || delegatedVerified(ds.Algorithm)
+	return out
+}
+
+func isVerifiedAlgorithm(alg uint8) bool {
+	return nativelyVerified(alg) || delegatedVerified(alg)
+}
+
+func isSupportedDSDigest(digestType uint8) bool {
+	switch digestType {
+	case dns.SHA1, dns.SHA256, dns.SHA384, dns.SM3:
+		return true
+	}
+	return false
+}
+
+func isSupportedNSEC3Hash(hashAlg uint8) bool {
+	return hashAlg == dns.SHA1
 }
 
 func stringsEqualHex(a, b string) bool {
@@ -68,7 +103,7 @@ func dsDigestInput(dnskey *dns.DNSKEY) []byte {
 		return nil
 	}
 	name := dnsutil.Canonical(dnskey.Header().Name)
-	size := 3 + len(pub) // label terminator + protocol + algorithm + key
+	size := 5 + len(pub) // label terminator + Flags(2) + protocol + algorithm + key
 	var labels []string
 	if name != "." { // Split(".") returns the root label itself
 		labels = dnsutil.Split(name)

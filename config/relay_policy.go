@@ -1,6 +1,6 @@
 // The compiled relay destination policy: RelayPolicy parsed once for the
 // relay hot path.  Both relay roles (the Anonymized DNSCrypt relay,
-// draft-denis-dnscrypt §10, and the oDoH relay, RFC 9230) consume this
+// draft-denis-dnscrypt §10, and the ODoH relay, RFC 9230) consume this
 // one compiled form — deny lists, allow lists, and the fail-closed port
 // default — so their destination policies cannot drift, and a future
 // relay role compiles the same vocabulary and inherits the same
@@ -9,9 +9,82 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
+	"strconv"
+	"strings"
 )
+
+// RelayPolicy is the shared relay forwarding policy: what a relay may
+// forward to.  ODoH (RFC 9230) and the Anonymized DNSCrypt relay
+// (draft-denis-dprive-dnscrypt §10) consume the same vocabulary — the
+// gates differ only by transport: skip_tls_verify applies to the ODoH
+// relay's HTTPS hop (the DNSCrypt hop is plain UDP and ignores it), the
+// remaining gates are transport-neutral.  Both the vocabulary AND the
+// conflict semantics are the ACL's (config.ACLSettings): allow wins —
+// an allow entry admits its targets outright, deny entries shape the
+// default posture but cannot veto an explicit allow entry.  The one
+// deliberate divergence from the ACL: the DEFAULT posture (no list
+// matched) stays fail-closed — public global unicast only, the §10.3
+// special-use table and private/loopback ranges rejected, 443 only — an
+// unconfigured relay must not become a public-internet port prober.
+// The experiment posture is simply a wide allow entry ("0.0.0.0/0",
+// "::/0") — visible in the list instead of hidden in a boolean.
+type RelayPolicy struct {
+	// Ports is the target-port policy: allow wins over deny (ACL-style);
+	// an empty allow list compiles the fail-closed 443 default.
+	Ports *RelayPorts `json:"ports,omitzero"`
+	// Addresses is the target-address policy: allow wins over deny
+	// (ACL-style) — a listed prefix admits its addresses outright,
+	// including private, loopback, CGN and the other §10.3 special-use
+	// ranges (an explicit allow entry is an explicit risk acceptance).
+	// An empty allow list means the default posture: public global
+	// unicast only (private and loopback ranges stay denied until
+	// listed — the former allow_private_targets opt-in, now an explicit
+	// prefix).
+	Addresses *RelayAddresses `json:"addresses,omitzero"`
+	// SkipTLSVerify disables target certificate verification on the relay
+	// hop (ODoH only).  Client privacy is unaffected either way — the
+	// relay only ever carries HPKE ciphertext.
+	SkipTLSVerify bool `json:"skip_tls_verify,omitzero"`
+}
+
+// RelayPorts is the relay target-port policy block.
+type RelayPorts struct {
+	// Allow is the explicit target-port allowlist.  Empty means the
+	// default (443 only): an unrestricted relay doubles as a
+	// public-internet port prober.  Explicit entries replace the default
+	// (fail-closed) and win over deny entries (ACL allow-wins); the
+	// widest legal entry "1-65535" opens every port deliberately.
+	Allow []RelayPort `json:"allow,omitzero"`
+	// Deny is the target-port denylist: it refuses ports under the
+	// default posture, but an explicit allow entry overrides it.
+	Deny []RelayPort `json:"deny,omitzero"`
+}
+
+// RelayPort is one target-port allow/deny entry: a single port (a JSON
+// number, or its string form) or an inclusive range string ("1000-2000").
+// Both bounds must be real port numbers (1-65535) and lo <= hi — "1-65535"
+// is the widest legal entry.
+type RelayPort struct {
+	Lo uint16 `json:"-"`
+	Hi uint16 `json:"-"`
+}
+
+// RelayAddresses is the relay target-address policy block.  Entries are
+// CIDR prefixes or bare IPs.
+type RelayAddresses struct {
+	// Allow is the target-address allowlist: a listed prefix admits its
+	// addresses outright (ACL allow-wins) — private, loopback, CGN and
+	// the other §10.3 special-use ranges included.  A non-empty list
+	// also default-denies every unlisted address.
+	Allow []string `json:"allow,omitzero"`
+	// Deny is the target-address denylist (the former blacklisted_ips):
+	// it refuses addresses under the default posture, but an explicit
+	// allow entry overrides it (ACL allow-wins).
+	Deny []string `json:"deny,omitzero"`
+}
 
 // CompiledRelayPolicy is RelayPolicy compiled for the relay hot path: the
 // address and port lists pre-parsed at construction (Compile), the
@@ -31,6 +104,60 @@ type CompiledRelayPolicy struct {
 
 // relayPortRange is one compiled inclusive port range.
 type relayPortRange struct{ lo, hi uint16 }
+
+// UnmarshalJSON parses a number or a "N" / "N-M" string entry.
+func (p *RelayPort) UnmarshalJSON(data []byte) error {
+	text := strings.TrimSpace(string(data))
+	text = strings.Trim(text, `"`)
+	if text == "" {
+		return errors.New("relay port entry is empty")
+	}
+	loStr, hiStr, isRange := strings.Cut(text, "-")
+	lo, err := parseRelayPortNumber(strings.TrimSpace(loStr))
+	if err != nil {
+		return err
+	}
+	hi := lo
+	if isRange {
+		if hi, err = parseRelayPortNumber(strings.TrimSpace(hiStr)); err != nil {
+			return err
+		}
+		if hi < lo {
+			return fmt.Errorf("relay port range %q: upper bound below lower bound", text)
+		}
+	}
+	p.Lo, p.Hi = lo, hi
+	return nil
+}
+
+// MarshalJSON renders a single port as a JSON number, a range as a
+// "lo-hi" string.
+func (p RelayPort) MarshalJSON() ([]byte, error) {
+	if p.Lo == p.Hi {
+		return []byte(strconv.Itoa(int(p.Lo))), nil
+	}
+	return []byte(fmt.Sprintf(`"%d-%d"`, p.Lo, p.Hi)), nil
+}
+
+// String renders the entry for logs: "443" or "1000-2000".
+func (p RelayPort) String() string {
+	if p.Lo == p.Hi {
+		return strconv.Itoa(int(p.Lo))
+	}
+	return fmt.Sprintf("%d-%d", p.Lo, p.Hi)
+}
+
+// parseRelayPortNumber parses one port number (1-65535).
+func parseRelayPortNumber(text string) (uint16, error) {
+	n, err := strconv.Atoi(text)
+	if err != nil {
+		return 0, fmt.Errorf("relay port entry %q is not a port number", text)
+	}
+	if n < 1 || n > 65535 {
+		return 0, fmt.Errorf("relay port entry %d is not a port number (1-65535)", n)
+	}
+	return uint16(n), nil
+}
 
 // relayPortIn reports whether port falls inside any of the ranges.
 func relayPortIn(ranges []relayPortRange, port uint16) bool {

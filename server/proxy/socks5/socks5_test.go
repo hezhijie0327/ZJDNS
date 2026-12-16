@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -232,4 +233,83 @@ func TestDialUDPConn(t *testing.T) {
 	t.Logf("Echoed: %q", string(buf[:n]))
 
 	_ = conn.Close()
+}
+
+// ── A9 round-2 fixes: reply validation, error wrapping, stray datagrams ──
+
+// TestAuthUserPassChecksReplyVersion pins RFC 1929 §2: the subnegotiation
+// reply is VER(1)|STATUS(1) with VER = X'01' — a reply with another version
+// byte is a protocol mismatch (ErrSOCKS5Version), not an auth failure.
+func TestAuthUserPassChecksReplyVersion(t *testing.T) {
+	server, client := net.Pipe()
+	go func() {
+		// Consume the auth REQUEST (VER|ULEN|UNAME|PLEN|PASSWD), reply with
+		// a foreign VER.
+		buf := make([]byte, 64)
+		_, _ = server.Read(buf)
+		_, _ = server.Write([]byte{0x02, 0x00})
+		_ = server.Close()
+	}()
+	d := &Dialer{username: "u", password: "p"}
+	err := d.authUserPass(client)
+	if !errors.Is(err, ErrSOCKS5Version) {
+		t.Fatalf("auth reply VER=0x02: err = %v, want ErrSOCKS5Version", err)
+	}
+}
+
+// TestReadAddressWrapsResolverCause pins the error-branch order: the
+// resolver's real failure is wrapped and returned — the no-addresses
+// fallback must not swallow it (LookupIP returns an empty slice on every
+// failure, so a len==0 check placed first made the err!=nil branch
+// unreachable and replaced every cause with the generic text).
+func TestReadAddressWrapsResolverCause(t *testing.T) {
+	server, client := net.Pipe()
+	go func() {
+		// The ATYP byte is consumed by the caller — write DOMLEN(0) +
+		// PORT(2); the empty relay host fails the lookup locally.
+		_, _ = server.Write([]byte{0x00, 0x1F, 0x90})
+		_ = server.Close()
+	}()
+	_, err := readAddress(context.Background(), client, socks5ATYPDomain)
+	if err == nil {
+		t.Fatal("an empty relay host must fail the lookup")
+	}
+	if errors.Unwrap(err) == nil {
+		t.Fatalf("the resolver cause is not wrapped: %v", err)
+	}
+	if !strings.Contains(err.Error(), "resolve relay host") {
+		t.Fatalf("error lost the relay-host context: %v", err)
+	}
+}
+
+// TestPacketConnReadFromReportsMalformedDatagram pins the typed sentinel:
+// a malformed datagram from the relay is consumed and surfaced as
+// ErrSOCKS5Datagram so the DNS consumer loop can discard it and keep
+// reading — one stray datagram ahead of the real answer must not abort the
+// exchange (every other stray is read and discarded, never served).  The
+// connected-UDP Read variant carries the same contract.
+func TestPacketConnReadFromReportsMalformedDatagram(t *testing.T) {
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	udp := conn.(*net.UDPConn)
+	pc := &socks5PacketConn{conn: udp, done: func() {}}
+	uc := &socks5UDPConn{conn: udp, done: func() {}}
+	// Send ourselves a datagram with the reserved byte set — parseDatagram
+	// rejects it after it is consumed from the socket.
+	if _, err := udp.WriteTo([]byte{0x00, 0x01, 0x00, 0x01, 0x0a, 0x00, 0x00, 0x01, 0x00, 0x35}, udp.LocalAddr()); err != nil {
+		t.Fatalf("write datagram: %v", err)
+	}
+	_, _, err = pc.ReadFrom(make([]byte, 128))
+	if !errors.Is(err, ErrSOCKS5Datagram) {
+		t.Fatalf("malformed relay datagram via ReadFrom: err = %v, want ErrSOCKS5Datagram", err)
+	}
+	if _, err := udp.WriteTo([]byte{0x00, 0x01, 0x00, 0x01, 0x0a, 0x00, 0x00, 0x01, 0x00, 0x35}, udp.LocalAddr()); err != nil {
+		t.Fatalf("write datagram: %v", err)
+	}
+	_, err = uc.Read(make([]byte, 128))
+	if !errors.Is(err, ErrSOCKS5Datagram) {
+		t.Fatalf("malformed relay datagram via Read: err = %v, want ErrSOCKS5Datagram", err)
+	}
 }

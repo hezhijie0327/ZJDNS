@@ -25,7 +25,7 @@ const (
 	DefaultHTTPTLCPPort = "443" // TLCP (GB/T 38636-2020) DoH
 	DefaultDTLCPPort    = "853" // DTLCP (GM/T 0128-2023) DoD
 
-	DefaultODoHPort = "443" // oDoH (RFC 9230)
+	DefaultODoHPort = "443" // ODoH (RFC 9230)
 
 	DefaultPprofPort = "6060"
 
@@ -157,16 +157,16 @@ const (
 	ProtoDNSCryptTCP = "dnscrypt-tcp" // DNSCrypt v2 encrypted DNS (TCP)
 
 	ProtoTLCP     = "tlcp"      // DoT over TLCP (GB/T 38636-2020)
-	ProtoHTTPTLCP = "http-tlcp" // DoH over TLCP (matches config protocol.http_tlcp)
-	ProtoDTLS     = "dtls"      // DNS-over-DTLS (RFC 8094, matches config protocol.dtls)
+	ProtoHTTPTLCP = "http-tlcp" // DoH over TLCP
+	ProtoDTLS     = "dtls"      // DNS-over-DTLS (RFC 8094)
 	ProtoDTLCP    = "dtlcp"     // DNS-over-DTLCP (GM/T 0128-2023)
 
-	ProtoODOH = "odoh" // Oblivious DoH (RFC 9230, matches config protocol.odoh)
+	ProtoODoH = "odoh" // Oblivious DoH (RFC 9230)
 
-	RiderODOH       = "odoh"       // rider name: the oDoH family mounts
+	RiderODoH       = "odoh"       // rider name: the ODoH family mounts
 	RiderAnonymized = "anonymized" // rider name: the Anonymized DNSCrypt relay role
-	ProtoODOHTLCP   = "odoh-tlcp"  // oDoH over TLCP: the client hops ride the GB/T 38636 record layer
-	ProtoODOH3      = "odoh3"      // oDoH over HTTP/3: the client hops ride QUIC (named after http3)
+	ProtoODoHTLCP   = "odoh-tlcp"  // ODoH over TLCP: the client hops ride the GB/T 38636 record layer
+	ProtoODoH3      = "odoh3"      // ODoH over HTTP/3: the client hops ride QUIC (named after http3)
 
 	ProtoSOCKS5 = "socks5" // SOCKS5 proxy URL scheme (RFC 1928)
 )
@@ -176,24 +176,25 @@ const (
 // =============================================================================
 
 const (
-	// DefaultODoHTargetPath is the oDoH target query path (RFC 9230 §4.2).
+	// DefaultODoHTargetPath is the ODoH target query path (RFC 9230 §4.2).
 	DefaultODoHTargetPath = "/dns-query"
-	// DefaultODoHRelayPath is the oDoH relay endpoint, matching the
+	// DefaultODoHRelayPath is the ODoH relay endpoint, matching the
 	// folbricht/routedns reference (ODOH_PROXY_PATH) that most self-hosted
 	// relays follow.  Relay stamps advertise the path their operator chose
 	// (the public odohrelay-crypto-sx serves "/", odohrelay-numa
-	// "/relay") — set relay_path to match whichever stamp you publish.
+	// "/relay") — set the odoh site's paths.relay to match whichever stamp
+	// you publish.
 	DefaultODoHRelayPath = "/proxy"
 	// DefaultODoHConfigsPath is the key-config discovery path: RFC 9230 §5
 	// leaves discovery out of scope, this is the de-facto odoh-go/routedns
 	// convention.
 	DefaultODoHConfigsPath = "/.well-known/odohconfigs"
-	// MimeTypeODOH is the RFC 9230 §12.1 media type.
-	MimeTypeODOH = "application/oblivious-dns-message"
-	// MimeTypeODOHConfigs is the de-facto odoh-go/routedns media type of the
+	// MimeTypeODoH is the RFC 9230 §12.1 media type.
+	MimeTypeODoH = "application/oblivious-dns-message"
+	// MimeTypeODoHConfigs is the de-facto odoh-go/routedns media type of the
 	// ObliviousDoHConfigs blob served at the configs path — RFC 9230 §5
 	// puts discovery out of scope and registers no media type for it.
-	MimeTypeODOHConfigs = "application/octet-stream"
+	MimeTypeODoHConfigs = "application/octet-stream"
 	// ODoHConfigsCacheControl tells clients how long they may cache the
 	// key-config blob (RFC 9230 §5: the format carries no TTL, so the
 	// HTTP header is the only freshness signal).
@@ -213,7 +214,7 @@ const (
 	// old key until their Cache-Control expires, and that query must answer
 	// instead of 401-refetching.
 	DefaultODoHKeyRotationOverlap = 24 * time.Hour
-	// oDoH listener modes (protocol.odoh.mode).
+	// ODoH site modes (the odoh rider or the standalone entry).
 	ODoHModeTarget = "target"
 	ODoHModeRelay  = "relay"
 	ODoHModeDual   = "dual"
@@ -331,13 +332,13 @@ var (
 )
 
 // DefaultRelayAllowPorts is the fail-closed default target-port policy of
-// EVERY relay role — the oDoH relay and the Anonymized DNSCrypt relay
+// EVERY relay role — the ODoH relay and the Anonymized DNSCrypt relay
 // alike: an empty ports.allow list means 443 only.  One vocabulary, one
 // default: a relay without explicit ports forwards HTTPS/DNSCrypt-443
 // targets and is not a public port prober.
 var DefaultRelayAllowPorts = []int{443}
 
-// DefaultODoHRelayAllowPorts is the oDoH-facing name of the shared default
+// DefaultODoHRelayAllowPorts is the ODoH-facing name of the shared default
 // (RFC 9230 targets are HTTPS endpoints; the anonymized DNSCrypt relay
 // applies the same list).
 var DefaultODoHRelayAllowPorts = DefaultRelayAllowPorts

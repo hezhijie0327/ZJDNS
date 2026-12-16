@@ -17,9 +17,9 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
-// odohProtocols are the oDoH transports — the only upstream protocols a
+// odohProtocols are the ODoH transports — the only upstream protocols a
 // relay URI template applies to.
-var odohProtocols = map[string]bool{ProtoODOH: true, ProtoODOHTLCP: true, ProtoODOH3: true}
+var odohProtocols = map[string]bool{ProtoODoH: true, ProtoODoHTLCP: true, ProtoODoH3: true}
 
 func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) error {
 	validProtocols := map[string]bool{
@@ -36,8 +36,8 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 		ProtoHTTPS: true,
 		ProtoHTTP3: true,
 		ProtoDTLS:  true,
-		ProtoODOH:  true,
-		ProtoODOH3: true,
+		ProtoODoH:  true,
+		ProtoODoH3: true,
 
 		// DNSCrypt
 		ProtoDNSCrypt:    true,
@@ -46,7 +46,7 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 		// TLCP-based (GB/T 38636-2020)
 		ProtoTLCP:     true,
 		ProtoHTTPTLCP: true,
-		ProtoODOHTLCP: true,
+		ProtoODoHTLCP: true,
 
 		// DTLS-based (GM/T 0128-2023)
 		ProtoDTLCP: true,
@@ -64,7 +64,7 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 			// sdns:// string is not a valid host:port or URL.
 			if !strings.HasPrefix(server.Address, "sdns://") {
 				switch protocol {
-				case ProtoHTTPS, ProtoHTTP3, ProtoHTTPTLCP, ProtoODOH, ProtoODOHTLCP, ProtoODOH3:
+				case ProtoHTTPS, ProtoHTTP3, ProtoHTTPTLCP, ProtoODoH, ProtoODoHTLCP, ProtoODoH3:
 					// URL-form addresses.  net.SplitHostPort is useless
 					// here (it happily splits "http://host/path" into host
 					// "http"), so parse the URL form directly: an https
@@ -98,12 +98,20 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 			return fmt.Errorf("upstream server %d using %s requires server_name", i, server.Protocol)
 		}
 
-		// Validate privacy profile for TLS-based protocols.
-		// Strict mode (default) rejects skip_tls_verify; opportunistic allows it.
-		// DNSCrypt has its own key infrastructure and doesn't use TLS certificates.
-		if IsSecureProtocol(protocol) && server.PrivacyProfile == PrivacyProfileStrict && server.SkipTLSVerify &&
+		// RFC 8310 privacy profiles.  Strict (the default, §6) keeps PKIX
+		// certificate validation; only an explicit "opportunistic" (§5)
+		// admits skip_tls_verify.  The profile is an enum: a typo must fail
+		// here instead of quietly behaving as opportunistic.  DNSCrypt has
+		// its own key infrastructure and never consults this.
+		opportunistic := server.PrivacyProfile == PrivacyProfileOpportunistic
+		switch server.PrivacyProfile {
+		case "", PrivacyProfileStrict, PrivacyProfileOpportunistic:
+		default:
+			return fmt.Errorf("upstream server %d: privacy_profile must be %q or %q, got %q", i, PrivacyProfileStrict, PrivacyProfileOpportunistic, server.PrivacyProfile)
+		}
+		if IsSecureProtocol(protocol) && server.SkipTLSVerify && !opportunistic &&
 			protocol != ProtoDNSCrypt && protocol != ProtoDNSCryptTCP {
-			return fmt.Errorf("upstream server %d: privacy_profile=strict requires skip_tls_verify=false", i)
+			return fmt.Errorf("upstream server %d: skip_tls_verify requires privacy_profile=%q (RFC 8310 §5)", i, PrivacyProfileOpportunistic)
 		}
 
 		if server.Proxy != "" {
@@ -133,7 +141,7 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 
 		// One shared relay field, two protocol families with different
 		// shapes: the anonymized DNSCrypt relay address (draft §10.2) for
-		// dnscrypt/dnscrypt-tcp, the oDoH relay URI template (RFC 9230
+		// dnscrypt/dnscrypt-tcp, the ODoH relay URI template (RFC 9230
 		// §4.1) for the odoh family.
 		if server.Relay != "" {
 			switch {
@@ -146,7 +154,7 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 					return fmt.Errorf("upstream server %d: relay invalid: %w", i, err)
 				}
 			default:
-				return fmt.Errorf("upstream server %d: relay is only valid for %s/%s and the oDoH protocols", i, ProtoDNSCrypt, ProtoDNSCryptTCP)
+				return fmt.Errorf("upstream server %d: relay is only valid for %s/%s and the ODoH protocols", i, ProtoDNSCrypt, ProtoDNSCryptTCP)
 			}
 		}
 

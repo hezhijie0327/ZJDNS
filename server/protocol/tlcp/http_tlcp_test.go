@@ -130,16 +130,16 @@ func TestServeDOHGETSizeGate(t *testing.T) {
 	}
 }
 
-// TestODOHRoutesOnDOHTLCP pins the odoh_tlcp integration: New wraps the DoH
-// handler with the injected oDoH middleware — applied to the shared-port
+// TestODoHRoutesOnDOHTLCP pins the odoh-tlcp integration: New wraps the DoH
+// handler with the injected ODoH middleware — applied to the shared-port
 // entry (ServeDOH) and the standalone listener handler alike — while DoH
 // requests still reach the DoH handler.  The middleware is a plain
 // func(http.Handler) http.Handler: this package knows nothing about the
-// oDoH service behind it.
-func TestODOHRoutesOnDOHTLCP(t *testing.T) {
-	// The middleware stands in for the real oDoH routing: the relay path is
+// ODoH service behind it.
+func TestODoHRoutesOnDOHTLCP(t *testing.T) {
+	// The middleware stands in for the real ODoH routing: the relay path is
 	// served (508 marker), everything else reaches the DoH handler.
-	oDoHMW := func(next http.Handler) http.Handler {
+	ODoHMW := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == config.DefaultODoHRelayPath {
 				w.WriteHeader(http.StatusLoopDetected)
@@ -151,7 +151,7 @@ func TestODOHRoutesOnDOHTLCP(t *testing.T) {
 	s := &Server{handler: &ipCaptureHandler{}}
 	// The production wrap lives inline in New (nil middleware = family off).
 	s.dohHTTP = http.HandlerFunc(s.serveDOH)
-	s.dohHTTP = oDoHMW(s.dohHTTP)
+	s.dohHTTP = ODoHMW(s.dohHTTP)
 
 	proxy := func(h http.Handler) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
@@ -159,20 +159,20 @@ func TestODOHRoutesOnDOHTLCP(t *testing.T) {
 		return w
 	}
 	if w := proxy(http.HandlerFunc(s.ServeDOH)); w.Code != http.StatusLoopDetected {
-		t.Errorf("shared-port entry: status %d, want the oDoH middleware's 508", w.Code)
+		t.Errorf("shared-port entry: status %d, want the ODoH middleware's 508", w.Code)
 	}
 	if w := proxy(s.dohHTTP); w.Code != http.StatusLoopDetected {
-		t.Errorf("standalone listener handler: status %d, want the oDoH middleware's 508", w.Code)
+		t.Errorf("standalone listener handler: status %d, want the ODoH middleware's 508", w.Code)
 	}
 
-	// Without the middleware the DoH handler stays unwrapped: the oDoH path
+	// Without the middleware the DoH handler stays unwrapped: the ODoH path
 	// is a plain 404 from DoH.
 	bare := &Server{handler: &ipCaptureHandler{}}
 	pr := httptest.NewRequest(http.MethodPost, config.DefaultODoHRelayPath+"?targethost=a.example&targetpath=/", http.NoBody)
 	w := httptest.NewRecorder()
 	bare.dohHandler().ServeHTTP(w, pr)
 	if w.Code != http.StatusNotFound {
-		t.Errorf("bare server: oDoH path status %d, want 404 from DoH", w.Code)
+		t.Errorf("bare server: ODoH path status %d, want 404 from DoH", w.Code)
 	}
 
 	// DoH requests pass through the middleware untouched.

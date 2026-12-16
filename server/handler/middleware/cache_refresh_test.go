@@ -93,7 +93,7 @@ func TestServeExpiredWithRefresh_BackgroundExitNeverReleasesGate(t *testing.T) {
 		Req:       testQuery(t),
 		Qname:     qname,
 		Qtype:     qtype,
-		StartTime: time.Now().Unix(),
+		StartTime: time.Now(),
 		Protocol:  "udp",
 		Res:       handler.BuildResponseMsg(testQuery(t)),
 	})
@@ -150,7 +150,7 @@ func serveExpiredFast(t *testing.T, qr *resolver.QueryResult, outbound *edns.ECS
 		Req:         testQuery(t),
 		Qname:       qname,
 		Qtype:       qtype,
-		StartTime:   time.Now().Unix(),
+		StartTime:   time.Now(),
 		Protocol:    "udp",
 		Res:         handler.BuildResponseMsg(testQuery(t)),
 		ECSOutbound: outbound,
@@ -186,7 +186,7 @@ func TestServeExpiredWithRefresh_FastRefreshPropagatesTC(t *testing.T) {
 }
 
 // TestServeExpiredWithRefresh_FastRefreshVerifiesECS locks the RFC 7871
-// §7.2.1 anti-spoof gate on the fast-refresh path: a fresh result whose ECS
+// §7.3 anti-spoof gate on the fast-refresh path: a fresh result whose ECS
 // echo does not match the clamped outbound option must SERVFAIL — the
 // pre-shared-pipeline rebuild served it unchecked.
 func TestServeExpiredWithRefresh_FastRefreshVerifiesECS(t *testing.T) {
@@ -195,7 +195,7 @@ func TestServeExpiredWithRefresh_FastRefreshVerifiesECS(t *testing.T) {
 		Rcode:     dns.RcodeSuccess,
 		Cacheable: true,
 		// Echo names a different address than the outbound option — a
-		// misrouted or spoofed response by §7.2.1.
+		// misrouted or spoofed response by §7.3.
 		ECS: &edns.ECSOption{Family: 1, SourcePrefix: 24, Address: []byte{203, 0, 113, 99}},
 	}, &edns.ECSOption{Family: 1, SourcePrefix: 24, Address: []byte{192, 0, 2, 1}})
 

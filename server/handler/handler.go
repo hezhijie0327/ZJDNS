@@ -73,6 +73,10 @@ func (h *Handler) MarkClosed() { h.closed.Store(1) }
 // ServeDNS handles an incoming DNS query from any protocol listener.
 // It creates a QueryContext and delegates to the middleware chain.
 func (h *Handler) ServeDNS(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg {
+	if meta == nil {
+		meta = &edns.RequestMeta{}
+	}
+
 	if h.closed.Load() != 0 {
 		msg := BuildResponseMsg(req)
 		msg.Rcode = dns.RcodeServerFailure
@@ -132,7 +136,7 @@ func (h *Handler) ServeDNS(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg {
 		ClientName: meta.ClientName,
 		IsSecure:   meta.IsSecure,
 		Protocol:   meta.Protocol,
-		StartTime:  log.NowUnixNano(),
+		StartTime:  time.Now(),
 		Qname:      strings.ToLower(qd.Header().Name),
 		Qtype:      dns.RRToType(qd),
 		Qclass:     qd.Header().Class,
@@ -156,9 +160,11 @@ func (h *Handler) ServeDNS(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg {
 	if qctx.Res != nil && log.IsDebug() {
 		qname := qctx.Qname
 		qtype := qctx.Qtype
-		log.Debugf("RESULT: %s %s | rcode=%s, time=%v, answer=%d, authority=%d, additional=%d, ad=%t\n%s",
+		// The message dump travels %q-escaped on the same line (the sanitizer
+		// flattens newlines — a multi-line layout is never preserved).
+		log.Debugf("RESULT: %s %s | rcode=%s, time=%v, answer=%d, authority=%d, additional=%d, ad=%t, msg=%q",
 			qname, dns.TypeToString[qtype], dns.RcodeToString[qctx.Res.Rcode],
-			time.Duration(log.NowUnixNano()-qctx.StartTime).Truncate(time.Microsecond), len(qctx.Res.Answer), len(qctx.Res.Ns),
+			time.Since(qctx.StartTime).Truncate(time.Microsecond), len(qctx.Res.Answer), len(qctx.Res.Ns),
 			len(qctx.Res.Extra), qctx.Res.AuthenticatedData,
 			qctx.Res.String())
 	}
@@ -199,16 +205,22 @@ func wireHasAdditional(data []byte) bool {
 	return len(data) >= off+2 && binary.BigEndian.Uint16(data[off:]) > 0
 }
 
-// ElapsedMS returns the elapsed time in milliseconds since startNs
-// (a log.NowUnixNano() timestamp).
-func ElapsedMS(startNs int64) int64 {
-	return (log.NowUnixNano() - startNs) / int64(time.Millisecond)
+// Elapsed returns the time elapsed since start — the time.Now() timestamp
+// captured when the QueryContext was built.  Monotonic: a millisecond-scale
+// query reads as milliseconds, never 0 (the former log.NowUnixNano() anchor
+// refreshed once per second).
+func Elapsed(start time.Time) time.Duration {
+	return time.Since(start)
 }
 
 // BuildQueryMsg constructs a DNS query message for upstream/recursive resolution.
 func BuildQueryMsg(ednsH *edns.Handler, question Question, ecs *edns.ECSOption, recursionDesired, isSecureConnection bool) *dns.Msg {
 	msg := pool.DefaultMessage.Get()
 
+	// RFC 5452 §4.2: the query ID must be unpredictable over the full
+	// 0-65535 range — dns.ID() draws it from crypto/rand.  Set explicitly
+	// so the ID does not depend on the question-setter's internals.
+	msg.ID = dns.ID()
 	zdnsutil.SetQuestionAny(msg, question.Name, question.Qtype, question.Qclass)
 	msg.RecursionDesired = recursionDesired
 	// RFC 4035 §3.2.2: propagate the client's CD bit by default; paths that

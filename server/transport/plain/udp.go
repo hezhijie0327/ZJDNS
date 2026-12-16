@@ -8,14 +8,14 @@ import (
 	"net"
 	"time"
 	"zjdns/config"
+	"zjdns/internal/hostresolve"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
-	"zjdns/internal/resolv"
 	"zjdns/server/defense"
 	proxy "zjdns/server/proxy"
 	socks5 "zjdns/server/proxy/socks5"
 	"zjdns/server/transport"
-	zpool "zjdns/server/transport/pool"
+	connpool "zjdns/server/transport/pool"
 
 	"codeberg.org/miekg/dns"
 )
@@ -59,9 +59,9 @@ func (c *Client) ExecuteUDP(ctx context.Context, msg *dns.Msg, server *config.Up
 		// to a per-query dial only for pool failures a fresh socket could
 		// still fix (write errors, closed connections).
 		if ctx.Err() != nil ||
-			errors.Is(err, zpool.ErrNoAvailableSocket) ||
-			errors.Is(err, zpool.ErrMaxConnsReached) ||
-			errors.Is(err, zpool.ErrPoolShutdown) {
+			errors.Is(err, connpool.ErrNoAvailableSocket) ||
+			errors.Is(err, connpool.ErrMaxConnsReached) ||
+			errors.Is(err, connpool.ErrPoolShutdown) {
 			return nil, err
 		}
 	}
@@ -149,7 +149,7 @@ func (c *Client) exchangeOneShotUDP(ctx context.Context, msg *dns.Msg, addr stri
 // capture is a per-socket dial-time property, so a TTL-less socket pooled
 // under the same key would silently disable hopguard for every later
 // hopguard-enabled query that reuses it.
-func (c *Client) acquireUDP(ctx context.Context, addr, proxyURL string, wantTTL bool, proxyDialer proxy.Dialer) (*zpool.UDPConn, error) {
+func (c *Client) acquireUDP(ctx context.Context, addr, proxyURL string, wantTTL bool, proxyDialer proxy.Dialer) (*connpool.UDPConn, error) {
 	key := addr
 	if proxyURL != "" {
 		key = addr + "|" + proxyURL
@@ -163,7 +163,7 @@ func (c *Client) acquireUDP(ctx context.Context, addr, proxyURL string, wantTTL 
 		}
 		var d net.Dialer
 		d.Control = recvErrControl
-		return resolv.Default.DialContext(dialCtx, "udp", a, &d)
+		return hostresolve.Default.DialContext(dialCtx, "udp", a, &d)
 	})
 }
 
@@ -202,7 +202,7 @@ func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *con
 	msg.Data = nil
 	msg.ID = originalID
 
-	payload, respTTL, err := uc.Exchange(ctx, msgData, zpool.IDKey(trackingID))
+	payload, respTTL, err := uc.Exchange(ctx, msgData, connpool.IDKey(trackingID))
 	pool.ReleasePackBuf(msgData) // class-capacity check inside; grown buffers are dropped
 	if err != nil {
 		if uc.IsDead() {
@@ -215,13 +215,13 @@ func (c *Client) executeUDPPooled(ctx context.Context, msg *dns.Msg, server *con
 	response.Data = payload
 	if err := response.Unpack(); err != nil {
 		// Return the pooled payload buffer.
-		zpool.ReleaseUDPPayload(payload)
+		connpool.ReleaseUDPPayload(payload)
 		pool.DefaultMessage.Put(response)
 		return nil, err
 	}
 	response.Data = nil
 	// Payload consumed (unpacked, no longer referenced) — return it.
-	zpool.ReleaseUDPPayload(payload)
+	connpool.ReleaseUDPPayload(payload)
 	response.ID = originalID
 
 	// Question verification (RFC 7766 §7 discipline): the routing key was the
@@ -291,6 +291,12 @@ func (c *Client) exchangeViaProxyUDP(ctx context.Context, msg *dns.Msg, addr str
 	for {
 		n, _, readErr := pconn.ReadFrom((*respBuf)[dns.MsgPrefixSize:])
 		if readErr != nil {
+			// A malformed relay datagram is consumed and discarded like
+			// every other stray — one malformed datagram ahead of the real
+			// answer must not abort the exchange.
+			if errors.Is(readErr, socks5.ErrSOCKS5Datagram) {
+				continue
+			}
 			return nil, readErr
 		}
 
@@ -352,7 +358,7 @@ func (c *Client) AcquireCollect(ctx context.Context, server *config.UpstreamServ
 // EvictDead implements transport.DatagramCollect: the machine observed
 // the socket dead mid-exchange.
 func (c *Client) EvictDead(cs transport.CollectSocket) {
-	if uc, ok := cs.(*zpool.UDPConn); ok {
+	if uc, ok := cs.(*connpool.UDPConn); ok {
 		c.udpPool.Remove(uc)
 	}
 }

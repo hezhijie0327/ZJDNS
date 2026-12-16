@@ -6,13 +6,13 @@
 docs/debug/
 ├── debug.md                # this file
 ├── pprof-dual.sh           # dual-end load test & pprof collection script (see the "Dual-End Load Test" section)
-├── port-share-matrix.sh    # shared-port matrix: every subset of HTTPS/HTTPoverTLCP/DNSCrypt/oDoH (+DoH3) on one port, started and probed
+├── port-share-matrix.sh    # shared-port matrix: every subset of HTTPS/HTTPoverTLCP/DNSCrypt/ODoH (+DoH3) on one port, started and probed
 ├── domains.txt             # 186 domains (sorted, deduped) for batch tests
 ├── loopback/               # ZJDNS ↔ ZJDNS protocol loopback tests
 │   ├── server.json         # server: all protocols + self-signed TLS + DNSCrypt + TLCP/DTLCP
 │   ├── server-dnssec.json  # server: dnssec_enforce=true, recursive mode
 │   ├── server-shared.json  # server: shared ports (TCP 20443: HTTPS+HTTPoverTLCP+DNSCrypt, TCP 20853: DoT+TLCP-DoT, UDP 20443: HTTP3+DNSCrypt, UDP 20853: DoQ+DTLS+DTLCP)
-│   ├── server-odoh-relay.json  # server: oDoH relay-only instance (/proxy over TLS and TLCP, port 10446)
+│   ├── server-odoh-relay.json  # server: ODoH relay-only instance (/proxy over TLS and TLCP, port 10446)
 │   ├── recursive-mqtype.json          # server: recursive mode + mqtype [1,28] (RFC 10029 merge)
 │   ├── client-udp.json     # client: UDP → server
 │   ├── client-tcp.json     # client: TCP → server
@@ -49,8 +49,8 @@ docs/debug/
 │                            #   cert outside /tmp) and configure ZJDNS to use it
 ├── dnscrypt/               # ZJDNS ↔ DNSCrypt-proxy tests
 │   ├── zjdns-server.json          # ZJDNS DNSCrypt server (dual-cert: classical + PQ)
-│   ├── proxy-pq.toml                     # DNSCrypt-proxy client (pqdnscrypt=true, default)
-│   ├── proxy-classic.toml                # DNSCrypt-proxy client (pqdnscrypt=false)
+│   ├── proxy-pq.toml                     # DNSCrypt-proxy client (pq_dnscrypt=true, default)
+│   ├── proxy-classic.toml                # DNSCrypt-proxy client (pq_dnscrypt=false)
 │   ├── proxy-classic-ephemeral.toml      # DNSCrypt-proxy client (classical + ephemeral keys)
 │   ├── relay-server.json                 # ZJDNS Anonymized DNSCrypt relay target (anonymized on)
 │   └── proxy-relay.toml                  # DNSCrypt-proxy routed via the ZJDNS relay → Quad9
@@ -100,7 +100,7 @@ go build -o /tmp/zjdns ./cmd/zjdns
 > [!IMPORTANT]
 > **Must be built from source.** Homebrew's `dnscrypt-proxy` (2.1.18) packages an
 > older Go compiler that lacks the X-Wing PQ KEM implementation. Only the
-> source build supports `pqdnscrypt`.
+> source build supports `pq_dnscrypt`.
 
 ```bash
 git clone https://github.com/dnscrypt/dnscrypt-proxy.git /tmp/dnscrypt-proxy
@@ -514,7 +514,7 @@ go tool pprof -top /tmp/g.prof
 | 2026-08 | Recursive-mode UDP pool keyed unboundedly by authoritative NS address; dead connections pinned (H1) | `ReapDead` periodic reaping + empty-key deletion (pool/udp.go)                |
 | 2026-08 | Proxied DoQ/DoH3 leaked the SOCKS5 relay: 2 fds + 1 goroutine per connection (H3) | quic.Conn Context.Done hook closes pconn (tls/quic.go)                        |
 | 2026-08 | Snapshot save held the LRU lock across the disk write; periodic saves stalled the entire cache (H5) | Collect under the lock, serialize outside it; later replaced by spillfile append writes (spill on eviction, no periodic full saves) |
-| 2026-12 | `pprof-dual.sh` never started the oDoH relay instance — the odoh-relay leg POSTed `/proxy` on 10446 with no listener, the smoke dig timed out and the "ok" column counted SERVFAILs; stale `*-manual.log`/`e2e-run.log` in `$WORK` also polluted the falling-back/dialed summary counts | Script now generates + starts `server-odoh-relay.json` (pprof 16061) and cleans `*.log`/`*.prof` before the run (pprof-dual.sh) |
+| 2026-12 | `pprof-dual.sh` never started the ODoH relay instance — the odoh-relay leg POSTed `/proxy` on 10446 with no listener, the smoke dig timed out and the "ok" column counted SERVFAILs; stale `*-manual.log`/`e2e-run.log` in `$WORK` also polluted the falling-back/dialed summary counts | Script now generates + starts `server-odoh-relay.json` (pprof 16061) and cleans `*.log`/`*.prof` before the run (pprof-dual.sh) |
 
 ### RFC Feature Tests
 
@@ -776,7 +776,7 @@ dig @127.0.0.1 -p 10533 www.google.com A +short
 pkill -f "recursive-defense"
 ```
 
-## oDoH Tests (RFC 9230)
+## ODoH Tests (RFC 9230)
 
 Oblivious DoH: the client HPKE-encrypts every query under the target's
 published key config; a relay forwards ciphertext it cannot read.  ZJDNS
@@ -784,15 +784,16 @@ implements all three roles:
 
 | Role | Endpoint | Config |
 |------|----------|--------|
-| Target | `POST {family paths.target}` (default `/dns-query`) | `protocol.{odoh,odoh3,odoh_tlcp}.{port}` + `paths: {target}` |
-| Relay | `POST /proxy?targethost=&targetpath=` | `protocol.{odoh,odoh3,odoh_tlcp}.mode: relay` (or `dual`), `relay: {ports{allow,deny}, addresses{allow,deny}, skip_tls_verify}` — port entries are numbers or `"lo-hi"` ranges |
-| Key config | `GET /.well-known/odohconfigs` | served in `target`/`dual` mode |
+| Target | `POST {paths.target}` (default `/dns-query`) | an odoh site in `target` (default) or `dual` mode |
+| Relay | `POST {paths.relay}?targethost=&targetpath=` (default `/proxy`) | an odoh site in `relay` (or `dual`) mode carrying a `relay{}` block — `ports: {allow, deny}` / `addresses: {allow, deny}` / `skip_tls_verify`; port entries are numbers or `"lo-hi"` ranges |
+| Key config | `GET {paths.configs}` (default `/.well-known/odohconfigs`) | served in `target`/`dual` mode |
 
-oDoH is configured as **three independent per-transport-family blocks**
-(`protocol.odoh` / `odoh3` / `odoh_tlcp`) — each names a port, a mode, and
-its endpoint paths, and can be enabled or tuned alone.  All three families
-share one HPKE identity (`certificate.odoh.key_seed`): a client picks the
-record layer with its upstream `protocol` and sees the same target key
+ODoH is configured as **three independent sites** declared in
+`server.listeners[]` — one per transport family (TLS, QUIC, TLCP).  Each site
+carries its own mode, its `paths: {target, relay, configs}` block, and its own
+`relay{}` policy, so any family can be enabled, disabled, or tuned alone.  All
+three families share one HPKE identity (`certificate.odoh.key_seed`): a client
+picks the record layer with its upstream `proto` and sees the same target key
 everywhere; relay policy is per family.
 
 `mode` selects the role per family: `target` (default), `relay`, `dual`.
@@ -804,47 +805,62 @@ from a rotated target triggers a refetch-and-retry on the client side).
 
 ### Transports and port sharing
 
-Each family rides its transport's DoH listener:
+Each site is either a rider on that family's HTTP listener or — for the TLS
+family only — a standalone listener entry:
 
-| Family block | oDoH served over | Rides / binds |
-|---------------------|------------------|---------------|
-| `protocol.odoh` | TLS (HTTP/2) | the DoH handler (`tls.Server.ServeHTTP`) when its port equals `protocol.https.port`; otherwise a dedicated standalone TLS listener (`startODoHServer`) |
-| `protocol.odoh3` | QUIC (HTTP/3) | the DoH3 handler (same `ServeHTTP`); its port is validated to equal `protocol.http3.port` |
-| `protocol.odoh_tlcp` | TLCP (HTTP/1.1) | the DoH-TLCP handler (`servertlcp.Server.UseDOH(s.tls.ODoHTLCPRouter)`); its port is validated to equal `protocol.http_tlcp.port` |
+| Family | ODoH served over | Declared as |
+|---------------------|------------------|-------------|
+| TLS | HTTP/2 | an `odoh` rider on an `https` listener, or a standalone `{ "proto": "odoh" }` entry |
+| QUIC | HTTP/3 | an `odoh` rider on the `http3` listener |
+| TLCP | HTTP/1.1 | an `odoh` rider on the `http-tlcp` listener |
 
-`odoh3` and `odoh_tlcp` own no socket of their own — there is no standalone
-QUIC or TLCP oDoH.  One port can still serve the TLS, TLCP (GB/T 38636),
-and QUIC record layers at once, the way DoH itself shares 443: configure
-all three blocks on it.
+```json
+{ "proto": "https", "port": "443", "path": "/dns-query",
+  "riders": [ { "name": "odoh", "mode": "dual",
+                "paths": { "target": "/dns-query", "relay": "/proxy",
+                           "configs": "/.well-known/odohconfigs" },
+                "relay": { "ports": { "allow": [443] },
+                           "addresses": { "deny": ["10.0.0.0/8"] } } } ] }
+```
+
+Riding is explicit: the QUIC and TLCP families exist only as riders — there
+is no standalone QUIC or TLCP ODoH — and a rider on a listener whose protocol
+does not accept it is rejected at validation.  The TLS family without an
+`https` listener to ride binds its own standalone listener.  One port can
+still serve the TLS, TLCP (GB/T 38636), and QUIC record layers at once, the
+way DoH itself shares 443: put the three listeners on it.
 
 Requests are told apart inside the DoH handlers by path (the key-config and
 relay endpoints) and, on a shared query path, by media type
 (`application/oblivious-dns-message` vs `application/dns-message`).
 
-| Upstream `protocol` | Client hops | Requirement on target and relay |
+| Upstream `proto` | Client hops | Requirement on target and relay |
 |---------------------|-------------|---------------------------------|
-| `odoh` | TLS | served over TLS (`protocol.odoh`) |
-| `odoh-tlcp` | TLCP | served over TLCP (`protocol.odoh_tlcp.port` = `http_tlcp.port`) |
-| `odoh3` | QUIC | served over HTTP/3 (`protocol.odoh3.port` = `http3.port`) |
+| `odoh` | TLS | served over TLS (an odoh site on the `https` listener, or a standalone `odoh` entry) |
+| `odoh-tlcp` | TLCP | served over TLCP (an `odoh` rider on the `http-tlcp` listener) |
+| `odoh3` | QUIC | served over HTTP/3 (an `odoh` rider on the `http3` listener) |
 
 The client hops are the key-config fetch from the target and the POST to the
 relay (or target); a ZJDNS relay's own hop to the target is always TLS.  The
 target is verified as `server_name` (else its URL hostname), a relay as its
 own hostname.
 
-Validation rules (`config/validate.go`): the odoh (TLS) family may share its
-port with HTTPS, with HTTP-over-TLCP, or with both, in any subset that also
-includes DNSCrypt.  Without HTTPS on the port, any two TCP-side listeners
-conflict (`port conflict`) — in particular `http_tlcp` + `odoh` without
-`https`: oDoH over TLCP is the `odoh_tlcp` family's job, which rides the
-DoH-TLCP listener (pinned to `http_tlcp.port`, requires `http_tlcp` to be
-configured; `odoh3` likewise requires `http3`).  DoT, plain TCP, and pprof
-ports cannot host oDoH either.
+Validation rules (`config/validate_ports.go`, `config/validate_odoh.go`): a
+standalone `odoh` entry conflicts with any other listener on its port (it has
+no demux partners).  The riding form shares the port exactly as its host
+listener does — the TCP 443 group is anchored by `https`, and without it any
+two TCP-side listeners conflict (`port conflict`); `http-tlcp` plus a
+standalone `odoh` entry is such a conflict.  Within a family, `paths.relay`
+and `paths.configs` must differ from `paths.target`, from each other, and
+from the host listener's DoH `path` (a shadowing path makes the shadowed
+endpoint unreachable); the target path is the media-type-dispatched exception
+and may equal the DoH path.  DoT, plain TCP, and pprof ports cannot host ODoH
+either.
 
 `docs/debug/port-share-matrix.sh` starts every subset of
-HTTPS / HTTPoverTLCP / DNSCrypt / oDoH — each with and without DoH3 — on one
+HTTPS / HTTPoverTLCP / DNSCrypt / ODoH — each with and without DoH3 — on one
 port and probes all seven protocol paths, asserting that disabled ones are NOT
-reachable:
+reachable (30/30 combinations pass):
 
 ```bash
 go build -o /tmp/zjdns ./cmd/zjdns
@@ -859,7 +875,7 @@ BIN=/tmp/zjdns bash docs/debug/port-share-matrix.sh   # PORT=11443: 443 needs ro
 | Target TLS | Verified against system roots.  `skip_tls_verify` is for private or self-signed targets (loopback tests) |
 | Request checks | POST + `application/oblivious-dns-message` (RFC 9230 §4.1): 405 / 415 / 400, each with `Proxy-Status: error="http_request_error"` |
 | Routing | `targethost` (DNS name, IP literal, optional `:port`) and `targetpath` (rooted, no `..`).  The next hop is rebuilt from these values only; no client header reaches the target (§4.5) |
-| Response gate | The target's status is forwarded unmodified with `Proxy-Status: received-status=N`, so a 401 from a rotated key reaches the client.  Bodies are relayed only with the oDoH media type — a 2xx without it is 502 `error="http_response_error"`, an error status is forwarded without the target's error body.  Always `Cache-Control: no-cache, no-store` (§4.1) |
+| Response gate | The target's status is forwarded unmodified with `Proxy-Status: received-status=N`, so a 401 from a rotated key reaches the client.  Bodies are relayed only with the ODoH media type — a 2xx without it is 502 `error="http_response_error"`, an error status is forwarded without the target's error body.  Always `Cache-Control: no-cache, no-store` (§4.1) |
 | Unreachable target | 502 + `Proxy-Status: error="connection_failed"` |
 
 ### Loopback E2E (ZJDNS ↔ ZJDNS)
@@ -888,8 +904,8 @@ dig @127.0.0.1 -p 12954 www.baidu.com A +short
 pkill -f "client-odoh-relay.json"
 pkill -f "loopback/server-odoh-relay.json"; pkill -f "loopback/server.json"
 
-# Shared port 20443: oDoH over TLS, TLCP, and HTTP/3 from one listener set
-# (server-shared.json — HTTPS + HTTPoverTLCP + DNSCrypt + HTTP3 + oDoH).
+# Shared port 20443: ODoH over TLS, TLCP, and HTTP/3 from one listener set
+# (server-shared.json — HTTPS + HTTPoverTLCP + DNSCrypt + HTTP3 + ODoH).
 /tmp/zjdns -config docs/debug/loopback/server-shared.json &
 /tmp/zjdns -config docs/debug/loopback/server-odoh-relay.json &   # relay, reached over TLCP next
 sleep 3
@@ -960,7 +976,7 @@ pkill -f "relay-strict.json"; pkill -f "loopback/server-odoh-relay.json"
 
 ### Upstream stamps
 
-An oDoH upstream may be written as a stamp instead of a URL.  A target stamp
+An ODoH upstream may be written as a stamp instead of a URL.  A target stamp
 (0x05) is the target URL; the relay form `sdns://<relay>/<target>` pairs an
 ODoH relay stamp (0x85) with it and becomes the `relay` template.  `protocol`
 stays optional — `odoh-tlcp` / `odoh3` pick the record layer of the
@@ -980,7 +996,7 @@ R=$(./zjdns --dnsstamp --encode --proto odoh-relay --stamp-addr 203.0.113.10 \
 For a loopback run of that entry use `odoh-target --provider-name
 127.0.0.1:11443` and `odoh-relay --stamp-addr 127.0.0.1:11446 --provider-name
 127.0.0.1`, which match the shared-port target and the relay instance of
-`docs/benchmark/loadtest.md` (oDoH over TLCP / HTTP/3); that relay lists
+`docs/benchmark/loadtest.md` (ODoH over TLCP / HTTP/3); that relay lists
 loopback under `addresses.allow`.
 
 Every stamped upstream takes its `server_name` from the provider name minus
@@ -990,9 +1006,9 @@ verification.  A plain DNSCrypt stamp (0x01) fills `protocol`, `server_name`
 and `public_key`; the DNSCrypt relay form — Anonymized DNSCrypt — is
 rejected, because the upstream client does not speak it.
 
-## oDoH Interop (ZJDNS ↔ RouteDNS)
+## ODoH Interop (ZJDNS ↔ RouteDNS)
 
-routedns implements all three oDoH roles on the shared odoh-go library
+routedns implements all three ODoH roles on the shared odoh-go library
 (RFC 9230 wire format).  Verified matrix (all four paths answer real
 upstream traffic):
 
@@ -1043,7 +1059,7 @@ plain UDP listener is the routedns target's backend):
       "odoh": { "key_seed": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7" }
     }
   },
-  "upstream": [{ "address": "223.5.5.5:53", "proto": "udp" }]
+  "upstreams": [{ "address": "223.5.5.5:53", "proto": "udp" }]
 }
 ```
 
@@ -1172,7 +1188,7 @@ cat > /tmp/zjdns-dtls-server.json << 'CONF'
       "tls": { "cert_file": "/tmp/zjdns-certs/cert.pem", "key_file": "/tmp/zjdns-certs/key.pem" }
     }
   },
-  "upstream": [{ "proto": "recursive" }]
+  "upstreams": [{ "proto": "recursive" }]
 }
 CONF
 
@@ -1196,14 +1212,14 @@ dig @127.0.0.1 -p 12053 www.baidu.com A +short
 | EWMA adaptive query sizing     | §5.4.2         | built-in               | SimpleEWMA(2/31), shrink < ½ budget ≥512, TC doubles + resets |
 | Client TC doubling             | §5.4.2         | built-in               | O(log n) escalation, ≤4096, TCP after 7 doublings             |
 | Shared key cache               | §8             | built-in               | 2048-entry LRU                                                |
-| PQ downgrade protection        | §11.9          | `pqdnscrypt: true`     | refuses classical fallback                                    |
+| PQ downgrade protection        | §11.9          | `pq_dnscrypt: true`     | refuses classical fallback                                    |
 | Ephemeral keys                 | dnscrypt-proxy | `ephemeral_keys: true` | per-query X25519 key pair                                     |
 | Weak key rejection             | §13.7          | built-in               | all-zero X25519 point rejected                                |
 
 The server always serves both classical (XChacha20Poly1305) and post-quantum
 (X-Wing KEM) certificates simultaneously. The proxy chooses which to use.
 
-### Post-Quantum (pqdnscrypt=true, default)
+### Post-Quantum (pq_dnscrypt=true, default)
 
 ```bash
 /tmp/zjdns -config docs/debug/dnscrypt/zjdns-server.json &
@@ -1215,7 +1231,7 @@ dig @127.0.0.1 -p 13053 www.baidu.com A +short
 pkill -f "dnscrypt-proxy"
 ```
 
-### Classic (pqdnscrypt=false)
+### Classic (pq_dnscrypt=false)
 
 ```bash
 /tmp/dnscrypt-proxy/dnscrypt-proxy -config docs/debug/dnscrypt/proxy-classic.toml &
@@ -1486,7 +1502,7 @@ For interactive debugging, create `config.debug.json` (not committed):
       ]
     }
   },
-  "upstream": [
+  "upstreams": [
     { "proto": "recursive", "dnssec_enforce": true, "defense": ["poisonguard", "splitguard"] }
   ]
 }
@@ -1518,16 +1534,17 @@ dig @127.0.0.1 -p 15353 home.console.aliyun.com A
 # Stats
 dig @127.0.0.1 -p 15353 zjdns.whoami CH TXT +short        # client source IP (a8f15d4)
 dig @127.0.0.1 -p 15353 zjdns.stats CH TXT +short
+dig @127.0.0.1 -p 15353 zjdns.stats.rcode CH TXT +short
 dig @127.0.0.1 -p 15353 zjdns.stats.clear CH TXT +short
 dig @127.0.0.1 -p 15353 zjdns.cache.clear CH TXT +short
 dig @127.0.0.1 -p 15353 zjdns.latency.clear CH TXT +short
 dig @127.0.0.1 -p 15353 zjdns.querylog.clear CH TXT +short
 dig @127.0.0.1 -p 15353 zjdns.dnscrypt.clear CH TXT +short
 
-# DNSCrypt cert-window persistence: written into the unified state file's
-# dnscrypt namespace once features.state_file is set
-# (default empty = no persistence; a restart mints a fresh window; server/protocol/dnscrypt/persist_file.go)
-ls -la /tmp/zjdns-persist/zjdns.dnscrypt
+# DNSCrypt cert-window persistence lives in the unified state file's dnscrypt
+# namespace, written only when features.state_file is set (server/protocol/dnscrypt/persist.go);
+# unset = no persistence, a restart mints a fresh window.  None of the configs
+# above sets it — set features.state_file and inspect that file instead.
 ```
 
 ## Query Stats & Debug
@@ -1566,17 +1583,17 @@ dig @127.0.0.1 -p 15353 zjdns.stats CH TXT +short | grep top-rcode2
 
 ```bash
 # External upstream (DNSPod, requires skip_tls_verify)
-./zjdns -config <(echo '{"server":{"listeners":[{"proto":"udp","port":"53535"}]},"upstream":[{"address":"https://sm2.doh.pub/dns-query","proto":"http-tlcp","server_name":"sm2.doh.pub","skip_tls_verify":true}]}') &
+./zjdns -config <(echo '{"server":{"listeners":[{"proto":"udp","port":"53535"}]},"upstreams":[{"address":"https://sm2.doh.pub/dns-query","proto":"http-tlcp","server_name":"sm2.doh.pub","skip_tls_verify":true}]}') &
 
 # Self-hosted TLCP server (self-signed SM2 certs)
-./zjdns -config <(echo '{"server":{"listeners":[{"proto":"tlcp","port":"8530"},{"proto":"http-tlcp","port":"4430"}],"certificate":{"domain":"tlcp.local","tlcp":{"self_signed":true}}},"upstream":[{"proto": "recursive"}]}') &
+./zjdns -config <(echo '{"server":{"listeners":[{"proto":"tlcp","port":"8530"},{"proto":"http-tlcp","port":"4430"}],"certificate":{"domain":"tlcp.local","tlcp":{"self_signed":true}}},"upstreams":[{"proto": "recursive"}]}') &
 
 # TLCP HTTPS loopback
-./zjdns -config <(echo '{"server":{"listeners":[{"proto":"udp","port":"55454"}]},"upstream":[{"address":"https://127.0.0.1:4430/dns-query","proto":"http-tlcp","server_name":"ZJDNS TLCP","skip_tls_verify":true}]}') &
+./zjdns -config <(echo '{"server":{"listeners":[{"proto":"udp","port":"55454"}]},"upstreams":[{"address":"https://127.0.0.1:4430/dns-query","proto":"http-tlcp","server_name":"ZJDNS TLCP","skip_tls_verify":true}]}') &
 dig @127.0.0.1 -p 55454 www.baidu.com A +short
 
 # DTLCP loopback (use [::1] on Windows)
-./zjdns -config <(echo '{"server":{"listeners":[{"proto":"dtlcp","port":"8542"}],"certificate":{"domain":"dtlcp.local","tlcp":{"self_signed":true}}},"upstream":[{"proto": "recursive"}]}') &
-./zjdns -config <(echo '{"server":{"listeners":[{"proto":"udp","port":"55454"}]},"upstream":[{"address":"127.0.0.1:8542","proto":"dtlcp","server_name":"dtlcp.local","skip_tls_verify":true}]}') &
+./zjdns -config <(echo '{"server":{"listeners":[{"proto":"dtlcp","port":"8542"}],"certificate":{"domain":"dtlcp.local","tlcp":{"self_signed":true}}},"upstreams":[{"proto": "recursive"}]}') &
+./zjdns -config <(echo '{"server":{"listeners":[{"proto":"udp","port":"55454"}]},"upstreams":[{"address":"127.0.0.1:8542","proto":"dtlcp","server_name":"dtlcp.local","skip_tls_verify":true}]}') &
 dig @127.0.0.1 -p 55454 www.baidu.com A +short
 ```

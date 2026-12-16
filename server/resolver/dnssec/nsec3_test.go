@@ -60,3 +60,72 @@ func TestNSEC3ForeignFlagsIgnored(t *testing.T) {
 		t.Fatal("NSEC3 with flags=0x02 must be ignored (RFC 5155 §8.2)")
 	}
 }
+
+// TestMatchesNSEC3NODATA_OptOutCoverOnlyForDS is the X4-5 red test: the
+// Opt-Out cover of H(qname) proves an insecure delegation only for DS
+// queries (RFC 5155 §8.6); §8.7 requires an NSEC3 RR that MATCHES the
+// wildcard for every other type — the Opt-Out span may hold the wildcard
+// itself, so a covering record must not stand in for it.
+func TestMatchesNSEC3NODATA_OptOutCoverOnlyForDS(t *testing.T) {
+	const fakeLowHash = "0000000000000000000000000000000000000000000000000000000000000"
+	h := func(name string) string {
+		return strings.ToLower(dnsutil.NSEC3Name(dnsutil.Canonical(dnsutil.Fqdn(name)), "", 0))
+	}
+	// (X, X] covers every hash except X (DomainInRange's lower==upper rule);
+	// Opt-Out flagged, so it is a valid insecure-delegation cover.
+	cover := &dns.NSEC3{
+		Hdr:        dns.Header{Name: fakeLowHash + ".example.com.", Class: dns.ClassINET, TTL: 300},
+		Hash:       dns.SHA1,
+		Flags:      nsec3OptOutFlag,
+		Iterations: 0,
+		Salt:       "",
+		NextDomain: fakeLowHash,
+		TypeBitMap: []uint16{dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC3},
+	}
+	// The closest-encloser match: H(example.com), no A bit, no DNAME.
+	ce := &dns.NSEC3{
+		Hdr:        dns.Header{Name: h("example.com") + ".example.com.", Class: dns.ClassINET, TTL: 300},
+		Hash:       dns.SHA1,
+		Flags:      0,
+		Iterations: 0,
+		Salt:       "",
+		NextDomain: fakeLowHash,
+		TypeBitMap: []uint16{dns.TypeNS, dns.TypeSOA, dns.TypeRRSIG, dns.TypeNSEC3},
+	}
+	verified := []*dns.NSEC3{cover, ce}
+
+	if matchesNSEC3NODATA(verified, "a.example.com.", dns.TypeA, dns.SHA1, 0, "", nil) {
+		t.Fatal("non-DS NODATA accepted an Opt-Out cover with no matching wildcard NSEC3 (RFC 5155 §8.7)")
+	}
+	if !matchesNSEC3NODATA(verified, "a.example.com.", dns.TypeDS, dns.SHA1, 0, "", nil) {
+		t.Fatal("DS NODATA must still accept the Opt-Out insecure-delegation cover (RFC 5155 §8.6)")
+	}
+}
+
+// TestMatchesNSEC3NXDOMAIN_CompactNXNAME is the X4-2 NSEC3 arm: an NSEC3
+// matching H(qname) with the NXNAME bit proves the restored NXDOMAIN (RFC
+// 9824 §5.1); without the NXNAME bit the same record proves nothing about
+// the qname's existence (it is the §8.5 NODATA shape).
+func TestMatchesNSEC3NXDOMAIN_CompactNXNAME(t *testing.T) {
+	h := func(name string) string {
+		return strings.ToLower(dnsutil.NSEC3Name(dnsutil.Canonical(dnsutil.Fqdn(name)), "", 0))
+	}
+	record := &dns.NSEC3{
+		Hdr:        dns.Header{Name: h("nx.example.com") + ".example.com.", Class: dns.ClassINET, TTL: 300},
+		Hash:       dns.SHA1,
+		Flags:      0,
+		Iterations: 0,
+		Salt:       "",
+		NextDomain: h("zzz.example.com"),
+		TypeBitMap: []uint16{dns.TypeRRSIG, dns.TypeNSEC3, dns.TypeNXNAME},
+	}
+	verified := []*dns.NSEC3{record}
+
+	if !matchesNSEC3NXDOMAIN(verified, "nx.example.com.", dns.SHA1, 0, "", nil) {
+		t.Fatal("NXNAME-carrying NSEC3 matching H(qname) must prove the compact NXDOMAIN (RFC 9824 §5.1)")
+	}
+	record.TypeBitMap = []uint16{dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC3}
+	if matchesNSEC3NXDOMAIN(verified, "nx.example.com.", dns.SHA1, 0, "", nil) {
+		t.Fatal("an NSEC3 without the NXNAME bit must not prove NXDOMAIN")
+	}
+}

@@ -15,7 +15,7 @@
     ],
     "log_level": "debug"
   },
-  "upstream": [
+  "upstreams": [
     {
       "address": "223.5.5.5:853",
       "proto": "quic",

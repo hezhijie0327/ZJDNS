@@ -12,10 +12,10 @@
     ],
     "log_level": "debug"
   },
-  "upstream": [
+  "upstreams": [
     {
       "address": "sdns://AQAAAAAAAAAADzEyNy4wLjAuMToyMDQ0MyBU_6jM_HymrJTrMP6Xrhpkf_8U5-zTYMpa5lwRHywjeyAyLmRuc2NyeXB0LWNlcnQuempkbnMtdGVzdC5sb2NhbA",
-      "pqdnscrypt": false,
+      "pq_dnscrypt": false,
       "proto": "dnscrypt"
     }
   ]

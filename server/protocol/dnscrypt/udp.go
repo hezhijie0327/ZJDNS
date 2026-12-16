@@ -4,19 +4,16 @@ import (
 	"bytes"
 	"context"
 	"net"
-	"runtime"
 	"time"
 	"zjdns/config"
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
-
-	zdnsutil "zjdns/internal/dnsutil"
+	"zjdns/server/protocol/shared"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
-	"golang.org/x/net/ipv4"
-	"golang.org/x/net/ipv6"
 )
 
 // responseWriter is the interface for writing encrypted responses.
@@ -35,6 +32,10 @@ type udpResponseWriter struct {
 	req     *dns.Msg
 	query   *dnscryptcrypto.EncryptedQuery
 	encrypt func(m *dns.Msg, q *dnscryptcrypto.EncryptedQuery, isUDP bool) ([]byte, error)
+	// replyOOB is the query's captured pktinfo (standalone mode), marshalled
+	// for send — the RFC 2181 §4.1 reply source.  The shared-port conn pins
+	// the source in its own WriteTo; nil degrades to kernel-selected.
+	replyOOB []byte
 }
 
 func (w *udpResponseWriter) LocalAddr() net.Addr  { return w.conn.LocalAddr() }
@@ -46,7 +47,20 @@ func (w *udpResponseWriter) WriteMsg(_ context.Context, m *dns.Msg) error {
 	if err != nil {
 		return err
 	}
-	_, err = w.conn.WriteTo(res, w.addr)
+	return writeUDPFromCapture(w.conn, res, w.addr, w.replyOOB)
+}
+
+// writeUDPFromCapture writes one UDP reply sourced from the query's captured
+// packet destination (RFC 2181 §4.1).  Dedicated sockets take the pktinfo
+// control message; the shared DemuxPacketConn pins the source in its own
+// WriteTo; without a capture the kernel selects the source (documented
+// degradation where the platform has no pktinfo).
+func writeUDPFromCapture(pc net.PacketConn, res []byte, addr net.Addr, replyOOB []byte) error {
+	if udpConn, ok := pc.(*net.UDPConn); ok && len(replyOOB) > 0 {
+		_, err := shared.WriteToSrc(udpConn, res, addr, replyOOB)
+		return err
+	}
+	_, err := pc.WriteTo(res, addr)
 	return err
 }
 
@@ -54,9 +68,10 @@ func (w *udpResponseWriter) WriteMsg(_ context.Context, m *dns.Msg) error {
 // shared-port listener.  pc is the shared socket used for writing responses;
 // src is the client address.  This is the shared-port counterpart of
 // handleUDPPacket: the same decrypt/encrypt/handshake logic, but the
-// response writer targets the shared socket instead of a dedicated one.
+// response writer targets the shared socket instead of a dedicated one
+// (which pins the RFC 2181 §4.1 reply source itself).
 func (s *Server) HandleSharedUDPPacket(ctx context.Context, b []byte, src net.Addr, pc net.PacketConn) {
-	s.processUDPPacket(ctx, b, src, pc)
+	s.processUDPPacket(ctx, b, src, pc, nil)
 }
 
 // HandleSharedUDPPacketSaturated is the shared-port twin of handleSaturated:
@@ -64,15 +79,21 @@ func (s *Server) HandleSharedUDPPacket(ctx context.Context, b []byte, src net.Ad
 // query is a full upstream round trip on the drain goroutine and drops
 // (AGENTS.md: the worker-saturation path drops relay queries).
 func (s *Server) HandleSharedUDPPacketSaturated(ctx context.Context, b []byte, src net.Addr, pc net.PacketConn) {
-	s.handleSaturated(ctx, b, src, pc)
+	s.handleSaturated(ctx, b, src, pc, nil)
 }
 
 // serveUDP reads and handles DNSCrypt UDP messages.
 func (s *Server) serveUDP(ctx context.Context, udpConn *net.UDPConn) {
 	defer zdnsutil.HandlePanic("DNSCrypt UDP server")
 
-	if err := setUDPSocketOptions(udpConn); err != nil {
-		log.Warnf("DNSCRYPT: UDP socket configuration failed: %v", err)
+	// RFC 2181 §4.1 destination capture: replies leave from the address the
+	// client queried.  nil capture = pktinfo unavailable (Windows) — reads
+	// degrade to plain ReadFromUDP and replies keep the kernel-selected
+	// source (documented degradation).
+	capture, err := shared.NewUDPCapture(udpConn)
+	if err != nil {
+		log.Infof("DNSCRYPT: UDP destination capture unavailable on %s: %v — replies use the kernel-selected source (RFC 2181 §4.1 degraded)", udpConn.LocalAddr(), err)
+		capture = nil
 	}
 
 	// Add under s.mu: Shutdown swaps s.wg under the same lock, so Add either
@@ -101,8 +122,18 @@ func (s *Server) serveUDP(ctx context.Context, udpConn *net.UDPConn) {
 			}
 		}
 
-		n, addr, err := udpConn.ReadFromUDP(buf)
+		var n int
+		var addr *net.UDPAddr
+		var recvOOB []byte
+		var oobBuf *[]byte
+		var err error
+		if capture != nil {
+			n, addr, recvOOB, oobBuf, err = capture.ReadFrom(buf)
+		} else {
+			n, addr, err = udpConn.ReadFromUDP(buf)
+		}
 		if err != nil {
+			shared.ReleaseOOB(oobBuf)
 			if !s.isStarted() {
 				return
 			}
@@ -114,6 +145,9 @@ func (s *Server) serveUDP(ctx context.Context, udpConn *net.UDPConn) {
 			}
 			return
 		}
+		// Marshalled once per query; travels immutably to the reply write.
+		replyOOB := shared.SourceReplyOOB(recvOOB)
+		shared.ReleaseOOB(oobBuf)
 
 		if n < dnscryptcrypto.MinDNSPacketSize {
 			continue
@@ -133,7 +167,7 @@ func (s *Server) serveUDP(ctx context.Context, udpConn *net.UDPConn) {
 			// query timeout, multiplying load.  A cert handshake is fast (no
 			// middleware chain); an encrypted query gets a SERVFAIL so the
 			// client recovers in one RTT.
-			s.handleSaturated(ctx, packet, addr, udpConn)
+			s.handleSaturated(ctx, packet, addr, udpConn, replyOOB)
 			pool.DefaultBuffer.Put(packet)
 			continue
 		}
@@ -151,7 +185,7 @@ func (s *Server) serveUDP(ctx context.Context, udpConn *net.UDPConn) {
 			defer zdnsutil.HandlePanic("DNSCrypt UDP handler")
 			defer pool.DefaultBuffer.Put(packet)
 			defer func() { <-s.workerCap }()
-			s.handleUDPPacket(ctx, packet, addr, udpConn)
+			s.handleUDPPacket(ctx, packet, addr, udpConn, replyOOB)
 		})
 		s.mu.RUnlock()
 	}
@@ -161,7 +195,9 @@ func (s *Server) serveUDP(ctx context.Context, udpConn *net.UDPConn) {
 // pool is at capacity.  It must not block meaningfully: decryption is fast
 // (shared-key cache) and the middleware chain is never invoked — the query is
 // answered SERVFAIL, the handshake served from the current cert window.
-func (s *Server) handleSaturated(ctx context.Context, b []byte, addr net.Addr, pc net.PacketConn) {
+// replyOOB is the standalone read loop's captured pktinfo (nil on the
+// shared-port path — the DemuxPacketConn pins the source in its WriteTo).
+func (s *Server) handleSaturated(ctx context.Context, b []byte, addr net.Addr, pc net.PacketConn, replyOOB []byte) {
 	if len(b) < dnscryptcrypto.MinDNSPacketSize {
 		return // short-datagram gate, mirrors processUDPPacket
 	}
@@ -200,7 +236,7 @@ func (s *Server) handleSaturated(ctx context.Context, b []byte, addr net.Addr, p
 		if reply == nil {
 			return
 		}
-		if _, err := pc.WriteTo(reply, addr); err != nil {
+		if err := writeUDPFromCapture(pc, reply, addr, replyOOB); err != nil {
 			if log.IsDebug() {
 				log.Debugf("DNSCRYPT: UDP write to %s failed: %v", addr, err)
 			}
@@ -219,11 +255,12 @@ func (s *Server) handleSaturated(ctx context.Context, b []byte, addr net.Addr, p
 	zdnsutil.SetReply(resp, m)
 	resp.Rcode = dns.RcodeServerFailure
 	rw := &udpResponseWriter{
-		conn:    pc,
-		addr:    addr,
-		req:     m,
-		query:   q,
-		encrypt: s.encrypt,
+		conn:     pc,
+		addr:     addr,
+		req:      m,
+		query:    q,
+		encrypt:  s.encrypt,
+		replyOOB: replyOOB,
 	}
 	if err := rw.WriteMsg(ctx, resp); err != nil {
 		if log.IsDebug() {
@@ -235,8 +272,10 @@ func (s *Server) handleSaturated(ctx context.Context, b []byte, addr net.Addr, p
 // processUDPPacket is the shared core for both handleUDPPacket (standalone
 // mode, pc=*net.UDPConn) and HandleSharedUDPPacket (shared-port mode,
 // pc=DemuxPacketConn).  It handles encrypted queries and certificate
-// handshakes, writing responses via pc.WriteTo.
-func (s *Server) processUDPPacket(ctx context.Context, b []byte, src net.Addr, pc net.PacketConn) {
+// handshakes, writing responses via pc.WriteTo.  replyOOB is the standalone
+// read loop's captured pktinfo (nil on the shared-port path — the
+// DemuxPacketConn pins the source in its own WriteTo).
+func (s *Server) processUDPPacket(ctx context.Context, b []byte, src net.Addr, pc net.PacketConn, replyOOB []byte) {
 	// Length gate FIRST: the shared-port demux routes any datagram that
 	// structurally matches no other protocol here — including 1-byte
 	// datagrams, which a slice into b[:ClientMagicSize] must never see.
@@ -249,7 +288,7 @@ func (s *Server) processUDPPacket(ctx context.Context, b []byte, src net.Addr, p
 	// decrypt paths).  Sits after the length gate and before the client
 	// magic checks so relay queries cannot collide with either.
 	if s.relayHandles(b) {
-		s.handleAnonymizedDNS(ctx, b, src, pc)
+		s.handleAnonymizedDNS(ctx, b, src, pc, replyOOB)
 		return
 	}
 	if s.relayMode == relayModeRelay {
@@ -277,7 +316,7 @@ func (s *Server) processUDPPacket(ctx context.Context, b []byte, src net.Addr, p
 		if reply == nil {
 			return
 		}
-		if _, err := pc.WriteTo(reply, src); err != nil {
+		if err := writeUDPFromCapture(pc, reply, src, replyOOB); err != nil {
 			if log.IsDebug() {
 				log.Debugf("DNSCRYPT: UDP write to %s failed: %v", src, err)
 			}
@@ -305,11 +344,12 @@ func (s *Server) processUDPPacket(ctx context.Context, b []byte, src net.Addr, p
 	defer pool.DefaultMessage.Put(m)
 
 	rw := &udpResponseWriter{
-		conn:    pc,
-		addr:    src,
-		req:     m,
-		query:   q,
-		encrypt: s.encrypt,
+		conn:     pc,
+		addr:     src,
+		req:      m,
+		query:    q,
+		encrypt:  s.encrypt,
+		replyOOB: replyOOB,
 	}
 	if err := s.serveDNS(ctx, rw, m, config.ProtoDNSCrypt); err != nil {
 		if log.IsDebug() {
@@ -319,8 +359,9 @@ func (s *Server) processUDPPacket(ctx context.Context, b []byte, src net.Addr, p
 }
 
 // handleUDPPacket processes a single UDP datagram (standalone mode).
-func (s *Server) handleUDPPacket(ctx context.Context, b []byte, addr *net.UDPAddr, udpConn *net.UDPConn) {
-	s.processUDPPacket(ctx, b, addr, udpConn)
+// replyOOB pins the RFC 2181 §4.1 reply source (captured at read time).
+func (s *Server) handleUDPPacket(ctx context.Context, b []byte, addr *net.UDPAddr, udpConn *net.UDPConn, replyOOB []byte) {
+	s.processUDPPacket(ctx, b, addr, udpConn, replyOOB)
 }
 
 // fitCertReplyToQuery caps a UDP certificate response at the request size
@@ -353,20 +394,7 @@ func fitCertReplyToQuery(reply []byte, reqLen int) []byte {
 		return nil
 	}
 	if log.IsDebug() {
-		log.Debugf("DNSCRYPT: UDP cert response (%d bytes) exceeds request (%d bytes) — returning TC", origLen, reqLen)
+		log.Debugf("DNSCRYPT: dropping UDP cert response (%d bytes) for %d-byte request", origLen, reqLen)
 	}
 	return truncated.Data[dns.MsgPrefixSize:]
-}
-
-// setUDPSocketOptions configures the UDP socket for reading packet info.
-func setUDPSocketOptions(conn *net.UDPConn) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	err6 := ipv6.NewPacketConn(conn).SetControlMessage(ipv6.FlagDst|ipv6.FlagInterface, true)
-	err4 := ipv4.NewPacketConn(conn).SetControlMessage(ipv4.FlagDst|ipv4.FlagInterface, true)
-	if err6 != nil && err4 != nil {
-		return err4
-	}
-	return nil
 }

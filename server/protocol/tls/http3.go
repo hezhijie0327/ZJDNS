@@ -16,6 +16,26 @@ import (
 	"github.com/quic-go/quic-go/http3"
 )
 
+// h3QUICConfig builds the server-side DoH3 quic.Config shared by the
+// standalone and shared-port paths — the single implementation so the stream
+// bounds and idle handling cannot drift.  idleTimeout is a parameter so the
+// tests can shorten the negotiated idle window.
+func h3QUICConfig(idleTimeout time.Duration) *quic.Config {
+	return &quic.Config{
+		MaxIdleTimeout:        idleTimeout,
+		MaxIncomingStreams:    config.DefaultHTTP3MaxIncomingStreams,
+		MaxIncomingUniStreams: config.DefaultHTTP3MaxIncomingUniStreams,
+		Allow0RTT:             true,
+		// No server-side KeepAlivePeriod (same reasoning as doqQUICConfig):
+		// the http3.Server IdleTimeout below reaps request-idle connections,
+		// and a transport-layer PING would only defeat MaxIdleTimeout.
+		InitialStreamReceiveWindow:     config.DefaultQUICStreamReceiveWindow,
+		MaxStreamReceiveWindow:         config.DefaultQUICStreamReceiveWindow,
+		InitialConnectionReceiveWindow: config.DefaultQUICConnectionReceiveWindow,
+		MaxConnectionReceiveWindow:     config.DefaultQUICConnectionReceiveWindow,
+	}
+}
+
 func (s *Server) startDOH3Server(port string) error {
 	addrs, err := zdnsutil.ResolveBindAddrs("udp", port)
 	if err != nil {
@@ -27,13 +47,7 @@ func (s *Server) startDOH3Server(port string) error {
 	tlsConfig := s.QUICTLSConfig().Clone()
 	tlsConfig.NextProtos = config.NextProtoDOH3
 
-	quicConfig := &quic.Config{
-		MaxIdleTimeout:        config.DefaultQUICServerIdleTimeout,
-		MaxIncomingStreams:    config.DefaultHTTP3MaxIncomingStreams,
-		MaxIncomingUniStreams: config.DefaultHTTP3MaxIncomingStreams,
-		Allow0RTT:             true,
-		KeepAlivePeriod:       config.DefaultQUICKeepAlive,
-	}
+	quicConfig := h3QUICConfig(config.DefaultQUICServerIdleTimeout)
 
 	s.listenerMu.Lock()
 	// IdleTimeout is the HTTP/3-layer idle bound: QUIC-layer trickles
@@ -43,7 +57,7 @@ func (s *Server) startDOH3Server(port string) error {
 	// the shared-port path may already have built it, and replacing it
 	// abandons the serving instance (Shutdown only stops the newest).
 	if s.h3Server == nil {
-		s.h3Server = &http3.Server{Handler: s.h3Handler, IdleTimeout: config.DefaultQUICServerIdleTimeout}
+		s.h3Server = &http3.Server{Handler: s.h3Handler, IdleTimeout: config.DefaultQUICServerIdleTimeout, MaxHeaderBytes: config.DefaultHTTPMaxHeaderBytes}
 	}
 	s.listenerMu.Unlock()
 
@@ -100,18 +114,18 @@ func (s *Server) startDOH3Server(port string) error {
 // because shared-port mode runs one handler per UDP dispatch shard and a
 // server field would be last-wins across shards.
 func (s *Server) handleHTTP3Connections(h3Listener *quic.EarlyListener, addrCache *lrumap.Map[string, time.Time]) {
+	var acceptStreak zdnsutil.AcceptStreak
 	for {
 		conn, err := h3Listener.Accept(s.ctx)
 		if err != nil {
 			if s.ctx.Err() != nil {
 				return
 			}
-			if log.IsDebug() {
-				log.Debugf("TLS: DoH3 accept failed: %v", err)
-			}
+			acceptStreak.Failure("TLS", "DoH3 accept", err)
 			time.Sleep(config.DefaultAcceptRetryDelay)
 			continue
 		}
+		acceptStreak.Success()
 		if conn == nil {
 			continue
 		}

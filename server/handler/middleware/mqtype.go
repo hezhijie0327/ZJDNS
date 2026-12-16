@@ -6,13 +6,14 @@ import (
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
+	"zjdns/internal/stats"
 	"zjdns/server/handler"
 	"zjdns/server/resolver"
 
 	"codeberg.org/miekg/dns"
 )
 
-// MQTYPE implements RFC 10029 server-side MQTYPE-Query handling: a client may
+// MQType implements RFC 10029 server-side MQTYPE-Query handling: a client may
 // request additional RR types alongside the primary question via the
 // MQTYPE-Query EDNS option (20); the server merges the responses for each
 // additional type into a single reply and reports the completed types in the
@@ -23,7 +24,7 @@ import (
 // (forwarding included) — each QTx resolves through the server's own
 // upstreams, so the response supports MQTYPE regardless of upstream
 // support.  The option is never passed through.
-type MQTYPE struct {
+type MQType struct {
 	store     cache.Store
 	secondary *handler.Secondary
 }
@@ -53,7 +54,7 @@ var (
 func (e mqtypeError) Error() string { return string(e) }
 
 // Wrap implements Wrapper.
-func (m *MQTYPE) Wrap(next handler.QueryHandler) handler.QueryHandler {
+func (m *MQType) Wrap(next handler.QueryHandler) handler.QueryHandler {
 	return handler.QueryHandlerFunc(func(ctx context.Context, qctx *handler.QueryContext) error {
 		mqQuery, hasMQ, invalid := findMQQUERY(qctx.Req.Pseudo)
 		// RFC 10029 §3.3: a second MQTYPE-Query or an inbound
@@ -64,6 +65,7 @@ func (m *MQTYPE) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			}
 			msg := handler.BuildResponseMsg(qctx.Req)
 			msg.Rcode = dns.RcodeFormatError
+			qctx.Result = stats.ResultRejected
 			qctx.Res = msg
 			return nil
 		}
@@ -76,6 +78,7 @@ func (m *MQTYPE) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			}
 			msg := handler.BuildResponseMsg(qctx.Req)
 			msg.Rcode = dns.RcodeFormatError
+			qctx.Result = stats.ResultRejected
 			qctx.Res = msg
 			return nil
 		}
@@ -97,7 +100,6 @@ func (m *MQTYPE) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		// never the QueryContext itself.
 		qname, qclass := qctx.Qname, qctx.Qclass
 		ecsOpt := qctx.ECSOpt
-		dnssec := qctx.ClientRequestedDNSSEC
 		qtResults := make(chan qtResult, len(qtTypes))
 		for _, qt := range qtTypes {
 			go func() { //nolint:gosec // G118: QTx must detach from the request lifecycle (RFC 10029 §4) — a near-deadline request ctx must not abort the fresh QTx budget
@@ -111,7 +113,7 @@ func (m *MQTYPE) Wrap(next handler.QueryHandler) handler.QueryHandler {
 				// forever.
 				res := qtResult{qt: qt}
 				defer func() { qtResults <- res }()
-				res.qr = m.secondary.Lookup(qtCtx, qname, qt, qclass, ecsOpt, dnssec)
+				res.qr = m.secondary.Lookup(qtCtx, qname, qt, qclass, ecsOpt)
 			}()
 		}
 
@@ -127,11 +129,14 @@ func (m *MQTYPE) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		// pooled QueryContext) for up to DefaultMQTypeResolveTimeout while
 		// the rejection itself costs nothing.  The buffered QTx sends land
 		// in the channel's spare capacity and the goroutines exit on their
-		// own; no result is consumed.
+		// own; no result is consumed.  RFC 10029 §3.4: the MQTYPE-Response
+		// option MUST still be returned (empty list — support signal, no
+		// type completes against a failed primary).
 		if qctx.Res.Rcode != dns.RcodeSuccess && qctx.Res.Rcode != dns.RcodeNameError {
 			if log.IsDebug() {
 				log.Debugf("MQTYPE: primary rcode=%s — skipping additional-type merge", dns.RcodeToString[qctx.Res.Rcode])
 			}
+			qctx.Res.Pseudo = append(qctx.Res.Pseudo, &dns.MQRESPONSE{})
 			return err
 		}
 
@@ -147,7 +152,7 @@ func (m *MQTYPE) Wrap(next handler.QueryHandler) handler.QueryHandler {
 
 // validate applies RFC 10029 §3.3: the server MUST return FORMERR for
 // malformed MQTYPE-Query options.
-func (m *MQTYPE) validate(qctx *handler.QueryContext, mq *dns.MQQUERY) error {
+func (m *MQType) validate(qctx *handler.QueryContext, mq *dns.MQQUERY) error {
 	if qctx.Req.Opcode != dns.OpcodeQuery {
 		return errMQTypeOpcode
 	}

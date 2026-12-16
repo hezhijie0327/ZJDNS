@@ -137,7 +137,7 @@ func TestParseMQResponse_QTxDuplicate(t *testing.T) {
 // records must not leak either (regression: A query returned AAAA on CNAME
 // targets).  Exercised across representative type combinations.
 func TestStripMQBundled(t *testing.T) {
-	sig := &dns.RRSIG{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, TypeCovered: dns.TypeAAAA}
+	sig := &dns.RRSIG{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, TypeCovered: dns.TypeAAAA, OrigTTL: 300}
 	answer := []dns.RR{
 		mqA("192.0.2.1"),
 		mqAAAA("2001:db8::1"),
@@ -184,11 +184,11 @@ func TestStripMQBundled(t *testing.T) {
 // TestWarmFromMQResponse_Positive caches the merged records (with RRSIGs).
 func TestWarmFromMQResponse_Positive(t *testing.T) {
 	r := &Resolver{cache: cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)}
-	sig := &dns.RRSIG{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, TypeCovered: dns.TypeAAAA}
+	sig := &dns.RRSIG{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, TypeCovered: dns.TypeAAAA, OrigTTL: 300}
 	resp := mqTestMsg()
 	resp.Answer = append(resp.Answer, mqA("192.0.2.1"), mqAAAA("2001:db8::1"), sig)
 	mqr := &dns.MQRESPONSE{Types: []uint16{dns.TypeAAAA}}
-	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, true, 0, false)
+	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, nil, true, 0, false)
 	entry, found, expired := r.cache.Get("example.com.", dns.TypeAAAA, dns.ClassINET, nil)
 	if !found || expired {
 		t.Fatalf("AAAA not warmed: found=%t expired=%t", found, expired)
@@ -208,7 +208,7 @@ func TestWarmFromMQResponse_Negative(t *testing.T) {
 	resp.Authoritative = true
 	resp.Ns = append(resp.Ns, &dns.SOA{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, Ns: "ns1.example.com.", Mbox: "hostmaster.example.com.", Serial: 1, Minttl: 300})
 	mqr := &dns.MQRESPONSE{Types: []uint16{dns.TypeAAAA}}
-	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, true, 0, false)
+	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, nil, true, 0, false)
 	entry, found, expired := r.cache.Get("example.com.", dns.TypeAAAA, dns.ClassINET, nil)
 	if !found || expired {
 		t.Fatalf("NODATA not warmed: found=%t expired=%t", found, expired)
@@ -228,7 +228,7 @@ func TestWarmFromMQResponse_Referral(t *testing.T) {
 	resp := mqTestMsg()
 	resp.Ns = append(resp.Ns, &dns.NS{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, Ns: "ns1.example.com."})
 	mqr := &dns.MQRESPONSE{Types: []uint16{dns.TypeAAAA}}
-	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, true, 0, false)
+	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, nil, true, 0, false)
 	if _, found, _ := r.cache.Get("example.com.", dns.TypeAAAA, dns.ClassINET, nil); found {
 		t.Fatal("referral warmed the cache")
 	}
@@ -241,7 +241,7 @@ func TestWarmFromMQResponse_Truncated(t *testing.T) {
 	resp.Truncated = true
 	resp.Answer = append(resp.Answer, mqAAAA("2001:db8::1"))
 	mqr := &dns.MQRESPONSE{Types: []uint16{dns.TypeAAAA}}
-	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, true, 0, false)
+	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, nil, true, 0, false)
 	if _, found, _ := r.cache.Get("example.com.", dns.TypeAAAA, dns.ClassINET, nil); found {
 		t.Fatal("truncated response warmed the cache")
 	}
@@ -282,22 +282,22 @@ func TestMQResponseInvalid(t *testing.T) {
 // comment.  An EDE-free level still warms (the control half).
 func TestWarmFromMQResponse_BogusNotCached(t *testing.T) {
 	r := &Resolver{cache: cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)}
-	sig := &dns.RRSIG{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, TypeCovered: dns.TypeAAAA}
+	sig := &dns.RRSIG{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, TypeCovered: dns.TypeAAAA, OrigTTL: 300}
 	resp := mqTestMsg()
 	resp.Answer = append(resp.Answer, mqAAAA("2001:db8::1"), sig)
 	mqr := &dns.MQRESPONSE{Types: []uint16{dns.TypeAAAA}}
 
-	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, false, dns.ExtendedErrorDNSBogus, false)
+	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, nil, false, dns.ExtendedErrorDNSBogus, false)
 	if _, found, _ := r.cache.Get("example.com.", dns.TypeAAAA, dns.ClassINET, nil); found {
 		t.Fatal("a DNSSEC-bogus level warmed QTx records into the cache")
 	}
 
-	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, false, dns.ExtendedErrorRRSIGsMissing, false)
+	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, nil, false, dns.ExtendedErrorRRSIGsMissing, false)
 	if _, found, _ := r.cache.Get("example.com.", dns.TypeAAAA, dns.ClassINET, nil); found {
 		t.Fatal("an RRSIGs-missing level warmed QTx records into the cache")
 	}
 
-	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, false, 0, false)
+	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, nil, false, 0, false)
 	entry, found, _ := r.cache.Get("example.com.", dns.TypeAAAA, dns.ClassINET, nil)
 	if !found {
 		t.Fatal("an EDE-free level must still warm QTx records")
@@ -313,12 +313,12 @@ func TestWarmFromMQResponse_BogusNotCached(t *testing.T) {
 // later cache hit.
 func TestWarmFromMQResponse_PreservesADSuppression(t *testing.T) {
 	r := &Resolver{cache: cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)}
-	sig := &dns.RRSIG{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, TypeCovered: dns.TypeAAAA}
+	sig := &dns.RRSIG{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, TypeCovered: dns.TypeAAAA, OrigTTL: 300}
 	resp := mqTestMsg()
 	resp.Answer = append(resp.Answer, mqA("192.0.2.1"), mqAAAA("2001:db8::1"), sig)
 	mqr := &dns.MQRESPONSE{Types: []uint16{dns.TypeAAAA}}
 
-	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, true, 0, true)
+	r.warmFromMQResponse(resp, "example.com.", dns.ClassINET, mqr, nil, nil, true, 0, true)
 
 	entry, found, expired := r.cache.Get("example.com.", dns.TypeAAAA, dns.ClassINET, nil)
 	if !found || expired {

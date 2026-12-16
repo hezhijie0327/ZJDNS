@@ -207,7 +207,10 @@ func SigValidityCap(sigs []*dns.RRSIG) uint32 {
 		if serialLess(remaining, 1<<31) && remaining < minRemaining { //nolint:gosec // G115: RFC 1982 arithmetic
 			minRemaining = remaining
 		}
-		if sig.OrigTTL > 0 && sig.OrigTTL < minRemaining {
+		// RFC 4035 §5.3.3: the validated TTL MUST not exceed the RRSIG's
+		// Original TTL — Original TTL 0 is a legal value (TTL-0 RRsets), not
+		// an unset marker, and 0 already means "don't store" in the callers.
+		if sig.OrigTTL < minRemaining {
 			minRemaining = sig.OrigTTL
 		}
 	}

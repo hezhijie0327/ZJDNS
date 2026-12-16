@@ -252,13 +252,13 @@ func readAddress(ctx context.Context, conn net.Conn, atyp byte) (*net.UDPAddr, e
 			}
 		}
 		ips, err := net.DefaultResolver.LookupIP(lookupCtx, "ip", host)
-		if len(ips) == 0 {
-			// No resolution error but no addresses either — err is nil here;
-			// %w(nil) renders "%!w(<nil>)".
-			return nil, fmt.Errorf("resolve relay host %q: no addresses", host)
-		}
 		if err != nil {
 			return nil, fmt.Errorf("resolve relay host %q: %w", host, err)
+		}
+		if len(ips) == 0 {
+			// err is nil here but nothing resolved — %w(nil) would render
+			// "%!w(<nil>)", so the no-addresses text stays cause-free.
+			return nil, fmt.Errorf("resolve relay host %q: no addresses", host)
 		}
 		return &net.UDPAddr{IP: ips[0], Port: port}, nil
 

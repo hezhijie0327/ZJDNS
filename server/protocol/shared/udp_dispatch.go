@@ -60,8 +60,19 @@ func (m *Mux) startUDPGroup(g *UDPGroup) error {
 				conn: conn,
 			}
 
+			// RFC 2181 §4.1 destination capture: the dispatch loop reads
+			// with pktinfo and threads the reply-source control message
+			// onto every DNS-replying path (DNSCrypt, DTLCP, DTLS).  QUIC
+			// is excluded — it addresses by connection ID, not IP source.
+			capture, err := NewUDPCapture(conn)
+			if err != nil {
+				log.Infof("SHARED: UDP destination capture unavailable on %s: %v — replies use the kernel-selected source (RFC 2181 §4.1 degraded)", conn.LocalAddr(), err)
+				capture = nil
+			}
+			rt.capture = capture
+
 			if g.DTLSHandler != nil || g.ServeDTLCP != nil {
-				rt.dtlsPL = newDTLSPacketListener(conn)
+				rt.dtlsPL = newDTLSPacketListener(conn, rt.admit, rt.release)
 			}
 
 			if g.ServeDNSCrypt != nil {
@@ -180,6 +191,7 @@ func (m *Mux) startUDPGroup(g *UDPGroup) error {
 func (m *Mux) udpDispatchLoop(rt *udpRuntime) {
 	g := rt.cfg
 	udpConn := rt.conn
+	capture := rt.capture
 	dtlsPL := rt.dtlsPL
 	quicPC := rt.quicPC
 	h3PC := rt.h3PC
@@ -215,8 +227,18 @@ func (m *Mux) udpDispatchLoop(rt *udpRuntime) {
 		}
 
 		pb := PacketBufPool.Get().(*[]byte)
-		n, src, err := udpConn.ReadFromUDP(*pb)
+		var n int
+		var src *net.UDPAddr
+		var recvOOB []byte
+		var oobBuf *[]byte
+		var err error
+		if capture != nil {
+			n, src, recvOOB, oobBuf, err = capture.ReadFrom(*pb)
+		} else {
+			n, src, err = udpConn.ReadFromUDP(*pb)
+		}
 		if err != nil {
+			ReleaseOOB(oobBuf)
 			PacketBufPool.Put(pb)
 			select {
 			case <-m.groupCtx.Done():
@@ -228,6 +250,11 @@ func (m *Mux) udpDispatchLoop(rt *udpRuntime) {
 			}
 			return
 		}
+		// The reply-source control message is marshalled once here and
+		// travels immutably with the datagram (one small allocation per
+		// captured datagram; nil where no pktinfo was delivered).
+		replyOOB := SourceReplyOOB(recvOOB)
+		ReleaseOOB(oobBuf)
 
 		// Amortised idle-client reaping: per-client conns whose peer went
 		// silent are closed and forgotten, bounding the maps under NAT
@@ -299,7 +326,7 @@ func (m *Mux) udpDispatchLoop(rt *udpRuntime) {
 
 		case demux.ProtoDTLS:
 			if g.DTLSHandler != nil {
-				dtlsPL.dispatch(src, pb, n)
+				dtlsPL.dispatch(src, pb, n, replyOOB)
 			} else {
 				PacketBufPool.Put(pb)
 			}
@@ -346,7 +373,7 @@ func (m *Mux) udpDispatchLoop(rt *udpRuntime) {
 			}
 
 			dc.lastSeen.Store(log.NowUnix())
-			if !dc.Send(DemuxPacket{Data: (*pb)[:n], Addr: src}) {
+			if !dc.Send(DemuxPacket{Data: (*pb)[:n], Addr: src, ReplyOOB: replyOOB}) {
 				PacketBufPool.Put(pb)
 				noteDispatchDrop("dtlcp")
 			}
@@ -430,7 +457,7 @@ func (m *Mux) udpDispatchLoop(rt *udpRuntime) {
 			}
 
 			dc.lastSeen.Store(log.NowUnix())
-			if !dc.Send(DemuxPacket{Data: (*pb)[:n], Addr: src}) {
+			if !dc.Send(DemuxPacket{Data: (*pb)[:n], Addr: src, ReplyOOB: replyOOB}) {
 				PacketBufPool.Put(pb)
 				noteDispatchDrop("dnscrypt")
 			}

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -17,7 +18,7 @@ import (
 func TestLoadConfig_DefaultPortsApplied(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
-	content := `{"server": {"listeners": [{"proto": "udp", "port": "53"}, {"proto": "tls", "port": "853"}], "certificate": {"domain": "test.example.com", "tls": {"self_signed": true}}}, "upstream": [{"address": "8.8.8.8:53", "proto": "udp"}]}`
+	content := `{"server": {"listeners": [{"proto": "udp", "port": "53"}, {"proto": "tls", "port": "853"}], "certificate": {"domain": "test.example.com", "tls": {"self_signed": true}}}, "upstreams": [{"address": "8.8.8.8:53", "proto": "udp"}]}`
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +171,7 @@ func TestUpstreamServer_DefenseFlagsParsed(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tmpDir := t.TempDir()
 			path := filepath.Join(tmpDir, "config.json")
-			cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"}]},"upstream":` + tt.json + `}`
+			cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"}]},"upstreams":` + tt.json + `}`
 			if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -201,7 +202,7 @@ func TestValidateUpstreamServers_InvalidDefense(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tmpDir := t.TempDir()
 			path := filepath.Join(tmpDir, "config.json")
-			cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"}]},"upstream":` + tc.json + `}`
+			cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"}]},"upstreams":` + tc.json + `}`
 			if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -215,7 +216,7 @@ func TestValidateUpstreamServers_InvalidDefense(t *testing.T) {
 func TestValidateUpstreamServers_InvalidProtocol(t *testing.T) {
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "config.json")
-	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"}],"certificate":{"domain":"test.example.com"}},"upstream":[{"address":"8.8.8.8:53","proto":"invalid_proto"}]}`
+	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"}],"certificate":{"domain":"test.example.com"}},"upstreams":[{"address":"8.8.8.8:53","proto":"invalid_proto"}]}`
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +229,7 @@ func TestValidateUpstreamServers_InvalidProtocol(t *testing.T) {
 func TestValidateUpstreamServers_EmptyAddress(t *testing.T) {
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "config.json")
-	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"}],"certificate":{"domain":"test.example.com"}},"upstream":[{"protocol":"udp"}]}`
+	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"}],"certificate":{"domain":"test.example.com"}},"upstreams":[{"proto":"udp"}]}`
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +242,7 @@ func TestValidateUpstreamServers_EmptyAddress(t *testing.T) {
 func TestValidateUpstreamServers_AllFallbackRejected(t *testing.T) {
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "config.json")
-	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"}],"certificate":{"domain":"test.example.com"}},"upstream":[{"address":"8.8.8.8:53","fallback":true}]}`
+	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"}],"certificate":{"domain":"test.example.com"}},"upstreams":[{"address":"8.8.8.8:53","fallback":true}]}`
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +302,7 @@ func TestACLSettings_Parsed(t *testing.T) {
 func TestValidateUpstreamServers_FallbackWithPrimaryAccepted(t *testing.T) {
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "config.json")
-	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"}],"certificate":{"domain":"test.example.com"}},"upstream":[{"address":"8.8.8.8:53"},{"address":"1.1.1.1:53","fallback":true}]}`
+	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"}],"certificate":{"domain":"test.example.com"}},"upstreams":[{"address":"8.8.8.8:53"},{"address":"1.1.1.1:53","fallback":true}]}`
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -525,7 +526,7 @@ func TestDDRRecords_NoSecureProtocols(t *testing.T) {
 	// DDR configured but no secure protocols enabled → should be skipped.
 	cfg := `{
 		"server": {
-			"protocol": {"udp": "53"},
+			"listeners": [{"proto": "udp", "port": "53535"}],
 			"certificate": {"domain": "dns.example.com"},
 			"features": {"ddr": {"ipv4": "127.0.0.1"}}
 		}
@@ -575,7 +576,7 @@ func TestDDRRecords_Disabled(t *testing.T) {
 func TestValidateConfig_MissingCertDomain(t *testing.T) {
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "config.json")
-	cfg := `{"server":{"listeners":[{"proto":"tls","port":"853"}]},"upstream":[{"address":"8.8.8.8:53"}]}`
+	cfg := `{"server":{"listeners":[{"proto":"tls","port":"853"}]},"upstreams":[{"address":"8.8.8.8:53"}]}`
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -599,7 +600,7 @@ func TestResolveStamp_DoH_ProtocolHTTPS(t *testing.T) {
 		Path:         "/dns-query",
 	}
 	server := &UpstreamServer{Address: stamp.String()}
-	if err := resolveStamp(server, 0, "upstream"); err != nil {
+	if err := resolveStamp(server, 0, "upstreams"); err != nil {
 		t.Fatalf("resolveStamp: %v", err)
 	}
 	if server.Protocol != ProtoHTTPS {
@@ -634,7 +635,7 @@ func TestResolveStamp_DoT_ProtocolTLS(t *testing.T) {
 		ProviderName: "dns.quad9.net",
 	}
 	server := &UpstreamServer{Address: stamp.String()}
-	if err := resolveStamp(server, 0, "upstream"); err != nil {
+	if err := resolveStamp(server, 0, "upstreams"); err != nil {
 		t.Fatalf("resolveStamp: %v", err)
 	}
 	if server.Protocol != ProtoTLS {
@@ -649,11 +650,38 @@ func TestResolveStamp_DoQ_ProtocolQUIC(t *testing.T) {
 		ProviderName: "dns.quad9.net",
 	}
 	server := &UpstreamServer{Address: stamp.String()}
-	if err := resolveStamp(server, 0, "upstream"); err != nil {
+	if err := resolveStamp(server, 0, "upstreams"); err != nil {
 		t.Fatalf("resolveStamp: %v", err)
 	}
 	if server.Protocol != ProtoQUIC {
 		t.Errorf("DoQ stamp protocol = %q, want %q", server.Protocol, ProtoQUIC)
+	}
+}
+
+// TestResolveStamp_CertHashesCarried pins draft-denis-dns-stamps §6.2.1: a
+// stamp's certificate pins must reach the upstream — dropped, a pinned DoT/
+// DoQ/DoH upstream silently degrades to plain WebPKI validation.
+func TestResolveStamp_CertHashesCarried(t *testing.T) {
+	hashes := [][]byte{bytes.Repeat([]byte{0xAA}, 32), bytes.Repeat([]byte{0xBB}, 32)}
+	for _, tc := range []struct {
+		proto   zstamp.ProtoType
+		wantLen int
+	}{
+		{zstamp.ProtoDOT, 2}, {zstamp.ProtoDOQ, 2}, {zstamp.ProtoDOH, 2}, {zstamp.ProtoDOH, 0},
+	} {
+		stamp := &zstamp.DNSStamp{
+			Proto:        tc.proto,
+			Address:      "9.9.9.9:853",
+			ProviderName: "dns.quad9.net",
+			Hashes:       hashes[:tc.wantLen],
+		}
+		server := &UpstreamServer{Address: stamp.String()}
+		if err := resolveStamp(server, 0, "upstreams"); err != nil {
+			t.Fatalf("resolveStamp(%v): %v", tc.proto, err)
+		}
+		if !slices.EqualFunc(server.CertHashes, hashes[:tc.wantLen], bytes.Equal) {
+			t.Errorf("%v: CertHashes = %x, want the stamp's %d hashes", tc.proto, server.CertHashes, tc.wantLen)
+		}
 	}
 }
 
@@ -682,7 +710,7 @@ func TestOverlapEntries(t *testing.T) {
 func TestValidateConfig_QUICAndHTTP3SamePortRejected(t *testing.T) {
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "config.json")
-	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"},{"proto":"quic","port":"443"},{"proto":"http3","port":"443"}],"certificate":{"domain":"test.example.com","tls":{"self_signed":true}}},"upstream":[{"address":"8.8.8.8:53"}]}`
+	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"},{"proto":"quic","port":"443"},{"proto":"http3","port":"443"}],"certificate":{"domain":"test.example.com","tls":{"self_signed":true}}},"upstreams":[{"address":"8.8.8.8:53"}]}`
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -699,7 +727,7 @@ func TestValidateConfig_QUICAndHTTP3SamePortRejected(t *testing.T) {
 func TestValidateConfig_QUICHTTP3DNSCryptAnchorRejected(t *testing.T) {
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "config.json")
-	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"},{"proto":"quic","port":"443"},{"proto":"http3","port":"443"},{"proto":"dnscrypt","port":"443"}],"certificate":{"domain":"test.example.com","tls":{"self_signed":true}}},"upstream":[{"address":"8.8.8.8:53"}]}`
+	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"},{"proto":"quic","port":"443"},{"proto":"http3","port":"443"},{"proto":"dnscrypt","port":"443"}],"certificate":{"domain":"test.example.com","tls":{"self_signed":true}}},"upstreams":[{"address":"8.8.8.8:53"}]}`
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -715,7 +743,7 @@ func TestValidateConfig_QUICHTTP3DNSCryptAnchorRejected(t *testing.T) {
 func TestValidateConfig_AnonymizedRiderModeRejected(t *testing.T) {
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "config.json")
-	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"},{"proto":"dnscrypt","port":"15443","riders":[{"name":"anonymized","mode":"target","relay":{"allow_ports":[443]}}]}],"certificate":{"domain":"test.example.com","dnscrypt":{"public_key":"1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53","private_key":"BC1F1237E602BAF1F302329495008EC8A662AC33444A191E3CC4A8B44583D3BE1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53"}}},"upstream":[{"address":"8.8.8.8:53"}]}`
+	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"},{"proto":"dnscrypt","port":"15443","riders":[{"name":"anonymized","mode":"target","relay":{"ports":{"allow":[443]}}}]}],"certificate":{"domain":"test.example.com","dnscrypt":{"public_key":"1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53","private_key":"BC1F1237E602BAF1F302329495008EC8A662AC33444A191E3CC4A8B44583D3BE1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53"}}},"upstreams":[{"address":"8.8.8.8:53"}]}`
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -725,20 +753,157 @@ func TestValidateConfig_AnonymizedRiderModeRejected(t *testing.T) {
 	}
 }
 
-// TestValidateConfig_ODOHSingleSiteRejected pins the oDoH TLS family's
+// TestValidateConfig_AnonymizedRiderRelayPolicy: the anonymized rider's
+// relay{} block goes through the same relay-policy validation as every other
+// relay block — a malformed entry fails at load, not at listener assembly.
+func TestValidateConfig_AnonymizedRiderRelayPolicy(t *testing.T) {
+	const body = `{"server":{"listeners":[{"proto":"udp","port":"53535"},{"proto":"dnscrypt","port":"15443","riders":[{"name":"anonymized","mode":"relay","relay":{"addresses":{"allow":%s}}}]}],"certificate":{"domain":"test.example.com","dnscrypt":{"public_key":"1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53","private_key":"BC1F1237E602BAF1F302329495008EC8A662AC33444A191E3CC4A8B44583D3BE1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53"}}},"upstreams":[{"address":"8.8.8.8:53"}]}`
+	for _, tc := range []struct{ name, entries, wantErr string }{
+		{"valid prefix", `["10.0.0.0/8"]`, ""},
+		{"bad prefix", `["10.0.0.0/33"]`, "rider anonymized relay.addresses.allow"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, fmt.Appendf(nil, body, tc.entries), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadConfig(path)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestLoadConfig_UnknownFieldRejected: a schema typo must fail the load — a
+// silently dropped acl / relay deny list reads as "configuration loaded
+// successfully" while the setting never applied.
+func TestLoadConfig_UnknownFieldRejected(t *testing.T) {
+	for _, tc := range []struct{ name, cfg, wantErr string }{
+		{"top level", `{"upstreams":[{"address":"8.8.8.8:53"}],"listenrs":[]}`, `"listenrs"`},
+		{"nested acl", `{"server":{"acl":{"alow":["10.0.0.0/8"]}}}`, `"alow"`},
+		{"ecs block", `{"server":{"features":{"ecs":{"ipv4":"auto","autodetect_url":"x"}}}}`, `"autodetect_url"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, []byte(tc.cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadConfig(path)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestLoadConfig_TrailingDocumentRejected: Decode reads one JSON value; a
+// second document after it is never examined, so a key the strict gate would
+// reject rides in unseen — and half the operator's config is silently dropped.
+func TestLoadConfig_TrailingDocumentRejected(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	body := `{"server":{"listeners":[{"proto":"udp","port":"53535"}]},"upstreams":[{"address":"203.0.113.1:53","proto":"udp"}]}` +
+		"\n" + `{"upstreams":[{"address":"198.51.100.1:53","proto":"udp"}]}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadConfig(path)
+	if err == nil || !strings.Contains(err.Error(), "multiple JSON values") {
+		t.Fatalf("err = %v, want a trailing-document rejection", err)
+	}
+}
+
+// TestValidateConfig_PrivacyProfile: the profile is an enum, and strict (the
+// default) never admits skip_tls_verify — a typo must not quietly behave as
+// opportunistic (RFC 8310 §5/§6).
+func TestValidateConfig_PrivacyProfile(t *testing.T) {
+	const body = `{"server":{"listeners":[{"proto":"udp","port":"53535"}]},"upstreams":[{"address":"203.0.113.1:853","proto":"tls","server_name":"dns.example.net"%s}]}`
+	for _, tc := range []struct{ name, fields, wantErr string }{
+		{"strict without skip", `,"privacy_profile":"strict"`, ""},
+		{"opportunistic with skip", `,"privacy_profile":"opportunistic","skip_tls_verify":true`, ""},
+		{"default with skip", `,"skip_tls_verify":true`, `skip_tls_verify requires privacy_profile="opportunistic"`},
+		{"strict with skip", `,"privacy_profile":"strict","skip_tls_verify":true`, `skip_tls_verify requires privacy_profile="opportunistic"`},
+		{"typo case", `,"privacy_profile":"Strict"`, `privacy_profile must be "strict" or "opportunistic"`},
+		{"unknown", `,"privacy_profile":"paranoid"`, `privacy_profile must be "strict" or "opportunistic"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, fmt.Appendf(nil, body, tc.fields), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadConfig(path)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestValidateConfig_LatencyProbeDNS: the dns / dns-tcp probe steps the
+// engine implements are accepted by the config surface.
+func TestValidateConfig_LatencyProbeDNS(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg := `{"server":{"features":{"latency_probe":[{"proto":"dns"},{"proto":"dns-tcp","port":53},{"proto":"udp","port":53000}]}}}`
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	steps := loaded.Server.Features.LatencyProbe
+	if len(steps) != 3 || steps[0].Port != DefaultProbePortDNS || steps[1].Port != 53 || steps[2].Port != 53000 {
+		t.Fatalf("probe steps = %+v, want dns(53) dns-tcp(53) udp(53000)", steps)
+	}
+}
+
+// TestValidateConfig_ODoHSingleSiteRejected pins the ODoH TLS family's
 // one-site rule: a standalone odoh entry and an odoh rider on the DoH
 // listener are mutually exclusive — two sites would silently race for one
 // family's handler wiring.
-func TestValidateConfig_ODOHSingleSiteRejected(t *testing.T) {
+func TestValidateConfig_ODoHSingleSiteRejected(t *testing.T) {
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "config.json")
-	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"},{"proto":"odoh","port":"8443"},{"proto":"https","port":"443","riders":[{"name":"odoh","mode":"dual"}]}],"certificate":{"domain":"test.example.com","tls":{"self_signed":true}}},"upstream":[{"address":"8.8.8.8:53"}]}`
+	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"},{"proto":"odoh","port":"8443"},{"proto":"https","port":"443","riders":[{"name":"odoh","mode":"dual"}]}],"certificate":{"domain":"test.example.com","tls":{"self_signed":true}}},"upstreams":[{"address":"8.8.8.8:53"}]}`
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, err := LoadConfig(path)
 	if err == nil || !strings.Contains(err.Error(), "one TLS-family site") {
-		t.Errorf("expected oDoH single-site rejection, got: %v", err)
+		t.Errorf("expected ODoH single-site rejection, got: %v", err)
+	}
+}
+
+// TestValidateConfig_EncryptedUDPNotOnPort53 pins RFC 9250 §4.1.1 ("DoQ
+// connections MUST NOT use UDP port 53") and RFC 8094 §3 (the same for
+// DTLS): port 53 stays cleartext DNS.  The form "053" binds the same port
+// and must not slip past.
+func TestValidateConfig_EncryptedUDPNotOnPort53(t *testing.T) {
+	for _, tc := range []struct{ proto, port string }{
+		{"quic", "53"}, {"quic", "053"}, {"dtls", "53"},
+	} {
+		tmpDir := t.TempDir()
+		path := filepath.Join(tmpDir, "config.json")
+		cfg := `{"server":{"listeners":[{"proto":"` + tc.proto + `","port":"` + tc.port + `"}],"certificate":{"domain":"test.example.com","tls":{"self_signed":true}}},"upstreams":[{"address":"8.8.8.8:53"}]}`
+		if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadConfig(path)
+		if err == nil || !strings.Contains(err.Error(), "reserved for plain DNS") {
+			t.Errorf("%s listener on port %s: err = %v, want the port-53 rejection", tc.proto, tc.port, err)
+		}
 	}
 }
 
@@ -748,7 +913,7 @@ func TestValidateConfig_ODOHSingleSiteRejected(t *testing.T) {
 func TestValidateConfig_HTTPSUpstreamPlainSchemeRejected(t *testing.T) {
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "config.json")
-	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"}],"certificate":{"domain":"test.example.com"}},"upstream":[{"address":"http://dns.example.com/dns-query","proto":"https","server_name":"dns.example.com"}]}`
+	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"}],"certificate":{"domain":"test.example.com"}},"upstreams":[{"address":"http://dns.example.com/dns-query","proto":"https","server_name":"dns.example.com"}]}`
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -759,11 +924,11 @@ func TestValidateConfig_HTTPSUpstreamPlainSchemeRejected(t *testing.T) {
 }
 
 // TestValidateConfig_Port443Matrix pins the shared-port rule for every
-// subset of the 443-family listeners (HTTPS, HTTPoverTLCP, DNSCrypt, oDoH):
-// oDoH rides the DoH listeners, so it may share their port in any
-// combination.  The rejected shapes predate oDoH — DNSCrypt's TCP side is
+// subset of the 443-family listeners (HTTPS, HTTPoverTLCP, DNSCrypt, ODoH):
+// ODoH rides the DoH listeners, so it may share their port in any
+// combination.  The rejected shapes predate ODoH — DNSCrypt's TCP side is
 // demuxed only by the HTTPS-anchored group, so without HTTPS it cannot share
-// with HTTPoverTLCP or oDoH.
+// with HTTPoverTLCP or ODoH.
 func TestValidateConfig_Port443Matrix(t *testing.T) {
 	const port = "443"
 	// One bit per listener; port stays out of the block — a line above the
@@ -773,7 +938,7 @@ func TestValidateConfig_Port443Matrix(t *testing.T) {
 		https    = 1 << iota // HTTPS (DoH over TLS)
 		httpTLCP             // HTTPoverTLCP
 		dnscrypt             // DNSCrypt (TCP + UDP)
-		odoh                 // oDoH
+		odoh                 // ODoH
 	)
 	if odoh != 1<<3 {
 		t.Fatalf("odoh bit = %d, want %d — every listener must be in the matrix", odoh, 1<<3)
@@ -783,7 +948,7 @@ func TestValidateConfig_Port443Matrix(t *testing.T) {
 		case https:
 			return "https"
 		case httpTLCP:
-			return "http_tlcp"
+			return "http-tlcp"
 		case dnscrypt:
 			return "dnscrypt"
 		default:
@@ -797,7 +962,7 @@ func TestValidateConfig_Port443Matrix(t *testing.T) {
 				enabled = append(enabled, name(bit))
 			}
 		}
-		// oDoH rides when HTTPS is present (explicit rider mount on the
+		// ODoH rides when HTTPS is present (explicit rider mount on the
 		// DoH listener) and is a standalone TCP listener otherwise.
 		listeners := []any{}
 		if mask&https != 0 {
@@ -827,8 +992,8 @@ func TestValidateConfig_Port443Matrix(t *testing.T) {
 			}
 		}
 		cfg, err := json.Marshal(map[string]any{
-			"server":   map[string]any{"listeners": listeners, "certificate": cert},
-			"upstream": []any{map[string]any{"address": "8.8.8.8:53"}},
+			"server":    map[string]any{"listeners": listeners, "certificate": cert},
+			"upstreams": []any{map[string]any{"address": "8.8.8.8:53"}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -843,8 +1008,8 @@ func TestValidateConfig_Port443Matrix(t *testing.T) {
 		t.Logf("%-18s err=%v", label, err)
 		// Without HTTPS anchoring the shared group, any two TCP-side
 		// listeners on 443 conflict — including the odoh standalone
-		// listener beside http_tlcp (the odoh_tlcp family is the way to
-		// serve oDoH over TLCP).
+		// entry beside http-tlcp (an odoh rider on that listener is the
+		// way to serve ODoH over TLCP).
 		tcpPeers := 0
 		for _, bit := range []int{httpTLCP, dnscrypt, odoh} {
 			if mask&bit != 0 {
@@ -862,13 +1027,13 @@ func TestValidateConfig_Port443Matrix(t *testing.T) {
 	}
 }
 
-// TestValidateConfig_ODoHPortConflicts pins where the standalone oDoH
+// TestValidateConfig_ODoHPortConflicts pins where the standalone ODoH
 // listener may NOT bind (the descriptor table admits no demux partner for
 // it on TCP), and that the rider mounts express the riding forms.
 func TestValidateConfig_ODoHPortConflicts(t *testing.T) {
 	const certs = `"certificate":{"domain":"test.example.com","tls":{"self_signed":true},"tlcp":{"self_signed":true}}`
 	build := func(pprof, listeners string) string {
-		return `{"server":{"pprof":"` + pprof + `","listeners":[` + listeners + `],` + certs + `},"upstream":[{"address":"8.8.8.8:53"}]}`
+		return `{"server":{"pprof":"` + pprof + `","listeners":[` + listeners + `],` + certs + `},"upstreams":[{"address":"8.8.8.8:53"}]}`
 	}
 	tests := []struct {
 		name    string
@@ -877,14 +1042,14 @@ func TestValidateConfig_ODoHPortConflicts(t *testing.T) {
 		wantErr string
 	}{
 		{"dedicated port", "", `{"proto":"odoh","port":"8443"}`, ""},
-		{"oDoH beside DoT", "", `{"proto":"tls","port":"853"},{"proto":"odoh","port":"8443"}`, ""},
-		{"oDoH on the DoT port", "", `{"proto":"tls","port":"853"},{"proto":"odoh","port":"853"}`, "cannot share"},
-		{"oDoH on the plain TCP port", "", `{"proto":"tcp","port":"53"},{"proto":"odoh","port":"53"}`, "cannot share"},
-		{"oDoH on the pprof port", "6060", `{"proto":"odoh","port":"6060"}`, "cannot share"},
+		{"ODoH beside DoT", "", `{"proto":"tls","port":"853"},{"proto":"odoh","port":"8443"}`, ""},
+		{"ODoH on the DoT port", "", `{"proto":"tls","port":"853"},{"proto":"odoh","port":"853"}`, "cannot share"},
+		{"ODoH on the plain TCP port", "", `{"proto":"tcp","port":"53"},{"proto":"odoh","port":"53"}`, "cannot share"},
+		{"ODoH on the pprof port", "6060", `{"proto":"odoh","port":"6060"}`, "cannot share"},
 		{"DoT on a shared group port", "", `{"proto":"tls","port":"443"},{"proto":"https","port":"443"},{"proto":"http-tlcp","port":"443"}`, "cannot share"},
-		{"oDoH beside DoQ (different socket)", "", `{"proto":"quic","port":"443"},{"proto":"odoh","port":"443"}`, ""},
-		{"oDoH beside DoH3 (different socket)", "", `{"proto":"http3","port":"443"},{"proto":"odoh","port":"443"}`, ""},
-		{"oDoH on the DoH-TLCP port without HTTPS", "", `{"proto":"http-tlcp","port":"443"},{"proto":"odoh","port":"443"}`, "cannot share"},
+		{"ODoH beside DoQ (different socket)", "", `{"proto":"quic","port":"443"},{"proto":"odoh","port":"443"}`, ""},
+		{"ODoH beside DoH3 (different socket)", "", `{"proto":"http3","port":"443"},{"proto":"odoh","port":"443"}`, ""},
+		{"ODoH on the DoH-TLCP port without HTTPS", "", `{"proto":"http-tlcp","port":"443"},{"proto":"odoh","port":"443"}`, "cannot share"},
 		{"odoh rider on DoH", "", `{"proto":"https","port":"443","riders":[{"name":"odoh"}]}`, ""},
 		{"odoh rider on DoH3", "", `{"proto":"http3","port":"443","riders":[{"name":"odoh"}]}`, ""},
 		{"odoh rider on HTTP-TLCP", "", `{"proto":"http-tlcp","port":"443","riders":[{"name":"odoh"}]}`, ""},
@@ -912,13 +1077,13 @@ func TestValidateConfig_ODoHPortConflicts(t *testing.T) {
 	}
 }
 
-// TestValidateConfig_ODOHTLCPUpstream pins the odoh-tlcp upstream protocol:
+// TestValidateConfig_ODoHTLCPUpstream pins the odoh-tlcp upstream protocol:
 // an https URL and server_name like every secure transport, and the same
 // relay template rules as odoh.
-func TestValidateConfig_ODOHTLCPUpstream(t *testing.T) {
+func TestValidateConfig_ODoHTLCPUpstream(t *testing.T) {
 	const (
 		head = `{"server":{"listeners":[{"proto":"udp","port":"53535"}],"certificate":{"domain":"test.example.com"}},`
-		body = `"upstream":[{"address":"%s","proto":"odoh-tlcp","server_name":"odoh.example.com"%s}]}`
+		body = `"upstreams":[{"address":"%s","proto":"odoh-tlcp","server_name":"odoh.example.com"%s}]}`
 	)
 	tests := []struct {
 		name    string
@@ -953,7 +1118,7 @@ func TestValidateConfig_ODOHTLCPUpstream(t *testing.T) {
 	}
 }
 
-// ── oDoH stamps: the target stamp is the URL; a relay stamp ahead of it is the
+// ── ODoH stamps: the target stamp is the URL; a relay stamp ahead of it is the
 // relay template (sdns://<relay>/<target>).
 
 func TestResolveStamp_ODoHTarget(t *testing.T) {
@@ -963,17 +1128,17 @@ func TestResolveStamp_ODoHTarget(t *testing.T) {
 		Path:         "/dns-query",
 	}
 	server := &UpstreamServer{Address: stamp.String()}
-	if err := resolveStamp(server, 0, "upstream"); err != nil {
+	if err := resolveStamp(server, 0, "upstreams"); err != nil {
 		t.Fatalf("resolveStamp: %v", err)
 	}
-	if server.Protocol != ProtoODOH {
-		t.Errorf("oDoH stamp protocol = %q, want %q", server.Protocol, ProtoODOH)
+	if server.Protocol != ProtoODoH {
+		t.Errorf("ODoH stamp protocol = %q, want %q", server.Protocol, ProtoODoH)
 	}
 	if server.Address != "https://odoh.example.com/dns-query" {
-		t.Errorf("oDoH stamp address = %q, want the built https:// URL", server.Address)
+		t.Errorf("ODoH stamp address = %q, want the built https:// URL", server.Address)
 	}
 	if server.ServerName != "odoh.example.com" {
-		t.Errorf("oDoH stamp server_name = %q, want the provider hostname", server.ServerName)
+		t.Errorf("ODoH stamp server_name = %q, want the provider hostname", server.ServerName)
 	}
 	if server.Relay != "" {
 		t.Errorf("plain target stamp relay = %q, want empty", server.Relay)
@@ -991,12 +1156,12 @@ func TestResolveStamp_ServerNameDropsPort(t *testing.T) {
 		{"DoH with an explicit default port", &zstamp.DNSStamp{Proto: zstamp.ProtoDOH, Address: "9.9.9.9:443", ProviderName: "dns.quad9.net:443", Path: "/dns-query"}, "dns.quad9.net"},
 		{"DoH on another port", &zstamp.DNSStamp{Proto: zstamp.ProtoDOH, Address: "9.9.9.9:8443", ProviderName: "dns.quad9.net:8443", Path: "/dns-query"}, "dns.quad9.net"},
 		{"DoT", &zstamp.DNSStamp{Proto: zstamp.ProtoDOT, Address: "9.9.9.9:853", ProviderName: "dns.quad9.net:853"}, "dns.quad9.net"},
-		{"oDoH target with a port", &zstamp.DNSStamp{Proto: zstamp.ProtoODoHTarget, ProviderName: "odoh.example.com:8443", Path: "/dns-query"}, "odoh.example.com"},
+		{"ODoH target with a port", &zstamp.DNSStamp{Proto: zstamp.ProtoODoHTarget, ProviderName: "odoh.example.com:8443", Path: "/dns-query"}, "odoh.example.com"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			server := &UpstreamServer{Address: tc.stamp.String()}
-			if err := resolveStamp(server, 0, "upstream"); err != nil {
+			if err := resolveStamp(server, 0, "upstreams"); err != nil {
 				t.Fatalf("resolveStamp: %v", err)
 			}
 			if server.ServerName != tc.want {
@@ -1016,11 +1181,11 @@ func TestResolveStamp_ODoHRelayTarget(t *testing.T) {
 	}
 	stamped := relay.String() + "/" + strings.TrimPrefix(target.String(), "sdns://")
 	server := &UpstreamServer{Address: stamped}
-	if err := resolveStamp(server, 0, "upstream"); err != nil {
+	if err := resolveStamp(server, 0, "upstreams"); err != nil {
 		t.Fatalf("resolveStamp: %v", err)
 	}
-	if server.Protocol != ProtoODOH {
-		t.Errorf("protocol = %q, want %q", server.Protocol, ProtoODOH)
+	if server.Protocol != ProtoODoH {
+		t.Errorf("protocol = %q, want %q", server.Protocol, ProtoODoH)
 	}
 	if server.Address != "https://odoh.example.com/dns-query" {
 		t.Errorf("address = %q, want the target URL", server.Address)
@@ -1033,7 +1198,7 @@ func TestResolveStamp_ODoHRelayTarget(t *testing.T) {
 	// An explicit relay wins over the stamp's.
 	explicit := "https://my.relay/proxy{?targethost,targetpath}"
 	server = &UpstreamServer{Address: stamped, Relay: explicit}
-	if err := resolveStamp(server, 0, "upstream"); err != nil {
+	if err := resolveStamp(server, 0, "upstreams"); err != nil {
 		t.Fatalf("explicit relay: resolveStamp: %v", err)
 	}
 	if server.Relay != explicit {
@@ -1043,9 +1208,9 @@ func TestResolveStamp_ODoHRelayTarget(t *testing.T) {
 
 func TestResolveStamp_ODoHTransportChoice(t *testing.T) {
 	stamp := &zstamp.DNSStamp{Proto: zstamp.ProtoODoHTarget, ProviderName: "odoh.example.com"}
-	for _, proto := range []string{ProtoODOHTLCP, ProtoODOH3} {
+	for _, proto := range []string{ProtoODoHTLCP, ProtoODoH3} {
 		server := &UpstreamServer{Address: stamp.String(), Protocol: proto}
-		if err := resolveStamp(server, 0, "upstream"); err != nil {
+		if err := resolveStamp(server, 0, "upstreams"); err != nil {
 			t.Fatalf("protocol %q: resolveStamp: %v", proto, err)
 		}
 		if server.Protocol != proto {
@@ -1053,7 +1218,7 @@ func TestResolveStamp_ODoHTransportChoice(t *testing.T) {
 		}
 	}
 	server := &UpstreamServer{Address: stamp.String(), Protocol: ProtoHTTPS}
-	if err := resolveStamp(server, 0, "upstream"); err == nil {
+	if err := resolveStamp(server, 0, "upstreams"); err == nil {
 		t.Error("explicit protocol https on an ODoH target stamp must not resolve")
 	}
 }
@@ -1075,7 +1240,7 @@ func TestResolveStamp_RelayStampsRejected(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := resolveStamp(&UpstreamServer{Address: tc.address}, 0, "upstream")
+			err := resolveStamp(&UpstreamServer{Address: tc.address}, 0, "upstreams")
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("resolveStamp() error = %v, want it to contain %q", err, tc.want)
 			}
@@ -1094,7 +1259,7 @@ func TestResolveStamp_DNSCryptRelayTarget(t *testing.T) {
 	}
 	relay := &zstamp.DNSStamp{Proto: zstamp.ProtoDNSCryptRelay, Address: "5.6.7.8:5443"}
 	server := &UpstreamServer{Address: relay.String() + "/" + strings.TrimPrefix(target.String(), "sdns://")}
-	if err := resolveStamp(server, 0, "upstream"); err != nil {
+	if err := resolveStamp(server, 0, "upstreams"); err != nil {
 		t.Fatalf("resolveStamp: %v", err)
 	}
 	if server.Protocol != ProtoDNSCrypt {
@@ -1116,14 +1281,15 @@ func TestResolveStamp_DNSCryptRelayTarget(t *testing.T) {
 
 // The key rotation knobs accept Go durations above the floor and reject
 // anything a ticker cannot honor.
-func TestValidateConfig_ODOHKeyRotation(t *testing.T) {
-	const body = `{"server":{"protocol":{"udp":"53535","odoh":{"port":"8443","mode":"target"}},"certificate":{"domain":"test.example.com","tls":{"self_signed":true},"odoh":{"key_rotation_%s":"%s"}}},"upstream":[{"address":"8.8.8.8:53"}]}`
+func TestValidateConfig_ODoHKeyRotation(t *testing.T) {
+	const body = `{"server":{"listeners":[{"proto":"udp","port":"53535"},{"proto":"odoh","port":"8443","mode":"target"}],"certificate":{"domain":"test.example.com","tls":{"self_signed":true},"odoh":{"key_rotation_%s":"%s"}}},"upstreams":[{"address":"8.8.8.8:53"}]}`
 	tests := []struct {
 		name, field, value, wantErr string
 	}{
 		{"period ok", "period", "168h", ""},
 		{"period at the floor", "period", "1m", ""},
 		{"period below the floor", "period", "30s", "at least 1m0s"},
+		{"period negative", "period", "-5m", "at least 1m0s"},
 		{"period not a duration", "period", "weekly", "must be a duration"},
 		{"overlap ok", "overlap", "24h", ""},
 		{"overlap below the floor", "overlap", "0", "at least 1m0s"},
@@ -1149,10 +1315,10 @@ func TestValidateConfig_ODOHKeyRotation(t *testing.T) {
 	}
 }
 
-// The DNSCrypt rotation period follows the same duration floor as the oDoH
+// The DNSCrypt rotation period follows the same duration floor as the ODoH
 // rotation knobs; empty keeps the reference 8h interval.
 func TestValidateConfig_DNSCryptKeyRotation(t *testing.T) {
-	const body = `{"server":{"protocol":{"udp":"53535","dnscrypt":"8443"},"certificate":{"domain":"test.example.com","tls":{"self_signed":true},"dnscrypt":{"public_key":"1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53","private_key":"34E2546B6F4C1FCE695E0C62DD3D74D39CEA52C70A283E7615EF4B67F82178D51A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074","key_rotation_period":"%s"}}},"upstream":[{"address":"8.8.8.8:53"}]}`
+	const body = `{"server":{"listeners":[{"proto":"udp","port":"53535"},{"proto":"dnscrypt","port":"8443"}],"certificate":{"domain":"test.example.com","tls":{"self_signed":true},"dnscrypt":{"public_key":"1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53","private_key":"34E2546B6F4C1FCE695E0C62DD3D74D39CEA52C70A283E7615EF4B67F82178D51A10FA5B04BC9188691C303960080BC93CCE83E7BC922AA5E59C49C34D675074","key_rotation_period":"%s"}}},"upstreams":[{"address":"8.8.8.8:53"}]}`
 	tests := []struct {
 		name, value, wantErr string
 	}{

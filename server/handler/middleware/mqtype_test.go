@@ -95,7 +95,7 @@ func aRecord(ip string) *dns.A {
 // through untouched.
 func TestMQTYPE_NoOption_Delegates(t *testing.T) {
 	nextCalled := false
-	chain := (&MQTYPE{}).Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
+	chain := (&MQType{}).Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
 		nextCalled = true
 		return nil
 	}))
@@ -122,7 +122,7 @@ func TestMQTYPE_InvalidOptions_FORMERR(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			chain := (&MQTYPE{}).Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
+			chain := (&MQType{}).Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
 				t.Error("next must not run for invalid MQTYPE-Query")
 				return nil
 			}))
@@ -140,7 +140,7 @@ func TestMQTYPE_InvalidOptions_FORMERR(t *testing.T) {
 // TestMQTYPE_DuplicateOption_FORMERR verifies §3.3: a second MQTYPE-Query
 // option is rejected with FORMERR (and must not panic).
 func TestMQTYPE_DuplicateOption_FORMERR(t *testing.T) {
-	chain := (&MQTYPE{}).Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
+	chain := (&MQType{}).Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
 		t.Error("next must not run for duplicate MQTYPE-Query")
 		return nil
 	}))
@@ -158,7 +158,7 @@ func TestMQTYPE_DuplicateOption_FORMERR(t *testing.T) {
 // TestMQTYPE_InboundResponse_FORMERR verifies §3.3: an MQTYPE-Response in an
 // inbound message is rejected with FORMERR.
 func TestMQTYPE_InboundResponse_FORMERR(t *testing.T) {
-	chain := (&MQTYPE{}).Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
+	chain := (&MQType{}).Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
 		t.Error("next must not run for inbound MQTYPE-Response")
 		return nil
 	}))
@@ -187,7 +187,7 @@ func TestMQTYPE_Merge_CacheHit(t *testing.T) {
 		nil, nil, false, 0)
 
 	fake := &fakeMQResolver{results: map[uint16]*resolver.QueryResult{}}
-	m := &MQTYPE{store: store, secondary: handler.NewSecondary(store, fake, nil)}
+	m := &MQType{store: store, secondary: handler.NewSecondary(store, fake, nil)}
 	chain := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
 		// Primary response: A record.
 		qctx.Res = handler.BuildResponseMsg(qctx.Req)
@@ -226,7 +226,7 @@ func TestMQTYPE_Merge_SkipMismatch(t *testing.T) {
 	fake := &fakeMQResolver{results: map[uint16]*resolver.QueryResult{
 		dns.TypeAAAA: {Rcode: dns.RcodeNameError, Cacheable: true}, // NXDOMAIN ≠ primary NOERROR
 	}}
-	m := &MQTYPE{store: store, secondary: handler.NewSecondary(store, fake, nil)}
+	m := &MQType{store: store, secondary: handler.NewSecondary(store, fake, nil)}
 	chain := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
 		qctx.Res = handler.BuildResponseMsg(qctx.Req)
 		qctx.Res.Answer = []dns.RR{aRecord("192.0.2.1")}
@@ -260,7 +260,7 @@ func TestMQTYPE_Merge_SkipADSuppressedQTx(t *testing.T) {
 	fake := &fakeMQResolver{results: map[uint16]*resolver.QueryResult{
 		dns.TypeAAAA: {Answer: []dns.RR{aaaaRecord("2001:db8::1")}, Rcode: 0, Cacheable: true, Validated: true, DNSSECADSuppressed: true},
 	}}
-	m := &MQTYPE{store: store, secondary: handler.NewSecondary(store, fake, nil)}
+	m := &MQType{store: store, secondary: handler.NewSecondary(store, fake, nil)}
 	chain := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
 		qctx.Res = handler.BuildResponseMsg(qctx.Req)
 		qctx.Res.Answer = []dns.RR{aRecord("192.0.2.1")}
@@ -295,7 +295,7 @@ func TestMQTYPE_Merge_TruncatedPrimary(t *testing.T) {
 	fake := &fakeMQResolver{results: map[uint16]*resolver.QueryResult{
 		dns.TypeAAAA: {Answer: []dns.RR{aaaaRecord("2001:db8::1")}, Rcode: 0, Cacheable: true},
 	}}
-	m := &MQTYPE{store: store, secondary: handler.NewSecondary(store, fake, nil)}
+	m := &MQType{store: store, secondary: handler.NewSecondary(store, fake, nil)}
 	chain := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
 		qctx.Res = handler.BuildResponseMsg(qctx.Req)
 		qctx.Res.Answer = []dns.RR{aRecord("192.0.2.1")}
@@ -330,7 +330,7 @@ func TestMQTYPE_Merge_BudgetClientUDPSize(t *testing.T) {
 	fake := &fakeMQResolver{results: map[uint16]*resolver.QueryResult{
 		dns.TypeTXT: {Answer: []dns.RR{bigTXT}, Rcode: 0, Cacheable: true},
 	}}
-	m := &MQTYPE{store: store, secondary: handler.NewSecondary(store, fake, nil)}
+	m := &MQType{store: store, secondary: handler.NewSecondary(store, fake, nil)}
 	chain := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
 		qctx.Res = handler.BuildResponseMsg(qctx.Req)
 		qctx.Res.Answer = []dns.RR{aRecord("192.0.2.1")}
@@ -384,7 +384,7 @@ func TestMQTYPE_Merge_AAFlagMismatch(t *testing.T) {
 			fake := &fakeMQResolver{results: map[uint16]*resolver.QueryResult{
 				dns.TypeAAAA: {Answer: []dns.RR{aaaaRecord("2001:db8::1")}, Rcode: 0, Cacheable: true, Authoritative: tc.addAA},
 			}}
-			m := &MQTYPE{store: store, secondary: handler.NewSecondary(store, fake, nil)}
+			m := &MQType{store: store, secondary: handler.NewSecondary(store, fake, nil)}
 			chain := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
 				qctx.Res = handler.BuildResponseMsg(qctx.Req)
 				qctx.Res.Answer = []dns.RR{aRecord("192.0.2.1")}
@@ -425,7 +425,7 @@ func TestMQTYPE_Merge_FiltersDNSSECForDO0(t *testing.T) {
 	store.Set("example.com.", dns.TypeAAAA, dns.ClassINET, nil, entry, nil, nil, false, 0)
 
 	fake := &fakeMQResolver{results: map[uint16]*resolver.QueryResult{}}
-	m := &MQTYPE{store: store, secondary: handler.NewSecondary(store, fake, nil)}
+	m := &MQType{store: store, secondary: handler.NewSecondary(store, fake, nil)}
 	chain := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
 		qctx.Res = handler.BuildResponseMsg(qctx.Req)
 		qctx.Res.Answer = []dns.RR{aRecord("192.0.2.1")}
@@ -490,7 +490,7 @@ func TestMQTYPE_Merge_MaxQTx(t *testing.T) {
 		results[qt] = &resolver.QueryResult{Answer: []dns.RR{rr}, Rcode: 0, Cacheable: true}
 	}
 	fake := &fakeMQResolver{results: results}
-	m := &MQTYPE{store: store, secondary: handler.NewSecondary(store, fake, nil)}
+	m := &MQType{store: store, secondary: handler.NewSecondary(store, fake, nil)}
 	chain := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
 		qctx.Res = handler.BuildResponseMsg(qctx.Req)
 		qctx.Res.Answer = []dns.RR{aRecord("192.0.2.1")}
@@ -711,7 +711,7 @@ func TestMQTYPE_ForwardingMode_MergesLocally(t *testing.T) {
 			dns.TypeAAAA: {Answer: []dns.RR{aaaaRecord("2001:db8::1")}, Cacheable: true},
 		},
 	}
-	m := &MQTYPE{store: store, secondary: handler.NewSecondary(store, fake, nil)}
+	m := &MQType{store: store, secondary: handler.NewSecondary(store, fake, nil)}
 	chain := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
 		qctx.Res = handler.BuildResponseMsg(qctx.Req)
 		qctx.Res.Answer = []dns.RR{aRecord("192.0.2.1")}
@@ -836,7 +836,7 @@ func TestMQTYPE_Merge_SkipNoCacheEDE(t *testing.T) {
 	fake := &fakeMQResolver{results: map[uint16]*resolver.QueryResult{
 		dns.TypeAAAA: {Answer: []dns.RR{aaaaRecord("2001:db8::bad")}, Rcode: 0, Cacheable: false, UpstreamEDE: &dns.EDE{InfoCode: edns.EDEZJDNSFallback}},
 	}}
-	m := &MQTYPE{store: store, secondary: handler.NewSecondary(store, fake, nil)}
+	m := &MQType{store: store, secondary: handler.NewSecondary(store, fake, nil)}
 	chain := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
 		qctx.Res = handler.BuildResponseMsg(qctx.Req)
 		qctx.Res.Answer = []dns.RR{aRecord("192.0.2.1")}
@@ -892,7 +892,7 @@ func TestMQTYPE_LocalRejectionSkipsMerge(t *testing.T) {
 	// The QTx resolver blocks past the test budget when consulted to the
 	// bitter end — the short-circuit must keep the handler off that path.
 	blocking := &blockingMQResolver{}
-	m := &MQTYPE{store: store, secondary: handler.NewSecondary(store, blocking, nil)}
+	m := &MQType{store: store, secondary: handler.NewSecondary(store, blocking, nil)}
 	chain := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
 		qctx.Res = handler.BuildResponseMsg(qctx.Req)
 		qctx.Res.Rcode = dns.RcodeRefused // the shape ACL/zone policy produces
@@ -918,10 +918,19 @@ func TestMQTYPE_LocalRejectionSkipsMerge(t *testing.T) {
 	if qctx.Res.Rcode != dns.RcodeRefused {
 		t.Fatalf("rcode = %d, want REFUSED unchanged", qctx.Res.Rcode)
 	}
+	// RFC 10029 §3.4: the MQTYPE-Response option MUST be returned even for
+	// a failed primary — empty list (no type completes against REFUSED).
+	found := false
 	for _, rr := range qctx.Res.Pseudo {
-		if _, ok := rr.(*dns.MQRESPONSE); ok {
-			t.Error("rejection response must not carry an MQTYPE-Response option")
+		if mqr, ok := rr.(*dns.MQRESPONSE); ok {
+			found = true
+			if len(mqr.Types) != 0 {
+				t.Errorf("MQRESPONSE types = %v, want empty for a failed primary", mqr.Types)
+			}
 		}
+	}
+	if !found {
+		t.Error("rejection response must carry an MQTYPE-Response option (RFC 10029 §3.4 MUST)")
 	}
 }
 
@@ -936,7 +945,7 @@ func TestMQTYPE_TCPrimaryDrainWarmsCache(t *testing.T) {
 	// truncated response — proving the drain waits instead of only
 	// consuming what already finished.
 	slow := &slowMQResolver{delay: 150 * time.Millisecond}
-	m := &MQTYPE{store: store, secondary: handler.NewSecondary(store, slow, nil)}
+	m := &MQType{store: store, secondary: handler.NewSecondary(store, slow, nil)}
 	chain := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
 		qctx.Res = handler.BuildResponseMsg(qctx.Req)
 		qctx.Res.Answer = []dns.RR{aRecord("192.0.2.1")}
@@ -963,5 +972,41 @@ func TestMQTYPE_TCPrimaryDrainWarmsCache(t *testing.T) {
 			t.Fatal("late QTx result was never cached — the TC drain must consume it after the primary returns")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestMQTYPE_FailedPrimary_CarriesMQRESPONSE pins RFC 10029 §3.4: a
+// conforming server MUST return an MQTYPE-Response option in its response
+// even when the primary itself failed (SERVFAIL, REFUSED, ...) — the empty
+// list signals support and reports no completed types.
+func TestMQTYPE_FailedPrimary_CarriesMQRESPONSE(t *testing.T) {
+	store := mqTestStore(t)
+	defer func() { _ = store.Close() }()
+
+	fake := &fakeMQResolver{results: map[uint16]*resolver.QueryResult{
+		dns.TypeAAAA: {Answer: []dns.RR{aaaaRecord("2001:db8::9")}, Rcode: 0, Cacheable: true},
+	}}
+	m := &MQType{store: store, secondary: handler.NewSecondary(store, fake, nil)}
+	chain := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
+		qctx.Res = handler.BuildResponseMsg(qctx.Req)
+		qctx.Res.Rcode = dns.RcodeServerFailure // failed primary
+		return nil
+	}))
+
+	qctx := initQuestion(&handler.QueryContext{Req: mqQuery(t, dns.TypeAAAA)})
+	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, rr := range qctx.Res.Pseudo {
+		if mqr, ok := rr.(*dns.MQRESPONSE); ok {
+			found = true
+			if len(mqr.Types) != 0 {
+				t.Errorf("MQRESPONSE types = %v, want empty (no type completes against a SERVFAIL primary)", mqr.Types)
+			}
+		}
+	}
+	if !found {
+		t.Error("failed primary carries no MQTYPE-Response option — RFC 10029 §3.4 MUST")
 	}
 }

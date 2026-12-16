@@ -153,8 +153,8 @@ func badVersRequest(t *testing.T, pseudo ...dns.RR) *dns.Msg {
 
 // TestEDNSMiddleware_BadVersPadding pins P1: on a secure transport the
 // BADVERS response is PADDING-aligned to the RFC 8467 §4.1 response block
-// (468) when the query opted in; on plaintext the zero-length PADDING
-// carrier is kept (RFC 7830 §4).
+// (468) when the query opted in; on plaintext there is no PADDING at all
+// (RFC 7830 §6 forbids the option on an unencrypted transport).
 func TestEDNSMiddleware_BadVersPadding(t *testing.T) {
 	// Secure + opt-in: block-aligned (the bridge re-packs from the struct —
 	// the PADDING bytes persist in Pseudo, so the wire stays aligned).
@@ -177,27 +177,20 @@ func TestEDNSMiddleware_BadVersPadding(t *testing.T) {
 		t.Errorf("secure BADVERS wire length %d not aligned to %d (RFC 8467 §4.1)", n, config.DefaultPaddingResponseBlockSize)
 	}
 
-	// Plaintext: zero-length carrier, no alignment.
+	// Plaintext: no PADDING option at all (RFC 7830 §6).
 	_, chain = newEDNSChain(t)
 	req = badVersRequest(t, &dns.PADDING{})
 	qctx = initQuestion(&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1)})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
-	foundCarrier := false
 	for _, o := range qctx.Res.Pseudo {
 		if p, ok := o.(*dns.PADDING); ok {
-			if p.Padding != "" {
-				t.Error("plaintext BADVERS must keep a zero-length PADDING (RFC 7830 §4)")
-			}
-			foundCarrier = true
+			t.Errorf("plaintext BADVERS must carry no PADDING (RFC 7830 §6), got %d bytes", len(p.Padding))
 		}
 	}
-	if !foundCarrier {
-		t.Error("plaintext BADVERS missing the zero-length PADDING carrier")
-	}
 
-	// Secure but opted out: still just the carrier, no alignment.
+	// Secure but opted out: no PADDING at all.
 	_, chain = newEDNSChain(t)
 	req = badVersRequest(t) // no PADDING option — explicit opt-out
 	qctx = initQuestion(&handler.QueryContext{Req: req, ClientIP: net.IPv4(192, 0, 2, 1), IsSecure: true})
@@ -205,8 +198,8 @@ func TestEDNSMiddleware_BadVersPadding(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, o := range qctx.Res.Pseudo {
-		if p, ok := o.(*dns.PADDING); ok && p.Padding != "" {
-			t.Error("client opted out — BADVERS must not pad")
+		if _, ok := o.(*dns.PADDING); ok {
+			t.Error("client opted out — BADVERS must carry no PADDING (RFC 7830 §4)")
 		}
 	}
 }
@@ -302,10 +295,12 @@ func TestEDNSMiddleware_DefaultECSNotEchoed(t *testing.T) {
 	})
 }
 
-// TestEDNSCookieLengthGate pins the R1 P2 fix: the legal COOKIE RDATA set is
-// 8 (client-only) and 16-48 (server cookie 8-40, RFC 7873 §5.2.2 as amended
-// by RFC 9018 §4.2).  The old gate FORMERR'd totals >40, rejecting the
-// 40-byte server cookies RFC 9018 allows.
+// TestEDNSCookieLengthGate pins the legal COOKIE RDATA set: 8 (client-only)
+// and 16-40 — "valid cookie lengths are 8 and 16 to 40 inclusive" (RFC 7873
+// §5.2.2), the server cookie being 8 to 32 bytes (RFC 7873 §2; RFC 9018's
+// IANA note repeats the 8-32 limit and §4.2 concerns only the Reserved
+// sub-field, not lengths).  An earlier revision of this gate admitted up to
+// 48 on a misreading of RFC 9018.
 func TestEDNSCookieLengthGate(t *testing.T) {
 	for _, tc := range []struct {
 		serverLen int
@@ -315,8 +310,9 @@ func TestEDNSCookieLengthGate(t *testing.T) {
 		{7, false},  // total 15 → malformed
 		{8, true},   // legal 8-byte server cookie → BADCOOKIE path (unknown value)
 		{16, true},  // full cookie → crypto path
-		{40, true},  // RFC 9018 §4.2 max → must NOT be FORMERR
-		{41, false}, // total 49 → malformed
+		{32, true},  // widest legal server cookie → total 40, must NOT be FORMERR
+		{33, false}, // total 41 → malformed
+		{40, false}, // total 48 → malformed: no RFC extends the 40-byte maximum
 	} {
 		req := dnsutil.SetQuestion(new(dns.Msg), "cookie.example.com.", dns.TypeA)
 		cookieHex := strings.Repeat("ab", 8+tc.serverLen)
@@ -340,7 +336,7 @@ func TestEDNSCookieLengthGate(t *testing.T) {
 		_ = h.ServeDNS(context.Background(), qctx)
 		if tc.wantLegal {
 			if qctx.Res != nil && qctx.Res.Rcode == dns.RcodeFormatError {
-				t.Fatalf("serverLen=%d: FORMERR but the length is legal (RFC 9018 §4.2)", tc.serverLen)
+				t.Fatalf("serverLen=%d: FORMERR but the length is legal (RFC 7873 §5.2.2)", tc.serverLen)
 			}
 		} else if qctx.Res == nil || qctx.Res.Rcode != dns.RcodeFormatError {
 			t.Fatalf("serverLen=%d: rcode=%v, want FORMERR", tc.serverLen, qctx.Res)

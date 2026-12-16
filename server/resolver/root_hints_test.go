@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	zdnsutil "zjdns/internal/dnsutil"
 )
 
 const testNamedRoot = `
@@ -70,5 +71,40 @@ func TestLoadRootHintsFromFile_NoRootNS(t *testing.T) {
 	_, err := loadRootHintsFromFile(path)
 	if err == nil {
 		t.Error("expected error when no root NS records found")
+	}
+}
+
+// TestLoadHints_RetriesAfterFailure is the A10-6 red test: a transient
+// first-load failure (here: a corrupt named.root) must not consume the
+// sync.Once permanently — a repaired file serves root addresses on the next
+// walk instead of bricking recursive resolution until restart.
+func TestLoadHints_RetriesAfterFailure(t *testing.T) {
+	dir := t.TempDir()
+	zdnsutil.SetRootFilesDir(dir)
+	t.Cleanup(func() { zdnsutil.SetRootFilesDir("") })
+	rootHintsLoaded = false
+	rootHints = nil
+	t.Cleanup(func() { rootHintsLoaded = false; rootHints = nil })
+
+	// Corrupt hints file — parses but carries no root NS records.
+	if err := os.WriteFile(filepath.Join(dir, rootHintsFileName), []byte("; no root NS here\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if hints := loadHints(); len(hints) != 0 {
+		t.Fatalf("harness sanity: corrupt hints loaded %d servers", len(hints))
+	}
+
+	// Repair the file: the next walk must retry the load.
+	if err := os.WriteFile(filepath.Join(dir, rootHintsFileName), []byte(testNamedRoot), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hints := loadHints()
+	if len(hints) == 0 {
+		t.Fatal("the transient first-load failure permanently poisoned root hints — the Once must retry on the next walk")
+	}
+	for _, addrs := range hints {
+		if len(addrs) == 0 {
+			t.Fatal("repaired hints carry no addresses")
+		}
 	}
 }

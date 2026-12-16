@@ -158,7 +158,7 @@ func TestSynthesizeFromDNAME_Overflow(t *testing.T) {
 // pre-seeded validated DNAME cache (RFC 6672 §3.4.1 step 1) and complete at
 // the target.
 func TestResolveInner_CachedDNAMEAloneSynthesizes(t *testing.T) {
-	rootHintsOnce.Do(func() {})
+	rootHintsLoaded = true
 	oldHints := rootHints
 	rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 	t.Cleanup(func() { rootHints = oldHints })
@@ -226,7 +226,7 @@ func TestResolveInner_CachedDNAMEAloneSynthesizes(t *testing.T) {
 	// Seed the cache the way a previous walk's harvest would have.
 	answer, _ := harvestAnswer(t, "b.example.test.", "target.example.net.", "test.", 300)
 	r.recursive.harvestDNAMEs(answer, "test.", true)
-	c := &CNAME{resolver: r}
+	c := &Chaser{resolver: r}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -261,7 +261,7 @@ func TestResolveInner_CachedDNAMEAloneSynthesizes(t *testing.T) {
 // the cached path: two cached DNAMEs redirecting into each other must trip
 // the chain's visited-name detection, not spin.
 func TestResolveInner_CachedDNAMELoopDetected(t *testing.T) {
-	rootHintsOnce.Do(func() {})
+	rootHintsLoaded = true
 	oldHints := rootHints
 	rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 	t.Cleanup(func() { rootHints = oldHints })
@@ -301,7 +301,7 @@ func TestResolveInner_CachedDNAMELoopDetected(t *testing.T) {
 	r.recursive.harvestDNAMEs(fst, "test.", true)
 	snd, _ := harvestAnswer(t, "a.example.test.", "b.example.test.", "test.", 300)
 	r.recursive.harvestDNAMEs(snd, "test.", true)
-	c := &CNAME{resolver: r}
+	c := &Chaser{resolver: r}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -316,7 +316,7 @@ func TestResolveInner_CachedDNAMELoopDetected(t *testing.T) {
 // chain with YXDOMAIN, carrying the cached DNAME + RRSIGs as the proof.
 func TestResolveInner_CachedDNAMEOverflowYXDOMAIN(t *testing.T) {
 	longTarget := strings.Repeat("t", 63) + "." + strings.Repeat("u", 62) + "." + strings.Repeat("v", 62) + "." + strings.Repeat("w", 62) + "."
-	rootHintsOnce.Do(func() {})
+	rootHintsLoaded = true
 	oldHints := rootHints
 	rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 	t.Cleanup(func() { rootHints = oldHints })
@@ -353,7 +353,7 @@ func TestResolveInner_CachedDNAMEOverflowYXDOMAIN(t *testing.T) {
 	r.recursive.resolver = r
 	answer, _ := harvestAnswer(t, "b.example.test.", longTarget, "test.", 300)
 	r.recursive.harvestDNAMEs(answer, "test.", true)
-	c := &CNAME{resolver: r}
+	c := &Chaser{resolver: r}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

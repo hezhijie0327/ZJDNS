@@ -15,7 +15,7 @@
     ],
     "log_level": "debug"
   },
-  "upstream": [
+  "upstreams": [
     {
       "proto": "recursive",
       "dnssec_enforce": true

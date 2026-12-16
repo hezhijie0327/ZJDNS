@@ -22,11 +22,16 @@ import (
 // failed. validated=true means the proof cryptographically holds (trust
 // chains may rely on it); adSuppressed=true means the response is NOT
 // eligible for the AD bit despite that — an NSEC3 Opt-Out proof (RFC 5155
-// §9.2) or a skipped cross-zone RRset (RFC 4035 §3.2.3) — so a response
-// builder MUST NOT assert AD. proof carries the RRSIG-verified NSEC/NSEC3
-// records behind a validated denial (or wildcard expansion) — the input
-// RFC 8198 aggressive negative caching needs, since the raw authority section
-// may hold unverified extras.
+// §9.2) — so a response builder MUST NOT assert AD. proof carries the
+// RRSIG-verified NSEC/NSEC3 records behind a validated denial (or wildcard
+// expansion) — the input RFC 8198 aggressive negative caching needs, since
+// the raw authority section may hold unverified extras.
+//
+// RFC 4035 §5.3/§5.5: an answer RRset whose RRSIG signer lies outside the
+// verified key set cannot be verified here and must not survive into a
+// validated response — such RRsets (and their RRSIGs) are STRIPPED from the
+// answer; when the question's own QTYPE RRset (or the chain-step CNAME at
+// the qname) is one of them, the level fails outright.
 func (c *CryptoValidator) IsResponseValid(response *dns.Msg, verifiedDNSKEYs []*dns.DNSKEY) (validated, adSuppressed bool, proof []dns.RR, err error) {
 	if response == nil || len(verifiedDNSKEYs) == 0 {
 		return false, false, nil, nil
@@ -35,9 +40,30 @@ func (c *CryptoValidator) IsResponseValid(response *dns.Msg, verifiedDNSKEYs []*
 	budget := newWorkBudget()
 	rcode := response.Rcode
 	if rcode == dns.RcodeSuccess && len(response.Answer) > 0 {
-		v, s, verifiedSigs, err := c.isAnswerSectionValidWithBudget(response.Answer, response.Extra, verifiedDNSKEYs, budget)
+		skipped, v, s, verifiedSigs, err := c.isAnswerSectionValidWithBudget(response.Answer, response.Extra, verifiedDNSKEYs, budget)
 		if !v {
 			return v, s, nil, err
+		}
+		if len(skipped) > 0 {
+			// RFC 4035 §5.5: every RRset in a signed zone's answer must be
+			// authenticated.  Strip what the keys in scope cannot verify; the
+			// remaining answer is fully authenticated, so the §3.2.3 AD
+			// suppression no longer applies to it.
+			if primaryRRsetSkipped(skipped, response.Question) {
+				qname := ""
+				qtype := uint16(0)
+				if len(response.Question) > 0 {
+					qname = response.Question[0].Header().Name
+					qtype = dns.RRToType(response.Question[0])
+				}
+				return false, false, nil, fmt.Errorf("%w: answer RRset %s/%s cannot be verified with the zone's keys (signer outside the verified set)",
+					ErrBogusSignature, qname, dns.TypeToString[qtype])
+			}
+			response.Answer = stripSkippedAnswerRRsets(response.Answer, skipped)
+			s = false
+			if log.IsDebug() {
+				log.Debugf("SECURITY: stripped %d unverified cross-zone answer RRset(s) — response stays validated", len(skipped))
+			}
 		}
 		// Harvest signature-verified NSEC/NSEC3 from Authority once: used both
 		// for RFC 4035 §5.3.4 / RFC 5155 §8.8 wildcard expansion proofs and
@@ -83,11 +109,11 @@ func (c *CryptoValidator) IsResponseValid(response *dns.Msg, verifiedDNSKEYs []*
 }
 
 func (c *CryptoValidator) isAnswerSectionValid(answer, extra []dns.RR, verifiedDNSKEYs []*dns.DNSKEY) (validated, adSuppressed bool, err error) {
-	v, s, _, err := c.isAnswerSectionValidWithBudget(answer, extra, verifiedDNSKEYs, newWorkBudget())
+	_, v, s, _, err := c.isAnswerSectionValidWithBudget(answer, extra, verifiedDNSKEYs, newWorkBudget())
 	return v, s, err
 }
 
-func (c *CryptoValidator) isAnswerSectionValidWithBudget(answer, extra []dns.RR, verifiedDNSKEYs []*dns.DNSKEY, budget *workBudget) (validated, adSuppressed bool, verifiedSigs []*dns.RRSIG, err error) {
+func (c *CryptoValidator) isAnswerSectionValidWithBudget(answer, extra []dns.RR, verifiedDNSKEYs []*dns.DNSKEY, budget *workBudget) (skipped []rrsetKey, validated, adSuppressed bool, verifiedSigs []*dns.RRSIG, err error) {
 	// Group records by owner name and type.
 	groups := groupRRset(answer)
 	allRRSIGs := CollectRRSIGs(answer, extra)
@@ -111,7 +137,7 @@ func (c *CryptoValidator) isAnswerSectionValidWithBudget(answer, extra []dns.RR,
 		}
 	}
 	if signedCount == 0 {
-		return false, false, nil, ErrMissingRRSIG
+		return nil, false, false, nil, ErrMissingRRSIG
 	}
 
 	// Index usable zone keys by key tag (slice per tag so RFC 4034 App. B
@@ -125,7 +151,8 @@ func (c *CryptoValidator) isAnswerSectionValidWithBudget(answer, extra []dns.RR,
 		keyTagIdx[tag] = append(keyTagIdx[tag], key)
 	}
 
-	var anyValidated, crossZoneSkipped bool
+	var anyValidated bool
+	var skippedGroups []rrsetKey
 	for key, group := range groups {
 		if len(group) == 0 {
 			continue
@@ -139,7 +166,7 @@ func (c *CryptoValidator) isAnswerSectionValidWithBudget(answer, extra []dns.RR,
 			if log.IsDebug() {
 				log.Debugf("SECURITY: unsigned RRset %s/%s in signed response", header.Name, dns.TypeToString[dns.RRToType(group[0])])
 			}
-			return false, false, nil, fmt.Errorf("%w: unsigned RRset %s/%s in signed response", ErrBogusSignature, header.Name, dns.TypeToString[dns.RRToType(group[0])])
+			return nil, false, false, nil, fmt.Errorf("%w: unsigned RRset %s/%s in signed response", ErrBogusSignature, header.Name, dns.TypeToString[dns.RRToType(group[0])])
 		}
 
 		var groupValidated bool
@@ -150,7 +177,7 @@ func (c *CryptoValidator) isAnswerSectionValidWithBudget(answer, extra []dns.RR,
 					continue
 				}
 				if err := budget.spendCrypto(); err != nil {
-					return false, false, nil, err
+					return nil, false, false, nil, err
 				}
 				if err := c.VerifyRRset(group, sig, key); err == nil {
 					anyValidated = true
@@ -191,30 +218,67 @@ func (c *CryptoValidator) isAnswerSectionValidWithBudget(answer, extra []dns.RR,
 				}
 			}
 			if crossZone {
-				// RFC 4035 §3.2.3: AD may only be asserted when EVERY answer
-				// RRset is authenticated — a skipped cross-zone RRset
-				// keeps the response servable but suppresses AD.
-				crossZoneSkipped = true
+				// RFC 4035 §5.3/§5.5: the keys in scope cannot verify this
+				// RRset, so it must not survive into a validated response —
+				// the caller strips it (and the AD bit keeps its ordinary
+				// meaning over the remaining, fully authenticated answer).
+				skippedGroups = append(skippedGroups, key)
 				if log.IsDebug() {
-					log.Debugf("SECURITY: skipping %s/%s — RRSIG signer is not in verified zone", header.Name, dns.TypeToString[dns.RRToType(group[0])])
+					log.Debugf("SECURITY: unverifiable %s/%s — RRSIG signer is not in verified zone", header.Name, dns.TypeToString[dns.RRToType(group[0])])
 				}
 				continue
 			}
 			if unsupportedAlgErr != nil {
-				return false, false, nil, unsupportedAlgErr
+				return nil, false, false, nil, unsupportedAlgErr
 			}
 			if timingErr != nil {
-				return false, false, nil, timingErr
+				return nil, false, false, nil, timingErr
 			}
-			return false, false, nil, fmt.Errorf("%w: no matching DNSKEY for RRSIG over %s/%s (key tags in RRSIGs do not match verified zone keys)",
+			return nil, false, false, nil, fmt.Errorf("%w: no matching DNSKEY for RRSIG over %s/%s (key tags in RRSIGs do not match verified zone keys)",
 				ErrBogusSignature, header.Name, dns.TypeToString[dns.RRToType(group[0])])
 		}
 	}
 
 	if !anyValidated {
-		return false, false, nil, fmt.Errorf("%w: no answer RRset could be cryptographically verified", ErrBogusSignature)
+		return nil, false, false, nil, fmt.Errorf("%w: no answer RRset could be cryptographically verified", ErrBogusSignature)
 	}
-	return true, crossZoneSkipped, verifiedSigs, nil
+	return skippedGroups, true, len(skippedGroups) > 0, verifiedSigs, nil
+}
+
+// primaryRRsetSkipped reports whether a skipped (unverifiable) RRset is the
+// question's own QTYPE RRset or the chain-step CNAME at the qname — the
+// records the answer exists to deliver.  Stripping them would serve a
+// validated response that answers nothing, so the level fails instead.
+func primaryRRsetSkipped(skipped []rrsetKey, question []dns.RR) bool {
+	if len(question) == 0 {
+		return false
+	}
+	qname := dnsutil.Canonical(question[0].Header().Name)
+	qtype := dns.RRToType(question[0])
+	for _, k := range skipped {
+		if k.name == qname && (k.rrtype == qtype || k.rrtype == dns.TypeCNAME) {
+			return true
+		}
+	}
+	return false
+}
+
+// stripSkippedAnswerRRsets removes the skipped RRsets and their covering
+// RRSIGs from the answer (RFC 4035 §3.1.1: RRSIGs travel with their RRset —
+// an orphan signature must not linger behind for DO=1 clients).
+func stripSkippedAnswerRRsets(answer []dns.RR, skipped []rrsetKey) []dns.RR {
+	skip := make(map[rrsetKey]struct{}, len(skipped))
+	for _, k := range skipped {
+		skip[k] = struct{}{}
+	}
+	out := answer[:0]
+	for _, rr := range answer {
+		if _, dropped := skip[keyOfRR(rr)]; dropped {
+			continue
+		}
+		out = append(out, rr)
+	}
+	return out
 }
 
 // findSynthesizedCNAMEs identifies CNAME RRsets in groups that match a DNAME
@@ -363,7 +427,11 @@ func CapValidatedTTL(answer, authority, additional []dns.RR) {
 				if sig.OrigTTL < minTTL {
 					minTTL = sig.OrigTTL
 				}
-				if sig.Expiration > now {
+				// RFC 4034 §3.1.5: expiration comparisons MUST use RFC 1982
+				// serial-number arithmetic — the same discipline the RRSIG's
+				// own TTL cap above follows (plain < / > misbehaves near the
+				// 2106 wraparound).
+				if serialLess(now, sig.Expiration) {
 					if r := sig.Expiration - now; r < minTTL {
 						minTTL = r
 					}

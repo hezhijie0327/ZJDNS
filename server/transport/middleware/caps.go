@@ -18,7 +18,7 @@ import (
 	"zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
-	zpool "zjdns/internal/pool"
+	msgpool "zjdns/internal/pool"
 )
 
 // downgradeStat tracks one upstream address's 0x20 mismatch history.
@@ -195,7 +195,7 @@ func (m *CapsGuard) Exchange(ctx context.Context, q *transport.Query) (*transpor
 				log.Debugf("SECURITY: upstream %s exceeded %d 0x20 mismatches — skipping randomisation for %s (no per-query retry doubling)", server.Address, config.DefaultCapsGuardDowngradeAfter, config.DefaultCapsGuardRetryAfter)
 			}
 		}
-		zpool.DefaultMessage.Put(resp.Msg)
+		msgpool.DefaultMessage.Put(resp.Msg)
 		// msg.Question[0] is this call's private copy — safe to restore.
 		msg.Question[0].Header().Name = original
 		resp, err = m.next.Exchange(ctx, q)

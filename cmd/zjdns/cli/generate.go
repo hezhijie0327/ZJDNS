@@ -23,11 +23,11 @@ func generateExampleConfig() (string, error) {
 	// The example advertises every protocol using RFC standard ports with
 	// shared-port multiplexing: TCP 443 (DoH+HTTPoverTLCP+DNSCrypt),
 	// TCP 853 (DoT+DoT/TLCP), UDP 443 (DoH3), UDP 853 (DoQ+DTLS+DTLCP).
-	// Each entry is one listener; the oDoH rider mounts on the two other
+	// Each entry is one listener; the ODoH rider mounts on the two other
 	// HTTP-family listeners (the TLS family is served by the standalone
 	// odoh entry below — one TLS-family site), and the dnscrypt entry
 	// enables the Anonymized relay with its policy.  The odoh mount below
-	// carries EVERY oDoH tunable; paths{} and relay{} are the two policy
+	// carries EVERY ODoH tunable; paths{} and relay{} are the two policy
 	// groups.
 	cfg.Server.Listeners = append(cfg.Server.Listeners,
 		config.ListenerConfig{
@@ -39,10 +39,10 @@ func generateExampleConfig() (string, error) {
 			Proto: config.ProtoHTTP3, Port: config.DefaultHTTP3Port, Path: config.DefaultQueryPath,
 			Riders: []config.RiderMount{{Name: "odoh", Mode: config.ODoHModeDual}},
 		},
-		// Standalone oDoH TLS site (dedicated port): every oDoH tunable on
+		// Standalone ODoH TLS site (dedicated port): every ODoH tunable on
 		// one entry — the shape mirrors the rider mounts above.
 		config.ListenerConfig{
-			Proto: config.ProtoODOH, Port: "10445", Mode: config.ODoHModeDual,
+			Proto: config.ProtoODoH, Port: "10445", Mode: config.ODoHModeDual,
 			Paths: &config.ODoHPaths{
 				// The family's three endpoints; defaults in parentheses.
 				TargetPath:  config.DefaultQueryPath,       // (default /dns-query)
@@ -57,12 +57,14 @@ func generateExampleConfig() (string, error) {
 				// allow entry matched, the default posture stays fail-closed:
 				// public global unicast only, 443 only.
 				Ports: &config.RelayPorts{
-					Allow: []config.RelayPort{{Lo: 443, Hi: 443}}, // empty = 443 only
+					// An explicit 443-443 entry; an empty list compiles to the
+					// same 443-only default posture.
+					Allow: []config.RelayPort{{Lo: 443, Hi: 443}},
 				},
 				Addresses: &config.RelayAddresses{
 					Deny: []string{"100.64.0.0/10"}, // shapes the default posture
 				},
-				SkipTLSVerify: false, // oDoH only: skip target cert verification
+				SkipTLSVerify: false, // ODoH only: skip target cert verification
 			},
 		},
 		config.ListenerConfig{Proto: config.ProtoDTLS, Port: config.DefaultDTLSPort},
@@ -115,12 +117,12 @@ func generateExampleConfig() (string, error) {
 		// certificates expire.
 		KeyRotationPeriod: "8h",
 	}
-	// The shared oDoH HPKE identity for all three transport families.
+	// The shared ODoH HPKE identity for all three transport families.
 	// KeySeed stays empty: a fresh key per boot, clients re-fetch configs
 	// automatically.  Rotate the target key weekly; a rotated-out key
 	// stays decryptable for a configs-cache lifetime (24h), so clients
 	// holding the old blob get answers instead of a 401 refetch.
-	cfg.Server.Certificate.ODOH = config.ODoHIdentity{
+	cfg.Server.Certificate.ODoH = config.ODoHIdentity{
 		KeyRotationPeriod:  "168h",
 		KeyRotationOverlap: "24h",
 	}
@@ -172,7 +174,10 @@ func generateExampleConfig() (string, error) {
 	// the optional RFC 9606 diagnostic page.
 	cfg.Server.Features.DDR = config.DDRSettings{IPv4: "192.168.1.1", IPv6: "fd00::1", InfoURL: "https://dns.example.com/resolver-info"}
 	cfg.Server.Features.AddressFamily = "dual"
-	cfg.Server.Features.ECS = config.ECSConfig{IPv4: "auto", IPv6: "auto"}
+	cfg.Server.Features.ECS = config.ECSConfig{
+		IPv4: "auto", IPv6: "auto",
+		IPv4Prefix: int(config.DefaultECSv4Len), IPv6Prefix: int(config.DefaultECSv6Len), // the maximum cacheable prefix per family (RFC 7871 §7.1.1)
+	}
 	cfg.Server.Features.LatencyProbe = []config.LatencyProbeStep{
 		{Protocol: config.ProtoPing, Timeout: int(config.DefaultLatencyProbeTimeout.Milliseconds())},
 		{Protocol: config.ProtoTCP, Port: config.DefaultProbePortHTTPS, Timeout: int(config.DefaultLatencyProbeTimeout.Milliseconds())},
@@ -203,7 +208,7 @@ func generateExampleConfig() (string, error) {
 		{Address: "sdns://AgAAAAAAAAAADDIwMy4wLjExMy4xMAAPZG5zLmV4YW1wbGUubmV0Ci9kbnMtcXVlcnkA"},
 		// TLCP family (GB/T 38636-2020) and DTLS family (GM/T 0128-2023).
 		{Address: "203.0.113.1:853", Protocol: config.ProtoTLCP, ServerName: "dns.example.net"},
-		{Address: "https://203.0.113.1:443/dns-query", Protocol: config.ProtoHTTPTLCP, ServerName: "dns.example.net", SkipTLSVerify: true},
+		{Address: "https://203.0.113.1:443/dns-query", Protocol: config.ProtoHTTPTLCP, ServerName: "dns.example.net", PrivacyProfile: config.PrivacyProfileOpportunistic, SkipTLSVerify: true},
 		{Address: "203.0.113.2:853", Protocol: config.ProtoDTLCP, ServerName: "dns.example.net"},
 		{Address: "203.0.113.2:853", Protocol: config.ProtoDTLS, ServerName: "dns.example.net"},
 		// Oblivious DoH (RFC 9230): the query is HPKE-sealed for the target;
@@ -211,11 +216,11 @@ func generateExampleConfig() (string, error) {
 		// server's address.  The relay template must carry exactly the
 		// targethost and targetpath variables.  odoh3 rides QUIC, odoh-tlcp
 		// rides TLCP.
-		{Address: "https://odoh.example.com/dns-query", Protocol: config.ProtoODOH, ServerName: "odoh.example.com"},
-		{Address: "https://odoh.example.com/dns-query", Protocol: config.ProtoODOHTLCP, ServerName: "odoh.example.com", SkipTLSVerify: true},
-		{Address: "https://odoh.example.com/dns-query", Protocol: config.ProtoODOH3, ServerName: "odoh.example.com", Relay: "https://odoh-proxy.example.com/proxy{?targethost,targetpath}"},
+		{Address: "https://odoh.example.com/dns-query", Protocol: config.ProtoODoH, ServerName: "odoh.example.com"},
+		{Address: "https://odoh.example.com/dns-query", Protocol: config.ProtoODoHTLCP, ServerName: "odoh.example.com", PrivacyProfile: config.PrivacyProfileOpportunistic, SkipTLSVerify: true},
+		{Address: "https://odoh.example.com/dns-query", Protocol: config.ProtoODoH3, ServerName: "odoh.example.com", Relay: "https://odoh-proxy.example.com/proxy{?targethost,targetpath}"},
 		// DNSCrypt with explicit fields, anonymized through a relay: the
-		// target sees the relay, the relay cannot decrypt.  pqdnscrypt
+		// target sees the relay, the relay cannot decrypt.  pq_dnscrypt
 		// (default false; true = strict, §11.9 no classical fallback)
 		// demands PQ certificates; ephemeral_keys (default true) derives
 		// a fresh X25519 key per query.
@@ -235,11 +240,12 @@ func generateExampleConfig() (string, error) {
 		// pipeline: poisonguard cross-validates recursive answers;
 		// spoofguard/hopguard/capsguard fingerprint UDP responses;
 		// splitguard segments TCP; mqtype bundles QTYPEs per RFC 10029;
-		// privacy_profile relaxes certificate checking.
+		// privacy_profile strict keeps PKIX certificate verification (RFC
+		// 8310 §6) — skip_tls_verify is only accepted under "opportunistic".
 		{
 			Address: "203.0.113.10:53", Protocol: config.ProtoUDP,
 			Defense: []string{config.DefensePoisonguard, config.DefenseSpoofguard, config.DefenseHopguard, config.DefenseCapsguard},
-			MQType:  []uint16{1, 28}, PrivacyProfile: "strict", SkipCache: true,
+			MQType:  []uint16{1, 28}, PrivacyProfile: config.PrivacyProfileStrict, SkipCache: true,
 		},
 		{Address: "203.0.113.10:53", Protocol: config.ProtoTCP, Defense: []string{config.DefenseSplitguard}},
 		// Built-in recursion: resolve from the root hints, no upstream.

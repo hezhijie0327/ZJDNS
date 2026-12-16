@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"testing"
+	"time"
 	"zjdns/cache"
 	"zjdns/config"
 	"zjdns/edns"
+	"zjdns/server/defense"
+	"zjdns/server/resolver/dnssec"
 	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
@@ -55,26 +58,39 @@ func newAlgoRelayResolver(t *testing.T, dnssecEnforce bool, client UpstreamClien
 	return r
 }
 
-// TestAlgoSignalRelayedWhenNotValidating verifies RFC 6975 §4.2.2: a resolver
-// with dnssec_enforce off copies the downstream client's DAU/DHU/N3U onto the
-// outbound query; §4.2.1 (validating) never advertises.
-func TestAlgoSignalRelayedWhenNotValidating(t *testing.T) {
-	sig := &edns.AlgoSignal{DAU: []byte{8, 10, 13, 15}, DHU: []byte{2}, N3U: []byte{1}}
+// TestAlgoSignalOutbound verifies the RFC 6975 outbound rule on the forward
+// path: a non-validating upstream's queries copy the downstream client's
+// DAU/DHU/N3U verbatim (§4.2.2 MUST); a validating one's carry the union of
+// the client's lists and the validator's own (§4.2.1 MUST) — an authority
+// that suppresses signatures for algorithms absent from the list would
+// otherwise strip exactly the ones this resolver verifies.  An earlier
+// revision pinned the validating case to "no options", misreading the
+// §4.2.1 MUST NOT, which bounds the final response to the stub, not the
+// outgoing queries.
+func TestAlgoSignalOutbound(t *testing.T) {
+	// 253 and 250 are private-use numbers the validator does not verify:
+	// the client's lists must contribute them to the union.
+	sig := &edns.AlgoSignal{DAU: []byte{8, 253}, DHU: []byte{2, 250}, N3U: []byte{1}}
 	question := Question{Name: "relay.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Algo: sig}
+	union := &edns.AlgoSignal{
+		DAU: append(append([]byte{}, dnssec.SupportedAlgorithms.DAU...), 253),
+		DHU: append(append([]byte{}, dnssec.SupportedAlgorithms.DHU...), 250),
+		N3U: []byte{1},
+	}
 
 	for _, tc := range []struct {
 		name    string
 		enforce bool
-		want    bool
+		want    *edns.AlgoSignal
 	}{
-		{"non-validating relays (§4.2.2 MUST)", false, true},
-		{"validating never advertises (§4.2.1)", true, false},
+		{"non-validating relays verbatim (§4.2.2 MUST)", false, sig},
+		{"validating unions with its own lists (§4.2.1 MUST)", true, union},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var relayed bool
 			client := &fakeNSClient{handlers: map[string]nsScriptHandler{
 				"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
-					dau, dhu, n3u := algoProbe(msg, sig)
+					dau, dhu, n3u := algoProbe(msg, tc.want)
 					relayed = dau && dhu && n3u
 					return nsReply(msg, dns.RcodeNameError)
 				},
@@ -85,8 +101,51 @@ func TestAlgoSignalRelayedWhenNotValidating(t *testing.T) {
 			if qr.Rcode != dns.RcodeNameError {
 				t.Fatalf("rcode = %d, want the scripted NXDOMAIN", qr.Rcode)
 			}
-			if relayed != tc.want {
-				t.Fatalf("outbound relay = %t, want %t", relayed, tc.want)
+			if !relayed {
+				t.Fatalf("outbound query does not carry the expected algorithm lists %v", tc.want)
+			}
+		})
+	}
+}
+
+// TestAlgoSignalOutboundRecursive pins the same rule on the recursive walk,
+// whose outbound message is built separately (ns_concurrent).
+func TestAlgoSignalOutboundRecursive(t *testing.T) {
+	sig := &edns.AlgoSignal{DAU: []byte{8, 253}, DHU: []byte{2, 250}, N3U: []byte{1}}
+	union := &edns.AlgoSignal{
+		DAU: append(append([]byte{}, dnssec.SupportedAlgorithms.DAU...), 253),
+		DHU: append(append([]byte{}, dnssec.SupportedAlgorithms.DHU...), 250),
+		N3U: []byte{1},
+	}
+	question := Question{Name: "relay.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Algo: sig}
+
+	for _, tc := range []struct {
+		name    string
+		enforce bool
+		want    *edns.AlgoSignal
+	}{
+		{"non-validating relays verbatim (§4.2.2 MUST)", false, sig},
+		{"validating unions with its own lists (§4.2.1 MUST)", true, union},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var carried bool
+			client := &fakeNSClient{handlers: map[string]nsScriptHandler{
+				"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
+					dau, dhu, n3u := algoProbe(msg, tc.want)
+					carried = dau && dhu && n3u
+					return nsReply(msg, dns.RcodeNameError)
+				},
+			}}
+			r := newTestRecursiveNS(client)
+			r.dnssecEnforce = tc.enforce
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if _, _, err := r.queryNameserversConcurrent(ctx, []string{"10.0.0.1:53"}, question, nil, false, "example.com.", &defense.Detector{}, false); err != nil {
+				t.Fatalf("query: %v", err)
+			}
+			if !carried {
+				t.Fatalf("outbound query does not carry the expected algorithm lists %v", tc.want)
 			}
 		})
 	}

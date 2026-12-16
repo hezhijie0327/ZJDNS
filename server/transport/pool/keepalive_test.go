@@ -100,6 +100,45 @@ func TestConnExchangeAttachesKeepalive(t *testing.T) {
 	}
 }
 
+// TestConnExchangePopsKeepalive pins the Query-contract restore (RFC 7828
+// §3.3.1): the keepalive option is connection-scoped, not message-scoped —
+// the exchange pops it again so fan-out callers re-sending the same Msg to
+// other lines never carry it over a datagram wire.  An option the CALLER
+// attached predates the exchange and is not ours to remove.
+func TestConnExchangePopsKeepalive(t *testing.T) {
+	client, _, closeFn := keepaliveConnPair(150) // 15s
+	defer closeFn()
+
+	conn := newConn("fake", client, 16)
+	defer conn.close()
+
+	msg := dnsutil.SetQuestion(new(dns.Msg), "keepalive.example.com.", dns.TypeA)
+	if _, err := conn.Exchange(t.Context(), msg); err != nil {
+		t.Fatalf("exchange: %v", err)
+	}
+	for _, o := range msg.Pseudo {
+		if _, ok := o.(*dns.TCPKEEPALIVE); ok {
+			t.Fatal("the attached keepalive option survived the exchange — fan-out callers re-send this Msg to datagram lines (RFC 7828 §3.3.1: TCP-only option)")
+		}
+	}
+
+	// A caller-attached option predates the exchange and must survive it.
+	msg2 := dnsutil.SetQuestion(new(dns.Msg), "keepalive.example.com.", dns.TypeA)
+	msg2.Pseudo = append(msg2.Pseudo, &dns.TCPKEEPALIVE{})
+	if _, err := conn.Exchange(t.Context(), msg2); err != nil {
+		t.Fatalf("second exchange: %v", err)
+	}
+	found := false
+	for _, o := range msg2.Pseudo {
+		if _, ok := o.(*dns.TCPKEEPALIVE); ok {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("a caller-attached keepalive option was removed — restore means restore")
+	}
+}
+
 // TestConnKeepaliveCloseRequest verifies the §3.2.2 TIMEOUT=0 semantics: the
 // exchange that received it still succeeds, the connection admits no further
 // queries (IsFull) and closes once drained.

@@ -29,6 +29,18 @@ type Warmer interface {
 // every query under a bad proxy configuration would print a Warn.
 var proxyErrorWarned sync.Map // address → struct{}{}
 
+// ProxyDial returns a dialer through the first upstream's outbound proxy —
+// for auxiliary traffic that must leave the way queries do (ECS egress
+// detection).  nil when no upstream is proxied.
+func (s *Stack) ProxyDial(upstreams []config.UpstreamServer) proxy.Dialer {
+	for i := range upstreams {
+		if upstreams[i].Proxy != "" {
+			return s.proxyDialer(&upstreams[i])
+		}
+	}
+	return nil
+}
+
 // proxyDialer returns a cached SOCKS5 dialer for the server's proxy URL.
 func (s *Stack) proxyDialer(server *config.UpstreamServer) proxy.Dialer {
 	if server.Proxy == "" {
@@ -51,10 +63,16 @@ func (s *Stack) proxyDialer(server *config.UpstreamServer) proxy.Dialer {
 		} else {
 			logProxyError(server.Address, fmt.Sprintf("invalid proxy: %v", err))
 		}
-		// Do NOT cache the failure: a nil dialer in the LRU would poison the
-		// entry (and its OnEvict close would be skipped), blocking later
-		// retries if the proxy URL is fixed.
-		return nil
+		// Fail closed: a nil dialer here would make every line silently
+		// downgrade to a direct dial — a typo'd proxy URL rerouting
+		// upstream traffic plaintext-direct.  The unavailable dialer fails
+		// each query with the redacted identity instead; it is NOT cached,
+		// so a fixed URL recovers without a restart (and the Warn-once
+		// above stays the single loud signal).
+		if u, parseErr := url.Parse(server.Proxy); parseErr == nil && u.Host != "" {
+			return proxy.NewUnavailableDialer("socks5://" + u.Host)
+		}
+		return proxy.NewUnavailableDialer("invalid proxy URL")
 	}
 	s.proxyDialers.Set(server.Proxy, d)
 	return d

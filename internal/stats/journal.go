@@ -10,20 +10,40 @@ package stats
 
 import (
 	"sync/atomic"
+	"time"
 	"zjdns/internal/topk"
 )
 
-// StatsResult is a point-in-time snapshot of all counters and the per-RCODE
+// StatsResult is a best-effort snapshot of all counters and the per-RCODE
 // top-N journal.
 type StatsResult struct {
 	Entries int64
 
-	Total, Hits, Misses, Stales, Zones, Errors, Blocked, Badcookie                        int64
-	Any, ACL                                                                              int64
-	UDP, TCP, TLS, QUIC, HTTPS, HTTP3, DTLS, DNSCrypt, DNSCryptTCP, TLCP, HTTPTLCP, DTLCP int64
-	Noerr, Formerr, Servfail, NXDomain, Notimp, Refused, Other                            int64
-	Secure, Insecure, Bogus, Poisoned                                                     int64
-	TotalMS                                                                               int64
+	// Result dimension — every bucket, OtherResult included, sums to Total
+	// by construction (each Record lands in exactly one).
+	Total, Hits, Misses, Stales, Zones, Errors, Blocked, Badcookie int64
+	Any, ACL, Special, Rejected, OtherResult                       int64
+
+	// Protocol dimension — likewise sums to Total, OtherProto included.
+	UDP, TCP, TLS, QUIC, HTTPS, HTTP3, DTLS, DNSCrypt, DNSCryptTCP int64
+	TLCP, HTTPTLCP, DTLCP, ODoH, ODoH3, ODoHTLCP, OtherProto       int64
+
+	// RCODE dimension: RFC 1035 §4.1.1 mnemonics 0-5 keep their own slots,
+	// everything else folds into Other.
+	Noerror, Formerr, Servfail, NXDomain, Notimp, Refused, Other int64
+
+	Secure, Insecure, Bogus, Poisoned int64
+
+	// TotalElapsedUS is the sum of per-query elapsed times in microseconds.
+	TotalElapsedUS int64
+
+	// Latency is the elapsed-time histogram: bucket i counts queries with
+	// elapsed <= latencyBucketBounds[i] microseconds; the last bucket is
+	// the overflow (> 5 s).
+	Latency [latencyBucketCount]int64
+
+	// Uptime is the time since the Journal was created.
+	Uptime time.Duration
 
 	// TopByRcode lists the highest-count domain names per RCODE, ordered by
 	// count descending. Present only for RCODEs that saw non-hit queries.
@@ -34,18 +54,19 @@ type StatsResult struct {
 //
 // Dimensions are packed into two combo-indexed counter arrays instead of one
 // atomic.Int64 per metric: Record adds once per combo array, so a query pays
-// three atomic adds (totalMS + result×protocol + rcode×dnssec×poisoned)
-// instead of five — total was the single most contended line under load —
-// and concurrent protocols land on different cache lines instead of
-// false-sharing adjacent fields.  Snapshot decodes each nonzero combo slot
-// back into its per-dimension metrics, so the public StatsResult shape is
-// unchanged.  A single packed 64-bit word per query is NOT possible: counts
-// accumulated in bit-fields carry across dimension boundaries, corrupting
-// the per-dimension totals.
+// four atomic adds (elapsed + histogram bucket + result×protocol +
+// rcode×dnssec×poisoned) instead of ten — total was the single most
+// contended line under load — and concurrent protocols land on different
+// cache lines instead of false-sharing adjacent fields.  Snapshot decodes
+// each nonzero combo slot back into its per-dimension metrics, so the public
+// StatsResult shape is unchanged.  A single packed 64-bit word per query is
+// NOT possible: counts accumulated in bit-fields carry across dimension
+// boundaries, corrupting the per-dimension totals.
 type counters struct {
 	resultProto       [resultCount * protoCount]atomic.Int64
 	rcodeDnssecPoison [rcodeCount * dnssecCount * poisonCount]atomic.Int64
-	totalMS           atomic.Int64
+	totalElapsedUS    atomic.Int64
+	latency           [latencyBucketCount]atomic.Int64
 }
 
 // rcodeJournal tracks per-RCODE domain counts. Each RCODE owns a bounded
@@ -65,16 +86,41 @@ type rcodeJournal struct {
 type Journal struct {
 	cnt     counters
 	journal *rcodeJournal
+	created time.Time // uptime anchor (FormatLines' uptime= field)
 }
+
+// Result classes — the outcome classification the middleware sets on
+// qctx.Result and resultIndex maps to its bucket.  One source of truth:
+// the middleware references these constants, so an unregistered class is
+// a compile error, never an invisible bucket.
+const (
+	ResultHit       = "hit"
+	ResultMiss      = "miss"
+	ResultStale     = "stale"
+	ResultZone      = "zone"
+	ResultAny       = "any"
+	ResultACL       = "acl"
+	ResultSpecial   = "special"
+	ResultRejected  = "rejected"
+	ResultError     = "error"
+	ResultBlocked   = "blocked"
+	ResultBadcookie = "badcookie"
+)
+
+// latencyBucketCount is the histogram size: the bounded buckets plus the
+// overflow bucket (> 5 s).
+const latencyBucketCount = 16
 
 // maxRcodeBucket is the fold-in bucket for all extended RCODEs (24..4095,
 // e.g. bits carried by the OPT record).  Bounding the bucket space keeps the
 // journal immune to attacker-influenced RCODE diversity.
 const maxRcodeBucket = 24
 
-// Result dimension indices.  "any" (RFC 8482) and "acl" (REFUSED by access
-// control) are explicit slots so every query is counted in exactly one
-// result bucket.
+// Result dimension indices.  "any" (RFC 8482), "acl" (REFUSED by access
+// control), "special" (RFC 6761/6303 registry answers) and "rejected"
+// (client-error rejections) are explicit slots so every query is counted in
+// exactly one result bucket — an unknown class falls into Other and stays
+// visible in the output.
 const (
 	idxResultHit = iota
 	idxResultMiss
@@ -82,6 +128,8 @@ const (
 	idxResultZone
 	idxResultAny
 	idxResultACL
+	idxResultSpecial
+	idxResultRejected
 	idxResultError
 	idxResultBlocked
 	idxResultBadcookie
@@ -101,6 +149,9 @@ const (
 	idxProtoTLCP
 	idxProtoHTTPTLCP
 	idxProtoDTLCP
+	idxProtoODoH
+	idxProtoODoH3
+	idxProtoODoHTLCP
 	idxProtoOther
 )
 
@@ -124,6 +175,21 @@ const (
 	dnssecCount = idxDNSSECBogus + 1
 	poisonCount = 2
 )
+
+// latencyBucketBounds are the histogram upper bounds in microseconds; the
+// implied sixteenth bucket is the overflow (> 5 s).  The literal is
+// length-checked against latencyBucketCount-1 at compile time.
+var latencyBucketBounds = [latencyBucketCount - 1]int64{100, 250, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 250000, 500000, 1000000, 2500000, 5000000}
+
+// latencyBucket indexes an elapsed-microseconds value into the histogram.
+func latencyBucket(us int64) int {
+	for i, bound := range latencyBucketBounds {
+		if us <= bound {
+			return i
+		}
+	}
+	return len(latencyBucketBounds) // overflow
+}
 
 // rcodeBucket folds an extended RCODE into the bounded bucket space: the
 // standard RCODEs 0-23 keep their own journal, everything else shares one
@@ -166,21 +232,24 @@ func NewJournal(journalCapacity int) *Journal {
 			byRcode:  byRcode,
 			capacity: journalCapacity,
 		},
+		created: time.Now(),
 	}
 }
 
 // Record updates the aggregated counters and, for non-hit results, the
-// per-RCODE domain journal. Pure memory: three atomic adds + two combo-index
+// per-RCODE domain journal. Pure memory: four atomic adds + two combo-index
 // switches. Must not be called after Close (there is none — the Journal is
 // owned by the cache and dies with it).
 func (m *Journal) Record(r *RequestRecord) {
 	c := &m.cnt
-	c.totalMS.Add(r.ResponseTime)
+	us := r.Elapsed.Microseconds()
+	c.totalElapsedUS.Add(us)
+	c.latency[latencyBucket(us)].Add(1)
 	c.resultProto[resultIndex(r.Result)*protoCount+protocolIndex(r.Protocol)].Add(1)
 	c.rcodeDnssecPoison[rcodeIndex(r.Rcode)*(dnssecCount*poisonCount)+
 		dnssecIndex(r.DNSSECStatus)*poisonCount+boolIndex(r.Poisoned)].Add(1)
 
-	if r.Result != "hit" {
+	if r.Result != ResultHit {
 		m.journal.record(r.Rcode, r.Qname)
 	}
 }
@@ -188,30 +257,38 @@ func (m *Journal) Record(r *RequestRecord) {
 // resultIndex maps a Result classification to its combo-slot index.
 func resultIndex(result string) int {
 	switch result {
-	case "hit":
+	case ResultHit:
 		return idxResultHit
-	case "miss":
+	case ResultMiss:
 		return idxResultMiss
-	case "stale":
+	case ResultStale:
 		return idxResultStale
-	case "zone":
+	case ResultZone:
 		return idxResultZone
-	case "any":
+	case ResultAny:
 		return idxResultAny
-	case "acl":
+	case ResultACL:
 		return idxResultACL
-	case "error":
+	case ResultSpecial:
+		return idxResultSpecial
+	case ResultRejected:
+		return idxResultRejected
+	case ResultError:
 		return idxResultError
-	case "blocked":
+	case ResultBlocked:
 		return idxResultBlocked
-	case "badcookie":
+	case ResultBadcookie:
 		return idxResultBadcookie
 	default:
 		return idxResultOther
 	}
 }
 
-// protocolIndex maps a transport label to its combo-slot index.
+// protocolIndex maps a transport label to its combo-slot index.  The labels
+// mirror the config.Proto* constants (stats is a foundation package and
+// cannot import config) — they are the values the protocol listeners put on
+// edns.RequestMeta.Protocol; an unknown label lands in Other and stays
+// visible in the output.
 func protocolIndex(protocol string) int {
 	switch protocol {
 	case "udp":
@@ -238,6 +315,12 @@ func protocolIndex(protocol string) int {
 		return idxProtoHTTPTLCP
 	case "dtlcp":
 		return idxProtoDTLCP
+	case "odoh":
+		return idxProtoODoH
+	case "odoh3":
+		return idxProtoODoH3
+	case "odoh-tlcp":
+		return idxProtoODoHTLCP
 	default:
 		return idxProtoOther
 	}
@@ -284,7 +367,10 @@ func (m *Journal) ResetCounters() {
 	for i := range c.rcodeDnssecPoison {
 		c.rcodeDnssecPoison[i].Store(0)
 	}
-	c.totalMS.Store(0)
+	for i := range c.latency {
+		c.latency[i].Store(0)
+	}
+	c.totalElapsedUS.Store(0)
 }
 
 // ResetJournal clears the per-RCODE domain journal. Used by the
@@ -295,14 +381,18 @@ func (m *Journal) ResetJournal() {
 	}
 }
 
-// Snapshot returns a consistent point-in-time view of all counters and the
-// per-RCODE top-N journal (top 10 per RCODE). entryCount is the cache's entry
-// count, passed through from the caller.  Total is derived as the sum of the
-// result buckets — every Record adds to exactly one, so the sum is exact.
+// Snapshot returns a best-effort view of the counters and the per-RCODE
+// top-N journal (top 10 per RCODE).  NOT a consistent point-in-time view:
+// counters are read without stopping writers, so a query completing
+// mid-snapshot can land in Total but miss a dimension bucket (or vice
+// versa) — per-line percentages are computed against the result-array
+// total, and the rcode line may differ by in-flight queries.  entryCount is
+// the cache's entry count, passed through from the caller.
 func (m *Journal) Snapshot(entryCount int64) *StatsResult {
 	s := &StatsResult{
 		Entries:    entryCount,
 		TopByRcode: m.journal.topAll(10),
+		Uptime:     time.Since(m.created),
 	}
 	c := &m.cnt
 	for i := range c.resultProto {
@@ -325,12 +415,18 @@ func (m *Journal) Snapshot(entryCount int64) *StatsResult {
 			s.Any += v
 		case idxResultACL:
 			s.ACL += v
+		case idxResultSpecial:
+			s.Special += v
+		case idxResultRejected:
+			s.Rejected += v
 		case idxResultError:
 			s.Errors += v
 		case idxResultBlocked:
 			s.Blocked += v
 		case idxResultBadcookie:
 			s.Badcookie += v
+		case idxResultOther:
+			s.OtherResult += v
 		}
 		switch proto {
 		case idxProtoUDP:
@@ -357,6 +453,14 @@ func (m *Journal) Snapshot(entryCount int64) *StatsResult {
 			s.HTTPTLCP += v
 		case idxProtoDTLCP:
 			s.DTLCP += v
+		case idxProtoODoH:
+			s.ODoH += v
+		case idxProtoODoH3:
+			s.ODoH3 += v
+		case idxProtoODoHTLCP:
+			s.ODoHTLCP += v
+		case idxProtoOther:
+			s.OtherProto += v
 		}
 	}
 	for i := range c.rcodeDnssecPoison {
@@ -368,7 +472,7 @@ func (m *Journal) Snapshot(entryCount int64) *StatsResult {
 		dnssec, poison := rem/poisonCount, rem%poisonCount
 		switch rc {
 		case 0:
-			s.Noerr += v
+			s.Noerror += v
 		case 1:
 			s.Formerr += v
 		case 2:
@@ -394,6 +498,9 @@ func (m *Journal) Snapshot(entryCount int64) *StatsResult {
 			s.Poisoned += v
 		}
 	}
-	s.TotalMS = c.totalMS.Load()
+	for i := range c.latency {
+		s.Latency[i] = c.latency[i].Load()
+	}
+	s.TotalElapsedUS = c.totalElapsedUS.Load()
 	return s
 }

@@ -17,6 +17,7 @@ import (
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
 	"zjdns/internal/log"
 	zstamp "zjdns/internal/stamp"
+	"zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -345,13 +346,20 @@ func (c *Client) fetchState(
 	if resp.Rcode != dns.RcodeSuccess {
 		return nil, fmt.Errorf("fetching dnscrypt cert: server returned %s", dns.RcodeToString[resp.Rcode])
 	}
+	// RFC 7766 §7 discipline for the plain-DNS cert fetch: the pooled cert
+	// exchange routes responses by 2-byte ID only, so a response answering
+	// a different question must never reach parseCert — the client identity
+	// would ride the certificate's whole validity window.
+	if !transport.MatchQuestion(resp, certQuery) {
+		return nil, fmt.Errorf("dnscrypt cert response question mismatch from %s (RFC 7766 §7)", addr)
+	}
 
 	cert, err := parseCert(resp.Answer, publicKey, providerName)
 	if err != nil {
 		return nil, fmt.Errorf("parsing dnscrypt cert: %w", err)
 	}
 
-	// "pqdnscrypt" records provisioned PQ knowledge (draft-denis-dprive-
+	// "pq_dnscrypt" records provisioned PQ knowledge (draft-denis-dprive-
 	// dnscrypt §11.9): true is strict — a certificate response without a
 	// usable PQ certificate fails the fetch, never falling back to a
 	// classical <es-version>; the normal cert-fetch retry handles recovery.
@@ -361,17 +369,19 @@ func (c *Client) fetchState(
 		preferPQ = *server.PQDNSCrypt
 	}
 
-	state, err := c.buildState(addr, providerName, publicKey, cert, preferPQ)
-	if err != nil {
-		return nil, err
-	}
 	// Per-query X25519 ephemeral keys for forward secrecy (default true).
 	// Set "ephemeral_keys": false to reuse the same key pair across queries.
 	ephemeralKeys := true
 	if server.EphemeralKeys != nil {
 		ephemeralKeys = *server.EphemeralKeys
 	}
-	state.ephemeralKeys = ephemeralKeys
+	// buildState sets it BEFORE the cache publish — the old post-return
+	// write raced cache-hit readers and left a window where a query saw
+	// the zero value (false) and fell back to the long-term key.
+	state, err := c.buildState(addr, providerName, publicKey, cert, preferPQ, ephemeralKeys)
+	if err != nil {
+		return nil, err
+	}
 	return state, nil
 }
 
@@ -384,6 +394,7 @@ func (c *Client) buildState(
 	publicKey []byte,
 	cert *certPair,
 	preferPQ bool,
+	ephemeralKeys bool,
 ) (*State, error) {
 	var esVersion dnscryptcrypto.CryptoConstruction
 	var selectedCert *dnscryptcrypto.Certificate
@@ -445,6 +456,10 @@ func (c *Client) buildState(
 		esVersion:     esVersion,
 		expires:       expires,
 		listAddrs:     net.InterfaceAddrs,
+		// Set before the cache publish below: the state any cache-hit
+		// reader sees is fully configured (the old post-return write raced
+		// readers and served the zero value in the publish window).
+		ephemeralKeys: ephemeralKeys,
 	}
 	state.minQueryLen.Store(int32(config.DefaultDNSCryptMinQueryLen))
 	state.ewmaQuerySize.Store(math.Float64bits(float64(config.DefaultDNSCryptMinQueryLen)))

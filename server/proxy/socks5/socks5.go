@@ -86,6 +86,11 @@ var (
 	ErrSOCKS5Auth        = errors.New("authentication failed")
 	ErrSOCKS5NoAuth      = errors.New("proxy requires unsupported auth method")
 	ErrSOCKS5CmdRejected = errors.New("command rejected by proxy")
+	// ErrSOCKS5Datagram reports a relay datagram that failed to parse —
+	// consumed from the socket, so the caller can only skip it (the DNS
+	// consumer loop discards strays; the sentinel is typed precisely so a
+	// datagram parse failure never aborts an exchange).
+	ErrSOCKS5Datagram = errors.New("malformed datagram from relay")
 )
 
 // ---------------------------------------------------------------------------
@@ -252,6 +257,11 @@ func (d *Dialer) authUserPass(conn net.Conn) error {
 	resp := make([]byte, 2)
 	if _, err := io.ReadFull(conn, resp); err != nil {
 		return fmt.Errorf("read auth response: %w", err)
+	}
+	// RFC 1929 §2: the reply is VER|STATUS with VER = X'01' — a foreign
+	// version byte is a protocol mismatch, checked before the status.
+	if resp[0] != 0x01 {
+		return fmt.Errorf("%w: auth reply version %d", ErrSOCKS5Version, resp[0])
 	}
 	if resp[1] != 0x00 {
 		return ErrSOCKS5Auth

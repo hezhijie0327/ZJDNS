@@ -24,6 +24,9 @@ import (
 // filter and the rewrite run WITHOUT the metadata lock, so spill reads
 // (Get/Indexed) proceed throughout.
 func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
+	if s.closed.Load() {
+		return os.ErrClosed
+	}
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 
@@ -63,7 +66,7 @@ func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 			// every record it held vanishes from the rewrite.  That must be
 			// visible — a silent shrink of the persisted set is exactly the
 			// spill-persistence failure mode the log contract forbids.
-			log.Warnf("SPILL: compact block read failed — dropping its records: block=%d-%d: %v", blk.blockStart, blk.blockEnd, err)
+			log.Warnf("CACHE: compact block read failed — dropping its records: block=%d-%d: %v", blk.blockStart, blk.blockEnd, err)
 			continue
 		}
 		scanBlock(blk.blockStart, buf, func(key string, ts int64, ttl int, validated bool, wireOff int64, wireLen int) bool {
@@ -177,9 +180,31 @@ func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 		}
 	}
 
-	nf, err := os.OpenFile(s.path, os.O_RDWR, 0o644) //nolint:gosec // G304: path from trusted config
+	retired, err := s.swapFile(newSparse, tail, oldRef)
 	if err != nil {
 		return err
+	}
+	if retired != nil {
+		_ = retired.f.Close()
+	}
+	s.resetMisses()
+	return nil
+}
+
+// swapFile reopens the compacted file under its final name and publishes
+// the new layout, returning the handle the swap retired — its
+// one-generation grace has elapsed, the caller closes it.  When the reopen
+// fails, the compacted file is in place but the handle still held is the
+// renamed-away inode: appends to it would succeed and vanish at restart, so
+// it is closed — Put then fails with os.ErrClosed and reads miss — and the
+// store refuses further compaction: run against the closed handle, it would
+// rewrite the file empty.
+func (s *Store) swapFile(newSparse []sparseEntry, tail int64, oldRef *fileRef) (*fileRef, error) {
+	nf, err := os.OpenFile(s.path, os.O_RDWR, 0o644) //nolint:gosec // G304: path from trusted config
+	if err != nil {
+		_ = oldRef.f.Close()
+		s.closed.Store(true)
+		return nil, err
 	}
 	s.mu.Lock()
 	s.fref.Store(&fileRef{f: nf})
@@ -191,9 +216,5 @@ func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 	retired := s.retired
 	s.retired = oldRef // one-generation grace — see the retired field comment
 	s.mu.Unlock()
-	if retired != nil {
-		_ = retired.f.Close()
-	}
-	s.resetMisses()
-	return nil
+	return retired, nil
 }

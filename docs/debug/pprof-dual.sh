@@ -77,7 +77,7 @@ rm -f "$WORK"/*.log "$WORK"/*.prof
 stop_all() { pkill -f "$WORK/server.json" 2>/dev/null; pkill -f "$WORK/server-odoh-relay.json" 2>/dev/null; pkill -f "$WORK/client-" 2>/dev/null; }
 trap stop_all EXIT
 
-# ── 启动 server + oDoH relay 实例（relay 不可自转发，须独立进程监听 10446）──
+# ── 启动 server + ODoH relay 实例（relay 不可自转发，须独立进程监听 10446）──
 /tmp/zjdns -config "$WORK/server.json" > "$WORK/server.log" 2>&1 &
 /tmp/zjdns -config "$WORK/server-odoh-relay.json" > "$WORK/server-odoh-relay.log" 2>&1 &
 sleep 4

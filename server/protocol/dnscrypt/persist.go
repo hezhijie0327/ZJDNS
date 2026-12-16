@@ -47,7 +47,7 @@ var errCorruptState = errors.New("corrupted persisted state")
 func encodeWindows(windows []windowRecord) []byte {
 	buf := make([]byte, 0, 3+76*len(windows))
 	buf = append(buf, stateLayoutVersion)
-	buf = binary.BigEndian.AppendUint16(buf, uint16(len(windows))) //nolint:gosec // G115: window count capped at 2 by rotation
+	buf = binary.BigEndian.AppendUint16(buf, uint16(len(windows))) //nolint:gosec // G115: steady state holds ≈3 windows (24h TTL / 8h renewal), far below uint16
 	for _, w := range windows {
 		buf = binary.BigEndian.AppendUint32(buf, w.Serial)
 		buf = binary.BigEndian.AppendUint32(buf, w.NotBefore)

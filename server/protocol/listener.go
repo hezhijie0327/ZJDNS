@@ -8,8 +8,11 @@ package protocol
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"sync"
+	"zjdns/internal/log"
 )
 
 // Listener is one inbound protocol server.  Start blocks until ctx is
@@ -25,7 +28,7 @@ type Listener interface {
 }
 
 // Rider mounts one middleware onto an HTTP-family listener's handler stack
-// (DoH, DoH3, HTTP-over-TLCP, the standalone oDoH listener).  The listener
+// (DoH, DoH3, HTTP-over-TLCP, the standalone ODoH listener).  The listener
 // never learns what the rider serves.
 type RiderMiddleware func(http.Handler) http.Handler
 
@@ -88,7 +91,10 @@ func (s *Supervisor) Start(ctx context.Context) error {
 }
 
 // Shutdown drains listeners in shutdown precedence: named listeners first,
-// the rest in registration order.
+// the rest in registration order.  Best-effort sweep: one failing listener
+// never strands the rest of the priority table (an already-closed resource
+// is the intended end state of a close sweep) — every failure is logged at
+// Warn with the listener name and all are joined into the returned error.
 func (s *Supervisor) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	if s.shutDown {
@@ -97,17 +103,19 @@ func (s *Supervisor) Shutdown(ctx context.Context) error {
 	}
 	s.shutDown = true
 	s.mu.Unlock()
+	var errs []error
 	for _, name := range s.order() {
 		for _, l := range s.listeners {
 			if l.Name() != name {
 				continue
 			}
 			if err := l.Shutdown(ctx); err != nil {
-				return err
+				log.Warnf("SERVER: listener %s shutdown failed: %v", name, err)
+				errs = append(errs, fmt.Errorf("listener %s: %w", name, err))
 			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // order resolves the full shutdown sequence: named precedence first, then

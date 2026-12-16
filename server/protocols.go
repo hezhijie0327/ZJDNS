@@ -1,116 +1,22 @@
 package server
 
 import (
-	_ "expvar" // /debug/vars: runtime MemStats for RSS diagnosis (served only when pprof is enabled)
 	"fmt"
 	"net"
 	"net/http"
-	_ "net/http/pprof" //nolint:gosec // G108: pprof is off unless configured
 	"slices"
-	"sort"
 	"strings"
-	"time"
 	"zjdns/config"
 	"zjdns/internal/log"
 	"zjdns/server/handler"
 	"zjdns/server/protocol"
-	"zjdns/server/protocol/odoh"
-	"zjdns/server/protocol/shared"
-	"zjdns/server/protocol/tls"
-
-	zdnsutil "zjdns/internal/dnsutil"
-
 	serverdnscrypt "zjdns/server/protocol/dnscrypt"
+	"zjdns/server/protocol/odoh"
 	serverplain "zjdns/server/protocol/plain"
+	"zjdns/server/protocol/shared"
 	servertlcp "zjdns/server/protocol/tlcp"
+	"zjdns/server/protocol/tls"
 )
-
-// portGroup is one bound socket and the listeners resolving onto it.
-type portGroup struct {
-	socket string
-	port   string
-	protos []string
-}
-
-// portTopology derives the socket/port layout from the declarative
-// listener table: group key = "<socket>:<port>".  Load validation
-// (config.pairShares) guarantees every ≥2-member group is a legal demux
-// topology, so assembly treats membership alone as "the shared Mux owns
-// the bind" — no second sharing table exists.
-type portTopology struct {
-	cfg    *config.ServerConfig
-	groups map[string]*portGroup
-}
-
-// dnsCryptWiring is the dnscrypt listener's demux participation, decided
-// once at assembly.  The shared Mux routes the shared sides; a UDP-only
-// share leaves TCP to a standalone TCP-only bind (the certificate fetch
-// falls back from UDP to TCP on the dnscrypt port).
-type dnsCryptWiring struct {
-	tcpShared bool
-	udpShared bool
-}
-
-// udpSharedOnly reports the TCP-only-bind state.
-func (w dnsCryptWiring) udpSharedOnly() bool { return w.udpShared && !w.tcpShared }
-
-// anyShared reports whether the Mux owns either side.
-func (w dnsCryptWiring) anyShared() bool { return w.tcpShared || w.udpShared }
-
-// listenerTopology derives the topology.  A listener contributes once per
-// socket it binds (DNSCrypt feeds both the UDP and TCP groups).
-func listenerTopology(cfg *config.ServerConfig) *portTopology {
-	t := &portTopology{cfg: cfg, groups: map[string]*portGroup{}}
-	for i := range cfg.Server.Listeners {
-		l := &cfg.Server.Listeners[i]
-		d, ok := config.Protocol(l.Proto)
-		if !ok || !d.Listener {
-			continue
-		}
-		port := cfg.ListenerPort(l.Proto)
-		for _, socket := range d.Sockets {
-			key := socket + ":" + port
-			g := t.groups[key]
-			if g == nil {
-				g = &portGroup{socket: socket, port: port}
-				t.groups[key] = g
-			}
-			g.protos = append(g.protos, l.Proto)
-		}
-	}
-	return t
-}
-
-// groupOf returns the socket group proto resolves onto (nil = proto not
-// configured on that socket).
-func (t *portTopology) groupOf(proto, socket string) *portGroup {
-	port := t.cfg.ListenerPort(proto)
-	if port == "" {
-		return nil
-	}
-	return t.groups[socket+":"+port]
-}
-
-// isShared reports whether proto shares its bound port on socket with at
-// least one other listener — the demux Mux owns the bind in that case,
-// and the protocol's standalone listener skips it.
-func (t *portTopology) isShared(proto, socket string) bool {
-	g := t.groupOf(proto, socket)
-	return g != nil && len(g.protos) > 1
-}
-
-// sharedGroups returns the ≥2-member groups on one socket, ordered by port
-// for deterministic wiring.
-func (t *portTopology) sharedGroups(socket string) []*portGroup {
-	var out []*portGroup
-	for _, g := range t.groups {
-		if g.socket == socket && len(g.protos) > 1 {
-			out = append(out, g)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].port < out[j].port })
-	return out
-}
 
 // initProtocolListeners creates and wires all protocol servers (TLS, TLCP,
 // DNSCrypt, Plain) into the Server struct.  The first error is returned and
@@ -140,7 +46,7 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 	http3L := cfg.Listener(config.ProtoHTTP3)
 	httpTLCP := cfg.Listener(config.ProtoHTTPTLCP)
 
-	// The oDoH service is built once and injected into every transport
+	// The ODoH service is built once and injected into every transport
 	// that routes one of its families: the TLS server (TLS + QUIC
 	// families) and the HTTP-over-TLCP server (TLCP family), all as plain
 	// HTTP middlewares/handlers; the standalone TLS-family listener is a
@@ -153,12 +59,12 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 			TLS:           odohTLS,
 			QUIC:          odohQUIC,
 			TLCP:          odohTLCPFam,
-			KeySeed:       cfg.Server.Certificate.ODOH.KeySeed,
-			RotatePeriod:  odohRotationPeriod(cfg.Server.Certificate.ODOH.KeyRotationPeriod),
-			RotateOverlap: parseODoHDuration(cfg.Server.Certificate.ODOH.KeyRotationOverlap),
+			KeySeed:       cfg.Server.Certificate.ODoH.KeySeed,
+			RotatePeriod:  odohRotationPeriod(cfg.Server.Certificate.ODoH.KeyRotationPeriod),
+			RotateOverlap: parseODoHDuration(cfg.Server.Certificate.ODoH.KeyRotationOverlap),
 		})
 		if err != nil {
-			return fmt.Errorf("oDoH service init: %w", err)
+			return fmt.Errorf("ODoH service init: %w", err)
 		}
 	}
 
@@ -168,7 +74,7 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 	// names, MountRiders rejects duplicates and unknowns).
 	riders := map[string]protocol.Rider{}
 	if s.odoh != nil {
-		riders[config.RiderODOH] = s.odoh.AsRider()
+		riders[config.RiderODoH] = s.odoh.AsRider()
 	}
 	mountRiders := func(l *config.ListenerConfig, family string) ([]func(http.Handler) http.Handler, error) {
 		if l == nil {
@@ -218,13 +124,13 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 		if cfg.Server.Features.KTLS != nil {
 			tlsCfg.KTLS = &tls.KTLSSettings{KernelTX: cfg.Server.Features.KTLS.KernelTX, KernelRX: cfg.Server.Features.KTLS.KernelRX}
 		}
-		// The oDoH family logs live with the wiring — the only place that
+		// The ODoH family logs live with the wiring — the only place that
 		// sees all three transports at once.
 		if st := s.odoh.TLSStatus(); st.Enabled && st.ViaDOH {
-			log.Infof("TLS: oDoH served on the DoH listener (port %s, mode %s, target %s)", st.Port, st.Mode, st.TargetPath)
+			log.Infof("TLS: ODoH served on the DoH listener (port %s, mode %s, target %s)", st.Port, st.Mode, st.TargetPath)
 		}
 		if st := s.odoh.QUICStatus(); st.Enabled {
-			log.Infof("TLS: oDoH3 served on the DoH3 listener (port %s, mode %s, target %s)", st.Port, st.Mode, st.TargetPath)
+			log.Infof("TLS: ODoH3 served on the DoH3 listener (port %s, mode %s, target %s)", st.Port, st.Mode, st.TargetPath)
 		}
 		tlsSrv, err := tls.New(h, &tlsCfg)
 		if err != nil {
@@ -243,7 +149,7 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 	// handlers can be wired into the shared config.
 	if cfg.Server.Certificate.TLCP.IsEnabled() && (cfg.ListenerPort(config.ProtoTLCP) != "" || cfg.ListenerPort(config.ProtoHTTPTLCP) != "" || cfg.ListenerPort(config.ProtoDTLCP) != "") {
 		if st := s.odoh.TLCPStatus(); st.Enabled {
-			log.Infof("TLCP: oDoH served on the DoH-TLCP listener (port %s, mode %s, target %s)", st.Port, st.Mode, st.TargetPath)
+			log.Infof("TLCP: ODoH served on the DoH-TLCP listener (port %s, mode %s, target %s)", st.Port, st.Mode, st.TargetPath)
 		}
 		tlcpRiders, rerr := mountRiders(httpTLCP, config.ProtoHTTPTLCP)
 		if rerr != nil {
@@ -401,53 +307,6 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 	return nil
 }
 
-// initPprof starts the optional pprof HTTP listener on all interfaces.
-func (s *Server) initPprof(cfg *config.ServerConfig) {
-	if cfg.Server.Pprof == "" {
-		return
-	}
-	addrs, err := zdnsutil.ResolveBindAddrs("tcp", cfg.Server.Pprof)
-	if err != nil {
-		log.Warnf("PPROF: skipping — no available bind address for port %s: %v", cfg.Server.Pprof, err)
-		return
-	}
-	s.pprofServers = make([]*http.Server, 0, len(addrs))
-	for _, addr := range addrs {
-		s.pprofServers = append(s.pprofServers, &http.Server{
-			Addr:              addr,
-			ReadHeaderTimeout: config.DefaultHTTPReadHeaderTimeout,
-			ReadTimeout:       0,
-			IdleTimeout:       config.DefaultHTTPServerIdleTimeout,
-			// net/http/pprof's init registers /debug/pprof/ here; without a
-			// handler every pprof path would 404.
-			Handler: http.DefaultServeMux,
-		})
-	}
-}
-
-// parseODoHDuration converts a validated key_rotation_* config value to a
-// duration; "" parses to 0 (overlap default).  The value passed LoadConfig's
-// validation already.
-func parseODoHDuration(v string) time.Duration {
-	d, _ := time.ParseDuration(v)
-	return d
-}
-
-// odohRotationPeriod resolves certificate.odoh.key_rotation_period to the
-// rotation period: "" is the RFC 9230 §5 RECOMMENDED daily default, the
-// ODoHRotationOff ("off"/"0") sentinel disables rotation, and any other
-// validated duration passes through (floor 1m).
-func odohRotationPeriod(v string) time.Duration {
-	switch v {
-	case "":
-		return config.DefaultODoHKeyRotation
-	case config.ODoHRotationOff, "0":
-		return 0
-	}
-	d, _ := time.ParseDuration(v)
-	return d
-}
-
 // warnRelayOverlaps surfaces relay policies whose allow entries silently
 // override deny entries under the allow-wins semantics (the ACL's
 // startup warning, relay-side twin) — one line per carrying listener.
@@ -487,49 +346,4 @@ func listenerEndpoint(l *config.ListenerConfig) string {
 		return config.DefaultQueryPath
 	}
 	return l.Path
-}
-
-// odohTLSFamily resolves the oDoH TLS family: the standalone entry's own
-// site, or the odoh rider on the DoH listener (ViaDOH).  Validation makes
-// the two mutually exclusive — one TLS-family serving site.
-func odohTLSFamily(cfg *config.ServerConfig) odoh.Family {
-	if l := cfg.Listener(config.ProtoODOH); l != nil {
-		return odohFamilyConfig(cfg.ListenerPort(config.ProtoODOH), &l.ODoHPolicy, l.Relay, false)
-	}
-	if l := cfg.Listener(config.ProtoHTTPS); l != nil {
-		if m := l.Rider(config.RiderODOH); m != nil {
-			return odohFamilyConfig(cfg.ListenerPort(config.ProtoHTTPS), &m.ODoHPolicy, m.Relay, true)
-		}
-	}
-	return odoh.Family{}
-}
-
-// odohRiderFamily resolves a rider-only family (QUIC / TLCP): the odoh
-// rider mount on the family's listener.
-func odohRiderFamily(cfg *config.ServerConfig, l *config.ListenerConfig) odoh.Family {
-	if l == nil {
-		return odoh.Family{}
-	}
-	m := l.Rider(config.RiderODOH)
-	if m == nil {
-		return odoh.Family{}
-	}
-	return odohFamilyConfig(cfg.ListenerPort(l.Proto), &m.ODoHPolicy, m.Relay, true)
-}
-
-// odohFamilyConfig converts one oDoH transport family's listener block to
-// the odoh service's family config; viaDOH records whether the family's
-// HTTP handlers route it (inherent for riders).  relay is the mount's (or
-// the standalone entry's) shared relay policy; nil = relay defaults.
-func odohFamilyConfig(port string, pol *config.ODoHPolicy, relay *config.RelayPolicy, viaDOH bool) odoh.Family {
-	f := odoh.Family{
-		Port:   port,
-		Mode:   pol.Mode,
-		Relay:  relay,
-		ViaDOH: viaDOH,
-	}
-	if pol.Paths != nil {
-		f.Paths = pol.Paths
-	}
-	return f
 }

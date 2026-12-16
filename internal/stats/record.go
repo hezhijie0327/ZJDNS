@@ -1,20 +1,20 @@
 package stats
 
-import "sync"
+import (
+	"sync"
+	"time"
+)
 
 // RequestRecord captures per-query metadata. Every query updates the
 // counters; non-hit results also enter the per-RCODE top-N domain journal.
 type RequestRecord struct {
-	Qname        string // normalized FQDN
-	Qtype        uint16
-	Qclass       uint16
-	Protocol     string // 'udp','tcp','tls','quic','https','http3','dtls','dnscrypt','dnscrypt-tcp','tlcp','http-tlcp','dtlcp'
-	Result       string // 'hit','miss','stale','zone','any','error','blocked','badcookie'
-	ResponseTime int64  // milliseconds
-	Rcode        int    // DNS response code
-	Server       string // upstream server identifier
-	Poisoned     bool   // true when DNS poison was detected
-	DNSSECStatus string // 'secure','insecure','bogus', or ''
+	Qname        string        // normalized FQDN
+	Protocol     string        // 'udp','tcp','tls','quic','https','http3','dtls','dnscrypt','dnscrypt-tcp','tlcp','http-tlcp','dtlcp','odoh','odoh3','odoh-tlcp'
+	Result       string        // the Result* classification
+	Elapsed      time.Duration // query elapsed time (monotonic clock)
+	Rcode        int           // DNS response code
+	Poisoned     bool          // true when DNS poison was detected
+	DNSSECStatus string        // 'secure','insecure','bogus', or ''
 }
 
 // requestRecordPool reuses RequestRecord structs — one is allocated per

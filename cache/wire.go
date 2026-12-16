@@ -116,8 +116,8 @@ func WireHasDNSSEC(wire []byte) bool {
 // Positive responses use the smallest TTL across all RR sections (RFC 2181
 // §5.2: an RRset with inconsistent TTLs is treated as if every record had the
 // lowest — a single zero-TTL record therefore clamps the whole entry to 0;
-// MSB-set TTLs count as zero per §8, an attacker-controlled huge TTL must
-// not be cached for its raw value). Negative responses (empty Answer
+// an MSB-set TTL is positive per RFC 8767 §4, reversing §8, and is capped
+// like any other). Negative responses (empty Answer
 // section) use min(SOA MINIMUM field, SOA TTL) per RFC 2308 §5, and are not
 // cached without an SOA (RFC 2308 §5). The result is capped at
 // DefaultMaxCacheableTTL (RFC 8767 §4).
@@ -133,7 +133,7 @@ func cacheTTL(answer, authority, additional []dns.RR) int {
 		// cached.
 		return 0
 	}
-	minT := -1
+	minT := ^uint32(0) // no record seen yet
 	for _, rrs := range [][]dns.RR{answer, authority, additional} {
 		for _, rr := range rrs {
 			if rr == nil {
@@ -146,17 +146,14 @@ func cacheTTL(answer, authority, additional []dns.RR) int {
 			if _, ok := rr.(*dns.OPT); ok {
 				continue
 			}
-			if t := rr.Header().TTL; t == 0 || t&0x80000000 != 0 {
+			if t := rr.Header().TTL; t == 0 {
 				return 0
-			} else if minT < 0 || int(t) < minT {
-				minT = int(t)
+			} else if t < minT {
+				minT = t
 			}
 		}
 	}
-	if minT > config.DefaultMaxCacheableTTL {
-		return config.DefaultMaxCacheableTTL
-	}
-	return minT
+	return int(min(minT, config.DefaultMaxCacheableTTL))
 }
 
 // cloneRRsNoOPT returns a deep copy of rrs excluding OPT pseudo-records.

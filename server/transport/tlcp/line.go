@@ -1,6 +1,6 @@
 // Line registration: the tlcp/http-tlcp/dtlcp lines resolve through the
 // shared tlcp client, memoized per Deps; the http-tlcp factory publishes
-// the oDoH-over-TLCP hop provider the odoh-tlcp line consumes.
+// the ODoH-over-TLCP hop provider the odoh-tlcp line consumes.
 
 package tlcp
 
@@ -26,7 +26,7 @@ var (
 	lineClient *Client
 )
 
-// clientFor memoizes the tlcp client per Deps and publishes the oDoH hop
+// clientFor memoizes the tlcp client per Deps and publishes the ODoH hop
 // provider into the Deps wiring slot.
 func clientFor(deps *transport.Deps) *Client {
 	lineMu.Lock()
@@ -36,7 +36,7 @@ func clientFor(deps *transport.Deps) *Client {
 	}
 	c := New(deps.ProxyFor, deps.Timeout)
 	deps.Expose(c)
-	deps.ODOHTLCPHop = c.ODoHClientFor
+	deps.ODoHTLCPHop = c.ODoHClientFor
 	lineDeps, lineClient = deps, c
 	return c
 }

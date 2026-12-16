@@ -6,7 +6,7 @@
 // The service owns no socket and no transport knows about it: the wiring
 // builds it once and hands each transport one generic HTTP middleware
 // (DOHMiddleware, H3Middleware, TLCPMiddleware) plus the handler for the
-// standalone TLS listener.  Everything oDoH lives here, the way everything
+// standalone TLS listener.  Everything ODoH lives here, the way everything
 // DNSCrypt lives in its own package.
 package odoh
 
@@ -15,9 +15,8 @@ import (
 	"zjdns/config"
 )
 
-// Family configures one oDoH transport family (protocol.odoh / odoh3 /
-// odoh_tlcp): serving mode, the three endpoint paths, and the relay
-// forwarding policy.
+// Family configures one ODoH transport family (TLS / QUIC / TLCP): serving
+// mode, the three endpoint paths, and the relay forwarding policy.
 type Family struct {
 	// Port is the family's enable switch (non-empty = served).
 	Port string

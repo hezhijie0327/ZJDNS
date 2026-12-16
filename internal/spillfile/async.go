@@ -112,9 +112,10 @@ func (w *AsyncWriter) process(req putRequest) {
 	if err := w.store.Put(req.key, req.ts, req.ttl, req.validated, req.wire); err != nil {
 		// Sampled Warn: persistence loss must be visible at the default
 		// level, but disk-full fires at full eviction rate — first and
-		// then every 1024th failure.
+		// then every 1024th failure.  STATE, not CACHE: one writer serves
+		// every namespace of the unified state file.
 		if n := w.failed.Add(1); n == 1 || n%1024 == 0 {
-			log.Warnf("CACHE: spill write failed: %v (failures=%d, queue-drops=%d) — disk tier degraded", err, n, w.dropped.Load())
+			log.Warnf("STATE: spill write failed: %v (failures=%d, queue-drops=%d) — disk tier degraded", err, n, w.dropped.Load())
 		}
 	}
 }

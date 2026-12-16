@@ -91,7 +91,7 @@ func isSecureUpstream(server *config.UpstreamServer) bool {
 }
 
 func (r *Resolver) filterRecordsByCIDR(records []dns.RR, matchTags []string) ([]dns.RR, bool) {
-	if r.crd == nil || len(matchTags) == 0 {
+	if r.cidr == nil || len(matchTags) == 0 {
 		return records, false
 	}
 
@@ -106,7 +106,7 @@ func (r *Resolver) filterRecordsByCIDR(records []dns.RR, matchTags []string) ([]
 		if t != "" && t[0] == '!' {
 			name = t[1:]
 		}
-		if r.crd.HasIPTag(name) {
+		if r.cidr.HasIPTag(name) {
 			ipTags = append(ipTags, tagKey{raw: t})
 		}
 	}
@@ -130,7 +130,7 @@ func (r *Resolver) filterRecordsByCIDR(records []dns.RR, matchTags []string) ([]
 		accepted := len(ipTags) == 0
 		ipStr := ip.String()
 		for _, t := range ipTags {
-			matched, exists := r.crd.MatchIP(ipStr, t.raw)
+			matched, exists := r.cidr.MatchIP(ipStr, t.raw)
 			if !exists {
 				return nil, true
 			}
@@ -259,7 +259,7 @@ func (r *Resolver) checkForwardDNSSEC(ctx context.Context, resp *dns.Msg, server
 // answers. ZJDNS in forwarding mode queries recursive resolvers (always AA=0), so the
 // check is intentionally skipped — it would incorrectly reject all recursive responses.
 // Returns true if the goroutine should return (result sent or handled).
-func (r *Resolver) processUpstreamResponse(execCtx context.Context, queryResult *transport.Result, server *config.UpstreamServer, question Question, resultChan chan<- QueryResult, nxdomainResult *atomic.Pointer[QueryResult], nxdomainVotes *atomic.Int32, nxdomainCh chan<- struct{}, activeConnections *atomic.Int32, cancel context.CancelCauseFunc, groupCtx context.Context, cidrFilterRefused *atomic.Bool, lastEDE *atomic.Pointer[dns.EDE], coord *fallbackCoord, dnssecFailure *atomic.Pointer[dnssecFailureCapture]) bool {
+func (r *Resolver) processUpstreamResponse(execCtx context.Context, queryResult *transport.Result, server *config.UpstreamServer, question Question, ecs *edns.ECSOption, resultChan chan<- QueryResult, nxdomainResult *atomic.Pointer[QueryResult], nxdomainVotes *atomic.Int32, nxdomainCh chan<- struct{}, activeConnections *atomic.Int32, cancel context.CancelCauseFunc, groupCtx context.Context, cidrFilterRefused *atomic.Bool, lastEDE *atomic.Pointer[dns.EDE], coord *fallbackCoord, dnssecFailure *atomic.Pointer[dnssecFailureCapture]) bool {
 	// RFC 5452 §9.1: reject responses that do not echo the query's question.
 	// The forwarding path already checks the response ID (spoofguard); the
 	// question echo closes the cross-name replay variant.
@@ -361,7 +361,7 @@ func (r *Resolver) processUpstreamResponse(execCtx context.Context, queryResult 
 		// would remove the primary records.  Bogus and fallback-marked
 		// responses must not warm the cache.
 		if len(server.MQType) > 0 && mqr != nil && !mqInvalid && r.cache != nil && !server.SkipCache && !fallbackMarked && sec.edeCode == 0 {
-			r.warmFromMQResponse(queryResult.Response, question.Name, question.Qclass, mqr, ecsResponse, sec.validated, sec.edeCode, sec.adSuppressed)
+			r.warmFromMQResponse(queryResult.Response, question.Name, question.Qclass, mqr, ecs, ecsResponse, sec.validated, sec.edeCode, sec.adSuppressed)
 			queryResult.Response.Answer = stripMQBundled(queryResult.Response.Answer, mqr.Types)
 		}
 

@@ -71,15 +71,10 @@ func Elapsed(timestamp int64) int64 {
 	return e
 }
 
-// DeductElapsedCyclical returns a new slice with each RR's TTL reduced by
-// elapsed, decreasing monotonically and clamping at 0 — an expired record
-// must never be re-served with a full TTL (a modular wrap would reset it to
-// origTTL at exact multiples, keeping expired zone data valid indefinitely).
-// Each RR is deep-copied and adjusted independently.
-// DeductInPlace subtracts elapsed seconds from every TTL header, mutating
-// rrs directly — for slices the caller freshly cloned (e.g. the zone
-// middleware's per-hit cloneRRs output).  DeductElapsedCyclical would clone
-// every RR a second time, which was pure waste on the zone-hit hot path.
+// DeductInPlace subtracts elapsed seconds from every TTL header, decreasing
+// monotonically and clamping at 0 — an expired record must never be
+// re-served with a full TTL.  It mutates rrs directly, for slices the caller
+// freshly cloned (e.g. the zone middleware's per-hit cloneRRs output).
 func DeductInPlace(rrs []dns.RR, elapsed int64) {
 	for _, rr := range rrs {
 		if rr == nil {

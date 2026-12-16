@@ -55,17 +55,19 @@ func resinfoKeys(cfg *ServerConfig) []string {
 //
 // With the feature DISABLED the resolver.arpa special-use still applies
 // (RFC 9462 §6.1: a forwarder SHOULD NOT forward resolver.arpa queries —
-// or any subdomains — upstream): the records-less rules below serve
-// authoritative NODATA for the exact name and every descendant instead of
-// forwarding the SUDN.  With the feature enabled the RESINFO rules take
-// over the exact name; descendant handling is left unchanged.
+// or any subdomains — upstream): records-less rules serve authoritative
+// NODATA for the exact name and every descendant instead of forwarding the
+// SUDN.  With the feature enabled the RESINFO rules own the exact names and
+// the same descendant wildcard still keeps every subdomain local (§6.1 binds
+// the forwarder regardless of whether it advertises DDR).
+//
+// Operator rules always win: an existing rule for the exact name or the
+// descendant wildcard suppresses the matching injection.
 //
 // The content is static (qnamemin + exterr + optional infourl), following the
 // same ZoneRule injection pattern as addChaosRecord/addDDRRecords.
 func addResolverInfoRecords(cfg *ServerConfig) {
 	if !shouldEnableDDR(cfg) {
-		// Operator rules win: any existing resolver.arpa (or descendant
-		// wildcard) rule suppresses the local-served injection entirely.
 		if hasZoneRule(cfg, "resolver.arpa") || hasZoneRule(cfg, wildcardResolverARPA) {
 			return
 		}
@@ -105,7 +107,13 @@ func addResolverInfoRecords(cfg *ServerConfig) {
 			}},
 		})
 	}
+	// Records-less sentinels: RESINFO answers its own qtype; every other
+	// qtype on the exact name and every subdomain is an authoritative local
+	// NODATA (RFC 9462 §6.1 — never forwarded upstream).
 	if !hadExactRule {
 		cfg.Zone = append(cfg.Zone, ZoneRule{Name: "resolver.arpa"})
+	}
+	if !hasZoneRule(cfg, wildcardResolverARPA) {
+		cfg.Zone = append(cfg.Zone, ZoneRule{Name: wildcardResolverARPA})
 	}
 }

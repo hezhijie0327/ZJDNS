@@ -20,7 +20,7 @@ import (
 // merge resolves each additional QTYPE (cache first, then singleflight
 // resolution) and combines the RRsets into the primary response per
 // RFC 10029 §3.4: same RCODE/flags, deduplicated RRs, size-capped.
-func (m *MQTYPE) merge(qctx *handler.QueryContext, mq *dns.MQQUERY, qtResults <-chan qtResult) {
+func (m *MQType) merge(qctx *handler.QueryContext, mq *dns.MQQUERY, qtResults <-chan qtResult) {
 	msg := qctx.Res
 	if msg.Data != nil {
 		// Cache-hit primary responses are pre-packed: Data carries the full
@@ -83,7 +83,7 @@ func (m *MQTYPE) merge(qctx *handler.QueryContext, mq *dns.MQQUERY, qtResults <-
 	primaryAA := msg.Authoritative
 
 	// Budget for merged RRs: the remaining space below the client's
-	// advertised UDP size (RFC 2181 §9 clamp, matching bridge.go's
+	// advertised UDP size (RFC 2181 §9 clamp, matching handler_bridge.go's
 	// truncation point), minus the primary response size and EDNS overhead.
 	// Merging against the server-side cap alone could push the wire past
 	// the client's limit and trigger a post-merge truncation that destroys

@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"zjdns/config"
 	"zjdns/internal/log"
+	"zjdns/internal/stats"
 	"zjdns/internal/ttl"
 	"zjdns/server/handler"
 
@@ -115,7 +116,7 @@ func (m *Zone) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			response := handler.BuildResponseMsg(qctx.Req)
 			response.Rcode = dns.RcodeRefused
 			qctx.Res = response
-			qctx.Result = "zone" // journal the policy denial like a zone-rule match
+			qctx.Result = stats.ResultZone // journal the policy denial like a zone-rule match
 			return nil
 		}
 
@@ -123,7 +124,7 @@ func (m *Zone) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			log.Debugf("ZONE: matched rule for %s -> domain=%s rcode=%d", qname, zoneResult.Domain, zoneResult.Rcode)
 		}
 
-		qctx.Result = "zone"
+		qctx.Result = stats.ResultZone
 
 		// Non-success rcode → build error response.
 		if zoneResult.Rcode != dns.RcodeSuccess {

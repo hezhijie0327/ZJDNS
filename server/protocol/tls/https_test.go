@@ -1,6 +1,7 @@
 package tls
 
 import (
+	"bytes"
 	"encoding/base64"
 	"net"
 	"net/http"
@@ -28,6 +29,43 @@ func (h *ipCaptureHandler) ServeDNS(req *dns.Msg, meta *edns.RequestMeta) *dns.M
 	resp := new(dns.Msg)
 	zdnsutil.SetReply(resp, req)
 	return resp
+}
+
+// TestServeHTTPPostNotCacheable pins RFC 8484 §5.1: POST responses are not
+// cacheable ("this is not widely implemented and is not advised for DoH"),
+// so they carry no freshness lifetime — Cache-Control: no-store instead of
+// the GET max-age — and GET keeps the §5.1 freshness lifetime.
+func TestServeHTTPPostNotCacheable(t *testing.T) {
+	h := &ipCaptureHandler{}
+	s := &Server{cfg: &Config{}, handler: h}
+
+	query := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
+	query.ID = 0
+	if err := query.Pack(); err != nil {
+		t.Fatal(err)
+	}
+	wire := query.Data[dns.MsgPrefixSize:]
+
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, config.DefaultQueryPath, bytes.NewReader(wire))
+	r.Header.Set("Content-Type", "application/dns-message")
+	s.ServeHTTP(rec, r)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("POST Cache-Control = %q, want no-store — a POST response must not advertise a freshness lifetime (RFC 8484 §5.1)", cc)
+	}
+
+	rec = httptest.NewRecorder()
+	gr := httptest.NewRequest(http.MethodGet, config.DefaultQueryPath+"?dns="+base64.RawURLEncoding.EncodeToString(wire), http.NoBody)
+	s.ServeHTTP(rec, gr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if cc := rec.Header().Get("Cache-Control"); !strings.HasPrefix(cc, "max-age=") {
+		t.Fatalf("GET Cache-Control = %q, want max-age=<minTTL> (RFC 8484 §5.1)", cc)
+	}
 }
 
 func TestLeafNotAfterClampedToCA(t *testing.T) {

@@ -8,6 +8,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 	"zjdns/config"
@@ -15,6 +16,11 @@ import (
 
 	"codeberg.org/miekg/dns"
 )
+
+// ErrQuestionMismatch reports a response whose question does not echo the
+// query's (RFC 7766 §7) — rejected at the Stack boundary so every line
+// matches the plain paths' discipline, not just the ID check.
+var ErrQuestionMismatch = errors.New("response question does not match the query")
 
 // execute performs one DNS exchange attempt: deadline wrapping and line
 // dispatch.  The 0x20 randomization lives in the caps middleware around
@@ -62,5 +68,19 @@ func (s *Stack) exchangeLine(ctx context.Context, protocol string, q *Query) (*R
 	if !ok {
 		return &Response{Protocol: protocol}, fmt.Errorf("unsupported protocol: %s", protocol)
 	}
-	return line.Exchange(ctx, q)
+	resp, err := line.Exchange(ctx, q)
+	// One boundary check for every line (RFC 7766 §7): the authenticated
+	// single-exchange paths verify the response ID (DoQ: ID-0), the AEAD tag
+	// or the nonce only, so a mis-keyed DoH cache entry or a stale pooled
+	// response could otherwise be served for the wrong question.  The plain
+	// paths already ran MatchQuestion — a second check is a no-op for them.
+	// Case-insensitive (dns.EqualName), so CapsGuard's 0x20 case restore
+	// never trips it.
+	if err == nil && resp.Msg != nil && len(q.Msg.Question) == 1 && !MatchQuestion(resp.Msg, q.Msg) {
+		if _, warned := s.mismatchWarned.LoadOrStore(q.Server.Address, struct{}{}); !warned {
+			log.Warnf("UPSTREAM: %s response question mismatch from %s — discarded (RFC 7766 §7)", protocol, q.Server.Address)
+		}
+		return &Response{Protocol: protocol}, ErrQuestionMismatch
+	}
+	return resp, err
 }

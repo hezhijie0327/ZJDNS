@@ -81,7 +81,7 @@ func AssembleChain(deps *Dependencies) handler.QueryHandler {
 	steps = append(steps,
 		// The single journal recording site — materialises the outcome
 		// classification (qctx.Result) set by the deciding middleware.
-		// Outermost layer, so ResponseTime covers the full chain.
+		// Outermost layer, so Elapsed covers the full chain.
 		&Stats{store: deps.Cache},
 		// Response finalization: always runs, applies EDNS + restores domain.
 		&Response{edns: deps.EDNS},
@@ -97,7 +97,7 @@ func AssembleChain(deps *Dependencies) handler.QueryHandler {
 		// after CacheStore has built qctx.Res from ResolutionResult (miss
 		// path), and inside EDNS so the MQTYPE-Query option is visible in
 		// Pseudo before pre runs.
-		&MQTYPE{store: deps.Cache, secondary: secondary},
+		&MQType{store: deps.Cache, secondary: secondary},
 		// Cache storage: runs after resolution, writes to cache + starts
 		// probes.
 		&CacheStore{store: deps.Cache, prober: deps.Prober, resolver: deps.Resolver},

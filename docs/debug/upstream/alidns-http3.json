@@ -12,7 +12,7 @@
     ],
     "log_level": "debug"
   },
-  "upstream": [
+  "upstreams": [
     {
       "address": "https://223.5.5.5:443/dns-query",
       "proto": "http3",

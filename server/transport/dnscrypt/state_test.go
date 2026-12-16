@@ -15,6 +15,7 @@ import (
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
+	circl "github.com/cloudflare/circl/sign/ed25519"
 )
 
 // certUDPServer answers plain-DNS certificate queries over UDP and records
@@ -24,6 +25,9 @@ type certUDPServer struct {
 	mu     sync.Mutex
 	lens   []int
 	answer []dns.RR
+	// questionOverride, when set, replaces the question the response
+	// echoes — the hostile-server shape for the question-mismatch check.
+	questionOverride string
 }
 
 // testResolverConfig mints a resolver identity for certificate-based tests.
@@ -79,7 +83,7 @@ func certTXTChunks(t *testing.T, cert *dnscryptcrypto.Certificate) []string {
 	return chunks
 }
 
-// TestBuildState_StrictPQ pins §11.9 downgrade protection: pqdnscrypt=true
+// TestBuildState_StrictPQ pins §11.9 downgrade protection: pq_dnscrypt=true
 // records provisioned PQ knowledge — a classical-only certificate response
 // is an error, never a fallback — while the lenient default keeps serving
 // classical certificates.
@@ -99,13 +103,13 @@ func TestBuildState_StrictPQ(t *testing.T) {
 	const provider = "2.dnscrypt-cert.example.com."
 
 	// Strict + classical-only response → error, no state.
-	_, err = c.buildState(addr, provider, []byte{}, &certPair{classical: classical}, true)
+	_, err = c.buildState(addr, provider, []byte{}, &certPair{classical: classical}, true, true)
 	if err == nil || !strings.Contains(err.Error(), "no PQ dnscrypt certificate") {
 		t.Fatalf("strict mode must reject a classical-only response, got %v", err)
 	}
 
 	// Lenient + classical-only → classical state (unchanged behavior).
-	st, err := c.buildState(addr, provider, []byte{}, &certPair{classical: classical}, false)
+	st, err := c.buildState(addr, provider, []byte{}, &certPair{classical: classical}, false, true)
 	if err != nil {
 		t.Fatalf("lenient classical-only: %v", err)
 	}
@@ -114,7 +118,7 @@ func TestBuildState_StrictPQ(t *testing.T) {
 	}
 
 	// Strict + PQ present → PQ state (provisioned knowledge satisfied).
-	st, err = c.buildState(addr, provider, []byte{}, &certPair{pq: pq, classical: classical}, true)
+	st, err = c.buildState(addr, provider, []byte{}, &certPair{pq: pq, classical: classical}, true, true)
 	if err != nil {
 		t.Fatalf("strict with PQ cert: %v", err)
 	}
@@ -146,6 +150,14 @@ func (s *certUDPServer) setAnswer(answer []dns.RR) {
 	s.answer = answer
 }
 
+// setQuestionOverride makes the server answer a foreign question (the
+// question-mismatch shape).
+func (s *certUDPServer) setQuestionOverride(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.questionOverride = name
+}
+
 func (s *certUDPServer) receivedLens() []int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -169,6 +181,22 @@ func (s *certUDPServer) serve() {
 		resp := &dns.Msg{}
 		resp.RecursionDesired = true
 		resp.ID = binary.BigEndian.Uint16(buf[:2])
+		// Echo the question (RFC 7766 §7): the client's cert-fetch response
+		// check rejects a question-less reply.
+		frame := make([]byte, dns.MsgPrefixSize+n)
+		copy(frame[dns.MsgPrefixSize:], buf[:n])
+		binary.BigEndian.PutUint16(frame, uint16(n)) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
+		req := &dns.Msg{}
+		req.Data = frame
+		if req.Unpack() == nil {
+			resp.Question = req.Question
+		}
+		s.mu.Lock()
+		override := s.questionOverride
+		s.mu.Unlock()
+		if override != "" {
+			resp.Question = []dns.RR{&dns.TXT{Hdr: dns.Header{Name: override, Class: dns.ClassINET}}}
+		}
 		resp.Answer = answer
 		if packErr := resp.Pack(); packErr != nil {
 			continue
@@ -463,6 +491,76 @@ func TestStatePinSwitchRejectsForeignCert(t *testing.T) {
 	}
 }
 
+// TestFetchStateCertQuestionMismatch pins RFC 7766 §7 on the plain-DNS
+// cert fetch: the pooled cert exchange routes responses by 2-byte ID only,
+// so a response answering a DIFFERENT question must never reach parseCert
+// — the client identity built from a foreign answer would ride the
+// certificate's whole validity window.
+func TestFetchStateCertQuestionMismatch(t *testing.T) {
+	rc := testResolverConfig(t)
+	now := uint32(time.Now().Unix()) //nolint:gosec // G115: Unix fits uint32 until 2106; cert windows are unsigned by protocol
+	cert, err := rc.NewCert(now-60, now+3600)
+	if err != nil {
+		t.Fatalf("NewCert: %v", err)
+	}
+	// Answer with the certificate under a FOREIGN owner name.
+	answer := []dns.RR{
+		&dns.TXT{Hdr: dns.Header{Name: dnsutil.Fqdn(rc.ProviderName), Class: dns.ClassINET}, Txt: certTXTChunks(t, cert)},
+	}
+	srv := startCertUDPServer(t, answer)
+	// The hostile server answers a DIFFERENT question than the one asked.
+	srv.setQuestionOverride("2.dnscrypt-cert.other.example.")
+	c := New(nil)
+	server := &config.UpstreamServer{
+		Address:    srv.addr(),
+		ServerName: rc.ProviderName,
+		PublicKey:  rc.PublicKey,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	publicKey, err := dnscryptcrypto.HexDecodeKey(rc.PublicKey)
+	if err != nil {
+		t.Fatalf("HexDecodeKey: %v", err)
+	}
+	_, err = c.fetchState(ctx, srv.addr(), dnsutil.Fqdn(rc.ProviderName), publicKey, server, false, nil)
+	if err == nil || !strings.Contains(err.Error(), "question mismatch") {
+		t.Fatalf("a cert answer for a foreign question was accepted: %v", err)
+	}
+}
+
+// TestBuildStatePublishesEphemeralKeys pins the publish-ordering fix: the
+// state buildState stores into the shared cache must already carry the
+// configured ephemeral_keys — the write used to happen AFTER the publish
+// (an unsynchronized write racing cache-hit readers, and a window where a
+// query read the zero value false and used the long-term key despite the
+// documented default true).
+func TestBuildStatePublishesEphemeralKeys(t *testing.T) {
+	c := New(nil)
+	rc := testResolverConfig(t)
+	now := uint32(time.Now().Unix()) //nolint:gosec // G115: Unix fits uint32 until 2106; cert windows are unsigned by protocol
+	cert, err := rc.NewCert(now-60, now+3600)
+	if err != nil {
+		t.Fatalf("NewCert: %v", err)
+	}
+	const addr = "127.0.0.1:8443"
+	provider := dnsutil.Fqdn(rc.ProviderName)
+
+	st, err := c.buildState(addr, provider, []byte{}, &certPair{classical: cert}, false, true)
+	if err != nil {
+		t.Fatalf("buildState: %v", err)
+	}
+	if !st.ephemeralKeys {
+		t.Fatal("the returned state lost ephemeral_keys=true — a query in the publish window reads the zero value (false) and falls back to the long-term key")
+	}
+	cached, ok, err := c.cachedState(addr+"|"+provider, []byte{})
+	if err != nil || !ok || cached != st {
+		t.Fatalf("cachedState = (%v, %v, %v), want the published state", cached, ok, err)
+	}
+	if !cached.ephemeralKeys {
+		t.Fatal("the cached (published) state lost ephemeral_keys=true")
+	}
+}
+
 // TestBuildStateExpiryCappedByCertNotAfter pins the cache-lifetime cap: a
 // cached state never outlives the certificate it was built from — a
 // short-lived certificate cached near its end forces revalidation after
@@ -481,7 +579,7 @@ func TestBuildStateExpiryCappedByCertNotAfter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCert (short): %v", err)
 	}
-	st, err := c1.buildState(addr, provider, []byte{}, &certPair{classical: short}, false)
+	st, err := c1.buildState(addr, provider, []byte{}, &certPair{classical: short}, false, true)
 	if err != nil {
 		t.Fatalf("buildState (short): %v", err)
 	}
@@ -498,7 +596,7 @@ func TestBuildStateExpiryCappedByCertNotAfter(t *testing.T) {
 		t.Fatalf("NewCert (long): %v", err)
 	}
 	before := time.Now()
-	st, err = c2.buildState(addr, provider, []byte{}, &certPair{classical: long}, false)
+	st, err = c2.buildState(addr, provider, []byte{}, &certPair{classical: long}, false, true)
 	if err != nil {
 		t.Fatalf("buildState (long): %v", err)
 	}
@@ -515,9 +613,57 @@ func TestBuildStateExpiryCappedByCertNotAfter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCert (expired): %v", err)
 	}
-	_, err = c3.buildState(addr, provider, []byte{}, &certPair{classical: expired}, false)
+	_, err = c3.buildState(addr, provider, []byte{}, &certPair{classical: expired}, false, true)
 	if err == nil || !strings.Contains(err.Error(), "expired") {
 		t.Fatalf("a certificate past NotAfter must fail buildState, got %v", err)
+	}
+}
+
+// TestParseCertSkipsUnsupportedConstruction pins draft §5.4.4 serial
+// selection "that match a supported protocol version": a certificate whose
+// construction the client cannot speak is dropped at unmarshal
+// (UnmarshalBinary's ErrESVersion — the only parse path into parseCert)
+// and must never win the serial selection.  A selected legacy cert would
+// stall every query for the certificate's whole validity window: the
+// client encrypts XChacha20Poly1305 under a key the resolver never
+// derives, and no decrypt failure ever fires deleteState.
+func TestParseCertSkipsUnsupportedConstruction(t *testing.T) {
+	rc := testResolverConfig(t)
+	now := uint32(time.Now().Unix())           //nolint:gosec // G115: Unix fits uint32 until 2106; cert windows are unsigned by protocol
+	valid, err := rc.NewCert(now-30, now+3600) // serial now-30, still date-valid
+	if err != nil {
+		t.Fatalf("NewCert (valid): %v", err)
+	}
+	legacy, err := rc.NewCert(now-10, now+7200) // HIGHER serial (now-10), date-valid
+	if err != nil {
+		t.Fatalf("NewCert (legacy): %v", err)
+	}
+	legacy.ESVersion = dnscryptcrypto.CryptoConstruction(0x0001) // unsupported construction
+	privateKey, err := dnscryptcrypto.HexDecodeKey(rc.PrivateKey)
+	if err != nil {
+		t.Fatalf("HexDecodeKey: %v", err)
+	}
+	legacy.Sign(circl.PrivateKey(privateKey))
+
+	publicKey, err := dnscryptcrypto.HexDecodeKey(rc.PublicKey)
+	if err != nil {
+		t.Fatalf("HexDecodeKey (provider): %v", err)
+	}
+	provider := dnsutil.Fqdn(rc.ProviderName)
+	answer := []dns.RR{
+		&dns.TXT{Hdr: dns.Header{Name: provider, Class: dns.ClassINET}, Txt: certTXTChunks(t, legacy)},
+		&dns.TXT{Hdr: dns.Header{Name: provider, Class: dns.ClassINET}, Txt: certTXTChunks(t, valid)},
+	}
+	pair, err := parseCert(answer, publicKey, provider)
+	if err != nil {
+		t.Fatalf("parseCert: %v", err)
+	}
+	// parseCert returns freshly unmarshalled certificates — compare by value.
+	if pair.classical == nil || pair.classical.Serial != valid.Serial || pair.classical.ESVersion != dnscryptcrypto.XChacha20Poly1305 {
+		t.Fatalf("classical cert selected is %+v, want the supported-construction cert serial %d (the higher-serial legacy cert must be skipped)", pair.classical, valid.Serial)
+	}
+	if pair.pq != nil {
+		t.Fatal("no PQ cert was offered")
 	}
 }
 

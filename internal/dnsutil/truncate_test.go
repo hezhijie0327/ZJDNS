@@ -88,3 +88,35 @@ func TestTruncateWire_WithOPT(t *testing.T) {
 		t.Fatalf("ARCOUNT = %d, want 1 (the OPT)", got)
 	}
 }
+
+// TestTruncateWire_MalformedQuestionSealed asserts the malformed-question
+// early return produces the same self-consistent frame as the success
+// epilogue: TC set, every RR section count zeroed, and the 2-byte envelope
+// rewritten to the header length — a bare return here re-opens the stale-
+// envelope stall (TestTruncateWire_PrefixRewritten) on the malformed path.
+func TestTruncateWire_MalformedQuestionSealed(t *testing.T) {
+	wire := buildTruncatable(t, true)
+	// Cut mid-question: SkipWireName runs off the end → the malformed
+	// question early return.
+	wire = wire[:dns.MsgPrefixSize+dns.MsgHeaderSize+4]
+	truncated := TruncateWire(wire)
+	if len(truncated) != dns.MsgPrefixSize+dns.MsgHeaderSize {
+		t.Fatalf("malformed-question truncation kept %d body bytes, want the bare header", len(truncated)-dns.MsgPrefixSize)
+	}
+	if truncated[dns.MsgPrefixSize+2]&0x02 == 0 {
+		t.Fatal("TC bit not set on the malformed-question truncation")
+	}
+	for _, c := range []struct {
+		off  int
+		name string
+	}{
+		{6, "ANCOUNT"}, {8, "NSCOUNT"}, {10, "ARCOUNT"},
+	} {
+		if got := binary.BigEndian.Uint16(truncated[dns.MsgPrefixSize+c.off : dns.MsgPrefixSize+c.off+2]); got != 0 {
+			t.Fatalf("%s = %d, want 0", c.name, got)
+		}
+	}
+	if got := binary.BigEndian.Uint16(truncated[:2]); got != dns.MsgHeaderSize {
+		t.Fatalf("stale envelope: prefix=%d, want %d (the header length)", got, dns.MsgHeaderSize)
+	}
+}

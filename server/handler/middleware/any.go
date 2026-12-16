@@ -4,6 +4,7 @@ import (
 	"context"
 	"zjdns/config"
 	"zjdns/internal/log"
+	"zjdns/internal/stats"
 	"zjdns/server/handler"
 
 	"codeberg.org/miekg/dns"
@@ -39,7 +40,7 @@ func (m *Any) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			Cpu: "RFC8482", Os: "",
 		}}
 		qctx.Res = msg
-		qctx.Result = "any"
+		qctx.Result = stats.ResultAny
 		if log.IsDebug() {
 			log.Debugf("ANY: serving RFC 8482 minimal response for %s", qname)
 		}

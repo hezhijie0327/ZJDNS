@@ -105,3 +105,54 @@ func TestValidation_LongDomain(t *testing.T) {
 		t.Error("long domain should be rejected")
 	}
 }
+
+// TestWireNameLength_EscapedOctet pins the function contract (RFC 1035
+// §2.3.4 counting): a \DDD escape is ONE wire octet, not three.
+func TestWireNameLength_EscapedOctet(t *testing.T) {
+	cases := []struct {
+		name string
+		want int
+	}{
+		{".", 1},
+		{"a.", 3},          // root + length octet + label
+		{"\\098.", 3},      // one escaped octet + length octet + root
+		{"a.\\098b.", 6},   // (1+1) + (1+2) + root — the escape counts once
+		{"\\098\\098.", 4}, // (1+2) + root — two escaped octets
+	}
+	for _, c := range cases {
+		if got := wireNameLength(c.name); got != c.want {
+			t.Errorf("wireNameLength(%q) = %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// TestValidation_EscapesAtLimitAccepted verifies a name at the RFC 1035
+// §2.3.4 wire limit carrying \DDD escapes is accepted: each escape must
+// count one wire octet, so the escaped presentation form cannot falsely
+// trip the 255-octet rejection.
+func TestValidation_EscapesAtLimitAccepted(t *testing.T) {
+	m := &Validation{}
+	nextCalled := false
+	h := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
+		nextCalled = true
+		return nil
+	}))
+	// 39 plain + 6 × \098 = 63 presentation chars per label — 45 wire
+	// octets. Three such labels plus a 61-char label sum to a valid wire
+	// name; every label and the total stay within the RFC 1035 §2.3.4
+	// limits (presentation length included, per IsName).
+	label := strings.Repeat("a", 39) + strings.Repeat("\\098", 6)
+	name := label + "." + label + "." + label + "." + strings.Repeat("b", 61) + "."
+	if wireNameLength(name) <= 0 || wireNameLength(name) > maxWireNameLen {
+		t.Fatalf("test name %q has wire length %d — fixture must be within the limit", name, wireNameLength(name))
+	}
+	qctx := initQuestion((&handler.QueryContext{
+		Req: newMsg(name, &dns.A{Hdr: dns.Header{Name: name, Class: dns.ClassINET}}),
+	}))
+	if err := h.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatal(err)
+	}
+	if !nextCalled {
+		t.Errorf("escaped name within the wire limit rejected (wireNameLength=%d) — \\DDD must count one octet", wireNameLength(name))
+	}
+}

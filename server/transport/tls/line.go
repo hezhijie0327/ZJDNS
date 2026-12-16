@@ -1,6 +1,6 @@
 // Line registration: the tls/quic/https/http3/dtls lines resolve through
 // the shared tls client, memoized per Deps; the factories also publish the
-// oDoH hop builders the odoh lines consume (Deps wiring slots).
+// ODoH hop builders the odoh lines consume (Deps wiring slots).
 
 package tls
 
@@ -27,7 +27,7 @@ var (
 	lineClient *Client
 )
 
-// clientFor memoizes the tls client per Deps and publishes its oDoH hop
+// clientFor memoizes the tls client per Deps and publishes its ODoH hop
 // builders into the Deps wiring slots.
 func clientFor(deps *transport.Deps) *Client {
 	lineMu.Lock()
@@ -36,25 +36,27 @@ func clientFor(deps *transport.Deps) *Client {
 		return lineClient
 	}
 	// The shared DoH/DoH3 HTTP base clients are tls-family resources —
-	// built here, not in Deps (only this package and its oDoH hops ride
+	// built here, not in Deps (only this package and its ODoH hops ride
 	// them).
 	dohClient := &http.Client{
 		Timeout: config.DefaultDNSQueryTimeout,
 		Transport: &http.Transport{
-			MaxIdleConns:        config.DefaultMaxIdleConns,
-			MaxIdleConnsPerHost: config.DefaultMaxIdleConnsPerHost,
-			MaxConnsPerHost:     config.DefaultMaxIdleConnsPerHost,
-			IdleConnTimeout:     config.DefaultHTTPIdleConnTimeout,
-			DisableCompression:  true,
-			ForceAttemptHTTP2:   true,
+			MaxIdleConns:          config.DefaultMaxIdleConns,
+			MaxIdleConnsPerHost:   config.DefaultMaxIdleConnsPerHost,
+			MaxConnsPerHost:       config.DefaultHTTPClientMaxConnsPerHost,
+			IdleConnTimeout:       config.DefaultHTTPClientIdleTimeout,
+			TLSHandshakeTimeout:   config.DefaultHTTPClientHandshakeTimeout,
+			ResponseHeaderTimeout: config.DefaultHTTPClientResponseHeaderTimeout,
+			DisableCompression:    true,
+			ForceAttemptHTTP2:     true,
 		},
 	}
 	doh3Client := &http.Client{Timeout: config.DefaultDNSQueryTimeout}
 	c := New(dohClient, doh3Client, deps.DOTPool, deps.QUICPool, deps.TLSSessions, deps.QUICSessions, deps.DTLSSessions, deps.ProxyFor, deps.Timeout)
 	deps.Expose(c)
-	deps.ODOHTLSHops = c.ODOHTLSHops
-	deps.ODOHH3Hops = c.ODOHH3Hops
-	deps.ODOHETLSConfig = c.ETLSClientConfig
+	deps.ODoHTLSHops = c.ODoHTLSHops
+	deps.ODoHH3Hops = c.ODoHH3Hops
+	deps.ODoHETLSConfig = c.ETLSClientConfig
 	lineDeps, lineClient = deps, c
 	return c
 }

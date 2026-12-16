@@ -10,9 +10,9 @@ import (
 	"time"
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
+	"zjdns/internal/hostresolve"
 	"zjdns/internal/log"
-	"zjdns/internal/resolv"
-	zpool "zjdns/server/transport/pool"
+	connpool "zjdns/server/transport/pool"
 
 	"codeberg.org/miekg/dns"
 )
@@ -84,7 +84,7 @@ func (c *Client) fetchCertUDP(ctx context.Context, addr string, query []byte, se
 				return proxyDialer.DialUDP(dialCtx, a)
 			}
 			var d net.Dialer
-			return resolv.Default.DialContext(dialCtx, "udp", a, &d)
+			return hostresolve.Default.DialContext(dialCtx, "udp", a, &d)
 		})
 		if err == nil {
 			// The UDP pool exchanges fork-style Msg.Data — the anonymized
@@ -98,7 +98,7 @@ func (c *Client) fetchCertUDP(ctx context.Context, addr string, query []byte, se
 				bare = route.anonymized(bare)
 				key = bare[len(route.prefix) : len(route.prefix)+2]
 			}
-			respPayload, _, err := uc.Exchange(ctx, zdnsutil.WithWirePrefix(bare), zpool.BytesKey(key))
+			respPayload, _, err := uc.Exchange(ctx, zdnsutil.WithWirePrefix(bare), connpool.BytesKey(key))
 			if err == nil {
 				resp := &dns.Msg{}
 				resp.Data = respPayload // fork-style — readLoop assembles prefix + datagram
@@ -106,7 +106,7 @@ func (c *Client) fetchCertUDP(ctx context.Context, addr string, query []byte, se
 				resp.Data = nil
 				// Return the tiered-pool payload buffer — the response
 				// records were copied out by the copy-based Unpack.
-				zpool.ReleaseUDPPayload(respPayload)
+				connpool.ReleaseUDPPayload(respPayload)
 				if unpackErr == nil {
 					return resp, nil
 				}

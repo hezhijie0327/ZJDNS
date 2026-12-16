@@ -1,4 +1,4 @@
-// The oDoH Service: the resolved per-family endpoints, the HPKE key
+// The ODoH Service: the resolved per-family endpoints, the HPKE key
 // identity shared by every family, and its construction.
 
 package odoh
@@ -19,7 +19,7 @@ import (
 	odohcrypto "zjdns/internal/odoh"
 )
 
-// Service holds the oDoH state: the resolved per-family endpoints and the
+// Service holds the ODoH state: the resolved per-family endpoints and the
 // HPKE identity (key ring, published configs, rotator) shared by every
 // family.  Read-only after New except the rotator (mutex-protected).  The
 // transports never see this type — the wiring hands them the middlewares
@@ -28,9 +28,9 @@ type Service struct {
 	handler        edns.DNSHandler
 	trustedProxies []*net.IPNet // proxy-header client-IP gate (nil = socket address only)
 
-	dohFamily  *familyState // protocol.odoh — rides DoH or the standalone listener
-	h3Family   *familyState // protocol.odoh3 — rides DoH3
-	tlcpFamily *familyState // protocol.odoh_tlcp — rides HTTP-over-TLCP
+	dohFamily  *familyState // the TLS family — rides DoH or the standalone listener
+	h3Family   *familyState // the QUIC family — rides DoH3
+	tlcpFamily *familyState // the TLCP family — rides HTTP-over-TLCP
 
 	keys         *odohcrypto.KeyRing
 	rotator      *odohcrypto.Rotator
@@ -44,8 +44,8 @@ type Service struct {
 // (config.RelayPolicy.Compile) — address classes, the addresses.deny list and the
 // port allowlist, one vocabulary with the anonymized DNSCrypt relay.
 type familyState struct {
-	proto       string // config.ProtoODOH / ProtoODOH3 / ProtoODOHTLCP — RequestMeta tag
-	name        string // "odoh" / "odoh3" / "odoh_tlcp" — log identity
+	proto       string // config.ProtoODoH / ProtoODoH3 / ProtoODoHTLCP — RequestMeta tag
+	name        string // "odoh" / "odoh3" / "odoh-tlcp" — log identity
 	port        string
 	viaDOH      bool
 	mode        string
@@ -63,7 +63,7 @@ type familyState struct {
 	relayClient        *http.Client
 }
 
-// keySeedSize is the minimum oDoH HPKE seed length (X25519 scalar).
+// keySeedSize is the minimum ODoH HPKE seed length (X25519 scalar).
 const keySeedSize = 32
 
 // New resolves the three transport families and prepares the shared HPKE
@@ -78,9 +78,9 @@ func New(handler edns.DNSHandler, trustedProxies []*net.IPNet, cfg *Config) (*Se
 		proto string
 		name  string
 	}{
-		{dst: &s.dohFamily, cfgc: &cfg.TLS, proto: config.ProtoODOH, name: "odoh"},
-		{dst: &s.h3Family, cfgc: &cfg.QUIC, proto: config.ProtoODOH3, name: "odoh3"},
-		{dst: &s.tlcpFamily, cfgc: &cfg.TLCP, proto: config.ProtoODOHTLCP, name: "odoh_tlcp"},
+		{dst: &s.dohFamily, cfgc: &cfg.TLS, proto: config.ProtoODoH, name: "odoh"},
+		{dst: &s.h3Family, cfgc: &cfg.QUIC, proto: config.ProtoODoH3, name: "odoh3"},
+		{dst: &s.tlcpFamily, cfgc: &cfg.TLCP, proto: config.ProtoODoHTLCP, name: "odoh-tlcp"},
 	} {
 		if fam.cfgc.Port == "" {
 			continue // family off
@@ -108,7 +108,7 @@ func New(handler edns.DNSHandler, trustedProxies []*net.IPNet, cfg *Config) (*Se
 		}
 		kp, err := odohcrypto.NewKeyPairFromSeed(odohcrypto.DefaultKEMID, odohcrypto.DefaultKDFID, odohcrypto.DefaultAEADID, seed)
 		if err != nil {
-			return nil, fmt.Errorf("generate oDoH key pair: %w", err)
+			return nil, fmt.Errorf("generate ODoH key pair: %w", err)
 		}
 		s.keys = odohcrypto.NewKeyRing(kp)
 		s.configs = kp.Configs()
@@ -119,9 +119,9 @@ func New(handler edns.DNSHandler, trustedProxies []*net.IPNet, cfg *Config) (*Se
 			}
 			s.rotator = odohcrypto.NewRotator(kp, overlap)
 			s.rotatePeriod = cfg.RotatePeriod
-			log.Infof("TLS: oDoH key rotation every %s (overlap %s)", cfg.RotatePeriod, overlap)
+			log.Infof("TLS: ODoH key rotation every %s (overlap %s)", cfg.RotatePeriod, overlap)
 		}
-		log.Infof("TLS: oDoH target key ready (key_id %x)", kp.KeyID())
+		log.Infof("TLS: ODoH target key ready (key_id %x)", kp.KeyID())
 		break // the identity is shared — build it once
 	}
 	// Per-family relay forwarding clients (the destination-policy startup
@@ -182,13 +182,13 @@ func resolveFamily(proto, name string, c *Family) (*familyState, error) {
 					ports = append(ports, config.RelayPort{Lo: uint16(p), Hi: uint16(p)}) //nolint:gosec // G115: the package default (443)
 				}
 			}
-			log.Debugf("TLS: oDoH (%s) relay target ports: %v", name, ports)
+			log.Debugf("TLS: ODoH (%s) relay target ports: %v", name, ports)
 		}
 		if relayAdmitsPrivate(relayCfg) {
-			log.Warnf("TLS: oDoH (%s) relay allows private targets (addresses.allow lists a private or loopback prefix) — reachable by any client", name)
+			log.Warnf("TLS: ODoH (%s) relay allows private targets (addresses.allow lists a private or loopback prefix) — reachable by any client", name)
 		}
 		if relayCfg.SkipTLSVerify {
-			log.Warnf("TLS: oDoH (%s) relay skips target certificate verification (skip_tls_verify)", name)
+			log.Warnf("TLS: ODoH (%s) relay skips target certificate verification (skip_tls_verify)", name)
 		}
 	}
 	return &familyState{
@@ -236,7 +236,7 @@ func keySeed(hexSeed string) ([]byte, error) {
 	if hexSeed == "" {
 		seed := make([]byte, keySeedSize)
 		if _, err := rand.Read(seed); err != nil {
-			return nil, fmt.Errorf("generate oDoH seed: %w", err)
+			return nil, fmt.Errorf("generate ODoH seed: %w", err)
 		}
 		return seed, nil
 	}

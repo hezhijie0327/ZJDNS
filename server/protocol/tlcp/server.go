@@ -36,7 +36,7 @@ type Server struct {
 	dohPort     string
 	dohEndpoint string
 	// dohHTTP is the HTTP-over-TLCP DoH handler: serveDOH, optionally
-	// wrapped through UseDOH (oDoH sharing the port).
+	// wrapped through UseDOH (ODoH sharing the port).
 	dohHTTP   http.Handler
 	dtlcpPort string
 	// domain is the certificate domain used to extract "{name}.{domain}"
@@ -63,7 +63,6 @@ type Server struct {
 	dohServers     []*http.Server
 	dtlcpListeners []*dtlcpListener
 	serverGroup    *errgroup.Group
-	serverCtx      context.Context
 }
 
 // New creates a TLCP Server, loading or generating SM2 certificate pairs.
@@ -78,7 +77,7 @@ type Options struct {
 	DOHPort     string
 	DOHEndpoint string
 	DTLCPPort   string
-	// Riders wrap the DoH-over-TLCP HTTP stack (oDoH routes its TLCP
+	// Riders wrap the DoH-over-TLCP HTTP stack (ODoH routes its TLCP
 	// family here), injected by the wiring as plain HTTP middlewares —
 	// applied in slice order, first entry outermost; empty = no rider on
 	// this listener.
@@ -173,7 +172,11 @@ func New(opts *Options) (*Server, error) {
 	}
 
 	ctx, cancel := context.WithCancelCause(context.Background())
-	serverGroup, serverCtx := errgroup.WithContext(ctx)
+	// The errgroup's derived context is intentionally unused: handlers take
+	// s.ctx (cancelled by Shutdown's cancel) and the group exits via
+	// serverGroup.Wait() — the derived ctx exists only to satisfy
+	// errgroup.WithContext.
+	serverGroup, _ := errgroup.WithContext(ctx)
 	serverGroup.SetLimit(config.DefaultServerGoroutineLimit)
 
 	s := &Server{
@@ -191,14 +194,13 @@ func New(opts *Options) (*Server, error) {
 		ctx:            ctx,
 		cancel:         cancel,
 		serverGroup:    serverGroup,
-		serverCtx:      serverCtx,
 		dotConns:       make(map[net.Conn]struct{}),
 	}
-	// The oDoH TLCP family rides this DoH handler as a plain HTTP middleware
+	// The ODoH TLCP family rides this DoH handler as a plain HTTP middleware
 	// (built by the shared service in server/protocol/odoh — one HPKE
 	// identity across the TLS, QUIC, and TLCP families); nil = family off on
 	// this listener.  This package owns the integration point and never
-	// touches oDoH state.
+	// touches ODoH state.
 	s.dohHTTP = http.HandlerFunc(s.serveDOH)
 	for _, rider := range opts.TLCPRiders {
 		s.dohHTTP = rider(s.dohHTTP)
@@ -230,7 +232,7 @@ func displayCertificateInfo(cert *tlcp.Certificate) {
 		return
 	}
 
-	log.Infof("TLCP: certificate | subject=%s, issuer=%s, valid=%s -> %s, algorithm=%s",
+	log.Infof("TLCP: certificate loaded: %s issued by %s, valid %s to %s (%s)",
 		x509Cert.Subject.CommonName,
 		x509Cert.Issuer.String(),
 		x509Cert.NotBefore.Format(time.DateOnly),

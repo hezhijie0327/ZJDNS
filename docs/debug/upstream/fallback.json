@@ -16,7 +16,7 @@
     "log_level": "debug:UPSTREAM,RESULT",
     "pprof": "16060"
   },
-  "upstream": [
+  "upstreams": [
     {
       "proto": "recursive"
     },

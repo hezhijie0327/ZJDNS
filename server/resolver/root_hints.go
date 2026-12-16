@@ -24,9 +24,15 @@ var errNoRootHints = errors.New("no root servers found")
 
 // rootHints maps root server FQDNs to their addresses (ip:port).
 // Lazily populated from named.root on first access; empty until then.
+// rootHintsMu serializes load attempts: a FAILED attempt leaves
+// rootHintsLoaded false so the next walk retries, instead of a transient
+// first-load failure (a slow first-run download, a not-yet-resolvable data
+// dir) permanently bricking recursive resolution until restart.
 var (
-	rootHints     map[string][]string
-	rootHintsOnce sync.Once
+	rootHints       map[string][]string
+	rootHintsMu     sync.Mutex
+	rootHintsLoaded bool
+	rootHintsWarned bool // one Warn per failure streak (AGENTS.md Warn sampling)
 )
 
 // LoadRootHints eagerly loads root server hints from named.root. Only needed
@@ -36,25 +42,42 @@ func LoadRootHints() {
 }
 
 // loadHints returns the root server hints, loading from named.root on first
-// access via sync.Once. Returns an empty map on failure.
+// access — retried on the next walk after a failure.  Returns an empty map
+// while the load keeps failing.
 func loadHints() map[string][]string {
-	rootHintsOnce.Do(func() {
-		rootHints = make(map[string][]string)
-
+	rootHintsMu.Lock()
+	defer rootHintsMu.Unlock()
+	if !rootHintsLoaded {
 		path := zdnsutil.ResolveDataFile(rootHintsFileName, rootHintsURL)
 		if path == "" {
-			log.Errorf("RECURSION: root hints path determination failed — no root hints loaded")
-			return
+			rootHintsLoadFailed("root hints path determination failed")
+			return rootHints
 		}
 		hints, err := loadRootHintsFromFile(path)
 		if err != nil {
-			log.Errorf("RECURSION: loading root hints from %s failed: %v", path, err)
-			return
+			rootHintsLoadFailed("loading root hints from " + path + " failed: " + err.Error())
+			return rootHints
 		}
 		rootHints = hints
+		rootHintsLoaded = true
+		rootHintsWarned = false
 		log.Infof("RECURSION: loaded %d root server(s) from %s", len(hints), path)
-	})
+	}
 	return rootHints
+}
+
+// rootHintsLoadFailed reports one failed load attempt, which leaves
+// rootHintsLoaded false — the next walk retries.  Warn once per failure
+// streak (AGENTS.md Warn sampling); the repeats inside one outage stay at
+// Debug.
+func rootHintsLoadFailed(cause string) {
+	first := !rootHintsWarned
+	rootHintsWarned = true
+	if first {
+		log.Warnf("RECURSION: %s — will retry on the next walk", cause)
+		return
+	}
+	log.Debugf("RECURSION: %s — will retry on the next walk", cause)
 }
 
 // loadRootHintsFromFile parses a BIND-style named.root zone file and returns a

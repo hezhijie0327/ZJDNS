@@ -140,33 +140,40 @@ func loadTrustAnchorsFromFile(path string) ([]*dns.DNSKEY, error) {
 			log.Debugf("SECURITY: skipping revoked trust anchor key_tag=%d (RFC 5011 §2.1)", kd.KeyTag)
 			continue
 		}
+		// RFC 7958 §2.1: every anchor entry carries the KeyTag and the
+		// Digest integrity checks — the IANA file always has both, so an
+		// entry missing either is corrupt or tampered.  Fail closed on the
+		// missing checks too: silently trusting an unchecked entry would let
+		// a zeroed KeyTag+Digest pair substitute a trust anchor.
+		if kd.KeyTag == 0 || kd.Digest == "" {
+			log.Warnf("SECURITY: trust anchor entry missing KeyTag or Digest (key_tag=%d) — skipping (RFC 7958 §2.1)", kd.KeyTag)
+			continue
+		}
 		// RFC 7958 §2.1: the XML KeyTag must match the reconstructed key, or
 		// the file is corrupt or tampered — fail closed rather than trust it.
-		if kd.KeyTag != 0 && uint32(dnskey.KeyTag()) != kd.KeyTag {
+		if uint32(dnskey.KeyTag()) != kd.KeyTag {
 			log.Debugf("SECURITY: trust anchor key tag mismatch (computed=%d, xml=%d) — skipping", dnskey.KeyTag(), kd.KeyTag)
 			continue
 		}
 		// The XML digest must match the reconstructed key (RFC 7958 §2.1):
 		// the digest is the integrity check the file format intends.
-		if kd.Digest != "" {
-			want, err := hex.DecodeString(strings.NewReplacer(" ", "", "\n", "", "\t", "").Replace(kd.Digest))
-			if err != nil {
-				log.Debugf("SECURITY: unparseable digest for trust anchor key_tag=%d: %v — skipping", kd.KeyTag, err)
-				continue
-			}
-			ds := dnskey.ToDS(kd.DigestType)
-			if ds == nil {
-				// Fork's ToDS returns nil for unsupported digest types (e.g. GOST)
-				// and un-packable keys — fail closed like every other malformed
-				// anchor branch instead of dereferencing nil.
-				log.Debugf("SECURITY: unsupported digest type %d for trust anchor key_tag=%d — skipping", kd.DigestType, kd.KeyTag)
-				continue
-			}
-			got, err := hex.DecodeString(ds.Digest)
-			if err != nil || !bytes.Equal(got, want) {
-				log.Debugf("SECURITY: trust anchor digest mismatch (key_tag=%d) — skipping", kd.KeyTag)
-				continue
-			}
+		want, err := hex.DecodeString(strings.NewReplacer(" ", "", "\n", "", "\t", "").Replace(kd.Digest))
+		if err != nil {
+			log.Debugf("SECURITY: unparseable digest for trust anchor key_tag=%d: %v — skipping", kd.KeyTag, err)
+			continue
+		}
+		ds := dnskey.ToDS(kd.DigestType)
+		if ds == nil {
+			// Fork's ToDS returns nil for unsupported digest types (e.g. GOST)
+			// and un-packable keys — fail closed like every other malformed
+			// anchor branch instead of dereferencing nil.
+			log.Debugf("SECURITY: unsupported digest type %d for trust anchor key_tag=%d — skipping", kd.DigestType, kd.KeyTag)
+			continue
+		}
+		got, err := hex.DecodeString(ds.Digest)
+		if err != nil || !bytes.Equal(got, want) {
+			log.Debugf("SECURITY: trust anchor digest mismatch (key_tag=%d) — skipping", kd.KeyTag)
+			continue
 		}
 		keys = append(keys, dnskey)
 		log.Debugf("SECURITY: loaded trust anchor from file (key_tag=%d, algorithm=%s)", dnskey.KeyTag(), dns.AlgorithmToString[dnskey.Algorithm])

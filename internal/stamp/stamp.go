@@ -77,15 +77,15 @@ const (
 )
 
 // Minimum wire lengths per protocol: format layout arithmetic
-// (proto + props + length prefix + minimum field size), kept named so the
+// (proto + props + length prefixes + minimum field size), kept named so the
 // guards cannot silently desync from the parsers.
 const (
-	minPlainLen      = 1 + 8 + 1 + 1 // proto + props + addrLen(1) + minAddr(1)
-	minDNSCryptLen   = 44            // proto+props+addrLen+addr+pkLen+pk(32)+provLen+prov
-	minDoHLen        = 15            // proto + props + addrLen + minAddr + pathLen + minPath
-	minDoTDoQLen     = 13            // proto + props + addrLen + minAddr + hashesLen
-	minODoHTargetLen = 12            // proto + props + addrLen + minAddr + hashesLen
-	minRelayLen      = 2             // proto + LP length byte(1)
+	minPlainLen      = 1 + 8 + 1 + 1                 // proto(1) + props(8) + addrLen(1) + minAddr(1)
+	minDNSCryptLen   = 1 + 8 + 1 + 1 + 32 + 1        // proto(1) + props(8) + addrLen(1) + pkLen(1) + pk(32) + provLen(1), zero-length address and provider
+	minDoHLen        = 1 + 8 + 1 + 1 + 1 + 1 + 1 + 1 // proto(1) + props(8) + addrLen(1) + minAddr(1) + hashesLen(1) + provLen(1) + pathLen(1) + minPath(1)
+	minDoTDoQLen     = 1 + 8 + 1 + 1 + 1 + 1         // proto(1) + props(8) + addrLen(1) + minAddr(1) + hashesLen(1) + provLen(1)
+	minODoHTargetLen = 1 + 8 + 1 + 1 + 1             // proto(1) + props(8) + provLen(1) + pathLen(1) + minPath(1) — no address in the stamp
+	minRelayLen      = 2                             // proto(1) + LP length byte(1)
 )
 
 // DNS name limits (RFC 1035 §2.3.4): presentation-form name ≤ 253 octets,
@@ -107,6 +107,7 @@ var (
 	ErrTruncatedPayload = errors.New("stamp: truncated payload")
 	ErrInvalidPort      = errors.New("stamp: invalid port")
 	ErrInvalidIP        = errors.New("stamp: invalid IP address")
+	ErrInvalidHostname  = errors.New("stamp: invalid host name")
 	ErrTrailingGarbage  = errors.New("stamp: garbage after end")
 )
 
@@ -194,9 +195,6 @@ func Parse(stampStr string) (*DNSStamp, error) {
 		if s.ProviderName == "" {
 			return nil, errors.New("stamp: ODoH target has no host name")
 		}
-		if _, err := stripAndValidatePort(s.ProviderName); err != nil {
-			return nil, err
-		}
 	case ProtoDNSCryptRelay:
 		s = &DNSStamp{Proto: proto}
 		// proto(1) + LP length byte(1) — the structural minimum; the LP
@@ -278,39 +276,77 @@ func ProtoToConfig(stampProto ProtoType) string {
 	}
 }
 
+// endpoint resolves the host:port a secure-transport stamp is reached at.
+// Either field may carry the port (draft-denis-dns-stamps §4.3.2) and the
+// provider name's wins when both do — the encoder moves an address port onto
+// the name, so a disagreement is a hand-built stamp naming its port
+// explicitly.  preferName selects the host: DoH puts the provider name in
+// the URL (SNI, Host header); DoT and DoQ dial the address, falling back to
+// the name when the stamp carries none.
+func (s *DNSStamp) endpoint(preferName bool) string {
+	addrHost, addrPort := splitOptionalPort(s.Address)
+	nameHost, namePort := splitOptionalPort(s.ProviderName)
+	host, port := addrHost, addrPort
+	if preferName && nameHost != "" || host == "" {
+		host = nameHost
+	}
+	if namePort != "" {
+		port = namePort
+	}
+	if port == "" {
+		port = strconv.Itoa(DefaultHTTPSPort)
+		if s.Proto == ProtoDOT || s.Proto == ProtoDOQ {
+			port = strconv.Itoa(DefaultTLSPort)
+		}
+	} else if p, err := parsePort(port); err == nil {
+		port = strconv.Itoa(p) // "0443" and "443" name the same port
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	return net.JoinHostPort(host, port)
+}
+
+// ServerAddr is the dial address (host:port) of a DoT or DoQ stamp.
+func (s *DNSStamp) ServerAddr() string {
+	return s.endpoint(false)
+}
+
+// UpstreamAddr is the address an upstream entry dials for this stamp — the
+// DoH and ODoH-target URLs, and a host:port for every other protocol — the
+// one site the config loader and the CLI decoder share.
+func (s *DNSStamp) UpstreamAddr() string {
+	switch s.Proto {
+	case ProtoDOH:
+		return s.BuildDoHURL()
+	case ProtoODoHTarget:
+		return s.BuildODoHURL()
+	case ProtoDOT, ProtoDOQ:
+		return s.ServerAddr()
+	default:
+		return s.Address
+	}
+}
+
+// Addresses lists the IP literals a secure stamp reaches its provider name
+// at: the stamp address first, then the bootstrap entries
+// (draft-denis-dns-stamps §4.3.2 — the address is the server's own, the
+// bootstrap list resolves the name).  nil when the stamp carries none.
+func (s *DNSStamp) Addresses() []net.IP {
+	var ips []net.IP
+	for _, field := range append([]string{s.Address}, s.BootstrapIPs...) {
+		if field == "" {
+			continue
+		}
+		host, _ := splitOptionalPort(field)
+		if ip := net.ParseIP(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")); ip != nil {
+			ips = append(ips, ip)
+		}
+	}
+	return ips
+}
+
 // BuildDoHURL constructs the full https:// URL from the stamp's DoH fields.
-// Address supplies host:port; ProviderName optionally overrides the host;
 // Path provides the HTTP endpoint (defaults to /dns-query).
 func (s *DNSStamp) BuildDoHURL() string {
-	host, port, err := net.SplitHostPort(s.Address)
-	if err != nil {
-		// No port present: use the whole address as the host (a bare IPv6
-		// literal gets bracketed by JoinHostPort) and default to 443.
-		host = s.Address
-		port = strconv.Itoa(DefaultHTTPSPort)
-	}
-	if s.ProviderName != "" {
-		// The provider name is the TLS SNI host — it must be the URL host,
-		// not the address.  The encoder moves the port onto the hostname
-		// ("host:port"), so a port-bearing provider name supplies the URL
-		// port — otherwise JoinHostPort brackets the whole thing into an
-		// invalid "[host:port]:port" URL.  The cheap colon check
-		// keeps the common hostname-only path allocation- and error-free.
-		if strings.Contains(s.ProviderName, ":") {
-			if hn, hp, err := net.SplitHostPort(s.ProviderName); err == nil {
-				host = hn
-				port = hp
-			} else {
-				host = s.ProviderName
-			}
-		} else {
-			host = s.ProviderName
-		}
-	} else {
-		// SplitHostPort already stripped brackets; a bare IPv6 fallback
-		// still carries them — strip before JoinHostPort re-brackets.
-		host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
-	}
 	path := s.Path
 	if path == "" {
 		path = "/dns-query"
@@ -318,7 +354,7 @@ func (s *DNSStamp) BuildDoHURL() string {
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	return "https://" + net.JoinHostPort(host, port) + path
+	return "https://" + s.endpoint(true) + path
 }
 
 // Hostname is the provider name without its port — the name a certificate is
@@ -326,7 +362,7 @@ func (s *DNSStamp) BuildDoHURL() string {
 // ("host:port"), which is not part of the identity a TLS client verifies.
 func (s *DNSStamp) Hostname() string {
 	host, _ := stripAndValidatePort(s.ProviderName)
-	return host
+	return strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 }
 
 // BuildODoHURL constructs the target URL from an ODoH target stamp: the

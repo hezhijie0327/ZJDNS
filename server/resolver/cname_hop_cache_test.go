@@ -12,13 +12,13 @@ import (
 )
 
 // newHopCacheTest builds a CNAME resolver wired to a real cache store.
-func newHopCacheTest(t *testing.T) (*CNAME, cache.Store) {
+func newHopCacheTest(t *testing.T) (*Chaser, cache.Store) {
 	t.Helper()
 	r := newTestResolver(&fakeNSClient{handlers: map[string]nsScriptHandler{}})
 	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	t.Cleanup(func() { _ = store.Close() })
 	r.cache = store
-	return &CNAME{resolver: r}, store
+	return &Chaser{resolver: r}, store
 }
 
 // TestCachedHopResult_Hit verifies that a fresh cached entry serves the hop:

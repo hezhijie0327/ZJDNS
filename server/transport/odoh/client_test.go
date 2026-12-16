@@ -25,7 +25,7 @@ import (
 	zdnsutil "zjdns/internal/dnsutil"
 )
 
-// odohTargetStub is a minimal oDoH target for client tests: publishes
+// odohTargetStub is a minimal ODoH target for client tests: publishes
 // /.well-known/odohconfigs and answers /dns-query by decrypting and echoing
 // a reply built from key+ring.  The 401s counter simulates key rotation.
 type odohTargetStub struct {
@@ -94,7 +94,7 @@ func (s *odohTargetStub) mux() *http.ServeMux {
 			http.Error(w, "seal response: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		w.Header().Set("Content-Type", config.MimeTypeODOH)
+		w.Header().Set("Content-Type", config.MimeTypeODoH)
 		_, _ = w.Write(rmsg.Marshal())
 	})
 	return mux
@@ -122,7 +122,7 @@ func newODoHTestClient(t *testing.T) *Client {
 	// production wiring injects the tls client's builders instead.
 	return New(Config{
 		HopFor: func(server *config.UpstreamServer) HopBuilder {
-			if server.Protocol == config.ProtoODOH3 {
+			if server.Protocol == config.ProtoODoH3 {
 				//nolint:gosec // G402: tests dial in-process httptest/QUIC stubs serving self-signed certificates
 				h3t := &http3.Transport{
 					TLSClientConfig: &stdtls.Config{InsecureSkipVerify: true}, //nolint:gosec // G402: see above
@@ -200,14 +200,14 @@ func TestExecuteODoHViaRelayTemplate(t *testing.T) {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
-		req.Header.Set("Content-Type", config.MimeTypeODOH)
+		req.Header.Set("Content-Type", config.MimeTypeODoH)
 		resp, err := target.Client().Do(req)
 		if err != nil {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
 		defer func() { _ = resp.Body.Close() }()
-		w.Header().Set("Content-Type", config.MimeTypeODOH)
+		w.Header().Set("Content-Type", config.MimeTypeODoH)
 		w.WriteHeader(resp.StatusCode)
 		_, _ = io.Copy(w, resp.Body)
 	}))
@@ -266,7 +266,7 @@ func TestExecuteODoHRefetchOn401(t *testing.T) {
 	}
 }
 
-// TestExecuteODoHRejectsRedirect pins the no-redirect policy on the oDoH
+// TestExecuteODoHRejectsRedirect pins the no-redirect policy on the ODoH
 // path: following would re-send the (encrypted) query to an arbitrary host.
 func TestExecuteODoHRejectsRedirect(t *testing.T) {
 	var followed atomic.Int32
@@ -302,7 +302,7 @@ func TestExecuteODoHRejectsRedirect(t *testing.T) {
 	}
 }
 
-// TestODoHEndpointVerificationNames pins which name each oDoH hop verifies:
+// TestODoHEndpointVerificationNames pins which name each ODoH hop verifies:
 // server_name names the target alone, and a relay is verified as its own
 // hostname — never as the target.
 func TestODoHEndpointVerificationNames(t *testing.T) {
@@ -373,9 +373,11 @@ func TestValidateODoHRelayTemplate(t *testing.T) {
 	}
 }
 
-// TestExpandODoHRelayCanonicalForms pins that the two canonical RFC 9230
-// §4.1 template forms expand exactly as they did before the structural
-// validation pass was added.
+// TestExpandODoHRelayCanonicalForms pins the two canonical RFC 9230 §4.1
+// template forms: RFC 6570 Level 3 expansion substitutes the VARIABLE
+// VALUES (§3.2.1 simple string expansion pct-encodes reserved characters in
+// the path form — targetpath's leading slash becomes %2F; §3.2.7 form-style
+// query expansion in the query form).
 func TestExpandODoHRelayCanonicalForms(t *testing.T) {
 	target := &url.URL{Scheme: "https", Host: "target.example", Path: "/dns-query"}
 	tests := []struct{ tmpl, want string }{
@@ -385,7 +387,7 @@ func TestExpandODoHRelayCanonicalForms(t *testing.T) {
 		},
 		{
 			"https://relay.test/{targethost}/{targetpath}",
-			"https://relay.test:443/targethost=target.example/targetpath=%2Fdns-query",
+			"https://relay.test:443/target.example/%2Fdns-query",
 		},
 	}
 	for _, tc := range tests {
@@ -414,14 +416,14 @@ func TestExecuteODoHWithHopNames(t *testing.T) {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
-		req.Header.Set("Content-Type", config.MimeTypeODOH)
+		req.Header.Set("Content-Type", config.MimeTypeODoH)
 		resp, err := target.Client().Do(req)
 		if err != nil {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
 		defer func() { _ = resp.Body.Close() }()
-		w.Header().Set("Content-Type", config.MimeTypeODOH)
+		w.Header().Set("Content-Type", config.MimeTypeODoH)
 		w.WriteHeader(resp.StatusCode)
 		_, _ = io.Copy(w, resp.Body)
 	}))
@@ -466,7 +468,7 @@ func TestExecuteODoHWithHopNames(t *testing.T) {
 
 // TestDecodeODoHResponseContentType pins the strict RFC 9230 §4.3 client
 // media-type gate: an answer is opened only when its Content-Type names the
-// oDoH media type — case and parameters tolerated, suffix extensions
+// ODoH media type — case and parameters tolerated, suffix extensions
 // rejected (the old prefix match accepted those).
 func TestDecodeODoHResponseContentType(t *testing.T) {
 	kp, err := odoh.NewKeyPair()
@@ -504,15 +506,15 @@ func TestDecodeODoHResponseContentType(t *testing.T) {
 		}
 	}
 	for _, ct := range []string{
-		config.MimeTypeODOH,
+		config.MimeTypeODoH,
 		"APPLICATION/OBLIVIOUS-DNS-MESSAGE",
-		config.MimeTypeODOH + "; charset=x",
+		config.MimeTypeODoH + "; charset=x",
 	} {
 		if _, err := c.decodeODoHResponse(qctx, build(ct)); err != nil {
 			t.Errorf("decodeODoHResponse(%q) = %v, want success", ct, err)
 		}
 	}
-	for _, ct := range []string{config.MimeTypeODOH + "X", dnshttp.MimeType, ""} {
+	for _, ct := range []string{config.MimeTypeODoH + "X", dnshttp.MimeType, ""} {
 		if _, err := c.decodeODoHResponse(qctx, build(ct)); err == nil || !strings.Contains(err.Error(), "content-type") {
 			t.Errorf("decodeODoHResponse(%q) = %v, want content-type error", ct, err)
 		}
@@ -563,20 +565,20 @@ func newODoHH3Server(t *testing.T, h http.Handler) string {
 	return pc.LocalAddr().String()
 }
 
-// TestExecuteODOH3RoundTrip pins oDoH over QUIC in-process: config
+// TestExecuteODoH3RoundTrip pins ODoH over QUIC in-process: config
 // discovery and the sealed POST both ride HTTP/3 to an in-process DoH3
 // server.
-func TestExecuteODOH3RoundTrip(t *testing.T) {
+func TestExecuteODoH3RoundTrip(t *testing.T) {
 	stub := newODoHTargetStub(t)
 	addr := newODoHH3Server(t, stub.mux())
 
 	c := newODoHTestClient(t)
 	msg := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
 	// ExecuteODoH dispatches the hop transport by the upstream's protocol —
-	// ProtoODOH3 rides HTTP/3.
+	// ProtoODoH3 rides HTTP/3.
 	out, err := c.Execute(context.Background(), msg, &config.UpstreamServer{
 		Address:       "https://" + addr + "/dns-query",
-		Protocol:      config.ProtoODOH3,
+		Protocol:      config.ProtoODoH3,
 		SkipTLSVerify: true,
 	})
 	if err != nil {

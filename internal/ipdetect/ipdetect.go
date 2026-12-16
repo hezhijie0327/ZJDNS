@@ -27,6 +27,12 @@ type Detector struct {
 	// TraceURL is the HTTP(S) trace endpoint used for the fallback path.
 	// If empty, DefaultTraceURL is used.
 	TraceURL string
+	// DialContext, when set, opens the trace connection through the
+	// operator's outbound proxy, so a proxied deployment detects the egress
+	// its queries really leave from instead of the direct route.  nil dials
+	// directly.  It carries TCP only: the DNS path is UDP, so it is skipped
+	// while a dialer is set.
+	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 const (
@@ -63,12 +69,16 @@ func (d *Detector) detect(forceIPv6 bool) net.IP {
 		family = "IPv6"
 	}
 
-	dnsIP, dnsErr := d.detectViaDNS(forceIPv6)
-	if dnsIP != nil {
-		log.Debugf("IPDETECT: %s -> DNS: %s", family, dnsIP)
-		return dnsIP
+	var dnsIP net.IP
+	var dnsErr error
+	if d.DialContext == nil { // the DNS path is UDP — a TCP dialer cannot carry it
+		dnsIP, dnsErr = d.detectViaDNS(forceIPv6)
+		if dnsIP != nil {
+			log.Debugf("IPDETECT: %s -> DNS: %s", family, dnsIP)
+			return dnsIP
+		}
+		log.Debugf("IPDETECT: %s DNS failed, trying HTTP fallback", family)
 	}
-	log.Debugf("IPDETECT: %s DNS failed, trying HTTP fallback", family)
 
 	httpIP, httpErr := d.detectViaHTTP(forceIPv6)
 	if httpIP != nil {
@@ -133,15 +143,17 @@ func (d *Detector) detectViaHTTP(forceIPv6 bool) (net.IP, error) {
 		traceURL = DefaultTraceURL
 	}
 
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dial := d.DialContext
+	if dial == nil {
+		dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			dialer := &net.Dialer{Timeout: ipDetectDialTimeout}
 			if forceIPv6 {
 				return dialer.DialContext(ctx, "tcp6", addr)
 			}
 			return dialer.DialContext(ctx, "tcp4", addr)
-		},
+		}
 	}
+	transport := &http.Transport{DialContext: dial}
 	client := &http.Client{Timeout: ipDetectTimeout, Transport: transport}
 	defer transport.CloseIdleConnections()
 

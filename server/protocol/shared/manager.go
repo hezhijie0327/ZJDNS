@@ -97,6 +97,7 @@ type tcpRuntime struct {
 type udpRuntime struct {
 	cfg        *UDPGroup
 	conn       *net.UDPConn
+	capture    *UDPCapture // nil where pktinfo is unavailable (RFC 2181 §4.1 degraded)
 	dtlsPL     *dtlsPacketListener
 	quicPC     *quicPacketConn
 	h3PC       *quicPacketConn

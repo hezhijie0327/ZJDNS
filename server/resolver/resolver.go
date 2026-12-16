@@ -118,17 +118,21 @@ type upstreamSet struct {
 type Resolver struct {
 	queryClient UpstreamClient
 	edns        *edns.Handler
-	crd         CIDRMatcher
+	cidr        CIDRMatcher
 	buildMsg    BuildQueryFunc
 	upstream    *upstreamSet
 	recursive   *Recursive
-	cname       *CNAME
+	cname       *Chaser
 	validator   *Validator
 	cache       cache.Store // DNS response cache for NS A/AAAA lookups
 
 	// failures is the RFC 9520 negative cache of resolution failures
 	// (qname/qtype/qclass → short-TTL SERVFAIL with EDE).
 	failures *lrumap.Map[failureKey, *failureEntry]
+
+	// failLatch is the per-upstream consecutive-failure latch (cooldown
+	// skip for dead forwarding upstreams).
+	failLatch *upstreamLatch
 
 	// fallbackTimeout is the delayed-adoption gate for fallback upstreams
 	// (zero applies config.DefaultFallbackTimeout — tests override it).
@@ -219,11 +223,12 @@ func New(cfg *Config) (*Resolver, error) {
 	r := &Resolver{
 		queryClient:     cfg.QueryClient,
 		edns:            cfg.EDNS,
-		crd:             cfg.CIDRMatcher,
+		cidr:            cfg.CIDRMatcher,
 		buildMsg:        cfg.BuildMsg,
 		upstream:        &upstreamSet{},
 		cache:           cfg.Cache,
 		failures:        newFailureLRU(),
+		failLatch:       newUpstreamLatch(),
 		fallbackTimeout: config.DefaultFallbackTimeout,
 	}
 	delegationMax := cfg.DelegationMaxEntries
@@ -242,7 +247,7 @@ func New(cfg *Config) (*Resolver, error) {
 	if cfg.StateStore != nil {
 		r.recursive.loadDelegationNS(cfg.StateStore, delegationMax)
 	}
-	r.cname = &CNAME{resolver: r}
+	r.cname = &Chaser{resolver: r}
 	r.validator = &Validator{Crypto: cfg.Crypto, Poisonguard: cfg.PoisonDetector}
 	return r, nil
 }

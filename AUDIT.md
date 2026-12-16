@@ -1,17 +1,37 @@
 # AUDIT.md — ZJDNS audit playbook
 
-Reusable playbook for whole-repo ZJDNS audits, covering: parallel package-level audits, cross-dimension scans, Sprint fixes, adversarial fix-surface re-checks, all-protocol E2E regression, defense injection matrix, benchmark allocation contract.
-Execute accordingly: baseline → Phase 1 parallel audit → fixes → adversarial re-check → E2E → docs.
+Reusable playbook for whole-repo ZJDNS audits, covering: threat model, parallel package-level audits, cross-dimension scans, Sprint fixes, adversarial fix-surface re-checks, all-protocol E2E regression, defense injection matrix, supply-chain and fuzz gates, benchmark allocation contract.
+Execute accordingly: threat model → baseline → reference sweep → Phase 1 parallel audit → fixes → adversarial re-check → E2E → docs.
 
 Goal: **audit until two consecutive adversarial re-checks produce no new findings.** Every fix carries a red→green regression test; every audit lands new root-cause patterns in §5 (never audit the same mistake twice). No standalone audit archives — lessons are backfilled in place into this file (§5 root-cause pattern table); historical fix details live in git log.
+
+## 0. Threat model (read first — every finding names an adversary)
+
+Assets: **answer integrity** (cached and served records), **client privacy** (query names, client addresses), **availability** (CPU, memory, sockets, goroutines), **secrets** (TLS/TLCP private keys, the DNSCrypt signing key, the ODoH HPKE key, the cookie secret, SOCKS5 credentials), **the operator's network** (the resolver dials and relays), and the **control endpoints** (`zjdns.*.clear` CH TXT).
+
+| Adversary | Capability | Surface | Mitigations in place | Audit entry point |
+|------|------|------|------|------|
+| Off-path spoofer | Forges UDP replies to the resolver's own queries | Plain-UDP upstream, recursive walk | Random transaction ID on the one query builder (`BuildQueryMsg`), DNS 0x20 case randomization, multi-read confirm (`spoofguard`), TTL fingerprint (`hopguard`), question-echo check at the one transport boundary (`transport.MatchQuestion`), local DNSSEC | `docs/poc/interception` leak matrix (§4.3) |
+| On-path injector | Drops, delays, races, forges without guessing | Every upstream; plain-UDP recursion | Per-upstream `defense[]` pipeline, `poisonguard`, `splitguard`, encrypted transports, DNSSEC fail-closed | §4.3, solo-on × threat model |
+| Malicious or broken upstream | Wrong answers, stripped RRSIGs, rewritten ECS | Forward path | Local validation (upstream AD is never inherited), startup strip probe, RFC 7871 §7.3 echo gate at the single cache-write funnel, failure latch | `dnssec_probe.go`, `resolver.StoreIfCacheable` |
+| Malicious authority | Forged RRsets, algorithm downgrade, oversized NSEC3 proofs, non-closer referrals | Recursive walk | Chain validation from the root anchors, work budget + wall-clock deadline (private EDE 65281), NSEC3 iteration cap (EDE 27), RFC 6975 union signal, referral-scope check | `server/resolver/dnssec/`, `collectBestNSMatch` |
+| Malicious client | Floods, malformed packets, relay abuse | Every listener | Per-listener admission caps (goroutines, streams, header bytes, header/body time), RFC 8906 answer matrix, ACL, request-scoped panic sampler | §4.7, `middleware/validation.go` |
+| Relay abuser | Turns an ODoH / DNSCrypt relay into a port prober or a pivot into private networks | Relay endpoints | Fail-closed destination posture (public unicast, port 443), explicit visible allow entries, not-self, anti-amplification | `config.CompiledRelayPolicy`, `relayHandles` |
+| Operator mistake | Typo'd key, insecure file mode, `skip_tls_verify` under the strict profile | Configuration | Strict decoding at every nesting level, `--check`, enum validation, permission warning | `config/load.go`, `config/validate*.go` |
+| Local file tampering | Corrupt or foreign state file | State file | Header bounds check, single-version format (foreign = rejected, never migrated), compaction keep-all | `FuzzOpen`, `internal/statestore` |
+| Supply chain | Vulnerable or swapped dependency | `go.mod`, patched forks | Pinned versions, patch tests, `govulncheck` | §4.5 |
+
+Rules that follow from the model: a **skip is never a pass** (an RRset the validator could not check must not set AD); an **authenticated transport is not an authenticated answer** (the response must echo the question sent); a **parsed security field must reach its enforcement point** (stamp certificate hashes → `transport.VerifyCertPins`); a **failed safety net fails closed** (a broken proxy dialer fails the query, it never dials direct); **destructive endpoints are loopback-gated and enumerated by a wiring test**.
 
 ## 1. Baseline (start of every audit)
 
 ```sh
 sh scripts/prepare-patches.sh      # patched replacement dirs ready (once per clone)
 go build ./...                      # zero compile errors
+GOOS=linux GOARCH=arm64 go vet ./...   # a cross-compile target too (CI ships linux/arm64)
 go test -short ./... -count=1       # all tests (check the exit code; don't pipe to tail)
 golangci-lint run                   # zero warnings
+govulncheck ./...                   # zero reachable known vulnerabilities
 go test -bench=. -short -benchtime=500ms -benchmem ./...   # baseline numbers
 ```
 
@@ -20,7 +40,9 @@ go test -bench=. -short -benchtime=500ms -benchmem ./...   # baseline numbers
 
 ## 2. Audit architecture and dimensions
 
-Phase 1: 7 parallel read-only package-level audits (foundation=`internal/*`, domain=`config/cache/edns/zone/ruleset/spillfile`, protocol, upstream, resolver, handler, defense) — each agent reads the previous audit's lessons first to avoid duplicate reports.
+Phase 0: **reference sweep** — clone comparable resolvers (AdGuard dnsproxy / AdGuard DNS, dnscrypt-proxy, encrypted-dns-server, routedns, mosdns-x, smartdns, Unbound/BIND release notes), read their last year of security and correctness fixes, and re-verify each one as a lead against this tree. Never import a finding unverified: the same code shape does not imply the same behaviour (a HIGH in the ledger dropped to LOW once the fork's packer was read). Leads that do not apply go to §8, not into silence.
+
+Phase 1: 7 parallel read-only package-level audits (foundation=`internal/*`, domain=`config/cache/edns/zone/ruleset/dnscert`, inbound protocol, outbound transport, resolver, handler, defense) — each agent reads the previous audit's lessons first to avoid duplicate reports.
 Phase 2: cross-dimension scan (locks, memory, panic, error wrapping %w, context propagation, goroutine owner, Close idempotence, parameter validation, dead code, performance, architecture layering, logging, doc consistency, constants vs RFC values, RFC reference validity, comment accuracy, declaration order, Go version features, flowchart coverage). Phase 2 additionally runs a dedicated **per-RFC compliance pass**: one RFC at a time against the `docs/rfc/` mirror (never from memory), every code claim carrying its section number, RFC-mandated behaviours live-verified (§4.2) — not a grep over RFC keywords, a read of each RFC's normative sections against the code that claims them.
 Phase 3: synthesis ranking → Sprint batches of fixes → **adversarial re-check** (read diffs commit by commit, specifically hunting "regressions introduced by the fixes themselves" — wrap up only after two consecutive re-checks with no new findings). Every audit closes with a narrow **pattern-class tail sweep** for the P3 long tail — modes: dead guards (a condition an earlier return already covers), expensive-work-before-shape-validation, side-effect-before-validation — each finding must cite file:line evidence or it is dropped.
 
@@ -39,6 +61,12 @@ The highest-yield entry points among the 20 audit dimensions (the grep command i
 | Lagging Go features | `go fix ./...`; `errors.As`→`errors.AsType[T]`, hand-written reverse loops→`slices.Backward` |
 | Comment style | dates/audit numbers/pprof war stories/`previously` narration must not appear (present-tense constraint) |
 | Flowchart coverage | new features/protocols/middleware must sync `docs/flowcharts.md` (mermaid renderable) |
+| Strict decoding | `grep -rn 'UnmarshalJSON\|json.Unmarshal' config/` — every custom unmarshaler re-applies `DisallowUnknownFields`; a typo'd `acl` / `relay.deny` key must fail startup |
+| Parsed security fields | for each parsed pin or option (`CertHashes`, `AlgoSignal`, `ECS`), grep the field's readers — parsed-then-dropped is HIGH |
+| Response ↔ question echo | every line passes `transport.MatchQuestion` (one boundary in `transport/execute.go`); a new `Exchange` implementation registers through it, not beside it |
+| Resource caps | every listener literal: stream cap, header-byte cap, header/body timeout, goroutine semaphore, per-source state; caps must compose (a keepalive must not defeat the idle timeout) |
+| Default-config liveness | a gate keyed on an input shape (e.g. "no ECS option") is dead under the default configuration — exercise each feature through the default configuration, not only through hand-built inputs |
+| Binary parsers | a fuzz target per parser with a consumer-visible round-trip property (§4.6) |
 
 ## 3. Fix process
 
@@ -105,6 +133,41 @@ Deterministic injection test rig (`docs/poc/interception`): scripted upstream in
 ### 4.4 pprof forensics
 
 allocs diff (sample once before and once after load, `-base` attribution in B/query) → CPU profile (healthy cache-hit path syscall/netpoll>90%, application stack in single digits) → goroutineleak must be empty → two load-test runs with exactly matching memory. **Platform wall**: macOS loopback ~10⁵ qps hits the datagram stack wall — cross-machine QPS comparisons are invalid; what's comparable is allocations and CPU/query. For suspicious phenomena run discriminating experiments before attributing (swap pool implementation, tune GOGC, Little's-law check of QPS-vs-worker).
+
+### 4.5 Supply chain gate
+
+```sh
+govulncheck ./...        # zero reachable vulnerabilities (the standard library included — most hits clear with a Go patch release)
+go mod verify
+go version -m zjdns      # build provenance before quoting a benchmark or a load-test row
+```
+
+- Direct dependencies float weekly (`sh scripts/update-deps.sh`); a float commits on its own with build + test green, never inside an audit batch.
+- A patched fork (`third_party/patches/`) is pinned by a patch test that fails the moment upstream drifts past the hunk; the replace directory is materialised by script, never hand-edited.
+- A new direct dependency needs a question first (stdlib or an existing dependency cannot do it), a licence compatible with the project's, a minimal imported API surface, and a property test at the boundary where its output enters a security context.
+- Transitive churn is read, not ignored: a dependency moving its helpers into a new module changes the graph the next audit reviews.
+
+### 4.6 Parser fuzz gate
+
+Every binary parser has a `Fuzz*` target (the list lives in AGENTS.md "Key Docs"). The property is **consumer-visible**: parse → re-encode → re-parse must agree on what a consumer reads (dial address, URL, TLS identity, pin set), not merely on raw struct fields.
+
+- Run each target before closing: `go test -run '^$' -fuzz '^<Name>$' -fuzztime 60s ./<pkg>/`.
+- A failing input stays under `testdata/fuzz/<Name>/` as a regression seed that plain `go test` replays; the fix's test names the rule it enforces (RFC or draft section).
+- A parser that accepts bytes a downstream splices into a security context (a hostname that becomes a TLS identity, an address that becomes a dial target) is HIGH even when nothing crashes.
+
+### 4.7 Secure-defaults review
+
+| Control | Expected default | Check |
+|------|------|------|
+| Unknown config key | Hard error at every nesting level | `decodeStrict` inside every custom `UnmarshalJSON` |
+| Recursive upstream | `dnssec_enforce: true` — fail-closed | `config.NewDefaultServerConfig` |
+| Relay destination | Public unicast, port 443; §10.3 and private ranges refused; opening up is an explicit, visible allow entry | `RelayPolicy.Compile`: posture vs the explicit allow set |
+| Proxy construction failure | Fail-closed dialer — never a nil dialer that dials direct | `proxy.UnavailableDialer` |
+| Upstream ECS echo mismatch | Response dropped (SERVFAIL), never cached | `VerifyECSResponse` on the miss path and in the write funnel |
+| Destructive CH endpoints | Loopback-only; every advertised name has a registry entry | `server/chaos_wiring_test.go` |
+| Listener admission | Goroutine cap, stream cap, header-byte cap, header/body timeouts on every listener reachable without authentication | `config/defaults*.go` |
+| Certificate verification | `skip_tls_verify` only under the `opportunistic` profile (RFC 8310 §5); stamp pins enforced even then | `config/validate_upstream.go`, `transport.VerifyCertPins` |
+| Key-bearing files | Group/other-readable → Warn (skipped on Windows, where the bits are meaningless) | `warnInsecurePerm` |
 
 ## 5. Root-cause patterns (backfilled across audits — check against them before fixing)
 
@@ -188,7 +251,7 @@ allocs diff (sample once before and once after load, `-base` attribution in B/qu
 | **Platform-semantics intuition in lifecycle code** | The relay socket pool's release drain read with a past deadline believing "pending data is returned before the timeout" — Go's poller rejects an expired-deadline read in `prepareRead` BEFORE the kernel recvfrom, so the drain was dead code and stale datagrams rode into the next borrower; the invariant comment stated the opposite of reality and no test exercised the pool | drain non-blocking fds with `RawConn.Read` + `Recvfrom` (EWOULDBLOCK = dry, zero wait) instead of deadline games; every pool type gets a queue-stuffing test pinning its core invariant; platform-behavior claims in comments cite the mechanism (poller ordering), not the intention |
 | **Side-path learning bypasses the corroboration gate** | hopguard's silence-confirm feed gates (`candidates==1`/`packets==1`) and — the one that survived all gate tightening — the hopguard-only single-read path (DNSKEY/NS sub-queries) fed TTLs unconditionally: Validate passes everything during learning, so every injected datagram arriving on a non-collect path taught the baseline its TTL. The poisoned baseline then fast-accepted forged TTLs for its lifetime ("8 samples, 2 TTLs" at learning → armed 2-trusted → "fast-accept (EDNS, TTL trusted)"); 8/12 leaks under sparse traffic reproduced only on long-running instances | every path that teaches a learned baseline needs the same corroboration rule: enumerate ALL Feed call sites (grep `.Feed(`) when touching a baseline-learned defense; a path that skips the collect discipline must only calibrate once armed (Validate-gated); live-verify with a real injection rig against a LONG-RUNNING instance — fresh-instance tests pass even with the bug present |
 | **Environment state poisons the repro itself** | Three "repro failed" attempts were actually the rig/instance matrix lying: a scratch-copy `go run` without go.mod, a background script's `cd` not reaching the backgrounded command, and — twice — a stale instance still holding the test port so the "fresh debug instance" never started and the queries hit the old binary (one "fresh instance clean" verdict was false for exactly this reason) | before any live repro: `pkill` every instance binary, `lsof` the ports, assert the new process owns them (start the instance INSIDE the repro script after the cleanup, verify its log has the startup banner); treat "no output" from a live test as an environment failure first, not a behavior |
-| **RFC MUST gates on the write path, not the read path** | The RFC 7871 §7.2.1 ECS echo verification ran only where the QueryContext existed (miss path); the four background cache writers (prefetch, stale refresh, MQTYPE merge, TC drain) reached `StoreIfCacheable` without one and cached echoes the miss path classified as spoofed — the poison gate exempted every path that carried no qctx | sink RFC MUST checks into the single funnel the callers already share (`StoreIfCacheable` owned `ecsOpt` all along) instead of guarding each call site; when a check needs a parameter some callers lack, re-derive it from what they already pass |
+| **RFC MUST gates on the write path, not the read path** | The RFC 7871 §7.3 ECS echo verification ran only where the QueryContext existed (miss path); the four background cache writers (prefetch, stale refresh, MQTYPE merge, TC drain) reached `StoreIfCacheable` without one and cached echoes the miss path classified as spoofed — the poison gate exempted every path that carried no qctx | sink RFC MUST checks into the single funnel the callers already share (`StoreIfCacheable` owned `ecsOpt` all along) instead of guarding each call site; when a check needs a parameter some callers lack, re-derive it from what they already pass |
 | **Constructor validation order** | Expensive work (hex decode, key derivation, disk restore, window minting) ran before the cheap shape checks (empty strings, enum legality, port defaults) — one invalid enum paid for all of it; a guard wrapped in a condition an earlier return already made dead; a publish step staged before a fallible setup that could return | constructor order: config shape → derivation → state staging → publish; audit every constructor for guards an earlier return already covers and for side effects a later failure can't unwind; the red test is error **precedence** — combine two invalid parameters, assert which error wins |
 | **Package-init reads of runtime-overridable config** | A package-level var froze `config.DefaultProjectName` before main applied the ldflags override — the CHAOS loopback gate held the compile-time brand while the served endpoints carried the new one, making cache.flush / key-reset remotely invokable on rebranded binaries | Build such sets lazily per instance (sync.Once at first use / constructor time, never at package init); derive gate and served endpoints from ONE shared config list; a wiring test enumerates the list against both sides | `grep -rn '^var .*config\.Default' --include="*.go"` flags every init-time reader of an overridable var |
 | **Promotion paths must re-derive wire-carried metadata** | The spill warm-up and getFromSpill rebuilt cacheEntry without the scope field; the serve-tolerance gate reads the FIELD while the BLOB carried the truth — every promoted entry recorded scope 0 (never blocks) and a §7.3.1 case-3 answer leaked across subnets after one eviction cycle | When a struct carries both fields and encoded bytes, every constructor (Set, warm-up, promotion) populates the fields through the SAME decoder helper; enumerate a struct's constructors whenever adding a field | |
@@ -199,6 +262,23 @@ allocs diff (sample once before and once after load, `-base` attribution in B/qu
 | **Clock-victim nondeterminism in eviction tests** | A red test asserting WHICH entry a bounded cache evicted passed vacuously — the clock-sweep victim was never the entry under test, so both assertions observed the resident copy | Deterministic capacity (Mem=1) when a test depends on the victim, or assert the property (the scoped answer stays blocked) instead of the victim identity | |
 | **Error-branch tests need a variable seam** | `isSelf` failed open on `net.InterfaceAddrs()` error while holding a usable snapshot — the branch was unreachable from tests without a failing syscall, so no test had ever exercised it | A package-level `var interfaceAddrs = net.InterfaceAddrs` seam (not a constructor parameter) makes syscall-failure branches injectable; production callers unchanged | |
 | **Leak attribution stalls on paper** | A multi-path defense state machine has look-alike Feed sites; desk reasoning cannot pick which one is live, and theory loops while the running rig holds the answer | tag every call site with a distinct marker (`FEED-A`… debug logs), run the injection rig, the first marker present inside the leak window names the source; delete the markers in the fix commit |
+| **Cache key not self-delimiting** | A spilled cache key split the qname at the first NUL and did not require full consumption — a crafted state file promoted an entry under ANOTHER name | Length-prefix every variable field of a binary key; decoding must consume exactly the buffer; an in-band terminator is an aliasing bug |
+| **Parsed security field dropped** | Stamp certificate hashes were parsed and never read — a pinned upstream silently fell back to plain WebPKI | For every parsed pin or option, grep the field's readers; parsed-without-enforcement is HIGH |
+| **Authenticated transport ≠ authenticated answer** | Encrypted lines skipped the question-echo check the plain lines ran; a wrong-question response on a pooled connection was served | One boundary check every line passes (`transport/execute.go`); a new line registers through it |
+| **Skip counted as pass** | Cross-zone RRsets were skipped without verification yet counted as validated | Anything the validator does not check must clear the validated mark; an insecure RRset must not hide a bogus one |
+| **Under-folded dedup key** | singleflight folded DO and CD into one bool — a follower received a response masked for another flag setting | The key carries every input that shapes the response bytes or the verdict |
+| **Query ID left to a library** | One query path never set the message ID (0 on the wire on non-pooled paths) | One query builder sets the random ID; a wire-level test reads it back |
+| **Rescue path inherits a spent budget** | The udp→tcp fallback reused the exhausted deadline and never ran | A fallback gets a fresh context budget |
+| **Nil dialer means direct** | A proxy that failed to construct produced a nil dialer and every transport dialed direct | Fail-closed placeholder (`proxy.UnavailableDialer`); a nil capability that silently widens access is HIGH |
+| **Library-default resource caps** | QUIC uni-stream limit 65535, 1 MiB headers, unbounded POST read, a keepalive defeating the idle timeout, unbounded per-source handshake state | Each listener states its admission caps explicitly; caps compose (keepalive ≤ idle timeout) |
+| **Coarse clock for a duration** | Start and elapsed both read a once-per-second clock — average latency read 0 or 1000 ms | `log.NowUnix` for timestamps only; durations from a monotonic clock |
+| **Enum grows, histogram doesn't** | A new result class and new protocol labels had no bucket — their traffic counted in the total only | Adding an enum value extends every histogram that enumerates it; a test asserts every label has a bucket |
+| **Test pinned the defect** | A conformance test asserted the current output (a path-form URI template expanding to literal variable names; RFC 6975 relayed only when validation was off) | Expectations derive from the RFC text, never from observed output; a test named after a section cites it |
+| **RFC section citation drift** | Correct behaviour pinned to the wrong section (§7.2.1 for the §7.3 echo rule), a MUST left out because its neighbouring MUST NOT was over-applied (RFC 6975), EDE 12 where the RFC says 27 | The per-RFC pass reads the normative text from `docs/rfc/`, never the code comment |
+| **Encoder/parser asymmetry** | The encoder emitted unbracketed IPv6 its own parser rejects, and moved a port onto an invented provider name that became a certificate identity on re-encoding | Round-trip fuzz on consumer-visible projections; the encoder never synthesizes a field that is a security identity |
+| **Untrusted length drives allocation** | A corrupt state-file header's block count sized a slice before any bound check | Bound a length by its container before `make`; exact-shape parsers (defined versions only, no trailing bytes) |
+| **Mechanical refactor lands partially** | A file-split tool re-printed declarations one by one and dropped every comment that is not a doc comment — ≈300 lines of body comments and RFC citations across five files vanished with a green build and a green suite; only the lost `//nolint` directives ever surfaced, as lint errors. The same tool dropped import aliases, a global `sed` rename mangled a neighbouring identifier, and `xargs` ate Windows backslash paths so `gofmt`/`sed` silently touched nothing | A mechanical refactor is measured, not assumed: comment-line count per file group against HEAD must not drop, identifier count before and after, compile + lint immediately after each step; review a rename diff for substring hits |
+| **Constant measured on one platform, asserted on all** | An allocation test hard-coded a floor measured on macOS (1 per read); on Linux the library call itself allocates 2, so the test had never been green there — and CI builds images without running tests, so nobody saw it. The same blind spot hid a Unix-only test file that did not compile (a missing import) | Measure the floor inside the test (`testing.AllocsPerRun` on the library call) and assert the relation, never an absolute; every round runs `GOOS=linux go vet ./...` and the static test binaries on a Linux kernel (§6) |
 
 ## 6. Environment trap checklist
 
@@ -211,9 +291,30 @@ allocs diff (sample once before and once after load, `-base` attribution in B/qu
 - **Test rigs/fixtures are also audit targets**: under DO=1 a rig real-answer pack failure once invalidated the whole defense matrix (fake NO RESPONSE); forged packets must explicitly control the OPT/DO bits.
 - **External helpers go stale**: third-party test tools referenced by docs (e.g. the go-socks5 cmd package) get deleted upstream — vendor dependent test tools into the repo (docs/debug/socks5srv precedent).
 - **RFC probe lessons**: extended RCODE lives in the high byte of the response OPT TTL (reading only the low 4 bits of the header misjudges BADVERS as NOERROR); hand-built DNS packets' ARCOUNT must match the additional section; EDNS TTL layout = ext-rcode(31..24) | version(23..16) | DO(15) | Z(14..0).
+- **Git Bash `xargs` eats backslash paths**: `grep -rl` / `gofmt -l` print `server\handler\x.go`; `| xargs sed` / `xargs gofmt` then match nothing and exit 0 — use `find … -print0 | xargs -0`, or pass a directory.
+- **`sed 'A,Bp'` without `-n` prints the range twice** (every line once, the range again) — a file assembled from such output interleaves duplicates.
+- **Console encoding mangles UTF-8**: Chinese text prints as mojibake while the file is fine — read and write non-ASCII docs through file tools, never judge content from console output.
+- **POSIX-only files never compile on a Windows dev box** (`//go:build unix`): `go test`, `golangci-lint` and `gofmt -l` through the formatter all skip them, so a missing import or a wrong alias sits undetected until a Linux build. Gate: `GOOS=linux GOARCH=arm64 go vet ./...` (plus darwin once) every round.
+- **Run the Unix tests without a Linux toolchain**: `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -o <out>/<pkg>.test <pkg>` for every tested package, then execute each binary from its package directory inside WSL (`/mnt/c/...`) so relative `testdata/` paths resolve — the binaries are static, the distro needs no Go. Call `wsl.exe` with `MSYS_NO_PATHCONV=1`, or Git Bash rewrites `/mnt/c/...` into `C:/Program Files/Git/mnt/c/...`. Wrap each run in `timeout`: a read on an empty socket blocks forever (the poller waits for readability).
+- **Git Bash `wsl.exe` path rewriting**: any `/mnt/...` argument is converted to a Windows path unless `MSYS_NO_PATHCONV=1` is set.
 
 ## 7. Closing loop
 
-1. Fixes → full tests + lint zero warnings → bench baseline comparison (§4.1) → E2E gate (§4.2).
-2. Adversarial re-check with no new findings → refresh `docs/benchmark/benchmark-baseline.txt` and `loadtest-baseline.txt` → land new root-cause patterns in §5 → flowchart sync (`docs/flowcharts.md`) → AGENTS.md consistency check against code.
+1. Fixes → full tests + lint zero warnings → bench baseline comparison (§4.1) → E2E gate (§4.2) → fuzz targets (§4.6) → `govulncheck` (§4.5).
+2. Adversarial re-check with no new findings → refresh `docs/benchmark/benchmark-baseline.txt` and `loadtest-baseline.txt` → land new root-cause patterns in §5 → flowchart sync (`docs/flowcharts.md`) → AGENTS.md consistency check against code (every backticked file path and identifier resolves).
 3. Commit style: conventional granularity (`fix:`/`perf:`/`docs:`…), one commit per class of fix, docs separate from code; keep only one Co-authored-by line.
+
+## 8. Deliberate non-goals (do not re-raise as findings)
+
+Each item was decided with a reason; re-open it only with new evidence (an upstream API appears, an RFC changes).
+
+| Non-goal | Reason |
+|------|------|
+| DTLS idle close sends close_notify, not the fatal alert of RFC 8094 §3 | pion/dtls exposes no fatal-alert send; both alerts end the client session — recorded in the guideline deviation table |
+| RFC 5011 trust-anchor rollover, RFC 9567 error reporting, RFC 7958 §5 detached signatures | Static root anchors + REVOKE check today; optional or out of proportion to the risk — `docs/rfc/guideline.md` marks them ⚠️ |
+| A compat shim for a renamed config key, or a reader for an old on-disk format | Policy: strict decoding, single-version formats; a rename lands in the README "配置键变更" table and the old key fails loudly |
+| `infourl` as the one JSON key that is neither snake_case nor `proto` | The RFC 9606 SvcParam name, kept verbatim |
+| Per-IP rate limits or connection limiters, Prometheus/REST endpoints, RR shuffling, fastest-IP selection, plugin DSL | Anti-patterns or out of scope (AGENTS.md "Anti-patterns"); the explicit `address_family` replaces fastest-IP |
+| QUIC / DTLS one-shot 8 KiB read buffer | Responses are bounded by the advertised EDNS size (≤ 4096) — not a defect |
+| `dnssec_chain.go` file name | It holds the DNSSEC chain walk — the name is accurate |
+| CI workflow and Dockerfile | Out of audit scope by owner decision (2026-12-16); CI findings are recorded, not fixed |

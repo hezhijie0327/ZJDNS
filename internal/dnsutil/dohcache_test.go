@@ -37,13 +37,19 @@ func TestDOHCacheControl(t *testing.T) {
 		{"all zero", &dns.Msg{Answer: []dns.RR{
 			&dns.A{Hdr: dns.Header{Name: "a.example.com.", Class: dns.ClassINET, TTL: 0}},
 		}}, "max-age=0"},
-		// Empty Answer (NXDOMAIN/NODATA): RFC 2308 negative freshness from
-		// the Authority SOA MINIMUM field.
+		// Empty Answer (NXDOMAIN/NODATA): RFC 2308 §5 negative freshness =
+		// min(SOA TTL, SOA MINIMUM).
 		{"soa minimum", &dns.Msg{Ns: []dns.RR{
 			&dns.SOA{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 3600}, Minttl: 900},
 		}}, "max-age=900"},
 		{"soa minimum zero", &dns.Msg{Ns: []dns.RR{
 			&dns.SOA{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 3600}, Minttl: 0},
+		}}, "max-age=0"},
+		{"soa ttl below minimum", &dns.Msg{Ns: []dns.RR{
+			&dns.SOA{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 60}, Minttl: 900},
+		}}, "max-age=60"},
+		{"soa ttl zero", &dns.Msg{Ns: []dns.RR{
+			&dns.SOA{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 0}, Minttl: 900},
 		}}, "max-age=0"},
 	}
 	for _, tc := range tests {

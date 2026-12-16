@@ -12,7 +12,10 @@
 // concurrent queries does not serialise on a single mutex — the counter path
 // is the per-query stats hot path.
 //
-// Inc is O(1) amortized; the O(N) minimum-scan eviction runs only on overflow.
+// Inc is O(1).  On overflow one O(N) scan evicts a batch (1/16 of the
+// shard) of the lowest-count entries, so a flood of one-off keys costs one
+// scan per batch of newcomers rather than one per newcomer; when every
+// count is distinct the batch is a single entry and the scan repeats.
 // TopN sorts on demand (O(N log N)) — it is for periodic/administrative reads,
 // not the hot path.
 package topk
@@ -44,7 +47,7 @@ type shard[K comparable] struct {
 // The zero value is not usable; use New to create one.
 type Map[K comparable] struct {
 	shards  [shardCount]shard[K]
-	hashKey func(K) uint64 // nil for non-string keys → all traffic on shard 0
+	hashKey func(K) uint64 // nil for non-string keys → a single shard
 }
 
 // defaultCapacity is applied when New receives a capacity <= 0.
@@ -56,25 +59,30 @@ const defaultCapacity = 1000
 // map (lowest-count eviction per shard).
 const shardCount = 16
 
+// evictBatchDivisor sets the overflow batch: one scan drops
+// capacity/evictBatchDivisor lowest-count entries of the shard.
+const evictBatchDivisor = 16
+
 // New creates a Map that retains at most capacity entries, evicting the
 // lowest-count entry when full. A capacity <= 0 applies the package default.
-// Capacities below shardCount degenerate to a single shard so the bound stays
-// exact (sharding rounds per-shard capacity up).
+// Only string keys shard, and only from shardCount upward: a key type the
+// map cannot hash would land on one shard, and sharding rounds the
+// per-shard capacity up — either would shrink the bound below capacity.
+// Everything else runs on a single shard holding the whole budget.
 func New[K comparable](capacity int) *Map[K] {
 	if capacity <= 0 {
 		capacity = defaultCapacity
 	}
-	sharded := capacity >= shardCount
+	m := &Map[K]{}
+	sharded := false
+	if _, isString := any(*new(K)).(string); isString && capacity >= shardCount {
+		seed := maphash.MakeSeed()
+		m.hashKey = func(k K) uint64 { return maphash.String(seed, any(k).(string)) } //nolint:forcetypeassert // guarded by isString above
+		sharded = true
+	}
 	perShard := capacity
 	if sharded {
 		perShard = capacity/shardCount + 1
-	}
-	m := &Map[K]{}
-	if sharded {
-		if _, isString := any(*new(K)).(string); isString {
-			seed := maphash.MakeSeed()
-			m.hashKey = func(k K) uint64 { return maphash.String(seed, any(k).(string)) } //nolint:forcetypeassert // guarded by isString above
-		}
 	}
 	for i := range m.shards {
 		if sharded || i == 0 {
@@ -112,20 +120,27 @@ func (m *Map[K]) Inc(key K) {
 	s.mu.Unlock()
 }
 
-// evictMinLocked removes the entry with the lowest count. Caller holds s.mu.
+// evictMinLocked removes, in one pass, a batch of entries sharing the
+// shard's lowest count (capacity/evictBatchDivisor, at least one).  One pass
+// serves the next batch of newcomers: under a flood of one-off keys — every
+// entry at the same count — a full shard spends one O(N) scan per batch
+// instead of one per key.  Caller holds s.mu.
 func (m *Map[K]) evictMinLocked(s *shard[K]) {
-	var minKey K
-	var minCount uint64
-	first := true
-	for k, c := range s.m {
-		if first || c < minCount {
-			minKey, minCount = k, c
-			first = false
-		}
+	minCount := ^uint64(0)
+	for _, c := range s.m {
+		minCount = min(minCount, c)
 	}
-	if !first {
-		delete(s.m, minKey)
+	batch := max(s.capacity/evictBatchDivisor, 1)
+	for k, c := range s.m {
+		if c != minCount {
+			continue
+		}
+		delete(s.m, k)
 		s.n.Add(-1)
+		batch--
+		if batch == 0 {
+			return
+		}
 	}
 }
 

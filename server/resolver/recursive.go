@@ -397,7 +397,7 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 				if chain.levelValidationFailed {
 					warmEDE = dns.ExtendedErrorDNSBogus
 				}
-				r.resolver.warmFromMQResponse(response, queryQuestion.Name, queryQuestion.Qclass, mqr, ecsResponse, cryptoValidated, warmEDE, chain.adSuppressed)
+				r.resolver.warmFromMQResponse(response, queryQuestion.Name, queryQuestion.Qclass, mqr, ecs, ecsResponse, cryptoValidated, warmEDE, chain.adSuppressed)
 				response.Answer = stripMQBundled(response.Answer, mqr.Types)
 				// The strip mutates the answer the level-gate verdict was
 				// computed over — drop the memo so processAnswerWithDNSSEC
@@ -426,7 +426,7 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 			continue
 		}
 
-		if termRes := r.processAnswerWithDNSSEC(ctx, response, nameservers, question, currentDomain, ecs, forceTCP, chain, &validated, ecsResponse, depth); termRes != nil {
+		if termRes := r.processAnswerWithDNSSEC(ctx, response, nameservers, question, currentDomain, ecs, forceTCP, poisonSeen, chain, &validated, ecsResponse, depth); termRes != nil {
 			return *termRes
 		}
 
@@ -450,7 +450,7 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 		apexCut := qnameMinimise && !strings.EqualFold(queryQuestion.Name, qname) &&
 			isApexSOANODATA(response, queryQuestion.Name)
 
-		bestMatch, bestNSRecords, cont, termRes := r.collectBestNSMatch(response, currentDomain, normalizedQname, queryQuestion.Name, qname, qnameMinimise, validated, ecsResponse, chain)
+		bestMatch, bestNSRecords, cont, termRes := r.collectBestNSMatch(response, currentDomain, normalizedQname, queryQuestion.Name, qname, qnameMinimise, validated, poisonSeen, ecsResponse, chain)
 		if termRes != nil {
 			if compactRestored {
 				termRes.CompactRestored = true
@@ -477,7 +477,11 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 			}
 			continue
 		}
-		if termRes := r.checkLameDelegation(response, currentDomain, bestMatch, validated, ecsResponse, chain); termRes != nil {
+		if termRes := r.checkLameDelegation(response, currentDomain, bestMatch, validated, poisonSeen, ecsResponse, chain); termRes != nil {
+			if compactRestored {
+				termRes.CompactRestored = true
+			}
+			termRes.DenialProof = denialProof
 			return *termRes
 		}
 

@@ -78,17 +78,7 @@ func (s *Server) HandleDOQFromPacketConn(pc net.PacketConn) error {
 	quicTLSConfig := s.QUICTLSConfig().Clone()
 	quicTLSConfig.NextProtos = config.NextProtoDOQ
 
-	quicConfig := &quic.Config{
-		MaxIdleTimeout:        config.DefaultQUICServerIdleTimeout,
-		MaxIncomingStreams:    config.DefaultMaxIncomingStreams,
-		MaxIncomingUniStreams: config.DefaultMaxIncomingStreams,
-		Allow0RTT:             true,
-		EnableDatagrams:       true,
-		KeepAlivePeriod:       config.DefaultQUICKeepAlive,
-		// Same as the standalone DoQ config: credit released by the stream
-		// handler wrapper — churn cannot outrun MaxIncomingStreams.
-		RequireStreamCreditRelease: true,
-	}
+	quicConfig := doqQUICConfig(config.DefaultQUICServerIdleTimeout)
 
 	listener, err := transport.ListenEarly(quicTLSConfig, quicConfig)
 	if err != nil {
@@ -124,20 +114,14 @@ func (s *Server) HandleHTTP3FromPacketConn(pc net.PacketConn) error {
 	tlsConfig := s.QUICTLSConfig().Clone()
 	tlsConfig.NextProtos = config.NextProtoDOH3
 
-	quicConfig := &quic.Config{
-		MaxIdleTimeout:        config.DefaultQUICServerIdleTimeout,
-		MaxIncomingStreams:    config.DefaultHTTP3MaxIncomingStreams,
-		MaxIncomingUniStreams: config.DefaultHTTP3MaxIncomingStreams,
-		Allow0RTT:             true,
-		KeepAlivePeriod:       config.DefaultQUICKeepAlive,
-	}
+	quicConfig := h3QUICConfig(config.DefaultQUICServerIdleTimeout)
 
 	s.listenerMu.Lock()
 	if s.h3Server == nil {
 		// Same stream bounds and HTTP-layer idle timeout as the standalone
 		// path — a shared-port client could otherwise open 64k streams per
 		// connection.
-		s.h3Server = &http3.Server{Handler: s.h3Handler, IdleTimeout: config.DefaultQUICServerIdleTimeout}
+		s.h3Server = &http3.Server{Handler: s.h3Handler, IdleTimeout: config.DefaultQUICServerIdleTimeout, MaxHeaderBytes: config.DefaultHTTPMaxHeaderBytes}
 	}
 	s.listenerMu.Unlock()
 
@@ -234,7 +218,7 @@ func (s *Server) displayCertificateInfo(cert *eTLS.Certificate) {
 		return
 	}
 
-	log.Infof("TLS: certificate | subject=%s, issuer=%s, valid=%s -> %s, algorithm=%s",
+	log.Infof("TLS: certificate loaded: %s issued by %s, valid %s to %s (%s)",
 		x509Cert.Subject.CommonName,
 		x509Cert.Issuer.String(),
 		x509Cert.NotBefore.Format(time.DateOnly),

@@ -1,20 +1,20 @@
 # ZJDNS
 
-[![Version](https://img.shields.io/badge/Version-7.0.0-informational)](https://github.com/hezhijie0327/ZJDNS/releases)
+[![Version](https://img.shields.io/badge/Version-8.0.0-informational)](https://github.com/hezhijie0327/ZJDNS/releases)
 [![License](https://img.shields.io/badge/License-Apache%202.0--Commons%20Clause-blue)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go)](https://go.dev/)
 
-高性能递归 DNS 服务器：完整 DNSSEC 信任链、五层防污染、全协议加密传输（DoT / DoQ / DoH / DoH3 / DTLS / DNSCrypt / TLCP / DTLCP）、oDoH 匿名查询与匿名 DNSCrypt 中继。Go 1.27 实现，纯 Go 交叉编译（`CGO_ENABLED=0`），KTLS 内核卸载。
+高性能递归 DNS 服务器：完整 DNSSEC 信任链、五层防污染、全协议加密传输（DoT / DoQ / DoH / DoH3 / DTLS / DNSCrypt / TLCP / DTLCP）、ODoH 匿名查询与匿名 DNSCrypt 中继。Go 1.27 实现，纯 Go 交叉编译（`CGO_ENABLED=0`），KTLS 内核卸载。
 
-- 协议栈：Plain DNS / DoT / DoQ / DoH / DoH3 / oDoH / DTLS / DNSCrypt（含 PQ）/ TLCP / DTLCP，支持同一端口多协议共享
-- 关键链接：工程契约与架构见 [AGENTS.md](AGENTS.md)，文档导航见 [docs/README.md](docs/README.md)，完整配置示例见 [config.example.json](config.example.json)，RFC 合规逐条清单见 [docs/rfc/guideline.md](docs/rfc/guideline.md)（117 条目 / 87 条完整合规）
+- 协议栈：Plain DNS / DoT / DoQ / DoH / DoH3 / ODoH / DTLS / DNSCrypt（含 PQ）/ TLCP / DTLCP，支持同一端口多协议共享
+- 关键链接：工程契约与架构见 [AGENTS.md](AGENTS.md)，文档导航见 [docs/README.md](docs/README.md)，完整配置示例见 [config.example.json](config.example.json)，RFC 合规逐条清单见 [docs/rfc/guideline.md](docs/rfc/guideline.md)（128 条目 / 95 条完整合规）
 
 ## 特性
 
 ### DNS 解析
 
 - **递归解析**：从根服务器逐级走到权威服务器；QNAME 最小化（[RFC 9156](docs/rfc/rfc9156.txt)）；zone-cut 委派缓存（NS + DS）让子域查询跳过已知层级；CNAME 链循环检测与 [DNAME](docs/rfc/rfc6672.txt) 子树重定向；glue 仅作地址提示、可信 NS 地址由独立解析写入（[RFC 9471](docs/rfc/rfc9471.txt)）
-- **上游转发**：多上游并发查询、首胜策略；`fallback` 兜底上游仅在主上游超时或全失败后采纳；同 key 并发 miss 合并为一次上游查询
+- **上游转发**：多上游并发查询、首胜策略；`fallback` 兜底上游仅在主上游超时或全失败后采纳；同 key 并发 miss 合并为一次上游查询；**上游失败熔断**——连续 3 次失败的上游冷却 10s，期间只在无健康主上游时才重试，一次成功即恢复
 - **失败负缓存**（[RFC 9520](docs/rfc/rfc9520.txt)）：SERVFAIL / DNSSEC 验证失败按 5s 起指数退避缓存（封顶 5min），命中不发出任何上游查询；客户端取消与策略拒绝不缓存
 - **负缓存**（[RFC 2308](docs/rfc/rfc2308.txt)）：NXDOMAIN/NODATA 按 min(SOA MINIMUM, SOA TTL) 缓存；**NXDOMAIN 子树切割**（[RFC 8020](docs/rfc/rfc8020.txt)）——已否认名字的后代查询直接本地 NXDOMAIN
 - **Aggressive NSEC**（[RFC 8198](docs/rfc/rfc8198.txt) / [RFC 9276](docs/rfc/rfc9276.txt)）：验证过的 NSEC/NSEC3 区间索引用于本地合成 NXDOMAIN/NODATA 与通配符展开应答（[RFC 9077](docs/rfc/rfc9077.txt) TTL 语义），Opt-Out 区间不合成；`features.cache.aggressive_nsec` 默认开启
@@ -33,7 +33,7 @@
 | DoQ | 853 | QUIC（每流一查询，ID=0） | [RFC 9250](docs/rfc/rfc9250.txt) |
 | DoH | 443 | HTTP/2 + `Cache-Control` 双向缓存 | [RFC 8484](docs/rfc/rfc8484.txt) |
 | DoH3 | 443 | HTTP/3 | [RFC 9114](docs/rfc/rfc9114.txt) |
-| oDoH | 443 | HTTP/2 / HTTP/3 / TLCP + HPKE | [RFC 9230](docs/rfc/rfc9230.txt) |
+| ODoH | 443 | HTTP/2 / HTTP/3 / TLCP + HPKE | [RFC 9230](docs/rfc/rfc9230.txt) |
 | DNSCrypt | 443 | UDP / TCP + PQ KEM（X-Wing） | [draft-denis-dprive-dnscrypt](docs/rfc/draft-denis-dprive-dnscrypt.txt) |
 | TLCP DoT | 853 | TCP + SM2/SM3/SM4 | GB/T 38636-2020 |
 | TLCP DoH | 443 | HTTP + SM2/SM3/SM4 | GB/T 38636-2020 |
@@ -41,7 +41,7 @@
 | DTLCP | 853 | UDP + SM2/SM3/SM4 | GM/T 0128-2023 |
 
 - **端口共享**：同一端口多协议复用（如 TCP 443 = DoH + DoH-TLCP + DNSCrypt，UDP 853 = DoQ + DTLS + DTLCP），全部端口可配；合法共享组合静态判定，非法组合在配置校验时拒绝
-- **rider 挂载**：oDoH 与匿名 DNSCrypt relay 以 `riders[]` 显式挂载到宿主监听（`https` / `http3` / `http-tlcp` / `dnscrypt`），各站点独立控制启停与策略
+- **rider 挂载**：ODoH 与匿名 DNSCrypt relay 以 `riders[]` 显式挂载到宿主监听（`https` / `http3` / `http-tlcp` / `dnscrypt`），各站点独立控制启停与策略
 - **TLS 特性**：TLS 1.3（[RFC 8446](docs/rfc/rfc8446.txt)）+ 国密 SM 套件（[RFC 8998](docs/rfc/rfc8998.txt)，标准客户端不受影响）；证书压缩 zlib/brotli/zstd（[RFC 8879](docs/rfc/rfc8879.txt)）；会话复用 / Ticket（[RFC 5077](docs/rfc/rfc5077.txt)）；KTLS 内核卸载（非 Linux 静默回退）
 - **TCP 管线化**（[RFC 7766](docs/rfc/rfc7766.txt)）：连接复用 + 管线化连接池；**TCP Keepalive**（[RFC 7828](docs/rfc/rfc7828.txt)）服务端协商 + 客户端空闲管理
 
@@ -52,15 +52,15 @@
 - **签名算法**：RSASHA256/512（[RFC 5702](docs/rfc/rfc5702.txt)）、ECDSA P-256（[RFC 6605](docs/rfc/rfc6605.txt)）、Ed25519 / Ed448（[RFC 8080](docs/rfc/rfc8080.txt)）、SM2SM3 算法 17（[RFC 9563](docs/rfc/rfc9563.txt) 配套 SM3 DS 摘要）、ML-DSA-44 后量子（[draft-westerbaan-dnssec-mldsa](docs/rfc/draft-westerbaan-dnssec-mldsa.txt)）
 - **否定证明**：NSEC / NSEC3（[RFC 5155](docs/rfc/rfc5155.txt)）——Opt-Out 证明有效但不置 AD；祖先委派排除、CNAME 位检查（[RFC 6840](docs/rfc/rfc6840.txt)）
 - **AD 位门控**（RFC 6840 §5.8）：仅客户端带 DO/AD 位时响应才置 AD；缓存按 DO 位分桶隔离（[RFC 3225](docs/rfc/rfc3225.txt)）
-- **算法协商透传**（[RFC 6975](docs/rfc/rfc6975.txt)）：客户端 DAU/DHU/N3U 选项按上游 `dnssec_enforce` 状态透传
+- **算法协商信号**（[RFC 6975](docs/rfc/rfc6975.txt)）：客户端 DAU/DHU/N3U 选项随查询携带——本地验证的解析发出其与验证器自身算法列表的并集（§4.2.1），非验证解析原样透传（§4.2.2）；从不自发添加，也不出现在应答中
 
 ### 隐私与匿名
 
-- **oDoH**（[RFC 9230](docs/rfc/rfc9230.txt)）：target / relay 双角色 + 三族上游客户端（`odoh` / `odoh3` / `odoh-tlcp`）；查询对 relay 与 target 均加密——target 只见 relay，relay 只见密文；目标密钥自动轮换，持旧配置的客户端平滑过渡
+- **ODoH**（[RFC 9230](docs/rfc/rfc9230.txt)）：target / relay 双角色 + 三族上游客户端（`odoh` / `odoh3` / `odoh-tlcp`）；查询对 relay 与 target 均加密——target 只见 relay，relay 只见密文；目标密钥自动轮换，持旧配置的客户端平滑过渡
 - **匿名 DNSCrypt relay**：转发加密查询——不解密、不缓存，带防放大校验；客户端经 `relay` 字段或两段式 stamp（`sdns://<relay>/<server>`）走中继
 - **DNS Cookie**（[RFC 7873](docs/rfc/rfc7873.txt) / [RFC 9018](docs/rfc/rfc9018.txt)）：SipHash-2-4 密码学校验 + 24h 自动轮换；anycast 多实例共享签名密钥；流式传输不回 BADCOOKIE
 - **EDNS Padding**（[RFC 7830](docs/rfc/rfc7830.txt) / [RFC 8467](docs/rfc/rfc8467.txt)）：查询 128 / 响应 468 块大小，支持客户端 `+nopadding` 退出
-- **ECS**（[RFC 7871](docs/rfc/rfc7871.txt)）：子网可配或 `"auto"` 检测；出站源前缀截断到 /24、/56；缓存按 ECS 前缀分桶；REFUSED 时剥除重试
+- **ECS**（[RFC 7871](docs/rfc/rfc7871.txt)）：子网可配或 `"auto"` 检测；出站源前缀截断到最大可缓存前缀（`ipv4_prefix`/`ipv6_prefix` 可配，默认 /24、/56）；缓存按 ECS 前缀分桶；REFUSED 时剥除重试
 - **SOCKS5 代理**：每上游可选（TCP CONNECT + UDP ASSOCIATE，[RFC 1928](docs/rfc/rfc1928.txt)），全协议池化
 - **TLS 隐私 Profile**：[RFC 8310](docs/rfc/rfc8310.txt) strict（默认）/ opportunistic
 
@@ -88,6 +88,8 @@
 - **ANY 最小响应**（[RFC 8482](docs/rfc/rfc8482.txt)）：HINFO 应答；AXFR/IXFR 拒绝（REFUSED + EDE 30）
 - **ACL + 客户端命名**：条目为 CIDR、裸 IP 或客户端名（allow 命中即豁免，allow 非空即白名单）；DoH 族走 `{endpoint}/{name}` 路径或 `{name}.{domain}` SNI，DoT/DoQ 族走 SNI——名字即凭证；拒绝回 REFUSED + EDE 18
 - **反代真实 IP**：`server.trusted_proxies` 圈定可信代理后才读 `CF-Connecting-IP` 等转发头
+- **上游身份钉扎**：`sdns://` 地址的证书哈希（[draft-denis-dns-stamps](docs/rfc/draft-denis-dns-stamps.txt) §6.2.1）在每个 TLS 栈的链校验之后强制核对，`skip_tls_verify` 下依然生效；provider name 钉到 stamp 地址与 bootstrap 列表，上游拨号不经系统解析器
+- **解析器 fuzz**：9 个 fuzz 目标（DNS Stamp、DNSCrypt 证书、spillfile、ODoH 报文与配置、DNS 名字解压、DNS 0x20 大小写随机化），记录在案的失败输入留作 `go test` 回归语料
 
 ## 快速开始
 
@@ -96,6 +98,7 @@ git clone https://github.com/hezhijie0327/ZJDNS && cd ZJDNS
 sh scripts/prepare-patches.sh        # 物化 eTLS/gotlcp 补丁目录（首次构建必须）
 go build -o zjdns ./cmd/zjdns
 
+./zjdns --check --config zjdns.json   # 只校验配置，不启动（任何错误退出码 1）
 ./zjdns                              # 默认配置 = 递归解析器（UDP/TCP 53）
 dig @127.0.0.1 example.com
 
@@ -123,22 +126,22 @@ go test -bench=. -short -benchmem ./...
   "riders": [ { "name": "odoh", "mode": "dual" } ] }
 ```
 
-oDoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）与匿名 DNSCrypt（`dnscrypt` listener 上的 `anonymized` rider，`mode: dual` 与解析并存 / `mode: relay` 纯 relay）共用同一 `relay{}` 目的策略，allow/deny 双列表与 ACL 同词同义：`ports: {allow, deny}`（端口或 `"1000-2000"` 范围）与 `addresses: {allow, deny}`（CIDR/IP）。**allow 恒优先**；两表均未命中时保持 fail-closed 默认（公网单播 + 仅 443）。语义细节见 [AGENTS.md](AGENTS.md)。
+ODoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）与匿名 DNSCrypt（`dnscrypt` listener 上的 `anonymized` rider，`mode: dual` 与解析并存 / `mode: relay` 纯 relay）共用同一 `relay{}` 目的策略，allow/deny 双列表与 ACL 同词同义：`ports: {allow, deny}`（端口或 `"1000-2000"` 范围）与 `addresses: {allow, deny}`（CIDR/IP）。**allow 恒优先**；两表均未命中时保持 fail-closed 默认（公网单播 + 仅 443）。语义细节见 [AGENTS.md](AGENTS.md)。
 
-### 上游（upstream[]）
+### 上游（upstreams[]）
 
 ```json
 { "address": "223.5.5.5:853", "proto": "tls", "server_name": "dns.alidns.com" }
 ```
 
-`proto`：`udp` `tcp` `tls` `quic` `https` `http3` `odoh` `odoh3` `odoh-tlcp` `dtls` `tlcp` `http-tlcp` `dtlcp` `dnscrypt` `dnscrypt-tcp` `recursive`；`sdns://` 地址自动推导协议。
+`proto`：`udp` `tcp` `tls` `quic` `https` `http3` `odoh` `odoh3` `odoh-tlcp` `dtls` `tlcp` `http-tlcp` `dtlcp` `dnscrypt` `dnscrypt-tcp` `recursive`；`sdns://` 地址自动推导协议、`server_name`、DNSCrypt 公钥与证书哈希，两段式 `sdns://<relay>/<target>` 同时填好 `relay`。
 
 | 字段 | 说明 |
 |------|------|
 | `server_name` | TLS SNI / DNSCrypt provider name（安全协议必填） |
 | `public_key` | DNSCrypt 公钥（hex；stamp 形式自动填充） |
-| `pqdnscrypt` / `ephemeral_keys` | PQ 严格模式（拒绝 Classical 回退）/ 每查询 X25519 前向安全（默认 `true`） |
-| `relay` | 上游 relay 跳：oDoH relay URI 模板（`{?targethost,targetpath}`）或匿名 DNSCrypt relay（`IP:port` / `host:port` / `sdns://` relay stamp）——两协议同名字段 |
+| `pq_dnscrypt` / `ephemeral_keys` | PQ 严格模式（拒绝 Classical 回退）/ 每查询 X25519 前向安全（默认 `true`） |
+| `relay` | 上游 relay 跳：ODoH relay URI 模板（`{?targethost,targetpath}`）或匿名 DNSCrypt relay（`IP:port` / `host:port` / `sdns://` relay stamp）——两协议同名字段 |
 | `proxy` | SOCKS5：`socks5://[user:pass@]host:port` |
 | `fallback` | 兜底上游 |
 | `match` | 规则集标签分流（`!tag` 取反） |
@@ -186,13 +189,13 @@ oDoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）�
     "acl": { "deny": ["192.0.2.0/24"], "allow": ["alice", "10.0.0.0/8"] },
     "features": {
       "state_file": "/var/lib/zjdns/zjdns.state",
-      "ecs_subnet": { "ipv4": "1.2.3.0/24", "ipv6": "2001:db8::/56" },
+      "ecs": { "ipv4": "1.2.3.0/24", "ipv6": "2001:db8::/56" },
       "dns64": { "prefix": "64:ff9b::/96" },
       "cache": { "entries": { "limit": { "mem": 100000, "disk": 1000000 }, "prefer_stale": true, "aggressive_nsec": true } },
       "ktls": { "kernel_tx": true }
     }
   },
-  "upstream": [
+  "upstreams": [
     { "address": "https://odoh.example.com/dns-query", "proto": "odoh",
       "server_name": "odoh.example.com",
       "relay": "https://odoh-proxy.example.com/proxy{?targethost,targetpath}" },
@@ -206,6 +209,7 @@ oDoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）�
 ### CLI 工具
 
 ```bash
+./zjdns --check --config zjdns.json              # 只校验配置，不启动
 ./zjdns --dnsstamp --decode "sdns://..."              # 解码为上游 JSON（两段式含 relay 跳）
 ./zjdns --dnsstamp --encode --proto doh \             # 编码为 sdns://
     --stamp-addr 9.9.9.9 --provider-name dns.quad9.net:443 --path /dns-query
@@ -221,12 +225,12 @@ oDoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）�
 
 ```json
 {
-  "ruleset": [
+  "rulesets": [
     { "tag": "google", "type": "domain", "rule": ["google.com", "*.youtube.com"] },
     { "tag": "cn",     "type": "domain", "file": "china-domains.txt" },
     { "tag": "corp",   "type": "ip",     "rule": ["10.0.0.0/8"] }
   ],
-  "upstream": [
+  "upstreams": [
     { "address": "8.8.8.8:53",         "proto": "udp", "match": ["google"] },
     { "address": "114.114.114.114:53", "proto": "udp", "match": ["cn"] }
   ]
@@ -235,19 +239,34 @@ oDoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）�
 
 `domain` 后缀匹配（`file` 每行一条，`#` 注释）；`ip` CIDR（radix trie）；`match` 兼作 zone 的客户端过滤。
 
+### 配置键变更
+
+配置按严格模式解码：未知键直接报错，没有兼容层。旧版本配置按下表改名后才能加载：
+
+| 旧键 | 新键 | 依据 |
+|------|------|------|
+| `features.ecs_subnet` | `features.ecs` | 与 `dns64`、`ddr` 等功能键同为功能名，去掉冗余后缀 |
+| `upstream[]` | `upstreams[]` | 数组键用复数 |
+| `ruleset[]` | `rulesets[]` | 数组键用复数 |
+| `features.latency_probe[].protocol` | `features.latency_probe[].proto` | 协议字段统一为 `proto` |
+| `upstreams[].pqdnscrypt` | `upstreams[].pq_dnscrypt` | 缩写 `pq` 与协议名用下划线分隔 |
+
+`features.ecs.ipv4_prefix` / `ipv6_prefix` 为新增键：客户端 ECS 选项被截断到的最大源前缀，默认取 RFC 7871 §11 的 /24、/56，0 表示沿用该默认值。
+
 ## 文档
 
 | 文档 | 内容 |
 |------|------|
 | [docs/README.md](docs/README.md) | 文档索引——导航树与约定 |
 | [AGENTS.md](AGENTS.md) | 工程契约与架构总览（agent-facing） |
-| [AUDIT.md](AUDIT.md) | 审计 playbook |
+| [AUDIT.md](AUDIT.md) | 审计 playbook——威胁模型、加固清单、审计维度与门禁、根因模式 |
 | [docs/flowcharts.md](docs/flowcharts.md) | 查询管道 / 防污染 / DNSSEC / 递归解析流程图 |
-| [docs/rfc/guideline.md](docs/rfc/guideline.md) | RFC 精华指南——117 条目逐条合规状态（关键常量 / 协议流程 / 实现位置） |
+| [docs/rfc/guideline.md](docs/rfc/guideline.md) | RFC 精华指南——128 条目逐条合规状态（关键常量 / 协议流程 / 实现位置） |
 | [docs/debug/debug.md](docs/debug/debug.md) | 调试配置、E2E 测试（含 routedns 互通、端口复用矩阵） |
 | [docs/benchmark/benchmark.md](docs/benchmark/benchmark.md) | Benchmark 指南 |
 | [docs/benchmark/loadtest.md](docs/benchmark/loadtest.md) | 全协议压测方法与基线（benchclient、pprof、瓶颈分析） |
-| [docs/rfc/](docs/rfc/) | 引用 RFC 与草案本地镜像（125 篇） |
+| [docs/poc/README.md](docs/poc/README.md) | 防污染机制 PoC 程序（hopguard / spoofguard / splitguard / poisonguard / capsguard） |
+| [docs/rfc/](docs/rfc/) | 引用 RFC 与草案本地镜像（144 篇） |
 
 ## License
 

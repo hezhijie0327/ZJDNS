@@ -16,7 +16,7 @@
 //	go run ./docs/poc/interception -addr 127.0.0.1:5399 &
 //	cat > /tmp/fwd.json <<'JSON'
 //	{"server":{"listeners":[{"proto":"udp","port":"15353"},{"proto":"tcp","port":"15353"}]},
-//	 "upstream":[{"address":"127.0.0.1:5399","proto":"udp",
+//	 "upstreams":[{"address":"127.0.0.1:5399","proto":"udp",
 //	              "defense":["spoofguard","hopguard","capsguard"],"skip_cache":true}]}
 //	JSON
 //	/tmp/zjdns --config /tmp/fwd.json &

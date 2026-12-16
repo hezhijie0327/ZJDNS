@@ -1,4 +1,4 @@
-// Middleware semantics: each family's middleware routes its oDoH requests
+// Middleware semantics: each family's middleware routes its ODoH requests
 // (target by media type on the shared path, relay/configs by path) and
 // passes everything else through to the wrapped DoH handler.  These tests
 // stand in for the transports with a bare handler — the wiring composes the
@@ -68,7 +68,7 @@ func newRouterTestService(t *testing.T) (*Service, *odoh.KeyPair, *dohMarkerHand
 	return svc, kp, doh
 }
 
-// sealedPOST builds an oDoH-sealed POST against the pinned key.
+// sealedPOST builds an ODoH-sealed POST against the pinned key.
 func sealedPOST(t *testing.T, kp *odoh.KeyPair, path string) (*http.Request, *odoh.QueryContext) {
 	t.Helper()
 	q := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
@@ -80,7 +80,7 @@ func sealedPOST(t *testing.T, kp *odoh.KeyPair, path string) (*http.Request, *od
 		t.Fatalf("SealQuery: %v", err)
 	}
 	r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(qmsg.Marshal()))
-	r.Header.Set("Content-Type", config.MimeTypeODOH)
+	r.Header.Set("Content-Type", config.MimeTypeODoH)
 	return r, qctx
 }
 
@@ -93,11 +93,11 @@ func TestMiddlewareRoutesPerFamily(t *testing.T) {
 	r, qctx := sealedPOST(t, kp, config.DefaultODoHTargetPath)
 	w := httptest.NewRecorder()
 	svc.DOHMiddleware()(doh).ServeHTTP(w, r)
-	if w.Code != http.StatusOK || !odoh.IsMediaType(w.Header().Get("Content-Type"), config.MimeTypeODOH) {
-		t.Fatalf("oDoH POST via the DoH middleware: status %d content-type %q", w.Code, w.Header().Get("Content-Type"))
+	if w.Code != http.StatusOK || !odoh.IsMediaType(w.Header().Get("Content-Type"), config.MimeTypeODoH) {
+		t.Fatalf("ODoH POST via the DoH middleware: status %d content-type %q", w.Code, w.Header().Get("Content-Type"))
 	}
 	if doh.hits != 0 {
-		t.Fatal("the oDoH target request must not reach the DoH handler")
+		t.Fatal("the ODoH target request must not reach the DoH handler")
 	}
 	wire, err := odoh.ParseMessage(w.Body.Bytes())
 	if err != nil {
@@ -129,7 +129,7 @@ func TestMiddlewareRoutesPerFamily(t *testing.T) {
 	// A relay request naming this relay as its own target is a loop — no
 	// dial, no DoH traffic.
 	relayReq := httptest.NewRequest(http.MethodPost, config.DefaultODoHRelayPath+"?targethost=relay.local&targetpath=/", bytes.NewReader([]byte("x")))
-	relayReq.Header.Set("Content-Type", config.MimeTypeODOH)
+	relayReq.Header.Set("Content-Type", config.MimeTypeODoH)
 	relayReq.Host = "relay.local"
 	w = httptest.NewRecorder()
 	svc.TLCPMiddleware()(doh).ServeHTTP(w, relayReq)

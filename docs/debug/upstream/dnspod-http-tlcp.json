@@ -12,7 +12,7 @@
     ],
     "log_level": "debug"
   },
-  "upstream": [
+  "upstreams": [
     {
       "address": "https://106.55.91.174:443/dns-query",
       "proto": "http-tlcp",

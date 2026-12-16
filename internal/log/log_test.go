@@ -130,6 +130,11 @@ func TestExtractPrefix(t *testing.T) {
 		{"", ""},
 		{"X:", ""}, // no space after colon
 		{": missing prefix", ""},
+		// A first word that merely ends in a colon is a sentence, not a
+		// component — under "info:CACHE" such a line must still be emitted.
+		{"config file loaded: /etc/zjdns/config.json", ""},
+		{"DTLS: handshake from 192.0.2.1: bad record MAC", ""}, // outside the canonical set
+		{"DNS64: synthesized 2001:db8::1 for 192.0.2.1", "DNS64"},
 	}
 	for _, tt := range tests {
 		if got := extractPrefix(tt.msg); got != tt.want {
@@ -238,6 +243,38 @@ func TestLog_ComponentFilter(t *testing.T) {
 	m.Debug("no prefix message")
 	if !strings.Contains(buf.String(), "no prefix") {
 		t.Error("message without prefix should always pass")
+	}
+
+	// A sentence whose first word ends in a colon carries no prefix: the
+	// extractor used to read "CONFIG FILE LOADED" as a component and drop
+	// the line.
+	buf.Reset()
+	m.Info("config file loaded: /etc/zjdns/config.json")
+	if !strings.Contains(buf.String(), "config file loaded") {
+		t.Error("a contract-less Info line was dropped by the component filter")
+	}
+}
+
+// TestLog_ComponentFilterDynamicPrefix pins the dynamic-prefix shape of the
+// shared connection loops: the component is an argument, so it can only be
+// classified after formatting — the pre-format check must let it through,
+// and the post-format check must still apply.
+func TestLog_ComponentFilterDynamicPrefix(t *testing.T) {
+	var buf bytes.Buffer
+	m := NewLogger()
+	m.SetOutput(&buf)
+	m.SetLevel(Debug)
+	m.SetComponentFilter([]string{"PLAIN"})
+
+	m.Debug("%s: stream read from %s failed: %v", "PLAIN", "10.0.0.1:5000", "unexpected EOF")
+	if !strings.Contains(buf.String(), "PLAIN: stream read from 10.0.0.1:5000 failed: unexpected EOF") {
+		t.Error("a dynamic-prefix line of an allowed component was dropped")
+	}
+
+	buf.Reset()
+	m.Debug("%s: stream read from %s failed: %v", "TLS", "10.0.0.1:5000", "unexpected EOF")
+	if buf.Len() != 0 {
+		t.Errorf("a dynamic-prefix line of a filtered-out component passed: %q", buf.String())
 	}
 }
 

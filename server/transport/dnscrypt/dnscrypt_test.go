@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"strconv"
@@ -16,7 +17,7 @@ import (
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
 	zdnsutil "zjdns/internal/dnsutil"
 	serverdnscrypt "zjdns/server/protocol/dnscrypt"
-	zpool "zjdns/server/transport/pool"
+	connpool "zjdns/server/transport/pool"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -26,6 +27,13 @@ type testDNSHandler struct{}
 
 // bigResponseHandler returns many A records to force TC truncation.
 type bigResponseHandler struct{ n int }
+
+// probeSock is one bound probe socket — a stream listener or a packet conn
+// — with its local address read once.
+type probeSock struct {
+	io.Closer
+	addr net.Addr
+}
 
 func (h *testDNSHandler) ServeDNS(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
 	reply := zdnsutil.SetReply(new(dns.Msg), req)
@@ -468,23 +476,67 @@ func startTestDNSCryptServerWithHandler(t *testing.T, handler interface {
 // address it cannot bind — a TCP-only probe hands out a port that another
 // process, or a pool socket an earlier test has not recycled yet, already
 // holds on UDP, and the client's datagrams then hit a closed port.
+//
+// A failed probe's socket stays bound until the next one exists: the
+// allocator otherwise hands the number just released straight back, and a
+// port that is held on the other transport fails every remaining try.
 func freeDualPort(t *testing.T) int {
 	t.Helper()
-	for range 100 {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
+	// hold keeps the failed probe's socket bound; nil once nothing is held.
+	var hold func()
+	defer func() {
+		if hold != nil {
+			hold()
+		}
+	}()
+	for i := range 200 {
+		// Alternate the probing transport: Windows reserves dynamic port
+		// ranges per transport (Hyper-V/WSL), so a whole run of TCP-probed
+		// numbers can be unbindable on UDP — each stack hands out only
+		// numbers it can bind itself.
+		first, second := "tcp", "udp"
+		if i%2 == 1 {
+			first, second = "udp", "tcp"
+		}
+		l, err := probeListen(first, "127.0.0.1:0")
 		if err != nil {
 			t.Fatalf("find port: %v", err)
 		}
-		port := l.Addr().(*net.TCPAddr).Port
-		u, err := net.ListenPacket("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-		_ = l.Close()
+		if hold != nil {
+			hold()
+		}
+		hold = func() { _ = l.Close() }
+		_, portStr, err := net.SplitHostPort(l.addr.String())
+		if err != nil {
+			t.Fatalf("find port: %v", err)
+		}
+		u, err := probeListen(second, net.JoinHostPort("127.0.0.1", portStr))
 		if err == nil {
 			_ = u.Close()
+			hold()
+			hold = nil
+			port, _ := strconv.Atoi(portStr)
 			return port
 		}
 	}
 	t.Fatal("no loopback port free on both TCP and UDP")
 	return 0
+}
+
+// probeListen binds addr on tcp (a stream listener) or udp (a packet conn).
+func probeListen(network, addr string) (probeSock, error) {
+	if network == "tcp" {
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			return probeSock{}, err
+		}
+		return probeSock{Closer: l, addr: l.Addr()}, nil
+	}
+	pc, err := net.ListenPacket("udp", addr)
+	if err != nil {
+		return probeSock{}, err
+	}
+	return probeSock{Closer: pc, addr: pc.LocalAddr()}, nil
 }
 
 // assertUDPBound fails when 127.0.0.1:port is still bindable over UDP: the
@@ -558,13 +610,13 @@ func TestDNSCrypt_TC_RetriesTCPImmediately(t *testing.T) {
 }
 
 func TestDNSCrypt_PQDowngradeProtection(t *testing.T) {
-	// Explicit pqdnscrypt=true but server has no PQ cert → must fail.
+	// Explicit pq_dnscrypt=true but server has no PQ cert → must fail.
 	_, stamp := startTestDNSCryptServer(t)
 	c := New(nil)
 	pqTrue := true
 	server := &config.UpstreamServer{Address: stamp, Protocol: config.ProtoDNSCrypt, PQDNSCrypt: &pqTrue}
 
-	// Force PQ by setting pqdnscrypt=true. Our test server DOES offer PQ,
+	// Force PQ by setting pq_dnscrypt=true. Our test server DOES offer PQ,
 	// so this query will succeed (not test the downgrade path directly).
 	// For the true downgrade test, we'd need to modify the server to not offer PQ.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -611,14 +663,14 @@ func TestDNSCryptExtractKey(t *testing.T) {
 	copy(dnscryptResp[8:], nonce)
 
 	key, ok := dnscryptExtractKey(dnscryptResp)
-	if !ok || key != zpool.BytesKey(nonce) {
+	if !ok || key != connpool.BytesKey(nonce) {
 		t.Fatalf("DNSCrypt response: key=%x ok=%v, want nonce prefix %q", key, ok, nonce)
 	}
 
 	// Plain DNS response: ID 0x1234 + flags + rest.
 	plainResp := []byte{0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01}
 	key, ok = dnscryptExtractKey(plainResp)
-	if want := zpool.IDKey(0x1234); !ok || key != want {
+	if want := connpool.IDKey(0x1234); !ok || key != want {
 		t.Fatalf("plain DNS response: key=%x ok=%v, want ID 0x1234", key, ok)
 	}
 
@@ -654,7 +706,7 @@ func TestDNSCryptPoolShutdownFailsQuery(t *testing.T) {
 	}
 
 	c.udpPool.Shutdown()
-	if _, err := c.Execute(ctx, newQuery("example.com."), server, false); !errors.Is(err, zpool.ErrPoolShutdown) {
+	if _, err := c.Execute(ctx, newQuery("example.com."), server, false); !errors.Is(err, connpool.ErrPoolShutdown) {
 		t.Fatalf("query after pool shutdown must fail with ErrPoolShutdown, got %v", err)
 	}
 }

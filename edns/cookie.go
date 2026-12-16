@@ -46,14 +46,15 @@ const (
 	CookieInvalid                           // version/hash mismatch or malformed
 )
 
-// Cookie length constants (RFC 9018).
+// Cookie length constants (RFC 7873 §5.2.2, RFC 9018).
 const (
 	DefaultCookieClientLen = 8
 	DefaultCookieServerLen = 16
-	// MaxCookieLen admits one option past RFC 7873 §5.2.2's 40-byte total
-	// (client 8 + server ≤32/≤40 by §4.2): 48 covers the 16-48 server-side
-	// legality set the certificate cookie secret seeds (RFC 9018 §4.4).
-	MaxCookieLen           = 48
+	// MaxCookieLen is the largest legal COOKIE option — "valid cookie
+	// lengths are 8 and 16 to 40 inclusive" (RFC 7873 §5.2.2); longer is
+	// FORMERR.  RFC 9018 sizes the server cookie it constructs (§4.4) and
+	// amends no option-length limit.
+	MaxCookieLen           = 40
 	cookieVersion    uint8 = 1
 	cookieSigOffset        = 8 // siphash starts at byte 8 of the server cookie
 	cookieSecretSize       = 16

@@ -88,7 +88,7 @@ func TestCollectBestNSMatch_FindsNS(t *testing.T) {
 		},
 	}
 	bestMatch, nsRecords, shouldContinue, termRes := r.collectBestNSMatch(
-		resp, "com.", "www.example.com", "www.example.com.", "www.example.com.", false, false, nil, nil,
+		resp, "com.", "www.example.com", "www.example.com.", "www.example.com.", false, false, false, nil, nil,
 	)
 	if shouldContinue {
 		t.Error("should not continue")
@@ -113,7 +113,7 @@ func TestCollectBestNSMatch_LongestMatch(t *testing.T) {
 		},
 	}
 	bestMatch, nsRecords, _, _ := r.collectBestNSMatch(
-		resp, ".", "www.example.com", "www.example.com.", "www.example.com.", false, false, nil, nil,
+		resp, ".", "www.example.com", "www.example.com.", "www.example.com.", false, false, false, nil, nil,
 	)
 	if bestMatch != "example.com." {
 		t.Errorf("expected longest match example.com., got %s", bestMatch)
@@ -131,7 +131,7 @@ func TestCollectBestNSMatch_NoMatchReturnsTerminal(t *testing.T) {
 		},
 	}
 	_, _, shouldContinue, termRes := r.collectBestNSMatch(
-		resp, ".", "www.other.com", "www.other.com.", "www.other.com.", false, true,
+		resp, ".", "www.other.com", "www.other.com.", "www.other.com.", false, true, false,
 		&edns.ECSOption{Family: 1, Address: net.IPv4(192, 0, 2, 1)}, &dnssecChain{},
 	)
 	if shouldContinue {
@@ -257,7 +257,7 @@ func TestCollectBestNSMatch_QnameMinimiseContinue(t *testing.T) {
 		},
 	}
 	_, _, shouldContinue, termRes := r.collectBestNSMatch(
-		resp, ".", "com", "com.", "www.example.com.", true, false, nil, nil,
+		resp, ".", "com", "com.", "www.example.com.", true, false, false, nil, nil,
 	)
 	if !shouldContinue {
 		t.Error("should continue when qnameMinimise enabled and no NS match")
@@ -279,7 +279,7 @@ func TestCheckLameDelegation_NotLame(t *testing.T) {
 			&dns.NS{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET}, Ns: "ns1.example.com."},
 		},
 	}
-	termRes := r.checkLameDelegation(resp, "com.", "example.com", false, nil, &dnssecChain{})
+	termRes := r.checkLameDelegation(resp, "com.", "example.com", false, false, nil, &dnssecChain{})
 	if termRes != nil {
 		t.Error("should return nil when bestMatch differs from currentDomain")
 	}
@@ -292,7 +292,7 @@ func TestCheckLameDelegation_LameDetected(t *testing.T) {
 			&dns.NS{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET}, Ns: "ns1.example.com."},
 		},
 	}
-	termRes := r.checkLameDelegation(resp, "example.com.", "example.com.", false, nil, &dnssecChain{})
+	termRes := r.checkLameDelegation(resp, "example.com.", "example.com.", false, false, nil, &dnssecChain{})
 	if termRes == nil {
 		t.Fatal("should detect lame delegation")
 	}
@@ -309,7 +309,7 @@ func TestCheckLameDelegation_AuthoritativeNODATA(t *testing.T) {
 		},
 	}
 	resp.Authoritative = true
-	termRes := r.checkLameDelegation(resp, "example.com.", "example.com.", true, nil, &dnssecChain{})
+	termRes := r.checkLameDelegation(resp, "example.com.", "example.com.", true, false, nil, &dnssecChain{})
 	if termRes == nil {
 		t.Fatal("should return terminal result for authoritative self-referral")
 	}
@@ -385,7 +385,7 @@ func TestCollectBestNSMatch_RootNSAuthorityIsNotAReferral(t *testing.T) {
 		Rcode: dns.RcodeSuccess,
 	}
 	best, nsRecords, cont, termRes := r.collectBestNSMatch(
-		resp, "cdnudns.com.", "cn.cdnudns.com", "cn.cdnudns.com.", "cn.cdnudns.com.", true, false, nil, &dnssecChain{},
+		resp, "cdnudns.com.", "cn.cdnudns.com", "cn.cdnudns.com.", "cn.cdnudns.com.", true, false, false, nil, &dnssecChain{},
 	)
 	if best == "." || len(nsRecords) > 0 {
 		t.Fatalf("root NS set treated as a referral (bestMatch=%q, ns=%d)", best, len(nsRecords))

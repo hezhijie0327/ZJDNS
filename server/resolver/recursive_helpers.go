@@ -19,7 +19,7 @@ import (
 // Answer sections and finds the best zone cut match for the query name.
 // When no match is found, it either triggers a QNAME minimisation retry
 // (continue=true) or returns a terminal result.
-func (r *Recursive) collectBestNSMatch(response *dns.Msg, currentDomain, normalizedQname, queryName, qname string, qnameMinimise, validated bool, ecsResponse *edns.ECSOption, chain *dnssecChain) (bestMatch string, bestNSRecords []*dns.NS, shouldContinue bool, termRes *QueryResult) {
+func (r *Recursive) collectBestNSMatch(response *dns.Msg, currentDomain, normalizedQname, queryName, qname string, qnameMinimise, validated, poisonSeen bool, ecsResponse *edns.ECSOption, chain *dnssecChain) (bestMatch string, bestNSRecords []*dns.NS, shouldContinue bool, termRes *QueryResult) {
 	// Two direct passes over Ns/Answer — a merged slice was an allocation on
 	// every referral level of every walk.
 	for _, section := range [2][]dns.RR{response.Ns, response.Answer} {
@@ -62,7 +62,7 @@ func (r *Recursive) collectBestNSMatch(response *dns.Msg, currentDomain, normali
 			Cacheable: true,
 			Answer:    nil, Authority: nsSlice, Additional: extraSlice,
 			Rcode: rcode, Validated: validated, CryptoValidated: validated, ECS: ecsResponse,
-			Server: config.ProtoRecursive, Poisoned: false, Err: nil,
+			Server: config.ProtoRecursive, Poisoned: poisonSeen, Err: nil,
 			DNSSECADSuppressed: chain.adSuppressed,
 		}
 	}
@@ -165,7 +165,7 @@ func (r *Recursive) advanceApexZoneCut(ctx context.Context, queryName string, na
 // checkLameDelegation detects lame delegations where NS records point back
 // to the same zone but the response is not authoritative (AA flag not set).
 // Returns a terminal result for the caller to return, or nil if not lame.
-func (r *Recursive) checkLameDelegation(response *dns.Msg, currentDomain, bestMatch string, validated bool, ecsResponse *edns.ECSOption, chain *dnssecChain) *QueryResult {
+func (r *Recursive) checkLameDelegation(response *dns.Msg, currentDomain, bestMatch string, validated, poisonSeen bool, ecsResponse *edns.ECSOption, chain *dnssecChain) *QueryResult {
 	currentDomainNormalized := zdnsutil.Canonical(currentDomain)
 	if bestMatch != currentDomainNormalized || currentDomainNormalized == "." {
 		return nil
@@ -178,6 +178,7 @@ func (r *Recursive) checkLameDelegation(response *dns.Msg, currentDomain, bestMa
 		return &QueryResult{
 			Cacheable: true,
 			Server:    config.ProtoRecursive, ECS: ecsResponse, DNSSECADSuppressed: chain.adSuppressed,
+			Poisoned:  poisonSeen,
 			Err:       fmt.Errorf("lame delegation: no reachable authority for %s", currentDomain),
 			DNSSECEDE: dns.ExtendedErrorNoReachableAuthority,
 		}
@@ -191,12 +192,20 @@ func (r *Recursive) checkLameDelegation(response *dns.Msg, currentDomain, bestMa
 	copy(nsSlice, response.Ns)
 	extraSlice := make([]dns.RR, len(response.Extra))
 	copy(extraSlice, response.Extra)
+	rcode := response.Rcode
 	pool.DefaultMessage.Put(response)
+	// The rcode and the RFC 9824 §5.1 denial marks ride the terminal exactly
+	// as they do at the collectBestNSMatch terminal (recursive.go attaches
+	// CompactRestored/DenialProof there): an authoritative NXDOMAIN whose
+	// authority carries the zone's own NS at the apex is a legal negative
+	// answer shape — its rcode must reach the client, not be rewritten to
+	// NOERROR.
 	return &QueryResult{
 		Cacheable: true,
 		Authority: nsSlice, Additional: extraSlice,
-		Validated: validated, CryptoValidated: validated, ECS: ecsResponse,
+		Rcode: rcode, Validated: validated, CryptoValidated: validated, ECS: ecsResponse,
 		Server:             config.ProtoRecursive,
+		Poisoned:           poisonSeen,
 		DNSSECADSuppressed: chain.adSuppressed,
 	}
 }
@@ -276,7 +285,7 @@ func (r *Recursive) shouldRetryMinimisedQname(queryName, qname string, qnameMini
 // zone cut detection, and enforces bogus delegation policies. Returns a
 // terminal result when the answer is ready, or nil to continue the
 // delegation loop for NODATA/NXDOMAIN responses.
-func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.Msg, nameservers []string, question Question, currentDomain string, ecs *edns.ECSOption, forceTCP bool, chain *dnssecChain, validated *bool, ecsResponse *edns.ECSOption, depth int) *QueryResult {
+func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.Msg, nameservers []string, question Question, currentDomain string, ecs *edns.ECSOption, forceTCP, poisonSeen bool, chain *dnssecChain, validated *bool, ecsResponse *edns.ECSOption, depth int) *QueryResult {
 	if len(response.Answer) == 0 {
 		return nil
 	}
@@ -302,7 +311,7 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 					log.Debugf("SECURITY: DNSSEC validation failed for %s — zone cut child has DS but RRSIG verification failed", question.Name)
 				}
 				pool.DefaultMessage.Put(response)
-				return &QueryResult{Cacheable: true, Server: config.ProtoRecursive, ECS: ecsResponse, Err: err, DNSSECEDE: chain.lastEDECode, DNSSECSigner: chain.lastSigner, DNSSECKeyTag: chain.lastKeyTag}
+				return &QueryResult{Cacheable: true, Server: config.ProtoRecursive, ECS: ecsResponse, Err: err, DNSSECEDE: chain.lastEDECode, DNSSECSigner: chain.lastSigner, DNSSECKeyTag: chain.lastKeyTag, Poisoned: poisonSeen}
 			}
 		} else {
 			if log.IsDebug() {
@@ -326,6 +335,7 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 			Authority: auth, Additional: extra,
 			Validated: *validated, CryptoValidated: *validated, DNSSECADSuppressed: chain.adSuppressed, ECS: ecsResponse, Server: config.ProtoRecursive,
 			DNSSECEDE: chain.lastEDECode, DNSSECSigner: chain.lastSigner, DNSSECKeyTag: chain.lastKeyTag,
+			Poisoned: poisonSeen,
 		}
 	}
 
@@ -355,6 +365,7 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 				Err:          fmt.Errorf("DNSSEC validation failed: bogus delegation for %s", question.Name),
 				DNSSECEDE:    chain.lastEDECode,
 				DNSSECSigner: chain.lastSigner, DNSSECKeyTag: chain.lastKeyTag,
+				Poisoned: poisonSeen,
 			}
 		}
 	}
@@ -371,6 +382,7 @@ func (r *Recursive) processAnswerWithDNSSEC(ctx context.Context, response *dns.M
 		Authority: auth, Additional: extra,
 		Validated: *validated, CryptoValidated: *validated, DNSSECADSuppressed: chain.adSuppressed, ECS: ecsResponse, Server: config.ProtoRecursive,
 		DNSSECEDE: chain.lastEDECode, DNSSECSigner: chain.lastSigner, DNSSECKeyTag: chain.lastKeyTag,
+		Poisoned: poisonSeen,
 	}
 }
 

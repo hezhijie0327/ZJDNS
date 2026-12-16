@@ -11,12 +11,12 @@ import (
 func TestProtocolTableCoverage(t *testing.T) {
 	wantListeners := []string{
 		ProtoUDP, ProtoTCP, ProtoTLS, ProtoQUIC, ProtoHTTPS, ProtoHTTP3,
-		ProtoDTLS, ProtoTLCP, ProtoHTTPTLCP, ProtoDTLCP, ProtoDNSCrypt, ProtoODOH,
+		ProtoDTLS, ProtoTLCP, ProtoHTTPTLCP, ProtoDTLCP, ProtoDNSCrypt, ProtoODoH,
 	}
 	wantTransports := []string{
 		ProtoUDP, ProtoTCP, ProtoTLS, ProtoQUIC, ProtoHTTPS, ProtoHTTP3,
 		ProtoDTLS, ProtoTLCP, ProtoHTTPTLCP, ProtoDTLCP,
-		ProtoDNSCrypt, ProtoDNSCryptTCP, ProtoODOH, ProtoODOH3, ProtoODOHTLCP,
+		ProtoDNSCrypt, ProtoDNSCryptTCP, ProtoODoH, ProtoODoH3, ProtoODoHTLCP,
 		ProtoRecursive,
 	}
 	var gotListeners, gotTransports []string
@@ -60,8 +60,8 @@ func TestProtocolShares(t *testing.T) {
 		{ProtoHTTPS, ProtoTLS, SocketTCP, false},
 		{ProtoUDP, ProtoDNSCrypt, SocketUDP, false},
 		{ProtoTCP, ProtoHTTPS, SocketTCP, false},
-		{ProtoODOH, ProtoHTTPS, SocketTCP, false},
-		{ProtoODOH, ProtoDNSCrypt, SocketTCP, false},
+		{ProtoODoH, ProtoHTTPS, SocketTCP, false},
+		{ProtoODoH, ProtoDNSCrypt, SocketTCP, false},
 	}
 	for _, tc := range cases {
 		a, ok := Protocol(tc.a)
@@ -87,8 +87,8 @@ func TestProtocolShares(t *testing.T) {
 // validProtocols) now read from the descriptor table.
 func TestIsSecureProtocolClassification(t *testing.T) {
 	secure := []string{
-		ProtoTLS, ProtoQUIC, ProtoHTTPS, ProtoHTTP3, ProtoODOH, ProtoDTLS,
-		ProtoTLCP, ProtoHTTPTLCP, ProtoODOHTLCP, ProtoODOH3, ProtoDTLCP,
+		ProtoTLS, ProtoQUIC, ProtoHTTPS, ProtoHTTP3, ProtoODoH, ProtoDTLS,
+		ProtoTLCP, ProtoHTTPTLCP, ProtoODoHTLCP, ProtoODoH3, ProtoDTLCP,
 		ProtoDNSCrypt, ProtoDNSCryptTCP,
 	}
 	plain := []string{ProtoUDP, ProtoTCP, ProtoRecursive}

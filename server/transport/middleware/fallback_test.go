@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 	"zjdns/config"
 	"zjdns/server/transport"
 
@@ -28,6 +29,47 @@ func TestFallbackWhen_Truncated(t *testing.T) {
 	}
 	if !FallbackWhenError(&transport.Response{Error: errors.New("udp timeout")}) {
 		t.Error("UDP error should trigger TCP fallback")
+	}
+}
+
+// TestFallback_UDPBlackholeStillRescues pins the udp spec's FreshCtx: the
+// pooled UDP attempt may consume the whole budget by design (a blackhole
+// upstream waits out the caller's deadline for a late response), so the
+// TCP rescue must run on its own budget — an inherited expired deadline
+// would fail it before the first select.
+func TestFallback_UDPBlackholeStillRescues(t *testing.T) {
+	primary := transport.TransportFunc(func(ctx context.Context, _ *transport.Query) (*transport.Response, error) {
+		<-ctx.Done() // the blackhole: the UDP attempt exhausts the caller deadline
+		return &transport.Response{Protocol: config.ProtoUDP, Error: ctx.Err()}, ctx.Err()
+	})
+	var tcpRan bool
+	fallback := transport.TransportFunc(func(ctx context.Context, _ *transport.Query) (*transport.Response, error) {
+		// Mirror the pooled TCP path's first select: an expired inherited
+		// deadline fails here before any exchange work.
+		if err := ctx.Err(); err != nil {
+			return &transport.Response{Protocol: config.ProtoTCP, Error: err}, err
+		}
+		tcpRan = true
+		return &transport.Response{Protocol: config.ProtoTCP, Msg: new(dns.Msg)}, nil
+	})
+	spec, ok := fallbackSpecs[config.ProtoUDP]
+	if !ok {
+		t.Fatal("no udp fallback spec")
+	}
+	if !spec.FreshCtx {
+		t.Fatal("the udp spec lost FreshCtx — the blackhole rescue is dead (the DNSCrypt spec has it for the identical primary behavior)")
+	}
+	specCopy := *spec
+	specCopy.Timeout = 50 * time.Millisecond
+	m := Fallback(&specCopy, fallback)(primary)
+	queryCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	resp, err := m.Exchange(queryCtx, &transport.Query{Msg: new(dns.Msg), Server: &config.UpstreamServer{Protocol: config.ProtoUDP}})
+	if err != nil {
+		t.Fatalf("exchange = %v, want the TCP rescue to answer", err)
+	}
+	if !tcpRan || resp.Msg == nil {
+		t.Fatal("TCP rescue did not run on its own budget")
 	}
 }
 

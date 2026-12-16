@@ -505,3 +505,78 @@ func TestIsAnswerSectionValid_KeyTagCollision(t *testing.T) {
 	}
 	_ = fmt.Sprintf // keep fmt imported if needed
 }
+
+// TestValidateResponse_ApexNSECProvesDSNODATA is the A11-2 red test: an
+// apex NSEC (SOA set) whose bitmap lacks DS is a fully valid "no DS at this
+// signed zone apex" proof — RFC 6840 §4.1 restricts only ancestor-delegation
+// NSECs (NS set, SOA clear).  A same-server parent+child answering DS for
+// its own apex from the child-zone copy produces exactly this shape; the
+// old apex rejection filtered the proof out and the denial fell through to
+// a bogus verdict (EDE 12, SERVFAIL under dnssec_enforce).
+func TestValidateResponse_ApexNSECProvesDSNODATA(t *testing.T) {
+	env := newChainTestEnv(t)
+	nsec := env.child.signedNSEC(t, "child.", "zzz.child.",
+		dns.TypeNS, dns.TypeSOA, dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC, dns.TypeDNSKEY)
+	res := env.cv.ValidateResponse(context.Background(), makeResponse("child.", dns.TypeDS, dns.RcodeSuccess, nil, nsec), "u1", env.lookup)
+	if res.Status != ChainSecure {
+		t.Fatalf("DS NODATA at a signed apex: status=%d err=%v, want ChainSecure", res.Status, res.Err)
+	}
+}
+
+// TestValidateResponse_DeadlineNotBogus is the A11-3 red test: a validation
+// whose auxiliary lookups stall past the deadline returns the deadline
+// sentinel — never a forged-data (DNSSEC Bogus) verdict.  The deadline
+// derives from the caller's context, so a shorter caller deadline binds
+// tighter than DefaultDNSSECValidationTimeout.
+func TestValidateResponse_DeadlineNotBogus(t *testing.T) {
+	env := newChainTestEnv(t)
+	stalled := 0
+	lookup := func(ctx context.Context, name string, qtype uint16) (*dns.Msg, error) {
+		stalled++
+		<-ctx.Done() // stall until the deadline aborts the lookup
+		return nil, ctx.Err()
+	}
+	ans := env.child.signedA(t, "www.child.", "192.0.2.1")
+	resp := makeResponse("www.child.", dns.TypeA, dns.RcodeSuccess, ans, nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	res := env.cv.ValidateResponse(ctx, resp, "u1", lookup)
+	if stalled == 0 {
+		t.Fatal("harness sanity: the stalling lookup never ran")
+	}
+	if !errors.Is(res.Err, ErrValidationDeadline) {
+		t.Fatalf("deadline expiry surfaced as %v (ede=%d), want ErrValidationDeadline", res.Err, res.EDECode)
+	}
+	if res.EDECode != EDEZJDNSValidationLimit {
+		t.Fatalf("deadline EDE = %d, want the validation-limit code (never DNSSEC Bogus)", res.EDECode)
+	}
+}
+
+// TestValidateResponse_BudgetExhaustionNotBogus pins the same distinction for
+// work-budget exhaustion: ErrLimitExceeded is a validator limit (EDE
+// validation-limit), not a DNSSEC Bogus verdict.
+func TestValidateResponse_BudgetExhaustionNotBogus(t *testing.T) {
+	if got := ErrorToEDE(ErrLimitExceeded); got != EDEZJDNSValidationLimit {
+		t.Fatalf("ErrorToEDE(ErrLimitExceeded) = %d, want the validation-limit code", got)
+	}
+}
+
+// TestValidateResponse_CompactNXNAME_NXDOMAIN is the X4-2 red test: ZJDNS
+// sends CO=1 (RFC 9824 §5.1), so a compact-answer authority restores
+// NXDOMAIN for a nonexistent name with a SINGLE NSEC whose owner equals the
+// qname and whose bitmap carries the NXNAME pseudo-type.  That NSEC is the
+// whole proof (§3) — rejecting it as unproven marked every such NXDOMAIN
+// ChainBogus (EDE 12, SERVFAIL under dnssec_enforce).
+func TestValidateResponse_CompactNXNAME_NXDOMAIN(t *testing.T) {
+	env := newChainTestEnv(t)
+	nsec := env.child.signedNSEC(t, "nx.child.", "zzz.child.", dns.TypeRRSIG, dns.TypeNSEC, dns.TypeNXNAME)
+	res := env.cv.ValidateResponse(context.Background(), makeResponse("nx.child.", dns.TypeA, dns.RcodeNameError, nil, nsec), "u1", env.lookup)
+	if res.Status != ChainSecure {
+		t.Fatalf("compact NXDOMAIN via NXNAME-matching NSEC: status=%d err=%v (ede=%d), want ChainSecure",
+			res.Status, res.Err, res.EDECode)
+	}
+	if res.DenialProof == nil {
+		t.Fatal("the compact NXDOMAIN proof must feed the RFC 8198 aggressive-negative index")
+	}
+}

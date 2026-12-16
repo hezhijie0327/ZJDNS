@@ -15,7 +15,7 @@ import (
 	"errors"
 	"time"
 	"zjdns/config"
-	zpool "zjdns/internal/pool"
+	msgpool "zjdns/internal/pool"
 	"zjdns/server/defense"
 	"zjdns/server/transport"
 	tpool "zjdns/server/transport/pool"
@@ -141,7 +141,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 	// test hook in internal/pool).
 	drainPrevRounds := func() {
 		for _, c := range prevRoundSigs {
-			zpool.DefaultMessage.Put(c.msg)
+			msgpool.DefaultMessage.Put(c.msg)
 		}
 		prevRoundSigs = nil
 	}
@@ -151,34 +151,34 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 		msg.ID = trackingID
 		// Pooled pack buffer per round — released after ExchangeCollect's
 		// synchronous write (see the pooled single-read path).
-		packBuf := zpool.AcquirePackBuf()
+		packBuf := msgpool.AcquirePackBuf()
 		msg.Data = packBuf
 		packErr := msg.Pack()
 		msgData := msg.Data
 		if packErr != nil {
-			zpool.ReleasePackBuf(packBuf)
+			msgpool.ReleasePackBuf(packBuf)
 			msg.Data = nil
 			if previous != nil {
-				zpool.DefaultMessage.Put(previous)
+				msgpool.DefaultMessage.Put(previous)
 			}
 			drainPrevRounds()
 			return nil, packErr
 		}
-		if cap(msgData) != zpool.UDPBufferSize {
-			zpool.ReleasePackBuf(packBuf) // Pack grew past the class — recycle it, drop the grown buffer
+		if cap(msgData) != msgpool.UDPBufferSize {
+			msgpool.ReleasePackBuf(packBuf) // Pack grew past the class — recycle it, drop the grown buffer
 		}
 		msg.Data = nil
 		msg.ID = originalID
 
 		matchKey := tpool.IDKey(trackingID)
 		collectCh, err := uc.ExchangeCollect(ctx, msgData, matchKey)
-		zpool.ReleasePackBuf(msgData) // class-capacity check inside; grown buffers are dropped
+		msgpool.ReleasePackBuf(msgData) // class-capacity check inside; grown buffers are dropped
 		if err != nil {
 			if uc.IsDead() {
 				m.dc.EvictDead(uc)
 			}
 			if previous != nil {
-				zpool.DefaultMessage.Put(previous)
+				msgpool.DefaultMessage.Put(previous)
 			}
 			drainPrevRounds()
 			return nil, err
@@ -198,16 +198,16 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 			select {
 			case <-ctx.Done():
 				if sg.last != nil {
-					zpool.DefaultMessage.Put(sg.last)
+					msgpool.DefaultMessage.Put(sg.last)
 				}
 				if sg.prev != nil {
-					zpool.DefaultMessage.Put(sg.prev)
+					msgpool.DefaultMessage.Put(sg.prev)
 				}
 				if sg.nonEDNS != nil {
-					zpool.DefaultMessage.Put(sg.nonEDNS)
+					msgpool.DefaultMessage.Put(sg.nonEDNS)
 				}
 				if previous != nil {
-					zpool.DefaultMessage.Put(previous)
+					msgpool.DefaultMessage.Put(previous)
 				}
 				drainPrevRounds()
 				uc.ReleaseCollect(matchKey)
@@ -218,13 +218,13 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					// to the pool — only sg.last is handed to the caller.
 					uc.ReleaseCollect(matchKey)
 					if sg.prev != nil {
-						zpool.DefaultMessage.Put(sg.prev)
+						msgpool.DefaultMessage.Put(sg.prev)
 					}
 					if sg.nonEDNS != nil {
-						zpool.DefaultMessage.Put(sg.nonEDNS)
+						msgpool.DefaultMessage.Put(sg.nonEDNS)
 					}
 					if previous != nil {
-						zpool.DefaultMessage.Put(previous)
+						msgpool.DefaultMessage.Put(previous)
 					}
 					drainPrevRounds()
 					if sg.last != nil && (!sg.divergentEDNS || sg.confirmed) {
@@ -239,7 +239,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					// Fail-closed exit: the unverified candidate is dropped
 					// — back to the pool, or a pooled message is lost.
 					if sg.last != nil {
-						zpool.DefaultMessage.Put(sg.last)
+						msgpool.DefaultMessage.Put(sg.last)
 					}
 					return nil, ErrCollectClosed
 				}
@@ -272,16 +272,16 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					// Safe: fast-return (AN≥2/NS>0/AD=1), TTL-confident EDNS,
 					// repeat-confirmed, or hopguard-armed direct path.
 					if sg.last != nil && sg.last != resp {
-						zpool.DefaultMessage.Put(sg.last)
+						msgpool.DefaultMessage.Put(sg.last)
 					}
 					if sg.prev != nil && sg.prev != resp {
-						zpool.DefaultMessage.Put(sg.prev)
+						msgpool.DefaultMessage.Put(sg.prev)
 					}
 					if sg.nonEDNS != nil && sg.nonEDNS != resp {
-						zpool.DefaultMessage.Put(sg.nonEDNS)
+						msgpool.DefaultMessage.Put(sg.nonEDNS)
 					}
 					if previous != nil {
-						zpool.DefaultMessage.Put(previous)
+						msgpool.DefaultMessage.Put(previous)
 					}
 					// Baseline honesty: feed only when the TTL gate is armed
 					// (Validate filtered this packet) or the answer was
@@ -333,7 +333,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						// fail-closed, and a stale nonEDNS would leak the
 						// pooled message into the fresh spoofguardState.
 						if sg.nonEDNS != nil {
-							zpool.DefaultMessage.Put(sg.nonEDNS)
+							msgpool.DefaultMessage.Put(sg.nonEDNS)
 							sg.nonEDNS = nil
 						}
 						roundsLeft := round+1 < config.DefaultSpoofguardConfirmRounds && !now.After(maxDeadline)
@@ -341,7 +341,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						putAll := func(keep map[string]candidateSig, exclude *dns.Msg) {
 							for _, c := range keep {
 								if c.msg != exclude {
-									zpool.DefaultMessage.Put(c.msg)
+									msgpool.DefaultMessage.Put(c.msg)
 								}
 							}
 						}
@@ -361,7 +361,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 								putAll(sigs, match)
 								putAll(prevRoundSigs, nil)
 								if previous != nil {
-									zpool.DefaultMessage.Put(previous)
+									msgpool.DefaultMessage.Put(previous)
 								}
 								match.ID = originalID
 								uc.ReleaseCollect(matchKey)
@@ -373,7 +373,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 							putAll(prevRoundSigs, nil)
 							prevRoundSigs = nil
 							if previous != nil {
-								zpool.DefaultMessage.Put(previous)
+								msgpool.DefaultMessage.Put(previous)
 								previous = nil // loop continues — a later exit must not Put the same pointer twice
 							}
 							if !roundsLeft {
@@ -388,14 +388,14 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						if !roundsLeft {
 							putAll(sigs, nil)
 							if previous != nil {
-								zpool.DefaultMessage.Put(previous)
+								msgpool.DefaultMessage.Put(previous)
 							}
 							uc.ReleaseCollect(matchKey)
 							return nil, ErrAmbiguousNoConfirm
 						}
 						prevRoundSigs = sigs // ownership moves
 						if previous != nil {
-							zpool.DefaultMessage.Put(previous)
+							msgpool.DefaultMessage.Put(previous)
 							previous = nil // loop continues — a later exit must not Put the same pointer twice
 						}
 						// The next round registers under a fresh matchKey —
@@ -418,7 +418,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						hg.Feed(server.Address, respTTL)
 					}
 					if previous != nil {
-						zpool.DefaultMessage.Put(previous)
+						msgpool.DefaultMessage.Put(previous)
 					}
 					drainPrevRounds()
 					resp.ID = originalID
@@ -439,7 +439,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 							hg.Feed(server.Address, respTTL)
 						}
 						if previous != nil {
-							zpool.DefaultMessage.Put(previous)
+							msgpool.DefaultMessage.Put(previous)
 						}
 						drainPrevRounds()
 						resp.ID = originalID
@@ -453,17 +453,17 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						if hg != nil {
 							hg.Feed(server.Address, respTTL)
 						}
-						zpool.DefaultMessage.Put(previous)
+						msgpool.DefaultMessage.Put(previous)
 						drainPrevRounds()
 						resp.ID = originalID
 						return resp, nil
 					}
 					if previous != nil {
-						zpool.DefaultMessage.Put(previous)
+						msgpool.DefaultMessage.Put(previous)
 					}
 					previous = resp
 					if round+1 >= config.DefaultSpoofguardConfirmRounds || now.After(maxDeadline) {
-						zpool.DefaultMessage.Put(resp)
+						msgpool.DefaultMessage.Put(resp)
 						drainPrevRounds()
 						return nil, ErrAmbiguousNoConfirm
 					}
@@ -482,25 +482,25 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					// a late duplicate still matches this round's registration.
 					roundRetransmits++
 					roundStart = now
-					rtBuf := zpool.AcquirePackBuf()
+					rtBuf := msgpool.AcquirePackBuf()
 					msg.ID = trackingID
 					msg.Data = rtBuf
 					rtErr := msg.Pack()
 					if rtErr == nil && uc.WriteQuery(msg.Data) != nil {
 						rtErr = ErrCollectClosed
 					}
-					zpool.ReleasePackBuf(rtBuf) // class-capacity check inside
+					msgpool.ReleasePackBuf(rtBuf) // class-capacity check inside
 					msg.Data = nil
 					msg.ID = originalID
 					if rtErr != nil {
 						if previous != nil {
-							zpool.DefaultMessage.Put(previous)
+							msgpool.DefaultMessage.Put(previous)
 						}
 						// needFakeRetransmit implies a held nonEDNS fallback:
 						// the re-query that was supposed to replace it is
 						// gone, so the pooled message leaves with this exit.
 						if sg.nonEDNS != nil {
-							zpool.DefaultMessage.Put(sg.nonEDNS)
+							msgpool.DefaultMessage.Put(sg.nonEDNS)
 							sg.nonEDNS = nil
 						}
 						drainPrevRounds()
@@ -519,7 +519,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					resp, respTTL := sg.pickBest()
 					if resp == nil {
 						if previous != nil {
-							zpool.DefaultMessage.Put(previous)
+							msgpool.DefaultMessage.Put(previous)
 						}
 						drainPrevRounds()
 						uc.ReleaseCollect(matchKey)
@@ -533,7 +533,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 							hg.Feed(server.Address, respTTL)
 						}
 						if previous != nil {
-							zpool.DefaultMessage.Put(previous)
+							msgpool.DefaultMessage.Put(previous)
 						}
 						drainPrevRounds()
 						resp.ID = originalID
@@ -541,9 +541,9 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						return resp, nil
 					}
 					// Ambiguous at the deadline — never serve it.
-					zpool.DefaultMessage.Put(resp)
+					msgpool.DefaultMessage.Put(resp)
 					if previous != nil {
-						zpool.DefaultMessage.Put(previous)
+						msgpool.DefaultMessage.Put(previous)
 					}
 					drainPrevRounds()
 					uc.ReleaseCollect(matchKey)

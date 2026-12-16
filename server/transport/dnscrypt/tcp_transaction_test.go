@@ -78,10 +78,20 @@ func (tr *framedTCPTracker) serve() {
 				tr.framesPerCpn[idx]++
 				tr.mu.Unlock()
 				if n >= 2000 {
-					// Padded plain-DNS certificate query: echo the ID,
-					// answer the certificate TXT set.
+					// Padded plain-DNS certificate query: echo the ID and
+					// the question (RFC 7766 §7 — the client's cert-fetch
+					// response check rejects a question-less reply), answer
+					// the certificate TXT set.
 					resp := &dns.Msg{}
 					resp.ID = binary.BigEndian.Uint16(payload[:2])
+					req := &dns.Msg{}
+					frame := make([]byte, 2+len(payload))
+					binary.BigEndian.PutUint16(frame, uint16(len(payload))) //nolint:gosec // G115: framed plain-DNS query, protocol-bounded
+					copy(frame[2:], payload)
+					req.Data = frame
+					if req.Unpack() == nil {
+						resp.Question = req.Question
+					}
 					resp.Answer = tr.answer
 					if packErr := resp.Pack(); packErr != nil {
 						return

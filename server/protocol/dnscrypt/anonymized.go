@@ -60,7 +60,7 @@ type relaySelfAddrs struct {
 type relayConfig struct {
 	// policy is the shared compiled destination gate (config.RelayPolicy.
 	// Compile) — address classes, the deny list and the port allowlist,
-	// one vocabulary with the oDoH relay.
+	// one vocabulary with the ODoH relay.
 	policy    *config.CompiledRelayPolicy
 	ownPort   uint16
 	certCache *lrumap.Map[string, certCacheEntry]
@@ -176,10 +176,12 @@ func (s *Server) relayHandles(b []byte) bool {
 // handleAnonymizedDNS serves an anonymized relay query arriving over UDP:
 // validate the target, forward the encapsulated encrypted query over a fresh
 // UDP socket, and relay the first acceptable response back to the client
-// (ref handle_anonymized_dns).  The caller gates on s.relay != nil.
-func (s *Server) handleAnonymizedDNS(ctx context.Context, b []byte, clientAddr net.Addr, pc net.PacketConn) {
+// (ref handle_anonymized_dns).  replyOOB pins the RFC 2181 §4.1 reply source
+// on the standalone path (nil on the shared-port path — the DemuxPacketConn
+// pins the source in its own WriteTo).  The caller gates on s.relay != nil.
+func (s *Server) handleAnonymizedDNS(ctx context.Context, b []byte, clientAddr net.Addr, pc net.PacketConn, replyOOB []byte) {
 	s.relayExchange(ctx, b, clientAddr, func(response []byte, isCert bool) {
-		if _, err := pc.WriteTo(response, clientAddr); err != nil {
+		if err := writeUDPFromCapture(pc, response, clientAddr, replyOOB); err != nil {
 			if log.IsDebug() {
 				log.Debugf("DNSCRYPT: relay response write to %s failed: %v", clientAddr, err)
 			}
@@ -276,7 +278,7 @@ func (s *Server) relayExchange(ctx context.Context, b []byte, clientAddr net.Add
 	sock := r.sockets.acquire()
 	if sock == nil {
 		if log.IsDebug() {
-			log.Debugf("DNSCRYPT: relay socket setup failed")
+			log.Debugf("DNSCRYPT: relay socket setup failed for %s to target %s:%d", clientAddr, target, port)
 		}
 		return
 	}

@@ -139,7 +139,7 @@ func TestPureRelayRefusesRegularQueries(t *testing.T) {
 	}
 	wire := msg.Data
 	dgram := wire[dns.MsgPrefixSize:]
-	srv.handleUDPPacket(t.Context(), dgram, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 55555}, nil)
+	srv.handleUDPPacket(t.Context(), dgram, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 55555}, nil, nil)
 }
 
 // relayLoopbackPolicy is the common lab policy: loopback mock targets
@@ -183,7 +183,7 @@ func relayServer(t *testing.T, cfg *config.RelayPolicy) *Server {
 // nothing arrived within relayTestTimeout (rejection cases).
 func sendRelayQuery(t *testing.T, srv *Server, client *net.UDPConn, packet []byte) []byte {
 	t.Helper()
-	srv.processUDPPacket(context.Background(), packet, client.LocalAddr(), client)
+	srv.processUDPPacket(context.Background(), packet, client.LocalAddr(), client, nil)
 	_ = client.SetReadDeadline(time.Now().Add(relayTestTimeout))
 	buf := make([]byte, 4096)
 	n, _, err := client.ReadFromUDP(buf)
@@ -703,7 +703,7 @@ func TestRelaySpecialUseTargets(t *testing.T) {
 		t.Error("the target allowlist must admit RFC 1918 addresses")
 	}
 	if lab.CheckAddress(netip.MustParseAddr("127.0.0.1")) != nil {
-		t.Error("the target allowlist must admit loopback (oDoH parity)")
+		t.Error("the target allowlist must admit loopback (ODoH parity)")
 	}
 	if def.CheckAddress(netip.MustParseAddr("10.0.0.1")) == nil {
 		t.Error("default gate must reject RFC 1918 addresses")

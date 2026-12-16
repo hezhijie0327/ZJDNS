@@ -43,6 +43,15 @@ func (s *Server) handleDNSRequest(w dns.ResponseWriter, req *dns.Msg) {
 					log.Debugf("SERVER: UDP pack failed for %s: %v", w.RemoteAddr().String(), err)
 				}
 				pool.DefaultMessage.Put(response)
+				// A dropped answer makes the client retransmit to its
+				// timeout — answer with a header-only SERVFAIL built from
+				// the request (hand-built wire; the pack failure cannot
+				// recurse).  packSafe's doc promises exactly this.
+				servfail := servfailWire(req)
+				if _, err := servfail.WriteTo(w); err != nil && log.IsDebug() {
+					log.Debugf("SERVER: UDP SERVFAIL write for %s failed: %v", w.RemoteAddr().String(), err)
+				}
+				pool.DefaultMessage.Put(servfail)
 				return
 			}
 		}
@@ -260,4 +269,29 @@ func packSafe(msg *dns.Msg) (err error) {
 		}
 	}()
 	return msg.Pack()
+}
+
+// servfailWire builds a header-only SERVFAIL from the request: ID, QR=1,
+// opcode and RD echoed, RCODE=SERVFAIL, no sections.  The wire is
+// hand-built (fork-style prefix + header) so a response whose own Pack
+// panicked can still be answered.
+func servfailWire(req *dns.Msg) *dns.Msg {
+	m := pool.DefaultMessage.Get()
+	m.ID = req.ID
+	m.Response = true
+	m.Opcode = req.Opcode
+	m.RecursionDesired = req.RecursionDesired
+	m.Rcode = dns.RcodeServerFailure
+	m.Data = make([]byte, dns.MsgPrefixSize+dns.MsgHeaderSize)
+	h := m.Data[dns.MsgPrefixSize:]
+	binary.BigEndian.PutUint16(h, m.ID)
+	bits := uint16(0x8000) | uint16(req.Opcode&0xF)<<11 // QR=1, opcode echoed
+	if req.RecursionDesired {
+		bits |= 0x0100
+	}
+	bits |= uint16(dns.RcodeServerFailure & 0xF)
+	binary.BigEndian.PutUint16(h[2:], bits)
+	//nolint:gosec // G115: header-only wire, constant size
+	binary.BigEndian.PutUint16(m.Data, dns.MsgHeaderSize)
+	return m
 }

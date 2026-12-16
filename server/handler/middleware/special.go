@@ -6,6 +6,7 @@ import (
 	"strings"
 	"zjdns/config"
 	"zjdns/internal/log"
+	"zjdns/internal/stats"
 	"zjdns/server/handler"
 
 	"codeberg.org/miekg/dns"
@@ -48,11 +49,36 @@ type specialDenial struct {
 	dsWithDOForwards bool
 }
 
+// specialSOATTL is the SOA TTL and negative-cache TTL of the denial SOA —
+// the RFC 6303 §3 example values (3h).
+const specialSOATTL = 10800
+
 // specialLoopback4 / specialLoopback6 are the §6.3 localhost answers.
 var (
 	specialLoopback4 = netip.MustParseAddr("127.0.0.1")
 	specialLoopback6 = netip.MustParseAddr("::1")
 )
+
+// specialSOAs holds one RFC 6303 §3 SOA per denial zone, built once at
+// init: `@ 10800 IN SOA @ nobody.invalid. 1 3600 1200 604800 10800` with
+// the zone apex as owner.  The SOA is what makes the local NXDOMAIN
+// negatively cacheable downstream (RFC 2308 §2.1.1/§3).
+var specialSOAs = func() map[string]dns.SOA {
+	out := make(map[string]dns.SOA, len(negativeSuffixes))
+	for _, d := range negativeSuffixes {
+		out[d.suffix] = dns.SOA{
+			Hdr:     dns.Header{Name: d.suffix, Class: dns.ClassINET, TTL: specialSOATTL},
+			Ns:      d.suffix,
+			Mbox:    "nobody.invalid.",
+			Serial:  1,
+			Refresh: 3600,
+			Retry:   1200,
+			Expire:  604800,
+			Minttl:  specialSOATTL,
+		}
+	}
+	return out
+}()
 
 // negativeSuffixes are the locally-served denial zones (RFC 6761 §6,
 // RFC 6303 §4, RFC 7686 §2.4, RFC 8375): suffixes answered with a local
@@ -150,7 +176,7 @@ func answerSpecialDomain(qctx *handler.QueryContext) bool {
 		if d.dsWithDOForwards && qctx.Qtype == dns.TypeDS && qctx.ClientRequestedDNSSEC {
 			continue // RFC 8375 §4.4-B: the proof must come from the parent
 		}
-		serveSpecialNegative(qctx)
+		serveSpecialNegative(qctx, d.suffix)
 		return true
 	}
 	return false
@@ -177,7 +203,7 @@ func serveLoopback(qctx *handler.QueryContext) {
 	default:
 		response.Rcode = uint16(dns.RcodeNameError) //nolint:gosec // G115: DNS rcode — protocol-bounded uint16
 	}
-	qctx.Result = "special"
+	qctx.Result = stats.ResultSpecial
 	qctx.Res = response
 	if log.IsDebug() {
 		log.Debugf("ZONE: localhost special answer for %s %s (RFC 6761 §6.3)", qctx.Qname, dns.TypeToString[qctx.Qtype])
@@ -185,11 +211,19 @@ func serveLoopback(qctx *handler.QueryContext) {
 }
 
 // serveSpecialNegative answers a test./invalid./private-reverse query with
-// an immediate NXDOMAIN (§6.1.4/§6.2.4/§6.4.4).
-func serveSpecialNegative(qctx *handler.QueryContext) {
+// an immediate authoritative NXDOMAIN carrying the zone SOA (§6.1.4/§6.2.4/
+// §6.4.4; RFC 6303 §3 — the SOA is what makes the denial negatively
+// cacheable per RFC 2308 §2.1.1/§3).
+func serveSpecialNegative(qctx *handler.QueryContext, zone string) {
 	response := handler.BuildResponseMsg(qctx.Req)
 	response.Rcode = uint16(dns.RcodeNameError) //nolint:gosec // G115: DNS rcode — protocol-bounded uint16
-	qctx.Result = "special"
+	response.Authoritative = true
+	// Fresh copy per response: the shared init-time value must never become
+	// a mutable RR racing across concurrent responses.
+	if soa, ok := specialSOAs[zone]; ok {
+		response.Ns = []dns.RR{&soa}
+	}
+	qctx.Result = stats.ResultSpecial
 	qctx.Res = response
 	if log.IsDebug() {
 		log.Debugf("ZONE: special-domain denial for %s %s | rcode=nxdomain (RFC 6761)", qctx.Qname, dns.TypeToString[qctx.Qtype])

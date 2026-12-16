@@ -55,6 +55,7 @@ func (s *Server) startDOTServer() error {
 }
 
 func (s *Server) handleDOTConnections(dotListener net.Listener) {
+	var acceptStreak zdnsutil.AcceptStreak
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -67,12 +68,11 @@ func (s *Server) handleDOTConnections(dotListener net.Listener) {
 			if s.ctx.Err() != nil {
 				return
 			}
-			if log.IsDebug() {
-				log.Debugf("TLS: DoT accept failed: %v (type=%T)", err, err)
-			}
+			acceptStreak.Failure("TLS", "DoT accept", err)
 			time.Sleep(config.DefaultAcceptRetryDelay)
 			continue
 		}
+		acceptStreak.Success()
 
 		if log.IsDebug() {
 			log.Debugf("TLS: DoT TCP accepted from %s, TLS handshake pending", conn.RemoteAddr())

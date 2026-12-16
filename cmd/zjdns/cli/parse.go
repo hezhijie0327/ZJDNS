@@ -4,21 +4,40 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 	"zjdns/config"
 )
 
+// Build is the link-time identity of the binary: ProjectName is the brand
+// (-X main.ProjectName) and Version the server's own version string.
+type Build struct {
+	ProjectName string
+	Version     string
+}
+
 // ParseFlags parses command-line arguments and handles special commands.
-// Returns the config file path (empty for default config), whether the caller
-// should exit (true after running a special command), and the exit code to
-// use: 0 for success (-h/--version and successful special commands), 1 for
-// command failures (parse errors, probe/generate/dnsstamp failures), and 2
-// for flag-parse errors. When exitAfter is false the exit code is ignored.
-func ParseFlags(osArgs []string, versionStr string) (configFile string, exitAfter bool, exitCode int) {
+// The build identity is applied to config before anything prints, so --help,
+// --version and --generate-config on a rebranded binary carry the override
+// instead of the compile-time default.  Returns the config file path (empty
+// for default config), whether the caller should exit (true after running a
+// special command), and the exit code to use: 0 for success (-h/--version
+// and successful special commands), 1 for command failures (parse errors,
+// probe/generate/dnsstamp failures), and 2 for flag-parse errors.  When
+// exitAfter is false the exit code is ignored.
+func ParseFlags(osArgs []string, build Build) (configFile string, exitAfter bool, exitCode int) {
+	if build.ProjectName != "" {
+		config.DefaultProjectName = build.ProjectName
+	}
+	if build.Version != "" {
+		config.DefaultVersion = build.Version
+	}
+
 	// ── Flags ────────────────────────────────────────────────────────────
 	var (
 		// Server
 		configFileFlag string
 		showVersion    bool
+		checkConfig    bool
 
 		// Generate config
 		generateConfig   bool
@@ -53,6 +72,7 @@ func ParseFlags(osArgs []string, versionStr string) (configFile string, exitAfte
 	// Server
 	fs.StringVar(&configFileFlag, "config", "", "Configuration file path (JSON format)")
 	fs.BoolVar(&showVersion, "version", false, "Show version information and exit")
+	fs.BoolVar(&checkConfig, "check", false, "Validate the configuration file and exit")
 
 	// Generate config
 	fs.BoolVar(&generateConfig, "generate-config", false, "Generate example configuration")
@@ -84,11 +104,12 @@ func ParseFlags(osArgs []string, versionStr string) (configFile string, exitAfte
 	// ── Usage ────────────────────────────────────────────────────────────
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "%s Server - High Performance DNS Server\n\n", config.DefaultProjectName)
-		fmt.Fprintf(os.Stderr, "Version: %s\n\n", versionStr)
+		fmt.Fprintf(os.Stderr, "Version: %s (%s)\n\n", config.DefaultVersion, runtime.Version())
 		fmt.Fprintf(os.Stderr, "Usage:\n")
 		fmt.Fprintf(os.Stderr, "  %s --config <file>              # Start with config file\n", fs.Name())
 		fmt.Fprintf(os.Stderr, "  %s                              # Start with default config\n", fs.Name())
 		fmt.Fprintf(os.Stderr, "  %s --version                    # Show version information\n", fs.Name())
+		fmt.Fprintf(os.Stderr, "  %s --check [--config <file>]   # Validate a configuration and exit\n", fs.Name())
 		fmt.Fprintf(os.Stderr, "  %s --generate-config            # Generate example config\n", fs.Name())
 		fmt.Fprintf(os.Stderr, "  %s --generate-config --dnscrypt --provider <name> [--addr <addr>]\n", fs.Name())
 		fmt.Fprintf(os.Stderr, "  %s --dnsstamp --decode <stamp>  # Decode an sdns:// stamp to upstream JSON\n", fs.Name())
@@ -119,13 +140,13 @@ func ParseFlags(osArgs []string, versionStr string) (configFile string, exitAfte
 	// sub-modes are checked against the special modes too: --version
 	// --pipeline would otherwise silently swallow the probe request.
 	modes := 0
-	for _, on := range []bool{showVersion, generateConfig, runDNSStamp, runProbeFlag} {
+	for _, on := range []bool{showVersion, checkConfig, generateConfig, runDNSStamp, runProbeFlag} {
 		if on {
 			modes++
 		}
 	}
 	if modes > 1 {
-		fmt.Fprintln(os.Stderr, "error: --version, --generate-config, --dnsstamp and --probe are mutually exclusive")
+		fmt.Fprintln(os.Stderr, "error: --version, --check, --generate-config, --dnsstamp and --probe are mutually exclusive")
 		return "", true, 1
 	}
 	probeModes := 0
@@ -166,8 +187,17 @@ func ParseFlags(osArgs []string, versionStr string) (configFile string, exitAfte
 	// ── Dispatch ─────────────────────────────────────────────────────────
 	// --version
 	if showVersion {
-		fmt.Printf("%s Server\n", config.DefaultProjectName)
-		fmt.Printf("Version: %s\n", versionStr)
+		fmt.Printf("%s Server\nVersion: %s (%s)\n", config.DefaultProjectName, config.DefaultVersion, runtime.Version())
+		return "", true, 0
+	}
+
+	// --check: the configuration is loaded and validated exactly as a real
+	// start would, then the process exits without binding anything.
+	if checkConfig {
+		if err := runCheck(configFileFlag); err != nil {
+			fmt.Fprintf(os.Stderr, "check: %v\n", err)
+			return "", true, 1
+		}
 		return "", true, 0
 	}
 

@@ -29,7 +29,7 @@ type dnssecFailureCapture struct {
 }
 
 // dnssecFailureText returns the actionable EDE extra text for a forward
-// validation failure.  EDE 10 (RRSIGs Missing, RFC 8914 §4.10) from a
+// validation failure.  EDE 10 (RRSIGs Missing, RFC 8914 §4.11) from a
 // forwarding upstream almost always means the upstream strips DNSSEC
 // records: the zone proved signed but the response carried no signature to
 // verify.  Naming the cause and the fix keeps an operator from reading the
@@ -164,6 +164,20 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 		}
 	}
 
+	// Failure latch: a server in its cooldown is skipped when at least one
+	// healthy primary remains — the primary set never goes fully dark (with
+	// no healthy primary left, every server is retried so a latched fleet
+	// heals instead of starving).  Computed once per fan-out: the skip
+	// criterion is the same for every cooling server (a cooling server is
+	// never the healthy primary itself).
+	healthyPrimary := false
+	for _, s := range servers {
+		if !s.Fallback && !r.failLatch.cooling(s) {
+			healthyPrimary = true
+			break
+		}
+	}
+
 	// One base query per connection class (plain vs secure), built once
 	// before the fan-out: the EDNS options (ECS, padding) are identical for
 	// every upstream of a class — per-server variation is only the RFC 10029
@@ -203,6 +217,12 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 		srv := servers[(startIdx+i)%len(servers)]
 		server := srv
 		hedgeDelay := hedgeDelays[i]
+		if r.failLatch.cooling(server) && healthyPrimary {
+			if log.IsDebug() {
+				log.Debugf("UPSTREAM: %s in failure cooldown — skipping (healthy primary available)", server.Address)
+			}
+			continue
+		}
 		firstWave := firstWaveDone != nil && !server.Fallback && hedgeDelay == 0
 		if !server.Fallback {
 			nPrimaries.Add(1)
@@ -276,12 +296,7 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 				msg.CompactAnswers = base.CompactAnswers
 				msg.UDPSize = base.UDPSize
 				msg.Pseudo = append(msg.Pseudo, base.Pseudo...)
-				// RFC 6975 §4.2.2: relay downstream DAU/DHU/N3U options only
-				// when enforcement is off on this upstream (§4.2.1 validating
-				// resolvers never advertise).
-				if !server.DNSSECEnforce {
-					edns.AttachAlgoSignal(msg, question.Algo)
-				}
+				edns.AttachAlgoSignal(msg, algorithmSignal(server.DNSSECEnforce, question.Algo))
 				// RFC 10029: attach the configured list minus the primary
 				// QTYPE.  Client MQTYPE-Query options are never forwarded —
 				// the server-side MQTYPE middleware merges locally.
@@ -313,7 +328,7 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 					queryResult = r.queryClient.ExecuteQuery(retryCtx, msg, server)
 					retryCancel()
 				}
-				// RFC 7871 §7.1.2: a REFUSED response to an ECS-bearing query
+				// RFC 7871 §7.1.3: a REFUSED response to an ECS-bearing query
 				// is retried without ECS — the upstream may reject the option
 				// itself, and the optionless retry distinguishes that from a
 				// plain "not responsible for the name" refusal.  Same fresh
@@ -326,7 +341,7 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 					pool.DefaultMessage.Put(queryResult.Response)
 					msg.Pseudo = removeSUBNET(msg.Pseudo)
 					if log.IsDebug() {
-						log.Debugf("UPSTREAM: %s REFUSED with ECS for %s %s — retrying without ECS (RFC 7871 §7.1.2)", server.Address, question.Name, dns.TypeToString[question.Qtype])
+						log.Debugf("UPSTREAM: %s REFUSED with ECS for %s %s — retrying without ECS (RFC 7871 §7.1.3)", server.Address, question.Name, dns.TypeToString[question.Qtype])
 					}
 					retryCtx, retryCancel := context.WithTimeout(ctx, config.DefaultDNSQueryTimeout)
 					queryResult = r.queryClient.ExecuteQuery(retryCtx, msg, server)
@@ -334,8 +349,17 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 				}
 				pool.DefaultMessage.Put(msg)
 
+				// Per-server failure latch: a cancellation is a first-win
+				// race loss (the winner's cancel aborts the stragglers), not
+				// a server failure — the cooldown must not latch on it.
+				if queryResult.Error == nil {
+					r.failLatch.recordSuccess(server)
+				} else if !errors.Is(queryResult.Error, context.Canceled) {
+					r.failLatch.recordFailure(server)
+				}
+
 				if queryResult.Error == nil && queryResult.Response != nil {
-					if handled := r.processUpstreamResponse(execCtx, queryResult, server, question, resultChan, &nxdomainResult, &nxdomainVotes, nxdomainCh, &activeConnections, cancel, groupCtx, &cidrFilterRefused, &lastUpstreamEDE, coord, &dnssecFailure); handled {
+					if handled := r.processUpstreamResponse(execCtx, queryResult, server, question, ecs, resultChan, &nxdomainResult, &nxdomainVotes, nxdomainCh, &activeConnections, cancel, groupCtx, &cidrFilterRefused, &lastUpstreamEDE, coord, &dnssecFailure); handled {
 						return nil
 					}
 				}

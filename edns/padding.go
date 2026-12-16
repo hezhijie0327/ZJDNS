@@ -36,17 +36,14 @@ func HasPaddingOption(req *dns.Msg) bool {
 }
 
 // PadResponse attaches the response PADDING option for a short-circuit
-// response that must carry an OPT outside the ApplyToMessage pipeline: on a
-// secure transport with the client opted in, the message is block-aligned to
-// the RFC 8467 §4.1 response block size; otherwise a zero-length PADDING
-// keeps the carrier without padding (RFC 7830 §4).  Returns the padding
-// byte count (0 for the carrier).
+// response that must carry an OPT outside the ApplyToMessage pipeline.  It
+// is the finalize path's rule (addPadding): on a secure transport with the
+// client opted in, the message is block-aligned to the RFC 8467 §4.1
+// response block size; any other combination adds nothing — RFC 7830 §6
+// forbids the option on an unencrypted transport and §4 ties the MUST to a
+// query that carried it.  Returns the padding byte count.
 func PadResponse(msg *dns.Msg, isSecure, clientWantsPadding bool) int {
-	if !isSecure || !clientWantsPadding {
-		msg.Pseudo = append(msg.Pseudo, &dns.PADDING{})
-		return 0
-	}
-	return addPadding(msg, true, config.DefaultPaddingResponseBlockSize, true)
+	return addPadding(msg, isSecure, config.DefaultPaddingResponseBlockSize, clientWantsPadding)
 }
 
 func addPadding(msg *dns.Msg, isSecureConnection bool, blockSize int, clientWantsPadding bool) int {
@@ -82,13 +79,13 @@ func addPadding(msg *dns.Msg, isSecureConnection bool, blockSize int, clientWant
 		msg.Pseudo = append(msg.Pseudo, &dns.PADDING{
 			Padding: hex.EncodeToString(paddingBytes),
 		})
-		// Repack so msg.Data includes the PADDING option — bridge.go serves
+		// Repack so msg.Data includes the PADDING option — handler_bridge.go serves
 		// this wire directly (skipping its own packSafe), so the sizing pack
 		// above is the only one.
 		if err := msg.Pack(); err != nil {
 			// Drop the padding so the next pack yields a valid wire —
 			// returning with the option still attached would leave msg.Data
-			// stale and bridge.go would serve the old unpadded pack.
+			// stale and handler_bridge.go would serve the old unpadded pack.
 			msg.Pseudo = msg.Pseudo[:len(msg.Pseudo)-1]
 			return 0
 		}

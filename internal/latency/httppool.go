@@ -10,8 +10,10 @@ import (
 	"github.com/quic-go/quic-go/http3"
 )
 
-// httpClientPool caches HTTP clients keyed by (port, TLS, HTTP3) to avoid
-// creating a new transport and TLS handshake for every probe.
+// httpClientPool caches HTTP clients keyed by (port, TLS, HTTP3) so a probe
+// reuses the transport setup instead of building one per request.  Keep-
+// alives stay off on purpose: the latency probe must time a fresh TCP and
+// TLS handshake — that handshake is part of the latency being measured.
 type httpClientPool struct {
 	mu      sync.Mutex
 	clients map[httpPoolKey]*http.Client

@@ -101,7 +101,7 @@ func TestCollectBestNSMatch_NXDOMAINRcode(t *testing.T) {
 	}
 
 	_, _, cont, termRes := newTestRecursive().collectBestNSMatch(msg,
-		".", "www.example.com.", "www.example.com.", "www.example.com.", false, false, nil, &dnssecChain{})
+		".", "www.example.com.", "www.example.com.", "www.example.com.", false, false, false, nil, &dnssecChain{})
 	if cont {
 		t.Fatal("full-QNAME response should terminate the walk")
 	}

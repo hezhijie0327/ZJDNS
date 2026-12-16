@@ -22,7 +22,7 @@ type odohVector struct {
 	KEMID         uint16            `json:"kem_id"`
 	KDFID         uint16            `json:"kdf_id"`
 	AEADID        uint16            `json:"aead_id"`
-	ODOHConfigs   string            `json:"odohconfigs"`
+	ODoHConfigs   string            `json:"odohconfigs"`
 	PublicKeySeed string            `json:"public_key_seed"`
 	KeyID         string            `json:"key_id"`
 	Transactions  []odohTransaction `json:"transactions"`
@@ -60,8 +60,8 @@ func TestCrossImplementationVectors(t *testing.T) {
 		if !bytes.Equal(kp.KeyID(), mustHex(t, v.KeyID)) {
 			t.Fatalf("vector %d: key_id = %x, want %s", vi, kp.KeyID(), v.KeyID)
 		}
-		if !bytes.Equal(kp.Configs(), mustHex(t, v.ODOHConfigs)) {
-			t.Fatalf("vector %d: configs = %x, want %s", vi, kp.Configs(), v.ODOHConfigs)
+		if !bytes.Equal(kp.Configs(), mustHex(t, v.ODoHConfigs)) {
+			t.Fatalf("vector %d: configs = %x, want %s", vi, kp.Configs(), v.ODoHConfigs)
 		}
 		ring := NewKeyRing(kp)
 

@@ -22,7 +22,7 @@ import (
 
 	"codeberg.org/miekg/dns"
 
-	zpool "zjdns/internal/pool"
+	msgpool "zjdns/internal/pool"
 )
 
 type pending struct {
@@ -50,6 +50,11 @@ type Conn struct {
 
 	segmentSize int // 0 = no segmentation
 
+	// bare switches the framing from RFC 1035 §4.2.2 length-prefixed
+	// frames (TCP, DoT) to RFC 8094 §3.3 bare records (DTLS): one DNS
+	// message per record, no prefix on the wire.
+	bare bool
+
 	// keepaliveTimeout is the idle timeout honoured from the upstream's
 	// edns-tcp-keepalive advertisement (RFC 7828 §3.2.2), in nanoseconds;
 	// 0 = the DefaultTCPPoolIdleTimeout default, keepaliveCloseIdle = the
@@ -67,7 +72,30 @@ const dnsIDMask = 0xFFFF
 // closes once the outstanding exchanges have drained.
 const keepaliveCloseIdle int64 = -1
 
+// bareBufPool backs the bare-framing read loop: a (D)TLS record plaintext
+// is bounded by the DNS message max, and the read reserves
+// dns.MsgPrefixSize so FrameDTLSRecord can wrap a bare record in place.
+var bareBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, dns.MsgPrefixSize+dns.MaxMsgSize)
+		return &b
+	},
+}
+
 func newConn(addr string, conn net.Conn, maxPipe int) *Conn {
+	return newConnMode(addr, conn, maxPipe, false)
+}
+
+// newBareConn is newConn's RFC 8094 §3.3 twin: the write path strips the
+// fork-style prefix and the read loop treats one record as one bare DNS
+// message.
+func newBareConn(addr string, conn net.Conn, maxPipe int) *Conn {
+	return newConnMode(addr, conn, maxPipe, true)
+}
+
+// newConnMode builds the pipelined conn; bare must be decided here, before
+// the read loop starts.
+func newConnMode(addr string, conn net.Conn, maxPipe int, bare bool) *Conn {
 	if maxPipe <= 0 {
 		maxPipe = config.DefaultMaxPipe
 	}
@@ -87,6 +115,7 @@ func newConn(addr string, conn net.Conn, maxPipe int) *Conn {
 		maxPipe:  int32(maxPipe),
 
 		segmentSize: 0,
+		bare:        bare,
 	}
 	c.lastUsed.Store(log.NowUnix())
 	c.nextID.Store(rand.Uint32()) //nolint:gosec // G404: DNS message ID — not cryptographic
@@ -113,7 +142,13 @@ func (c *Conn) Exchange(ctx context.Context, msg *dns.Msg) (response *dns.Msg, e
 	// option rides the query (OPTION-LENGTH 0, no TIMEOUT), and the
 	// advertisement in the response is honoured below.  Non-pooled fallback
 	// exchanges never reach here: their connection closes after one query,
-	// so keepalive would be meaningless.
+	// so keepalive would be meaningless.  The option is connection-scoped,
+	// not message-scoped (RFC 7828 §3.3.1): popped again before returning —
+	// the fan-out callers re-send the same Msg to other lines, and a
+	// datagram line must not carry it.  The attach is idempotent, so an
+	// option the CALLER attached predates this exchange and is not ours to
+	// remove.
+	kaAttached := !edns.QueryTCPKeepalive(msg)
 	edns.AttachTCPKeepalive(msg)
 	// msg.ID was rewritten to a tracking ID and Pack() captured it in
 	// msg.Data.  On failure the caller falls back to a transport that
@@ -124,6 +159,14 @@ func (c *Conn) Exchange(ctx context.Context, msg *dns.Msg) (response *dns.Msg, e
 	defer func() {
 		if err != nil {
 			msg.Data = nil
+		}
+		if kaAttached {
+			for i, o := range msg.Pseudo {
+				if _, ok := o.(*dns.TCPKEEPALIVE); ok {
+					msg.Pseudo = append(msg.Pseudo[:i], msg.Pseudo[i+1:]...)
+					break
+				}
+			}
 		}
 	}()
 	select {
@@ -203,7 +246,7 @@ func (c *Conn) Exchange(ctx context.Context, msg *dns.Msg) (response *dns.Msg, e
 		select {
 		case orphan := <-resultCh:
 			if orphan != nil {
-				zpool.DefaultMessage.Put(orphan)
+				msgpool.DefaultMessage.Put(orphan)
 			}
 		default:
 		}
@@ -220,7 +263,13 @@ func (c *Conn) Exchange(ctx context.Context, msg *dns.Msg) (response *dns.Msg, e
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = c.conn.SetWriteDeadline(deadline)
 	}
-	_, writeErr := zdnsutil.WriteTCPMsgSegmented(c.conn, msgData, c.segmentSize)
+	// Bare framing (RFC 8094 §3.3) writes the message without the
+	// fork-style prefix; segmentation still applies to the message bytes.
+	payload := msgData
+	if c.bare {
+		payload = msgData[dns.MsgPrefixSize:]
+	}
+	_, writeErr := zdnsutil.WriteTCPMsgSegmented(c.conn, payload, c.segmentSize)
 	_ = c.conn.SetWriteDeadline(time.Time{})
 	c.writeMu.Unlock()
 	if writeErr != nil {
@@ -263,6 +312,22 @@ func (c *Conn) readLoop() {
 		}
 		_ = c.conn.SetReadDeadline(time.Now().Add(idle))
 
+		if c.bare {
+			bufPtr := bareBufPool.Get().(*[]byte)
+			n, err := c.conn.Read((*bufPtr)[dns.MsgPrefixSize:])
+			if err != nil {
+				// EOF is the normal close; everything else is logged.
+				if !errors.Is(err, io.EOF) && log.IsDebug() {
+					log.Debugf("TCPPOOL: read record from %s failed: %v", c.addr, err)
+				}
+				clear((*bufPtr)[:dns.MsgPrefixSize+n])
+				bareBufPool.Put(bufPtr)
+				return
+			}
+			c.deliverBare(bufPtr, n)
+			continue
+		}
+
 		if _, err := io.ReadFull(c.conn, lengthBuf[:]); err != nil {
 			if !errors.Is(err, io.EOF) {
 				if log.IsDebug() {
@@ -281,19 +346,19 @@ func (c *Conn) readLoop() {
 
 		// The frame (length prefix + body) is read into one buffer so the
 		// delivered resp.Data is fork-style: what Unpack expects.
-		frameBuf := zpool.DefaultBuffer.Get()
+		frameBuf := msgpool.DefaultBuffer.Get()
 		var frame []byte
 		pooled := zdnsutil.DNSFramePrefixLen+int(msgLen) <= len(frameBuf)
 		if pooled {
 			frame = frameBuf[:zdnsutil.DNSFramePrefixLen+int(msgLen)]
 		} else {
-			zpool.DefaultBuffer.Put(frameBuf)
+			msgpool.DefaultBuffer.Put(frameBuf)
 			frame = make([]byte, zdnsutil.DNSFramePrefixLen+int(msgLen))
 		}
 		copy(frame, lengthBuf[:])
 		if _, err := io.ReadFull(c.conn, frame[zdnsutil.DNSFramePrefixLen:]); err != nil {
 			if pooled {
-				zpool.DefaultBuffer.Put(frameBuf)
+				msgpool.DefaultBuffer.Put(frameBuf)
 			}
 			if log.IsDebug() {
 				log.Debugf("TCPPOOL: read body from %s failed: %v", c.addr, err)
@@ -301,17 +366,17 @@ func (c *Conn) readLoop() {
 			return
 		}
 
-		resp := zpool.DefaultMessage.Get()
+		resp := msgpool.DefaultMessage.Get()
 		resp.Data = frame
 		if err := resp.Unpack(); err != nil {
 			if pooled {
-				zpool.DefaultBuffer.Put(frameBuf)
+				msgpool.DefaultBuffer.Put(frameBuf)
 			}
 			if log.IsDebug() {
 				log.Debugf("TCPPOOL: unpack from %s failed: %v", c.addr, err)
 			}
 			resp.Data = nil
-			zpool.DefaultMessage.Put(resp)
+			msgpool.DefaultMessage.Put(resp)
 			continue
 		}
 		// Detach resp.Data from the pooled buffer before returning it,
@@ -320,49 +385,89 @@ func (c *Conn) readLoop() {
 		// Unpack. A future zero-copy parser would corrupt pooled responses.
 		resp.Data = nil
 		if pooled {
-			zpool.DefaultBuffer.Put(frameBuf)
+			msgpool.DefaultBuffer.Put(frameBuf)
 		}
 
-		c.mu.RLock()
-		pq, ok := c.inflight[resp.ID]
-		c.mu.RUnlock()
-		// RFC 7766 §7: verify response question matches the query. A
-		// qdcount=0 response to a question-bearing query is a mismatch —
-		// a stale or forged datagram must not match on ID alone.
-		if ok && len(resp.Question) == 0 {
+		c.dispatchResponse(resp)
+	}
+}
+
+// dispatchResponse matches resp against the in-flight pending and delivers
+// it (RFC 7766 §7: question verify; verify+deliver atomic under the RLock).
+// The caller has detached resp.Data from its wire buffer and released it.
+func (c *Conn) dispatchResponse(resp *dns.Msg) {
+	c.mu.RLock()
+	pq, ok := c.inflight[resp.ID]
+	c.mu.RUnlock()
+	// RFC 7766 §7: verify response question matches the query. A
+	// qdcount=0 response to a question-bearing query is a mismatch —
+	// a stale or forged datagram must not match on ID alone.
+	if ok && len(resp.Question) == 0 {
+		ok = false
+	}
+	if ok {
+		rq := resp.Question[0]
+		if !dns.EqualName(rq.Header().Name, pq.qname) || dns.RRToType(rq) != pq.qtype || rq.Header().Class != pq.qclass {
 			ok = false
 		}
-		if ok {
-			rq := resp.Question[0]
-			if !dns.EqualName(rq.Header().Name, pq.qname) || dns.RRToType(rq) != pq.qtype || rq.Header().Class != pq.qclass {
-				ok = false
-			}
-		}
-		if ok {
-			// Re-verify the pending is still registered and deliver UNDER
-			// the RLock: Exchange's deferred cleanup (ctx cancellation)
-			// deletes+drains under the write lock, so holding the RLock
-			// across the (non-blocking, buffered) send makes verify+deliver
-			// atomic — a late response can no longer land on a purged
-			// channel and leak a pooled *dns.Msg.
-			c.mu.RLock()
-			pq2, still := c.inflight[resp.ID]
-			if !still || pq2 != pq {
-				c.mu.RUnlock()
-				zpool.DefaultMessage.Put(resp)
-			} else {
-				select {
-				case pq.resultCh <- resp:
-				default:
-					zpool.DefaultMessage.Put(resp)
-				}
-				c.mu.RUnlock()
-			}
-		} else {
-			resp.Data = nil
-			zpool.DefaultMessage.Put(resp)
-		}
 	}
+	if ok {
+		// Re-verify the pending is still registered and deliver UNDER
+		// the RLock: Exchange's deferred cleanup (ctx cancellation)
+		// deletes+drains under the write lock, so holding the RLock
+		// across the (non-blocking, buffered) send makes verify+deliver
+		// atomic — a late response can no longer land on a purged
+		// channel and leak a pooled *dns.Msg.
+		c.mu.RLock()
+		pq2, still := c.inflight[resp.ID]
+		if !still || pq2 != pq {
+			c.mu.RUnlock()
+			msgpool.DefaultMessage.Put(resp)
+		} else {
+			select {
+			case pq.resultCh <- resp:
+			default:
+				msgpool.DefaultMessage.Put(resp)
+			}
+			c.mu.RUnlock()
+		}
+	} else {
+		resp.Data = nil
+		msgpool.DefaultMessage.Put(resp)
+	}
+}
+
+// deliverBare frames one record read by the bare loop (RFC 8094 §3.3; a
+// legacy framed record is accepted too), unpacks it, and hands it to the
+// shared verify+deliver path.  bufPtr goes back to bareBufPool on every
+// exit, resp.Data detached before release.
+func (c *Conn) deliverBare(bufPtr *[]byte, n int) {
+	b := *bufPtr
+	frame := zdnsutil.FrameDTLSRecord(b, n)
+	if frame == nil {
+		if log.IsDebug() {
+			log.Debugf("TCPPOOL: short record from %s (%d bytes)", c.addr, n)
+		}
+		clear(b[:dns.MsgPrefixSize+n])
+		bareBufPool.Put(bufPtr)
+		return
+	}
+	resp := msgpool.DefaultMessage.Get()
+	resp.Data = frame
+	if err := resp.Unpack(); err != nil {
+		if log.IsDebug() {
+			log.Debugf("TCPPOOL: unpack from %s failed: %v", c.addr, err)
+		}
+		resp.Data = nil
+		msgpool.DefaultMessage.Put(resp)
+		clear(b[:dns.MsgPrefixSize+n])
+		bareBufPool.Put(bufPtr)
+		return
+	}
+	resp.Data = nil
+	clear(b[:dns.MsgPrefixSize+n])
+	bareBufPool.Put(bufPtr)
+	c.dispatchResponse(resp)
 }
 
 // applyKeepalive honours the upstream's edns-tcp-keepalive advertisement

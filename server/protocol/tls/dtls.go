@@ -74,6 +74,7 @@ func (s *Server) startDTLSServer() error {
 func (s *Server) handleDTLSConnections(listener net.Listener) {
 	defer zdnsutil.HandlePanic("DTLS accept loop")
 
+	var acceptStreak zdnsutil.AcceptStreak
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -90,17 +91,12 @@ func (s *Server) handleDTLSConnections(listener net.Listener) {
 				// Back off like every other accept loop (tls.go, quic.go,
 				// tlcp.go, dnscrypt): a sustained temporary failure (EMFILE,
 				// ENOBUFS) would otherwise spin this loop at 100% CPU.
-				if zdnsutil.IsTemporaryError(err) {
-					if log.IsDebug() {
-						log.Debugf("TLS: DTLS accept failed (temporary): %v", err)
-					}
-				} else {
-					log.Warnf("TLS: DTLS accept failed: %v", err)
-				}
+				acceptStreak.Failure("TLS", "DTLS accept", err)
 				time.Sleep(config.DefaultAcceptRetryDelay)
 				continue
 			}
 		}
+		acceptStreak.Success()
 
 		s.groups.dtls.Go(func() error {
 			defer zdnsutil.HandlePanic("DTLS connection")
@@ -117,18 +113,22 @@ func (s *Server) handleDTLSConnections(listener net.Listener) {
 	}
 }
 
-// sendDTLSResponse packs and writes a DTLS response with 2-byte length prefix.
-// Returns true to continue the connection loop, false to close the connection.
-// The response is always returned to the pool (defer-protected).  The frame
-// path (PMTU truncation preserving the trailing OPT per RFC 6891 §6.2.5,
-// pooled frame buffer) is the shared dnsutil.WriteDTLSFrame, used by the
-// DTLCP twin as well.
-func (s *Server) sendDTLSResponse(conn net.Conn, response *dns.Msg) bool {
+// sendDTLSResponse writes a DTLS response in the framing the query used:
+// RFC 1035 §4.2.2 length-prefixed, or bare per RFC 8094 §3.3 when the query
+// was bare.  Returns true to continue the connection loop, false to close
+// the connection.  The response is always returned to the pool
+// (defer-protected).  The frame path (PMTU truncation preserving the
+// trailing OPT per RFC 6891 §6.2.5, pooled frame buffer) is the shared
+// dnsutil.WriteDTLSFrame, used by the DTLCP twin as well.
+func (s *Server) sendDTLSResponse(conn net.Conn, response *dns.Msg, framed bool) bool {
 	if response == nil {
 		return true
 	}
 	defer pool.DefaultMessage.Put(response)
 
 	safeMax := config.DefaultPMTU - config.DTLSDNSOverhead - zdnsutil.DNSFramePrefixLen
-	return zdnsutil.WriteDTLSFrame(conn, response, safeMax, config.MaxDNSMessageSize, "TLS: DTLS")
+	if framed {
+		return zdnsutil.WriteDTLSFrame(conn, response, safeMax, config.MaxDNSMessageSize, "TLS: DTLS")
+	}
+	return shared.WriteBareDTLSFrame(conn, response, safeMax, config.MaxDNSMessageSize, "TLS: DTLS")
 }

@@ -18,18 +18,28 @@ import (
 type DemuxPacket struct {
 	Data []byte
 	Addr net.Addr
+	// ReplyOOB is the pre-marshalled send-side control message sourcing a
+	// reply from this datagram's packet destination (RFC 2181 §4.1); nil
+	// where pktinfo is unavailable.  Immutable after dispatch — the
+	// receiving conn stashes it for its reply writes.
+	ReplyOOB []byte
 }
 
 // DemuxPacketConn routes one client's datagrams from the shared listener
 // socket.  ReadFrom drains the per-client queue (filled by the dispatch
 // loop); WriteTo sends back through the shared socket so the client
-// always sees the listener's source port.
+// always sees the listener's source port, pinned to the queried
+// destination (RFC 2181 §4.1).
 type DemuxPacketConn struct {
 	Shared   *net.UDPConn
 	Remote   net.Addr
 	Ch       chan DemuxPacket
 	lastSeen atomic.Int64 // unix seconds of the last dispatched datagram
 	closed   atomic.Bool
+	// replyOOB stashes the latest datagram's send-side pktinfo
+	// (latest-wins: one client flow arrives over one source path).  The
+	// box is freshly allocated by the dispatch loop per captured datagram.
+	replyOOB atomic.Pointer[[]byte]
 	// sendMu serialises the dispatch-loop channel send against Close's
 	// close(Ch): the protocol handler (idle timeout, error path) closes the
 	// conn from ITS goroutine while the dispatch loop is sending — an
@@ -49,9 +59,10 @@ type addrKey struct {
 }
 
 type packetBuf struct {
-	data []byte
-	src  *net.UDPAddr
-	n    int
+	data     []byte
+	src      *net.UDPAddr
+	n        int
+	replyOOB []byte // send-side pktinfo — the RFC 2181 §4.1 reply source
 }
 
 type dtlsClientConn struct {
@@ -60,6 +71,13 @@ type dtlsClientConn struct {
 	remote   net.Addr
 	lastSeen atomic.Int64 // unix seconds of the last dispatched datagram
 	closed   atomic.Bool
+	// replyOOB stashes the latest datagram's send-side pktinfo — the
+	// RFC 2181 §4.1 reply source — same latest-wins discipline as
+	// DemuxPacketConn.
+	replyOOB atomic.Pointer[[]byte]
+	// release frees the per-client admission slot reserved for this conn
+	// (Close runs it once — the CAS guard makes repeat closes idempotent).
+	release func()
 	// sendMu guards the dispatch send against the pion-side Close (idle
 	// timeout closes the conn from the DTLS accept goroutine).
 	sendMu sync.Mutex
@@ -70,6 +88,11 @@ type quicPacketConn struct {
 	shared *net.UDPConn
 	closed atomic.Bool
 	done   chan struct{}
+	// sendMu gives dispatch and Close the guarded-send discipline of
+	// DemuxPacketConn: without it, a datagram racing Close's drain is
+	// stranded in the open channel — one pooled 8 KiB buffer leaked until
+	// GC per race.
+	sendMu sync.Mutex
 }
 
 // Client-state bounds for the shared UDP dispatch loop.  Every unique
@@ -156,6 +179,11 @@ func (d *DemuxPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 // io.ErrShortBuffer when p is too small instead of silently truncating.
 // The pooled datagram buffer is always returned to PacketBufPool.
 func (d *DemuxPacketConn) copyPacket(p []byte, pkt DemuxPacket) (int, net.Addr, error) {
+	// Stash the reply-source pktinfo before the caller can reply.
+	if len(pkt.ReplyOOB) > 0 {
+		oob := pkt.ReplyOOB
+		d.replyOOB.Store(&oob)
+	}
 	// Restore the full pool buffer before returning it to the pool.
 	// pkt.Data is a sub-slice ([:n]) of the pool buffer; the pool expects
 	// the original SecureBufferSize-length slice (New returns make([]byte, N)).
@@ -170,6 +198,12 @@ func (d *DemuxPacketConn) copyPacket(p []byte, pkt DemuxPacket) (int, net.Addr, 
 }
 
 func (d *DemuxPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	// RFC 2181 §4.1: source the reply from the destination the client
+	// queried — the dispatch loop captures the pktinfo of this conn's
+	// datagrams and ReadFrom stashed it above.
+	if oobPtr := d.replyOOB.Load(); oobPtr != nil {
+		return WriteToSrc(d.Shared, p, addr, *oobPtr)
+	}
 	return d.Shared.WriteTo(p, addr)
 }
 
@@ -258,6 +292,11 @@ func (c *dtlsClientConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	if !ok {
 		return 0, nil, net.ErrClosed
 	}
+	// Stash the reply-source pktinfo before the caller can reply.
+	if len(pkt.replyOOB) > 0 {
+		oob := pkt.replyOOB
+		c.replyOOB.Store(&oob)
+	}
 	if len(p) < pkt.n {
 		PacketBufPool.Put(&pkt.data)
 		// io.ErrShortBuffer (net.Conn contract), NOT net.ErrClosed — a
@@ -270,6 +309,11 @@ func (c *dtlsClientConn) ReadFrom(p []byte) (int, net.Addr, error) {
 }
 
 func (c *dtlsClientConn) WriteTo(p []byte, _ net.Addr) (int, error) {
+	// RFC 2181 §4.1: source the reply from the destination the client
+	// queried (stashed by ReadFrom); without a capture, kernel-selected.
+	if oobPtr := c.replyOOB.Load(); oobPtr != nil {
+		return WriteToSrc(c.shared, p, c.remote, *oobPtr)
+	}
 	return c.shared.WriteTo(p, c.remote)
 }
 
@@ -278,6 +322,9 @@ func (c *dtlsClientConn) Close() error {
 	defer c.sendMu.Unlock()
 	if c.closed.CompareAndSwap(false, true) {
 		close(c.ch)
+		if c.release != nil {
+			c.release() // free the per-client admission slot (A6-6)
+		}
 	}
 	// Drain queued datagram buffers back to the packet pool — they would
 	// otherwise be GC'd.
@@ -335,16 +382,22 @@ func (c *quicPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	}
 }
 
+// WriteTo stays a bare write deliberately: QUIC routes replies by
+// connection ID, not IP source fidelity — RFC 2181 §4.1 governs DNS
+// datagram replies, and quic-go owns the reply addressing.
 func (c *quicPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	return c.shared.WriteTo(p, addr)
 }
 
 func (c *quicPacketConn) Close() error {
+	// The channel is never closed (ReadFrom watches done), so the drain is
+	// a non-blocking select — and because dispatch is the only sender and
+	// holds sendMu, no datagram can enqueue behind the drain.
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
 	if c.closed.CompareAndSwap(false, true) {
 		close(c.done)
 	}
-	// Drain queued datagram buffers back to the packet pool — they would
-	// otherwise be GC'd.
 	for {
 		select {
 		case pkt, ok := <-c.ch:
@@ -371,6 +424,12 @@ func (c *quicPacketConn) SetReadBuffer(bytes int) error { return c.shared.SetRea
 func (c *quicPacketConn) SetWriteBuffer(bytes int) error { return c.shared.SetWriteBuffer(bytes) }
 
 func (c *quicPacketConn) dispatch(src *net.UDPAddr, pb *[]byte, n int) {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if c.closed.Load() {
+		PacketBufPool.Put(pb)
+		return
+	}
 	select {
 	case c.ch <- packetBuf{data: *pb, src: src, n: n}:
 	default:

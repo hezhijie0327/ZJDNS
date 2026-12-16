@@ -64,7 +64,7 @@ func TestTryBind_UDP4(t *testing.T) {
 }
 
 func TestResolveBindAddrs_PerInterface(t *testing.T) {
-	port := findFreePort(t)
+	port := findDualPort(t)
 
 	for _, netw := range []string{"tcp", "udp"} {
 		addrs, err := ResolveBindAddrs(netw, port)
@@ -195,4 +195,38 @@ func BenchmarkResolveBindAddrs(b *testing.B) {
 	for b.Loop() {
 		_, _ = ResolveBindAddrs("tcp", "0")
 	}
+}
+
+// findDualPort returns a port number that binds on both TCP and UDP.  A port
+// one transport hands out may be unusable on the other — Windows reserves
+// dynamic port ranges for Hyper-V/WSL per transport — so the TCP-probed port
+// is tried first and a UDP-probed one second.
+func findDualPort(t *testing.T) string {
+	t.Helper()
+	udpProbed := func(t *testing.T) string {
+		pc, err := net.ListenPacket("udp", ":0") //nolint:gosec // G102: test binds all interfaces
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = pc.Close() }()
+		_, port, err := net.SplitHostPort(pc.LocalAddr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return port
+	}
+	for _, probe := range []func(*testing.T) string{findFreePort, udpProbed} {
+		for range 5 {
+			port := probe(t)
+			if _, err := ResolveBindAddrs("tcp", port); err != nil {
+				continue
+			}
+			if _, err := ResolveBindAddrs("udp", port); err != nil {
+				continue
+			}
+			return port
+		}
+	}
+	t.Fatal("no port resolves on both TCP and UDP")
+	return ""
 }

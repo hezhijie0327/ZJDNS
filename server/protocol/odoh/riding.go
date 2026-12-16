@@ -35,6 +35,6 @@ func (a riderAdapter) Mount(family string, _ *config.RiderMount) (func(http.Hand
 	case config.ProtoHTTPTLCP:
 		return a.s.TLCPMiddleware(), nil
 	default:
-		return nil, fmt.Errorf("family %s cannot host oDoH", family)
+		return nil, fmt.Errorf("family %s cannot host ODoH", family)
 	}
 }

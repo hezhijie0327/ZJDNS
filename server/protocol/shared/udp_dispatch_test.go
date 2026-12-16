@@ -13,6 +13,7 @@ import (
 	"net"
 	"runtime"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 	"zjdns/config"
@@ -382,4 +383,76 @@ func TestUDPGroup_ShutdownStopsAllGoroutines(t *testing.T) {
 	if !host.wait(2 * time.Second) {
 		t.Fatal("shared-port goroutines still running 2s after shutdown")
 	}
+}
+
+// TestDTLSPacketListenerAdmissionGates pins the spoofed-source flood bound
+// (A6-6): a dtlsClientConn (pending DTLS handshake state) is minted only
+// when the shared per-client admission slot admits it, and the slot is
+// released when the conn closes.  Before the gate existed, a ClientHello
+// flood from distinct (IP, port) pairs grew pending handshake state without
+// bound for the full retransmit window.
+func TestDTLSPacketListenerAdmissionGates(t *testing.T) {
+	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = udpConn.Close() })
+
+	clientSem := make(chan struct{}, 1)
+	var slotHeld atomic.Bool
+	admit := func() bool {
+		select {
+		case clientSem <- struct{}{}:
+			slotHeld.Store(true)
+			return true
+		default:
+			return false
+		}
+	}
+	// Release only pops a slot admit actually took — mirrors the
+	// production invariant that a conn is minted only after admit.
+	release := func() {
+		if slotHeld.Swap(false) {
+			<-clientSem
+		}
+	}
+	pl := newDTLSPacketListener(udpConn, admit, release)
+	t.Cleanup(func() { _ = pl.Close() })
+
+	pb := PacketBufPool.Get().(*[]byte)
+	src1 := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 40001}
+
+	// First client: admitted, conn minted, slot held.
+	pl.dispatch(src1, pb, 10, nil)
+	if len(pl.clients) != 1 {
+		t.Fatalf("clients = %d, want 1 after an admitted dispatch", len(pl.clients))
+	}
+	if len(clientSem) != 1 {
+		t.Fatalf("admission slots held = %d, want 1 while the conn lives", len(clientSem))
+	}
+
+	// Second client with the cap exhausted: dropped, NO conn minted — the
+	// flood bound.  (Pre-fix this minted a pending-handshake conn.)
+	src2 := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 40002}
+	pl.dispatch(src2, pb, 10, nil)
+	if len(pl.clients) != 1 {
+		t.Fatalf("clients = %d, want 1 — a conn was minted with the admission cap exhausted (spoofed-source flood surface)", len(pl.clients))
+	}
+
+	// Closing the first conn releases its slot, so the second client is
+	// then admitted.
+	cc := pl.clients[makeAddrKey(src1)]
+	_ = cc.Close()
+	deadline := time.Now().Add(time.Second)
+	for len(clientSem) != 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if len(clientSem) != 0 {
+		t.Fatalf("admission slot still held after conn close")
+	}
+	pl.dispatch(src2, pb, 10, nil)
+	if pl.clients[makeAddrKey(src2)] == nil {
+		t.Fatalf("second client not admitted after a slot freed: clients=%d", len(pl.clients))
+	}
+	PacketBufPool.Put(pb)
 }

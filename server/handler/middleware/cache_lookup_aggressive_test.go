@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"testing"
 	"zjdns/cache"
+	"zjdns/edns"
 	"zjdns/server/handler"
 
 	"codeberg.org/miekg/dns"
@@ -132,10 +133,10 @@ func TestCacheLookup_AggressiveNSECGates(t *testing.T) {
 // RFC 8198 §5.3: a miss whose covering NSEC is cached and whose wildcard
 // expansion was previously seen for another name is synthesized as a
 // validated positive answer without an upstream round trip.
-func TestCacheLookup_SynthesizesWildcardPositive(t *testing.T) {
-	store := testStore(t)
-	defer func() { _ = store.Close() }()
-
+// indexWildcardFixture feeds the cache a covering denial and a prior
+// wildcard expansion for example.org (RFC 8198 §5.3 inputs).
+func indexWildcardFixture(t *testing.T, store cache.Store) {
+	t.Helper()
 	soa := &dns.SOA{
 		Hdr: dns.Header{Name: "example.org.", Class: dns.ClassINET, TTL: 3600},
 		Ns:  "ns1.example.org.", Mbox: "hostmaster.example.org.", Serial: 1, Minttl: 900,
@@ -156,6 +157,12 @@ func TestCacheLookup_SynthesizesWildcardPositive(t *testing.T) {
 	aRec := &dns.A{Hdr: dns.Header{Name: "leek.example.org.", Class: dns.ClassINET, TTL: 300}, Addr: netipMustParse("192.0.2.7")}
 	aSig := &dns.RRSIG{Hdr: dns.Header{Name: "leek.example.org.", Class: dns.ClassINET, TTL: 300}, TypeCovered: dns.TypeA, Labels: 2}
 	store.IndexWildcard("leek.example.org.", dns.ClassINET, []dns.RR{aRec}, []dns.RR{soa, aSig})
+}
+
+func TestCacheLookup_SynthesizesWildcardPositive(t *testing.T) {
+	store := testStore(t)
+	defer func() { _ = store.Close() }()
+	indexWildcardFixture(t, store)
 
 	req := testQuery(t)
 	req.Question[0].Header().Name = "banana.example.org."
@@ -185,6 +192,42 @@ func TestCacheLookup_SynthesizesWildcardPositive(t *testing.T) {
 }
 
 func netipMustParse(s string) netip.Addr { return netip.MustParseAddr(s) }
+
+// TestCacheLookup_SynthesizesWildcardForECSClient pins the serve side of the
+// default-configuration fix: the wildcard index holds only general answers,
+// so a client whose query carries ECS — every public client under the default
+// ecs — is served from it too; gating on "no client ECS" left the
+// synthesis unreachable.
+func TestCacheLookup_SynthesizesWildcardForECSClient(t *testing.T) {
+	store := testStore(t)
+	defer func() { _ = store.Close() }()
+	indexWildcardFixture(t, store)
+
+	req := testQuery(t)
+	req.Question[0].Header().Name = "banana.example.org."
+	nextRan := false
+	next := handler.QueryHandlerFunc(func(context.Context, *handler.QueryContext) error {
+		nextRan = true
+		return nil
+	})
+	m := (&Stats{store: store}).Wrap((&CacheLookup{store: store, aggressiveNSEC: true}).Wrap(next))
+	qctx := initQuestion(&handler.QueryContext{
+		Req: req, Qname: "banana.example.org.", Qtype: dns.TypeA, Protocol: "udp",
+		ECSOpt: &edns.ECSOption{Family: 1, SourcePrefix: 24, Address: netipMustParse("198.51.100.7").AsSlice()},
+	})
+	if err := m.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatal(err)
+	}
+	if nextRan {
+		t.Fatal("an ECS client was sent to resolution although the wildcard index holds a general answer")
+	}
+	if err := qctx.Res.Unpack(); err != nil {
+		t.Fatal(err)
+	}
+	if len(qctx.Res.Answer) == 0 || qctx.Res.Answer[0].Header().Name != "banana.example.org." {
+		t.Fatalf("served response = %v, want a synthesized answer for banana.example.org.", qctx.Res)
+	}
+}
 
 // RFC 8020 NXDOMAIN cut: a cached NXDOMAIN for an ancestor answers the whole
 // subtree without resolution — independent of the aggressive_nsec switch and

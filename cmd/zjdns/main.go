@@ -16,15 +16,14 @@ import (
 var errLogged = errors.New("error already logged")
 
 func main() {
-	versionStr := getVersion()
-	configFile, exitAfter, exitCode := cli.ParseFlags(os.Args, versionStr)
+	configFile, exitAfter, exitCode := cli.ParseFlags(os.Args, cli.Build{ProjectName: ProjectName, Version: productVersion()})
 	if exitAfter {
 		os.Exit(exitCode)
 	}
 
-	if err := run(configFile, versionStr); err != nil {
+	if err := run(configFile); err != nil {
 		if !errors.Is(err, errLogged) {
-			log.Errorf("SERVER: %v", err)
+			log.Errorf("SERVER: run failed: %v", err)
 		}
 		os.Exit(1)
 	}
@@ -33,13 +32,10 @@ func main() {
 // run executes the server lifecycle. Errors returned here trigger a non-zero
 // exit; defer statements in this function run normally (unlike in main with
 // direct os.Exit calls — special commands exit via ParseFlags above).
-func run(configFile, versionStr string) error {
-	if _, err := fmt.Print(banner(versionStr)); err != nil {
+func run(configFile string) error {
+	if _, err := fmt.Print(banner(getVersion())); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: writing banner: %v\n", err)
 	}
-
-	config.DefaultProjectName = ProjectName
-	config.DefaultVersion = versionStr
 
 	cfg, err := config.LoadConfig(configFile)
 	if err != nil {

@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"sync/atomic"
-	"zjdns/cache"
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
-	"zjdns/server/resolver/dnssec"
 
 	"codeberg.org/miekg/dns"
 )
@@ -105,29 +103,19 @@ func (c *fallbackCoord) maybeBackfill(fill func()) {
 
 // fillCacheFromResult writes a late-arriving primary result to the cache
 // after a fallback result was served to the client.  It mirrors the
-// CacheStore middleware's gates and preparation (cacheability check,
-// canonical-case fold, RFC 4035 §5.3.3 TTL cap).
+// CacheStore middleware's preparation (canonical-case fold) and funnels the
+// write through the single cacheability gate (StoreIfCacheable — Truncated
+// refusal, RFC 7871 §7.3 echo verification, §7.3.1 scope, RFC 4035 §5.3.3
+// TTL cap), like every other background cache writer.
 func (r *Resolver) fillCacheFromResult(coord *fallbackCoord, res *QueryResult) {
 	defer coord.cancelPrimary(errors.New("background fill complete"))
-	if !res.Cacheable || !DNSSECCacheable(res.Validated, res.DNSSECEDE) || edns.IsZJDNSNoCacheEDE(res.UpstreamEDE) {
-		return
-	}
 	zdnsutil.FoldCase(res.Answer)
 	zdnsutil.FoldCase(res.Authority)
 	zdnsutil.FoldCase(res.Additional)
-	if res.Validated {
-		dnssec.CapValidatedTTL(res.Answer, res.Authority, res.Additional)
-	}
-	if mc, ok := r.cache.(metaStore); ok {
-		mc.SetWithMeta(coord.question.Name, coord.question.Qtype, coord.question.Qclass, coord.ecs,
-			res.Answer, res.Authority, res.Additional, res.Validated, res.Rcode,
-			cache.EntryMeta{ADSuppressed: res.DNSSECADSuppressed})
-	} else {
-		r.cache.Set(coord.question.Name, coord.question.Qtype, coord.question.Qclass, coord.ecs,
-			res.Answer, res.Authority, res.Additional, res.Validated, res.Rcode)
-	}
-	if log.IsDebug() {
-		log.Debugf("UPSTREAM: fallback was served; background-filled cache for %s", coord.question.Name)
+	if StoreIfCacheable(r.cache, coord.question.Name, coord.question.Qtype, coord.question.Qclass, coord.ecs, res) {
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: fallback was served; background-filled cache for %s", coord.question.Name)
+		}
 	}
 }
 

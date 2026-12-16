@@ -14,7 +14,7 @@ import (
 	"zjdns/config"
 	"zjdns/internal/ipttl"
 	"zjdns/server/defense"
-	zpool "zjdns/server/transport/pool"
+	connpool "zjdns/server/transport/pool"
 
 	"codeberg.org/miekg/dns"
 )
@@ -24,8 +24,8 @@ import (
 // the hop gate reads.  *pool.UDPConn implements it.
 type CollectSocket interface {
 	NextID() uint16
-	ExchangeCollect(ctx context.Context, payload []byte, matchKey zpool.MatchKey) (<-chan zpool.CollectPacket, error)
-	ReleaseCollect(matchKey zpool.MatchKey)
+	ExchangeCollect(ctx context.Context, payload []byte, matchKey connpool.MatchKey) (<-chan connpool.CollectPacket, error)
+	ReleaseCollect(matchKey connpool.MatchKey)
 	WriteQuery(payload []byte) error
 	// Capture is the socket's TTL/HopLimit capture (nil = unsupported —
 	// the defined degradation: proxy relays, non-unix platforms).

@@ -103,3 +103,42 @@ func TestStoreIfCacheable_WildcardIndexNeedsCryptoValidation(t *testing.T) {
 		t.Fatal("ECS-scoped wildcard expansion must not pollute the global wildcard index")
 	}
 }
+
+// TestStoreIfCacheable_WildcardIndexGeneralBehindECS pins the default-config
+// path of the index gate: with ecs on, every public client's query
+// carries an option, so "no client ECS" never held and the index stayed
+// empty.  A general answer — authoritative SCOPE 0 (RFC 7871 §7.2.1) — feeds
+// it; a silent authoritative behind an ECS-bearing query is scoped to the
+// queried prefix (§7.3.1) and stays out.
+func TestStoreIfCacheable_WildcardIndexGeneralBehindECS(t *testing.T) {
+	answer, authority, proof := wildcardIndexFixture(t)
+	clientECS := &edns.ECSOption{Family: 1, SourcePrefix: 24, Address: netip.MustParseAddr("198.51.100.7").AsSlice()}
+	clientECS.Normalize()
+
+	general := &resolver.QueryResult{
+		Cacheable: true, Answer: answer, Authority: authority, DenialProof: proof,
+		Validated: true, CryptoValidated: true, Rcode: dns.RcodeSuccess,
+		ECS: &edns.ECSOption{Family: 1, SourcePrefix: 24, ScopePrefix: 0, Address: netip.MustParseAddr("198.51.100.0").AsSlice()},
+	}
+	storeGeneral := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	t.Cleanup(func() { _ = storeGeneral.Close() })
+	if !StoreIfCacheable(storeGeneral, "www.example.com.", dns.TypeA, dns.ClassINET, clientECS, general) {
+		t.Fatal("the general result must be stored")
+	}
+	if _, _, ok := storeGeneral.SynthesizeWildcard("new.example.com.", dns.TypeA, dns.ClassINET); !ok {
+		t.Fatal("a SCOPE 0 answer behind a client ECS option must feed the wildcard index")
+	}
+
+	silent := &resolver.QueryResult{
+		Cacheable: true, Answer: answer, Authority: authority, DenialProof: proof,
+		Validated: true, CryptoValidated: true, Rcode: dns.RcodeSuccess,
+	}
+	storeSilent := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	t.Cleanup(func() { _ = storeSilent.Close() })
+	if !StoreIfCacheable(storeSilent, "www.example.com.", dns.TypeA, dns.ClassINET, clientECS, silent) {
+		t.Fatal("the scoped result must still be stored under its ECS key")
+	}
+	if _, _, ok := storeSilent.SynthesizeWildcard("new.example.com.", dns.TypeA, dns.ClassINET); ok {
+		t.Fatal("an authoritative silent behind an ECS-bearing query is scoped to the queried prefix — it must stay out of the index")
+	}
+}

@@ -71,7 +71,7 @@ mkdir -p /tmp/zjdns-bench && cat > /tmp/zjdns-bench/server.json << 'EOF'
     },
     "features": { "cache": {} }
   },
-  "upstream": [{ "address": "223.5.5.5:53", "proto": "udp" }],
+  "upstreams": [{ "address": "223.5.5.5:53", "proto": "udp" }],
   "zone": [
     { "name": "www.bench.test", "answer": [ { "type": 1, "ttl": 3600, "content": "1.2.3.4" } ] }
   ]
@@ -128,7 +128,7 @@ Per-protocol address reference (matching the server config above):
 | QUIC | `quic` | `127.0.0.1:10784` | |
 | HTTPS | `https` | `https://127.0.0.1:10443/dns-query` | |
 | HTTP3 | `http3` | `https://127.0.0.1:10444/dns-query` | |
-| ODoH | `odoh` | `https://127.0.0.1:10445/dns-query` | RFC 9230; `-odoh-relay` needs a relay instance — see [oDoH over TLCP / HTTP/3](#odoh-over-tlcp--http3-and-the-shared-web-port) |
+| ODoH | `odoh` | `https://127.0.0.1:10445/dns-query` | RFC 9230; `-odoh-relay` needs a relay instance — see [ODoH over TLCP / HTTP/3](#odoh-over-tlcp--http3-and-the-shared-web-port) |
 | DTLS | `dtls` | `127.0.0.1:10434` | |
 | TLCP | `tlcp` | `127.0.0.1:10850` | |
 | HTTP-TLCP | `http-tlcp` | `https://127.0.0.1:10440/dns-query` | |
@@ -215,14 +215,13 @@ done
 > server log stays error-free and the goroutine profile flat. Read the row by
 > QPS and by the absence of 9s timeouts — a server-side regression shows
 > timeouts or resets in the server log, never EADDRNOTAVAIL.
-### oDoH over TLCP / HTTP/3 and the shared web port
+### ODoH over TLCP / HTTP/3 and the shared web port
 
 `odoh-tlcp` and `odoh3` carry every client hop over TLCP (HTTP/1.1) and
-QUIC respectively, so the target must serve the `odoh_tlcp` and `odoh3`
-families on those record layers — their ports are pinned to
-`http_tlcp.port` and `http3.port`.  That is the shared web-port shape: one
-port with HTTPS + HTTPoverTLCP on TCP, HTTP3 on UDP, and all three oDoH
-family blocks on it (each independently disable-able).  The relay rows need a relay instance, because a
+QUIC respectively, so the target must mount an `odoh` rider on its
+`http-tlcp` and `http3` listeners.  That is the shared web-port shape: one
+port with `https` + `http-tlcp` on TCP, `http3` on UDP, and an odoh rider
+on each of the three listeners (each independently disable-able).  The relay rows need a relay instance, because a
 dual-mode target answers `508` to a relay request naming itself.
 
 ```bash
@@ -249,7 +248,7 @@ cat > /tmp/zjdns-bench/server-odoh.json << 'EOF'
     },
     "features": { "cache": {} }
   },
-  "upstream": [{ "address": "223.5.5.5:53", "proto": "udp" }],
+  "upstreams": [{ "address": "223.5.5.5:53", "proto": "udp" }],
   "zone": [
     { "name": "www.bench.test", "answer": [ { "type": 1, "ttl": 3600, "content": "1.2.3.4" } ] }
   ]
@@ -277,7 +276,7 @@ cat > /tmp/zjdns-bench/server-relay.json << 'EOF'
       "tlcp": { "self_signed": true }
     }
   },
-  "upstream": [{ "address": "223.5.5.5:53", "proto": "udp" }]
+  "upstreams": [{ "address": "223.5.5.5:53", "proto": "udp" }]
 }
 EOF
 chmod 600 /tmp/zjdns-bench/server-odoh.json /tmp/zjdns-bench/server-relay.json
@@ -299,11 +298,11 @@ done
 
 The relay rows land in the baseline as `odoh-relay` / `odoh-tlcp-relay`.  Run
 this section only once the box is quiet: another load generator on the same
-machine moves the oDoH rows far more than the DoH ones.
+machine moves the ODoH rows far more than the DoH ones.
 
-#### oDoH cost
+#### ODoH cost
 
-oDoH sits at roughly 45% of DoH throughput in this single-box loop, and
+ODoH sits at roughly 45% of DoH throughput in this single-box loop, and
 that is the protocol, not the transport:
 
 - **HPKE dominates the per-query CPU.**  A profile of an `odoh` run shows
@@ -320,7 +319,7 @@ that is the protocol, not the transport:
 - **GOMAXPROCS matters more than any code change.**  With server and client
   both at `GOMAXPROCS=8` on a 16-core machine, `odoh` went from 27–34k to
   37–43k QPS while `https` stayed flat (66–73k).
-- **Expect ±20% run-to-run variance on the oDoH rows** (25.3k on a dedicated
+- **Expect ±20% run-to-run variance on the ODoH rows** (25.3k on a dedicated
   port vs 30.3k on the shared port, same build); the DoH rows repeat within a
   few percent.
 

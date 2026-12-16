@@ -30,7 +30,7 @@
 - [DNSCrypt Key Management](#dnscrypt-key-management)
 - [DNSCrypt Encryption Flow](#dnscrypt-encryption-flow)
 - [Anonymized DNSCrypt Relay (RelayPolicy)](#anonymized-dnscrypt-relay-relaypolicy)
-- [oDoH (RFC 9230) — Target and Relay](#odoh-rfc-9230--target-and-relay)
+- [ODoH (RFC 9230) — Target and Relay](#odoh-rfc-9230--target-and-relay)
 - [Synchronous Statistics Recording](#synchronous-statistics-recording)
 
 ## Overall Architecture
@@ -143,7 +143,7 @@ graph LR
 > merges after CacheStore builds the primary response) and inside EDNS (its pre phase sees the already-parsed Pseudo options). Each layer
 > classifies the outcome by setting `qctx.Result`; the outermost `Stats` records the request journal uniformly (`internal/stats.Journal`).
 > The miss path and the stale-refresh fast path share one fresh-response builder (`buildFreshResponse`: rcode/TC propagation, DNSSEC EDE,
-> RFC 6840 §5.8 AD gate, RFC 7871 §7.2.1 ECS echo verification + §7.3.2 scope echo, cache population, latency probe).
+> RFC 6840 §5.8 AD gate, RFC 7871 §7.3 ECS echo verification + §7.3.2 scope echo, cache population, latency probe).
 
 ### MQTYPE (RFC 10029)
 
@@ -297,7 +297,7 @@ graph TD
 
 > ECS candidates = exact prefix + fixed fallback chain (IPv4 /24→/16→/8→/0, IPv6 /56→/48→/32→/0);
 > the first hit returns (equivalent to the old SQL `max(ecs_prefix)`). The hit path has no Unpack/Pack round-trip.
-> The key-side ECS prefix is capped at the outbound scope (v4 /24, v6 /56, RFC 7871 §7.1.1) and the address is masked by that prefix —
+> The key-side ECS prefix is capped at the outbound scope (config.ECSScope: `ecs.ipv4_prefix`/`ipv6_prefix`, default v4 /24, v6 /56 — RFC 7871 §7.1.1; a /0 option is the no-ECS key, §7.1.2) and the address is masked by that prefix —
 > client /32//128 variants share one cache entry (variant proliferation no longer evicts the whole table). A single Set >16KiB
 > bypasses the cache (the two-tier caps are counted in entries, not bytes; an anomalous 64KB upstream must not inflate the envelope).
 
@@ -1235,10 +1235,10 @@ graph TD
 > The `anonymized` rider on the dnscrypt listener forwards the encapsulated query opaquely — never decrypted,
 > never cached (draft-denis-dprive-dnscrypt §10).  The destination policy is ONE shared
 > `config.RelayPolicy` compiled once (`CompiledRelayPolicy`) and consumed by both relay roles (this one and
-> the oDoH relay): ACL vocabulary, allow-wins semantics, fail-closed default posture (public global unicast,
+> the ODoH relay): ACL vocabulary, allow-wins semantics, fail-closed default posture (public global unicast,
 > §10.3 floor, port 443).  TCP and UDP clients share the same validation core; the upstream hop is always UDP.
 
-## oDoH (RFC 9230) — Target and Relay
+## ODoH (RFC 9230) — Target and Relay
 
 ```mermaid
 graph TD

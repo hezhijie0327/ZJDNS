@@ -156,7 +156,7 @@ func (l *udpListener) readLoop(conn *net.UDPConn) {
 		pb := shared.PacketBufPool.Get().(*[]byte)
 		// Read at MsgPrefixSize so the delivered buffer is fork-style
 		// Msg.Data: process fills the length prefix before Unpack.
-		n, src, oob, oobBuf, err := capture.readFrom((*pb)[dns.MsgPrefixSize:])
+		n, src, oob, oobBuf, err := capture.ReadFrom((*pb)[dns.MsgPrefixSize:])
 		if err != nil {
 			shared.PacketBufPool.Put(pb)
 			select {
@@ -221,9 +221,16 @@ func (l *udpListener) serveDatagram(w *udpResponseWriter, data []byte) {
 		// (RFC 6891 §6.1.2, RFC 8906 §5 — the stream path already answers
 		// via formErrFrame; this is its datagram twin).
 		if frame := shared.FormErrFrame(data); frame != nil {
-			if _, wErr := w.Write(frame[zdnsutil.DNSFramePrefixLen:]); wErr != nil && log.IsDebug() {
+			// Route through the fork's Msg.WriteTo: it applies
+			// udpoob.Source(sess.OOB), so the FORMERR leaves from the
+			// queried address (RFC 2181 §4.1) — the bare w.Write dropped
+			// the captured destination exactly on this error path.
+			formErr := pool.DefaultMessage.Get()
+			formErr.Data = frame
+			if _, wErr := formErr.WriteTo(w); wErr != nil && log.IsDebug() {
 				log.Debugf("PLAIN: UDP FORMERR write to %s failed: %v", w.RemoteAddr(), wErr)
 			}
+			pool.DefaultMessage.Put(formErr)
 		}
 		if log.IsDebug() {
 			log.Debugf("PLAIN: UDP unpack from %s failed: %v", w.RemoteAddr(), err)
@@ -271,9 +278,11 @@ func (w *udpResponseWriter) Close() error          { return nil }
 func (w *udpResponseWriter) Hijack()               {}
 
 // Write routes through WriteMsgUDP with the session address; OOB is nil —
-// the kernel selects the reply source (same as the shared-port dispatch).
-// DNS replies themselves never land here: the fork's Msg.WriteTo takes the
-// session path for *net.UDPConn writers and applies udpoob.Source(sess.OOB).
+// the kernel selects the reply source.  DNS replies never land here: the
+// FORMERR twin (serveDatagram) writes via the fork's Msg.WriteTo, which
+// takes the session path for *net.UDPConn writers and applies
+// udpoob.Source(sess.OOB).  Write remains an interface obligation for
+// non-reply frames.
 func (w *udpResponseWriter) Write(b []byte) (int, error) {
 	n, _, err := w.conn.WriteMsgUDP(b, nil, w.sess.Addr)
 	return n, err

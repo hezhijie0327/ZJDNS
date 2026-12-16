@@ -75,7 +75,7 @@ func TestResponseMiddleware_PrePackedFastPath(t *testing.T) {
 
 // TestResponseMiddleware_PrePackedEDNSPath verifies that an EDE (stale-answer
 // or error) forces the unpack path: Data is cleared, RRs are parsed, and the
-// EDE option is appended for bridge.go to re-pack.  The request must carry
+// EDE option is appended for handler_bridge.go to re-pack.  The request must carry
 // EDNS — RFC 6891 §6.1.3 / RFC 8914 §3: EDE rides the OPT and is never sent
 // to a legacy client.
 func TestResponseMiddleware_PrePackedEDNSPath(t *testing.T) {
@@ -87,7 +87,7 @@ func TestResponseMiddleware_PrePackedEDNSPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(qctx.Res.Data) != 0 {
-		t.Error("EDNS path must clear pre-packed Data so bridge.go re-packs")
+		t.Error("EDNS path must clear pre-packed Data so handler_bridge.go re-packs")
 	}
 	if len(qctx.Res.Answer) == 0 {
 		t.Error("EDNS path must unpack the pre-packed wire into RR sections")
@@ -105,7 +105,7 @@ func TestResponseMiddleware_PrePackedEDNSPath(t *testing.T) {
 
 // TestResponseMiddleware_PrePackedUnpackFailure: when the
 // pre-packed wire fails to unpack, Data must be cleared (releasing the wire)
-// so bridge.go's packSafe rebuilds a real SERVFAIL wire from the struct —
+// so handler_bridge.go's packSafe rebuilds a real SERVFAIL wire from the struct —
 // previously the unparseable wire was served verbatim while the stats
 // journal recorded SERVFAIL.
 func TestResponseMiddleware_PrePackedUnpackFailure(t *testing.T) {
@@ -146,7 +146,7 @@ func TestResponseMiddleware_PrePackedUnpackFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	if qctx.Res.Data != nil {
-		t.Fatal("unpack failure must clear Data so bridge.go re-packs instead of serving the corrupt wire")
+		t.Fatal("unpack failure must clear Data so handler_bridge.go re-packs instead of serving the corrupt wire")
 	}
 	if qctx.Res.Rcode != dns.RcodeServerFailure {
 		t.Fatalf("rcode = %d, want SERVFAIL", qctx.Res.Rcode)
@@ -168,7 +168,7 @@ func TestResponseMiddleware_PrePackedUnpackFailure(t *testing.T) {
 // TestResponseMiddleware_SecurePaddingSinglePack verifies the padding
 // single-pack contract: a secure response to a client that opted in via the
 // EDNS PADDING option gets its PADDING option and the final pack leaves Data
-// populated so bridge.go skips its own packSafe.
+// populated so handler_bridge.go skips its own packSafe.
 func TestResponseMiddleware_SecurePaddingSinglePack(t *testing.T) {
 	chain, req := newResponseChain(t, true)
 	req.UDPSize = 1232

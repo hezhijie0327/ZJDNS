@@ -115,9 +115,9 @@ func TestRoutingMatrix(t *testing.T) {
 		{config.ProtoDTLCP, config.ProtoTLCP},
 		{config.ProtoDNSCrypt, config.ProtoDNSCryptTCP},
 		{config.ProtoDNSCryptTCP, ""},
-		{config.ProtoODOH, ""},
-		{config.ProtoODOH3, ""},
-		{config.ProtoODOHTLCP, ""},
+		{config.ProtoODoH, ""},
+		{config.ProtoODoH3, ""},
+		{config.ProtoODoHTLCP, ""},
 	}
 	if len(rows) != 15 {
 		t.Fatalf("matrix rows = %d, want the 15 network lines", len(rows))

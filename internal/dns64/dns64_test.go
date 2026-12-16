@@ -145,4 +145,7 @@ func TestMinTTL(t *testing.T) {
 	if got := minTTL([]dns.RR{a(0)}, 86400, true); got != 0 {
 		t.Errorf("zero-TTL A = %d, want 0 (uncacheable synthesis)", got)
 	}
+	if got := minTTL([]dns.RR{a(0), a(300)}, 86400, true); got != 0 {
+		t.Errorf("zero-TTL A listed first = %d, want 0 — the minimum must not depend on record order", got)
+	}
 }

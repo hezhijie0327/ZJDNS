@@ -20,12 +20,11 @@ import (
 	"codeberg.org/miekg/dns/dnsutil"
 )
 
-// CNAME handles CNAME record chasing during DNS resolution, following the
-// redirection chain up to config.DefaultMaxCNAMEChain hops. Defined in the same
-// file as Recursive because CNAME resolution depends directly on recursive
-// resolution (c.resolve → r.resolve). Splitting into a separate file would
-// add unnecessary indirection without reducing coupling.
-type CNAME struct {
+// Chaser follows CNAME redirection chains during resolution, up to
+// config.DefaultMaxCNAMEChain hops.  It drives the Resolver the same way the
+// recursive walk does, so the chain's hops share the cache, the singleflight
+// groups and the defense pipeline.
+type Chaser struct {
 	resolver *Resolver
 }
 
@@ -160,7 +159,7 @@ func dnameProof(answer []dns.RR) []dns.RR {
 // the hop (no store, miss, expired, empty entry, unpack failure).  TTLs are
 // rewritten to the entry's remaining TTL so a reused hop never re-enters the
 // cache or the client response with more freshness than it has.
-func (c *CNAME) cachedHopResult(question Question, ecs *edns.ECSOption) *QueryResult {
+func (c *Chaser) cachedHopResult(question Question, ecs *edns.ECSOption) *QueryResult {
 	if c.resolver == nil || c.resolver.cache == nil {
 		return nil
 	}
@@ -201,10 +200,8 @@ func (c *CNAME) cachedHopResult(question Question, ecs *edns.ECSOption) *QueryRe
 	}
 	rcode := entry.WireRcode()
 	if log.IsDebug() {
-		if log.IsDebug() {
-			log.Debugf("RECURSION: CNAME hop %s %s served from response cache (ttl_remaining=%d)",
-				question.Name, dns.TypeToString[question.Qtype], remaining)
-		}
+		log.Debugf("RECURSION: CNAME hop %s %s served from response cache (ttl_remaining=%d)",
+			question.Name, dns.TypeToString[question.Qtype], remaining)
 	}
 	return &QueryResult{
 		Answer:     withRemaining(entry.Answer),
@@ -306,14 +303,14 @@ func (r *Recursive) probeTLDForPoison(ctx context.Context, tldServers []string, 
 	return false
 }
 
-func (c *CNAME) resolve(ctx context.Context, question Question, ecs *edns.ECSOption) QueryResult {
+func (c *Chaser) resolve(ctx context.Context, question Question, ecs *edns.ECSOption) QueryResult {
 	// No singleflight dedup: every query walks independently; the delegation
 	// and NS-address caches deduplicate once a walk completes.
 	return c.resolveInner(ctx, question, ecs)
 }
 
 // resolveInner performs the actual CNAME-chain resolution.
-func (c *CNAME) resolveInner(ctx context.Context, question Question, ecs *edns.ECSOption) QueryResult {
+func (c *Chaser) resolveInner(ctx context.Context, question Question, ecs *edns.ECSOption) QueryResult {
 	var allAnswers []dns.RR
 	var finalAuthority, finalAdditional []dns.RR
 	var finalECSResponse *edns.ECSOption

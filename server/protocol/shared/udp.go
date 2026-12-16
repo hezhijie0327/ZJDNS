@@ -19,6 +19,12 @@ type dtlsPacketListener struct {
 	clients  map[addrKey]*dtlsClientConn
 	closed   atomic.Bool
 	done     chan struct{}
+	// admit/release reserve the shared per-client slot while this conn
+	// exists (including its pending-handshake state): a spoofed-source
+	// ClientHello flood must not grow the map without bound — the same
+	// admission discipline as the DNSCrypt/DTLCP paths.
+	admit   func() bool
+	release func()
 }
 
 type sharedDTLSClient struct {
@@ -35,12 +41,14 @@ type sharedDNSCryptClient struct {
 // Vars
 // ---------------------------------------------------------------------------
 
-func newDTLSPacketListener(udpConn *net.UDPConn) *dtlsPacketListener {
+func newDTLSPacketListener(udpConn *net.UDPConn, admit func() bool, release func()) *dtlsPacketListener {
 	return &dtlsPacketListener{
 		udpConn:  udpConn,
 		acceptCh: make(chan dtlsAcceptResult, 64),
 		clients:  make(map[addrKey]*dtlsClientConn),
 		done:     make(chan struct{}),
+		admit:    admit,
+		release:  release,
 	}
 }
 
@@ -71,19 +79,29 @@ func (l *dtlsPacketListener) Close() error {
 func (l *dtlsPacketListener) Addr() net.Addr { return l.udpConn.LocalAddr() }
 
 // dispatch routes a DTLS datagram to the per-client channel, creating a
-// new client connection (and Accept entry) on first sight.
+// new client connection (and Accept entry) on first sight — gated on the
+// per-client admission slot, released when the conn closes.
 // Ownership of the pooled buffer pb transfers to the client channel (no
 // second copy); pb is returned to the pool only on drop/closed paths.
-func (l *dtlsPacketListener) dispatch(src *net.UDPAddr, pb *[]byte, n int) {
+func (l *dtlsPacketListener) dispatch(src *net.UDPAddr, pb *[]byte, n int, replyOOB []byte) {
 	key := makeAddrKey(src)
 
 	l.mu.Lock()
 	cc, ok := l.clients[key]
 	if !ok {
+		if !l.admit() {
+			// Per-client cap reached — a spoofed-source ClientHello flood
+			// must not mint pending handshake state; drop like a full
+			// queue (the client retransmits).
+			l.mu.Unlock()
+			PacketBufPool.Put(pb)
+			return
+		}
 		cc = &dtlsClientConn{
-			ch:     make(chan packetBuf, 32),
-			shared: l.udpConn,
-			remote: src,
+			ch:      make(chan packetBuf, 32),
+			shared:  l.udpConn,
+			remote:  src,
+			release: l.release,
 		}
 		l.clients[key] = cc
 		l.mu.Unlock()
@@ -113,7 +131,7 @@ func (l *dtlsPacketListener) dispatch(src *net.UDPAddr, pb *[]byte, n int) {
 		return
 	}
 	select {
-	case cc.ch <- packetBuf{data: *pb, src: src, n: n}:
+	case cc.ch <- packetBuf{data: *pb, src: src, n: n, replyOOB: replyOOB}:
 	default:
 		PacketBufPool.Put(pb)
 	}

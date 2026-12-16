@@ -14,23 +14,6 @@ import (
 	"gitee.com/Trisia/gotlcp/tlcp"
 )
 
-// tcpKeepAliveListener wraps a net.Listener to enable TCP keep-alive.
-type tcpKeepAliveListener struct {
-	net.Listener
-}
-
-func (k *tcpKeepAliveListener) Accept() (net.Conn, error) {
-	conn, err := k.Listener.Accept()
-	if err != nil {
-		return nil, err
-	}
-	if tcpConn, ok := conn.(*net.TCPConn); ok {
-		_ = tcpConn.SetKeepAlive(true)
-		_ = tcpConn.SetKeepAlivePeriod(config.DefaultTCPKeepAlivePeriod)
-	}
-	return conn, nil
-}
-
 func (s *Server) startDOTServer() error {
 	addrs, err := zdnsutil.ResolveBindAddrs("tcp", s.dotPort)
 	if err != nil {
@@ -48,7 +31,7 @@ func (s *Server) startDOTServer() error {
 
 		tlcpCfg := s.tlcpConfig.Clone()
 		tlcpCfg.NextProtos = config.NextProtoDOT
-		tlcpListener := tlcp.NewListener(&tcpKeepAliveListener{Listener: rawListener}, tlcpCfg)
+		tlcpListener := tlcp.NewListener(&zdnsutil.TCPKeepAliveListener{Listener: rawListener, KeepAlivePeriod: config.DefaultTCPKeepAlivePeriod}, tlcpCfg)
 
 		s.listenerMu.Lock()
 		s.dotListeners = append(s.dotListeners, tlcpListener)
@@ -71,6 +54,7 @@ func (s *Server) ServeDOT(listener net.Listener) {
 
 func (s *Server) serveDOT(listener net.Listener) {
 	defer zdnsutil.HandlePanic("TLCP DoT server")
+	var acceptStreak zdnsutil.AcceptStreak
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -83,12 +67,11 @@ func (s *Server) serveDOT(listener net.Listener) {
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
-			if log.IsDebug() {
-				log.Debugf("TLCP: DoT accept failed: %v", err)
-			}
+			acceptStreak.Failure("TLCP", "DoT accept", err)
 			time.Sleep(config.DefaultAcceptRetryDelay)
 			continue
 		}
+		acceptStreak.Success()
 		// Track the conn so Shutdown can close it and unblock the blocking
 		// read loop.
 		s.listenerMu.Lock()

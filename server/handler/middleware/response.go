@@ -176,7 +176,7 @@ func (m *Response) finalizeResponse(qctx *handler.QueryContext, st ednsState) {
 			IsSecure:           qctx.IsSecure,
 			Cookie:             st.cookieStr,
 			EDE:                qctx.EDE,
-			Security:           qctx.ClientRequestedDNSSEC, // RFC 3225 §3: DO echo (pre-packed cache wire carries none)
+			DNSSECOK:           qctx.ClientRequestedDNSSEC, // RFC 3225 §3: DO echo (pre-packed cache wire carries none)
 			ClientWantsPadding: st.clientWantsPad,
 			TCPKeepalive:       st.keepalive,
 			NSID:               st.nsid,

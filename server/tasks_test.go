@@ -11,7 +11,7 @@ import (
 // TestRunBackgroundTickerSurvivesPanic pins the R1 P1 fix: the panic
 // recover sits INSIDE the tick loop, so a panicking tick cannot permanently
 // kill a periodic task (cookie rotation, state compaction, pool reaping,
-// oDoH key rotation) — the next tick must still run.
+// ODoH key rotation) — the next tick must still run.
 func TestRunBackgroundTickerSurvivesPanic(t *testing.T) {
 	parent, cancel := context.WithCancel(context.Background())
 	defer cancel()

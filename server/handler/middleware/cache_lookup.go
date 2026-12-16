@@ -6,6 +6,7 @@ import (
 	"zjdns/config"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
+	"zjdns/internal/stats"
 	"zjdns/server/handler"
 
 	"codeberg.org/miekg/dns"
@@ -46,7 +47,7 @@ func (m *CacheLookup) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		// Fresh hit — serve immediately.
 		if !isExpired {
 			qctx.Res = buildCacheResponse(qctx, entry, false)
-			qctx.Result = "hit" // journal rcode comes from the served response (negative-cache NXDOMAIN → 3)
+			qctx.Result = stats.ResultHit // journal rcode comes from the served response (negative-cache NXDOMAIN → 3)
 
 			// Prefetch if TTL is below threshold.  startThrottled keeps the
 			// in-flight check before the cooldown's timestamp side effect —
@@ -73,13 +74,13 @@ func (m *CacheLookup) Wrap(next handler.QueryHandler) handler.QueryHandler {
 				if m.refresh.startThrottled(qname, qtype, qclass, ecsOpt) {
 					m.refresh.spawnPrefetch("stale prefetch", qname, qtype, qclass, ecsOpt)
 				}
-				qctx.Result = "stale"
+				qctx.Result = stats.ResultStale
 				return nil
 			}
 
 			// Default: try a quick foreground refresh, fall back to stale.
 			if !m.refresh.canStart() || !m.refresh.startThrottled(qname, qtype, qclass, ecsOpt) {
-				qctx.Result = "stale"
+				qctx.Result = stats.ResultStale
 				return nil
 			}
 
@@ -118,12 +119,14 @@ func (m *CacheLookup) synthesizeNegative(ctx context.Context, qctx *handler.Quer
 				// NSEC/NSEC3 records — a proof-backed validated negative.
 				return m.serveSynthesized(ctx, qctx, nil, authority, rcode, true, next)
 			}
-			if qctx.ECSOpt == nil {
-				if answer, authority, ok := m.store.SynthesizeWildcard(qctx.Qname, qctx.Qtype, qctx.Qclass); ok {
-					// A synthesized wildcard answer is a validated positive — no
-					// rcode override; AD follows the serve-path gates (RFC 6840 §5.8).
-					return m.serveSynthesized(ctx, qctx, answer, authority, dns.RcodeSuccess, true, next)
-				}
+			// The wildcard index holds only general answers (scope 0, see
+			// handler.StoreIfCacheable), so it serves every client — ECS
+			// clients included; gating it on "no client ECS" left it
+			// unreachable under the default ECS configuration.
+			if answer, authority, ok := m.store.SynthesizeWildcard(qctx.Qname, qctx.Qtype, qctx.Qclass); ok {
+				// A synthesized wildcard answer is a validated positive — no
+				// rcode override; AD follows the serve-path gates (RFC 6840 §5.8).
+				return m.serveSynthesized(ctx, qctx, answer, authority, dns.RcodeSuccess, true, next)
 			}
 		}
 		if anc, ok := m.store.NegativeAncestor(qctx.Qname); ok {
@@ -165,7 +168,7 @@ func (m *CacheLookup) serveSynthesized(ctx context.Context, qctx *handler.QueryC
 		answer, authority, nil, validated, rcode)
 	if entry, found, expired := m.store.Get(qctx.Qname, qctx.Qtype, qctx.Qclass, qctx.ECSOpt); found && !expired {
 		qctx.Res = buildCacheResponse(qctx, entry, false)
-		qctx.Result = "hit"
+		qctx.Result = stats.ResultHit
 		return nil
 	} else if found {
 		// A store race left an expired (or 0-TTL) entry: release its

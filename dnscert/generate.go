@@ -50,7 +50,7 @@ type FullConfig struct {
 		Listeners   []config.ListenerConfig `json:"listeners"`
 		Certificate CertificateBlock        `json:"certificate"`
 	} `json:"server"`
-	Upstream []config.UpstreamServer `json:"upstream"`
+	Upstream []config.UpstreamServer `json:"upstreams"`
 }
 
 // certProfiles is the minting registry — table order is irrelevant; the
@@ -126,8 +126,14 @@ func (rc *ResolverConfig) NewCert(notBefore, notAfter uint32) (cert *dnscryptcry
 	copy(cert.ResolverPk[:], resolverPk)
 	copy(cert.ResolverSk[:], resolverSk)
 	// ClientMagic for classical certs is the first 8 bytes of the
-	// resolver public key (spec §5.5).
+	// resolver public key (spec §5.5).  A key pair whose prefix is a
+	// reserved wire value (ff×8 = the relay magic, "PQResume", seven zero
+	// bytes) would misroute every query: refuse it with the cause instead
+	// of signing a certificate that can never decrypt.
 	copy(cert.ClientMagic[:], resolverPk[:dnscryptcrypto.ClientMagicSize])
+	if err := dnscryptcrypto.ValidateClientMagic(cert.ClientMagic); err != nil {
+		return nil, fmt.Errorf("resolver public key: %w", err)
+	}
 
 	privateKey, err := dnscryptcrypto.HexDecodeKey(rc.PrivateKey)
 	if err != nil {

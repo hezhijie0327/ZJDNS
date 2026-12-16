@@ -4,7 +4,7 @@ import (
 	"net/netip"
 	"testing"
 	"zjdns/config"
-	zpool "zjdns/internal/pool"
+	msgpool "zjdns/internal/pool"
 
 	"codeberg.org/miekg/dns"
 )
@@ -33,7 +33,7 @@ func benchGet(b *testing.B, withLatency bool, answers int) {
 			}
 			// Mirror the serve path: Message.Put recycles the wire after the
 			// response is written; the offsets are released by the serve path.
-			zpool.ReleaseWire(e.ResponseWire)
+			msgpool.ReleaseWire(e.ResponseWire)
 			ReleaseTTLOffsets(e.TTLOffsets)
 		}
 	})

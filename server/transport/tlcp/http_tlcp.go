@@ -82,7 +82,7 @@ func (c *Client) ExecuteHTTPTLCP(ctx context.Context, msg *dns.Msg, server *conf
 	return zdnsutil.ExecuteDoHRequest(ctx, msg, ep.url, httpClient, http.MethodGet)
 }
 
-// ODoHClientFor is the oDoH hop transport over TLCP (the newClient argument
+// ODoHClientFor is the ODoH hop transport over TLCP (the newClient argument
 // of tls.Client.ExecuteODoHWith): every client hop — target config
 // discovery, direct POSTs, relay POSTs — is carried over TLCP with the DoH
 // ALPN, clients cached per host, verification name, and proxy like
@@ -95,7 +95,7 @@ func (c *Client) ODoHClientFor(server *config.UpstreamServer) func(host, name st
 }
 
 // dohClientFor returns the cached DoH-over-TLCP HTTP client for key (an
-// upstream endpoint key, or an oDoH hop key), verifying the peer as name.
+// upstream endpoint key, or an ODoH hop key), verifying the peer as name.
 func (c *Client) dohClientFor(key, name string, server *config.UpstreamServer) *http.Client {
 	var httpClient *http.Client
 	var ok bool
@@ -123,7 +123,7 @@ func (c *Client) dohClientFor(key, name string, server *config.UpstreamServer) *
 			Timeout:   c.timeout,
 			Transport: transport,
 			// Never follow redirects: a 3xx would re-send the full DNS query
-			// (or the sealed oDoH message) to an arbitrary host — query leak
+			// (or the sealed ODoH message) to an arbitrary host — query leak
 			// + SSRF, and a redirect to http:// would bypass TLCP entirely.
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 				return http.ErrUseLastResponse

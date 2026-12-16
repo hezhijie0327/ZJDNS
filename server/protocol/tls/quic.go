@@ -21,6 +21,33 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+// doqQUICConfig builds the server-side DoQ quic.Config shared by the
+// standalone and shared-port paths — the single implementation so the stream
+// bounds and idle handling cannot drift.  idleTimeout is a parameter so the
+// tests can shorten the negotiated idle window.
+func doqQUICConfig(idleTimeout time.Duration) *quic.Config {
+	return &quic.Config{
+		MaxIdleTimeout:        idleTimeout,
+		MaxIncomingStreams:    config.DefaultMaxIncomingStreams,
+		MaxIncomingUniStreams: config.DefaultQUICMaxIncomingUniStreams,
+		Allow0RTT:             true,
+		EnableDatagrams:       true,
+		// No server-side KeepAlivePeriod (RFC 9250 §6): a server PING would
+		// keep a silent client alive — the client's ACK resets the idle
+		// timer — so a connection that never sends a query pins its
+		// quicConnSem admission slot forever.  MaxIdleTimeout owns idle
+		// reaping.
+		InitialStreamReceiveWindow:     config.DefaultQUICStreamReceiveWindow,
+		MaxStreamReceiveWindow:         config.DefaultQUICStreamReceiveWindow,
+		InitialConnectionReceiveWindow: config.DefaultQUICConnectionReceiveWindow,
+		MaxConnectionReceiveWindow:     config.DefaultQUICConnectionReceiveWindow,
+		// Credit is released by the stream handler wrapper after the query
+		// (incl. the second-query probe) finishes — open/close churn cannot
+		// outrun MaxIncomingStreams (quic-go v0.65).
+		RequireStreamCreditRelease: true,
+	}
+}
+
 func (s *Server) startDOQServer() error {
 	addrs, err := zdnsutil.ResolveBindAddrs("udp", s.cfg.QUICPort)
 	if err != nil {
@@ -32,18 +59,7 @@ func (s *Server) startDOQServer() error {
 	quicTLSConfig := s.QUICTLSConfig().Clone()
 	quicTLSConfig.NextProtos = config.NextProtoDOQ
 
-	quicConfig := &quic.Config{
-		MaxIdleTimeout:        config.DefaultQUICServerIdleTimeout,
-		MaxIncomingStreams:    config.DefaultMaxIncomingStreams,
-		MaxIncomingUniStreams: config.DefaultMaxIncomingStreams,
-		Allow0RTT:             true,
-		EnableDatagrams:       true,
-		KeepAlivePeriod:       config.DefaultQUICKeepAlive,
-		// Credit is released by the stream handler wrapper after the query
-		// (incl. the second-query probe) finishes — open/close churn cannot
-		// outrun MaxIncomingStreams (quic-go v0.65).
-		RequireStreamCreditRelease: true,
-	}
+	quicConfig := doqQUICConfig(config.DefaultQUICServerIdleTimeout)
 
 	for _, addr := range addrs {
 		udpAddr, err := net.ResolveUDPAddr("udp", addr)
@@ -94,6 +110,7 @@ func (s *Server) startDOQServer() error {
 // mode runs one handler per UDP dispatch shard and a server field would be
 // last-wins across shards (3/4 of clients would Retry forever).
 func (s *Server) handleDOQConnections(doqListener *quic.EarlyListener, addrCache *lrumap.Map[string, time.Time]) {
+	var acceptStreak zdnsutil.AcceptStreak
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -106,12 +123,11 @@ func (s *Server) handleDOQConnections(doqListener *quic.EarlyListener, addrCache
 			if s.ctx.Err() != nil {
 				return
 			}
-			if log.IsDebug() {
-				log.Debugf("TLS: DoQ accept failed: %v", err)
-			}
+			acceptStreak.Failure("TLS", "DoQ accept", err)
 			time.Sleep(config.DefaultAcceptRetryDelay)
 			continue
 		}
+		acceptStreak.Success()
 
 		if conn == nil {
 			continue
@@ -293,11 +309,11 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 		return
 	}
 
-	// RFC 9250 §5.5.2: the edns-tcp-keepalive option is a fatal error on
-	// DoQ — QUIC idle timeouts make the option meaningless, and the RFC
-	// mandates aborting the connection (no response) when a query carries
-	// it.  Unlike the ID tolerance above, this one is cheap for clients to
-	// fix and the RFC has no deviation room.
+	// RFC 9250 §5.5.2 forbids SENDING the edns-tcp-keepalive option and
+	// §4.3.3 lists receiving it among the fatal errors — the connection
+	// SHOULD be forcibly aborted with DOQ_PROTOCOL_ERROR (§4.3.3's only
+	// alternative, silent abandon, hides the offender).  QUIC idle timeouts
+	// make the option meaningless and stopping is cheap for clients.
 	if edns.QueryTCPKeepalive(req) {
 		if log.IsDebug() {
 			log.Debugf("TLS: DoQ query carries edns-tcp-keepalive from %s — aborting per RFC 9250 §5.5.2", conn.RemoteAddr())
@@ -417,8 +433,12 @@ func (s *Server) respondQUIC(stream *quic.Stream, response *dns.Msg) error {
 		respBuf = response.Data
 	}
 
-	// RFC 9250 §4.3.2: oversized response → DOQ_INTERNAL_ERROR
+	// RFC 9250 §4.3.2: oversized response → abandon the transaction with
+	// RESET_STREAM / DOQ_INTERNAL_ERROR — without the reset the client only
+	// sees a bare FIN (the handler's deferred stream.Close) and cannot
+	// distinguish an internal error from a truncated response.
 	if len(respBuf)-dns.MsgPrefixSize > 65535 {
+		stream.CancelWrite(quic.StreamErrorCode(doq.QUICCodeInternalError))
 		return fmt.Errorf("response too large for DoQ: %d bytes (max 65535)", len(respBuf)-dns.MsgPrefixSize)
 	}
 

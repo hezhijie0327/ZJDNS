@@ -30,20 +30,22 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 | 状态 | 数量 |
 |------|------|
 | Internet Standard / Standard | 3 (RFC 768, 1034, 1035) |
-| Proposed Standard | 78 |
-| Best Current Practice | 4 (RFC 2929, 6895, 8499×2 双列) |
+| Proposed Standard | 84 |
+| Best Current Practice | 8 (RFC 1918, 2929, 6303, 6895, 8499×2 双列, 8906, 9276) |
 | Informational | 12 |
 | Experimental | 8 |
 | Historic | 7 |
-| Internet-Draft | 4 (DNS Stamp, DNSCrypt, DELEG, DNS 0x20) |
+| Internet-Draft | 5 (DNS Stamp, DNSCrypt, DELEG, DNS 0x20, ML-DSA) |
 | 国密标准 | 1 (TLCP/DTLCP) |
-| **总计** | **117 RFC 条目 / 106 章节**（含 2065/2537、4033/4034/4035 等合并段；条目按 RFC 号出现次数计（合并段展开；RFC 6840、8499 兼有独立章节与合并段，双列计入）；99 个 RFC 编号章节 + 7 个非 RFC 章节：DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / SOCKS5 / TLCP / 已知偏离） |
+| **总计** | **128 条目 / 113 章节**（含 2065/2537、4033/4034/4035 等合并段；条目按 RFC 号出现次数计（合并段展开；RFC 6840、8499 兼有独立章节与合并段，双列计入）；113 章节 = 105 个 RFC 编号章节 + 8 个其它：DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / ML-DSA 草案 / SOCKS5 / TLCP / 已知偏离；其中 SOCKS5 与已知偏离不计条目） |
 
 | 合规 | 数量 |
 |------|------|
-| ✅ 合规 | 87 |
-| ⚠️ 部分合规 | 5 (RFC 5011, 6761, 6975, 8998, 9567) |
+| ✅ 合规 | 95 |
+| ⚠️ 部分合规 | 4 (RFC 5011, 8998, 9567, ML-DSA 草案) |
 | ⚪ 参考 | 24 |
+
+合规标记逐条目计（合并段每个 RFC 号各一枚）；DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / SOCKS5 / TLCP / RFC 1918 七个章节不带标记——前六个是非 RFC 或仅作参照，RFC 1918 不含协议要求。
 
 ---
 
@@ -234,7 +236,7 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 ### 我们的实现
 
-- TC 语义：`server/bridge.go` 分级截断（§9——先剥 Additional、再剥 Authority，仅 Answer 放不下才 TC=1 回退 `TruncateWire` 保 OPT；RFC 8914 §3 的 EDE 取舍由构造保证）
+- TC 语义：`server/handler_bridge.go` 分级截断（§9——先剥 Additional、再剥 Authority，仅 Answer 放不下才 TC=1 回退 `TruncateWire` 保 OPT；RFC 8914 §3 的 EDE 取舍由构造保证）
 - RRSet 验证：`dnssec/crypto.go` 遵循 §5
 - 源地址选择：多宿主主机按 §4.1 将应答源地址写为查询目的地址——listener 经 `ipv4.ReadBatch` + `FlagDst` 捕获 dst 入 `sess.OOB`，fork 的 `Msg.WriteTo` 内置 `udpoob.Source` 回写 Src=dst（单地址主机无差异；非 unix 平台回退内核默认）
 - §5.2 混合 TTL：`cache.cacheTTL` 取全段最低 TTL——任一零 TTL 记录（含 MSB 置位，§8）钳制整条为 0、不缓存（`TestSet_ZeroTTLNotCached`）
@@ -397,6 +399,11 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 ### 我们的实现
 
 - §3.2.3 跨区 RRset：跳过未验证的跨区集合时响应仍可服务但不置 AD（`adSuppressed`）；§5.2：no-DS 证明在子名存在 exact-match NSEC/NSEC3 时须带 NS 位（`ProvesNoDSAtDelegation`）——Opt-Out 覆盖形状（子名无记录，RFC 5155 §9）直接接受，2026-09 实测回归修正：对覆盖形状强求 NS 位曾断掉所有 .com/.net 相邻的粘胶追踪（dnssec.works→udag.net 一例 3/3 复现）、CDS/CDNSKEY 回退接受的 DNSKEY 集须由匹配 KSK 的 RRSIG 绑定（`dnskeySetSignedBy`）；§5.3.3：缓存 zone-key TTL 由覆盖 RRSIG 剩余有效期封顶（`CacheZoneKeys`，2026-09）；内部 zone-key memo 存于响应缓存的 TYPE65534 私有命名空间（不与客户端 `(zone, DNSKEY)` 键冲突），条目携带覆盖 RRSIG
+- **可归因的验证结论**（`dnssec/chain.go` `ErrorToEDE`）：签名过期/未生效、不支持的算法/摘要、缺 NSEC/RRSIG/DNSKEY、NSEC3 迭代超上限各映射到对应的 RFC 8914 码；只有密码学验证失败才报 DNSSEC Bogus（EDE 10）。验证超出 `DefaultDNSSECValidationTimeout`（5s）或工作预算时报 ZJDNS 私有 EDE 65281——那是验证器的限制，不是对数据的裁决，RFC 8914 没有对应的已分配码
+- **RRSIG Labels 检查**（§5.3.1 第 4 点，`dnssec/crypto.go`）：owner 的标签数必须不少于签名的 Labels 字段——签名声称的标签数多于 owner 实际携带时，会被当成 exact-name 签名验证通过而无 closest-encloser 证明（依赖库的 Verify 不检查 Labels）
+- **跨 zone RRset**（§5.3/§5.5，`dnssec/crypto_response.go`）：RRSIG 签名者位于本次链步无法验证的 zone 的应答 RRset 被剥离（连同 RRSIG）；问题自身的 RRset 无法验证则整级失败
+- **转发路径本地验证**：`dnssec_enforce` 上游的应答不继承上游 AD——`checkForwardDNSSEC` → `ValidateResponse` 以 CD=1 经同一上游取 DS/DNSKEY，对内嵌根锚验证信任链；已证明签名的 zone 却不带 RRSIG 的应答 fail-closed（EDE 10），EDE 文本给出可执行原因（"upstream returned no RRSIGs — it likely strips DNSSEC records…"）。启动时每个 `dnssec_enforce` 转发上游探测一次（根 DNSKEY，CD=0；`server/resolver/dnssec_probe.go`），剥离 RRSIG 的上游记一条 Warn——探测走正常传输分发，DoH/DoH3/DoT/DoQ/DNSCrypt/TLCP 上游全覆盖
+- **算法信号**：出站查询携带客户端 DAU/DHU/N3U 与验证器自身列表的并集（RFC 6975 §4.2.1 MUST，见该条目）
 - `server/resolver/dnssec/` 完整实现：签名验证、信任链、NSEC/NSEC3 否定回答
 - `dnssec_chain.go`：逐级 DS/DNSKEY/RRSIG 验证
 - `trust_anchor.go`：lazy-loaded 根信任锚（静态，未实现 RFC 5011 自动化）
@@ -866,10 +873,11 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ### 我们的实现
 
-- **不广告（§4.2.1，有意不做）**：验证递归解析器在 stub **未** 信号 DAU/DHU/N3U 时的自发广告只是 **MAY**——不广告从不是合规缺口（stub 已信号时的出站并集才是 MUST，本项目作为纯递归不面向 stub 信号，故适用 MAY 一侧）；且实测部分权威（如腾讯 qq.com/tencent-cloud.net NS）会**静默丢弃**同时携带未知 EDNS 选项（如 MQTYPE-Query）与 RFC 6975 选项的查询。ZJDNS 支持 DAU 列表 {8,10,13,14,15}（ED448 刻意排除）内的全部算法，权威按默认算法签名即可验证，无功能损失
-- **透传（§4.2.2 MUST）**：按上游 `upstream[].dnssec_enforce: false`（非强制验证模式）时，客户端查询携带的 DAU/DHU/N3U 被复制到该上游出站查询——`edns.ParseAlgoSignal`（EDNS 中间件解析存 `qctx.AlgoSignal`）→ `Question.Algo` 贯穿解析链 → `forward.go` / `ns_concurrent.go` 按上游 `dnssec_enforce` 状态附加（`edns.AttachAlgoSignal`）；`dnssec_enforce: true` 的上游永不广告/透传（§4.2.1，避免兼容性回归）。singleflight 下共享解析结果取 leader 的列表（多下游的合理近似）
-- 不带选项的查询出站不带任何信号；响应侧永不设置这些选项（§4.2.1/§4.2.2 MUST NOT）
-- 回归 `edns/algo_signal_test.go`、`server/resolver/algo_relay_test.go`、`server/handler/middleware/edns_algo_test.go`
+- **并集（§4.2.1 MUST）**：本地验证的解析（递归、`dnssec_enforce` 转发）出站携带「客户端列表 ∪ 验证器自身列表」——`server/resolver/algo_signal.go` 的 `algorithmSignal` 调 `edns.UnionAlgoSignal(客户端列表, dnssec.SupportedAlgorithms)`。自身列表由验证器自己的验证谓词派生（`dnssec/crypto_ds.go` `supportedAlgorithms`：DAU = 可验证的签名算法、DHU = 可验证的 DS 摘要、N3U = 可验证的 NSEC3 哈希），三张表不可能与实际支持的算法漂移。权威若对列表之外的算法抑制签名，剥掉的恰好是本解析器要验证的记录，所以并集不是可选项
+- **透传（§4.2.2 MUST）**：非验证解析原样复制客户端的列表（`algorithmSignal(false, …)` 原样返回）。链路：`edns.ParseAlgoSignal`（EDNS 中间件解析存 `qctx.AlgoSignal`）→ `Question.Algo` 贯穿解析链 → `forward.go` / `ns_concurrent.go` 按 `dnssec_enforce` 附加（`edns.AttachAlgoSignal`）。singleflight 下共享解析结果取 leader 的列表（多下游的合理近似）
+- **从不自发添加**：客户端未带选项时出站不带任何信号——§4.2.1 的自发广告只是 MAY；且实测部分权威（如腾讯 qq.com/tencent-cloud.net NS）会**静默丢弃**同时携带未知 EDNS 选项（如 MQTYPE-Query）与 RFC 6975 选项的查询。ZJDNS 支持 DAU 列表内的全部算法，权威按默认算法签名即可验证，无功能损失
+- 响应侧永不设置这些选项，发回 stub 的响应不携带（§4.2.1 / §4.2.2 MUST NOT）
+- 回归 `edns/algo_signal_test.go`、`server/resolver/algo_relay_test.go`（`TestAlgoSignalOutbound` / `TestAlgoSignalOutboundRecursive`）、`server/resolver/dnssec/supported_algorithms_test.go`、`server/handler/middleware/edns_algo_test.go`
 
 ---
 
@@ -1008,25 +1016,30 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 
 ### 关键常量
 
-| 参数          | RFC 推荐        | 我们的值 |
+| 参数 | RFC 推荐 | 我们的值 |
 | ------------- | --------------- | -------- |
-| IPv4 前缀长度 | **/24**         | `/24` ✓  |
-| IPv6 前缀长度 | **/56**         | `/56` ✓  |
-| SCOPE 默认    | **0**（不可用） | `0` ✓    |
+| IPv4 源前缀长度 | **/24**（§11） | 默认 `/24`，`features.ecs.ipv4_prefix` 可配 |
+| IPv6 源前缀长度 | **/56**（§11） | 默认 `/56`，`features.ecs.ipv6_prefix` 可配 |
+| 查询中的 SCOPE | **0**（§7.1.1 MUST） | `0` ✓ |
 
 ### 关键要求
 
-- **MUST**: 递归→权威方向的查询携带 ECS（源前缀取客户端与 /24、/56 的较小者，§7.1.1）；响应向客户端回显 ECS（SCOPE 指示适用网络，§7.3）
+- **MUST**: 递归→权威方向的查询携带 ECS，源前缀截断到解析器配置的最大前缀与客户端前缀的较小者（§7.1.1——最大可缓存前缀是解析器配置）
+- **MUST**: FAMILY、SOURCE PREFIX-LENGTH、ADDRESS 与所发查询不一致的响应整体丢弃（§7.3，防 §11.2 生日攻击式的缓存投毒）
+- **MUST NOT**: /0 选项出站——请求把客户端地址写进选项，等价于不带 ECS（§7.1.2）
 - **SHOULD**: IPv6 使用 /56（允许站点内子网聚合）
-- SCOPE=0 表示"响应未应用 ECS"
+- 应答中的 SCOPE 表示答案适用的网络范围，0 表示对该 FAMILY 全部地址有效（§7.2.1）；应答仅在查询携带 ECS 时回显（§7.3）
 
 ### 我们的实现
 
-- `edns/ecs.go`: `DefaultECSv4Len=24`, `DefaultECSv6Len=56`, `DefaultECSScope=0`；§7.1.1 出站源前缀取 min(客户端前缀, /24、/56) 且地址截断（2026-09 修复，此前 /32//128 原样转发）
-- ECS 选项格式: FAMILY(2) + SOURCE PREFIX-LENGTH(1) + SCOPE PREFIX-LENGTH(1) + ADDRESS(变长)
+- `edns/ecs.go`、`config/ecs.go`：`DefaultECSv4Len=24`、`DefaultECSv6Len=56`（§11 推荐值）；`ipv4_prefix` / `ipv6_prefix` 取值 0–32 / 0–128，0 = 取 §11 默认值。`config.SetECSScope` 发布这一对，EDNS 处理器、出站截断（`edns.OutboundECS`）与缓存键共用同一来源，三处不可能不一致
+- §7.1.1 出站截断：`OutboundECS` 取 min(客户端前缀, 配置上限) 并按位掩码地址；/0 选项直接返回 nil——不出站，缓存键按无 ECS 记
+- ECS 选项格式: FAMILY(2) + SOURCE PREFIX-LENGTH(1) + SCOPE PREFIX-LENGTH(1) + ADDRESS(变长)；§6 合法性：family 1 地址 4 字节、family 2 地址 16 字节，越界前缀长度拒绝
 - 缓存按 ECS 地址最长前缀匹配分桶；Additional/Authority Section 记录不绑定网络
-- Birthday Attack 缓解：响应 ECS 必须回显查询的 FAMILY/ADDRESS/SOURCE PREFIX（`VerifyECSResponse`，不匹配 → SERVFAIL，防投毒）
+- §7.3 echo 校验（`VerifyECSResponse`，比对实际出站的截断副本而非客户端原始前缀）：miss 路径（`middleware/cache_store.go` `buildFreshResponse`）不匹配 → 整个响应丢弃，回 SERVFAIL；后台写入路径（prefetch、stale 刷新、MQTYPE 合并、fallback 回填）在唯一的缓存写入口 `resolver.StoreIfCacheable` 处拒绝写入——没有 QueryContext 的写入者同样过不了这道门。两处 Warn 均按 `DefaultECSMismatchWarnEvery` 采样
+- §7.3.2 scope 回显：缓存命中应答回显条目存下的 scope，miss 应答回显权威的 scope
 - REFUSED 时去除 ECS 重试（§7.1.2/§7.3 MUST，对 ECS-aware resolver 而言是强制项）：转发 worker（forward.go）与递归权威 worker（ns_concurrent.go）在 REFUSED 且查询携带 SUBNET 时剥除选项以 `DefaultDNSQueryTimeout` 预算重试一次——镜像 MQTYPE optionless fallback 模式（`hasSUBNET`/`removeSUBNET`，`server/resolver/ecs_client.go`）；重试仍 REFUSED 则照旧丢弃（无循环），无 ECS 的 REFUSED 行为不变；剥除重试的成功响应不带 ECS 回显，`VerifyECSResponse(outbound, nil)` 通过不受影响；回归 `server/resolver/ecs_retry_test.go`
+- `auto` 检测经首个带代理上游的 SOCKS5 拨号器出网（`Stack.ProxyDial` → `ednsHandler.SetDetectDial`），代理部署时通告的是查询真实出口子网
 
 ---
 
@@ -1069,6 +1082,8 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 - `buildBadCookieResponse()`：使用 `RcodeBadCookie(23)` ✓
 - ✓ `rfc9018MAC()`：IPv4 使用 4 字节，IPv6 使用 16 字节（RFC 9018 §4.4 防替换攻击）
 - ✓ Reserved bytes：接收值包含在 hash 计算中（生成时为零，验证时用接收值）
+- RDATA 合法长度（§5.2.2）："valid cookie lengths are 8 and 16 to 40 inclusive"——仅客户端 cookie 时恰 8 字节；带服务端 cookie 时总长 16–40（服务端 cookie 8–32 字节）。RDATA 9–15 与 >40 回 FORMERR（`middleware/edns.go`，`edns.MaxCookieLen = 40`）；合法范围内服务端 cookie ≠ 16 字节按无效 cookie 回 BADCOOKIE（§5.2.4）。RFC 9018 只规定自身构造的 server cookie 尺寸（§4.4），不修订选项长度上限
+- `server.certificate.cookie_secret` 种子化 anycast 共享签名密钥（RFC 9018 §4.4）；未配置则启动时随机生成
 
 ---
 
@@ -1079,6 +1094,9 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 ### 我们的实现
 
 - 根信任锚静态加载（`named.root`/`root-anchors.xml`）✓；RFC 5011 自动化未实现（见 5011/9077 条目）
+- §2.1 锚条目校验（`dnssec/trust_anchor.go`）：每条锚必须同时带非零 KeyTag 与摘要——缺任一项即跳过并 Warn；XML KeyTag 须与重建的 DNSKEY 算得的 key tag 一致，摘要须与重建公钥的摘要一致，不支持的摘要类型跳过
+- 加载失败后重试（每个失败 streak 一次 Warn），不烧掉唯一一次机会
+- §5 detached 签名（CMS/PGP）未验证——见"已知偏离"表
 
 ---
 
@@ -1149,8 +1167,9 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 
 - 端口 **853**（RFC 8094 §7，与 DoQ 共享 UDP 853）
 - `DefaultDTLSIdleTimeout = 30s`
-- ✓ 空闲超时正确处理：timeout → return（关闭连接，发送 fatal alert）
+- 空闲超时关闭 DTLS 会话——pion/dtls 的 `Close()` 发的是 close_notify，不是 §3 点名的 fatal alert：固定版本的库没有发送 fatal alert 的 API。两种 alert 都终结客户端会话，wire 上可观察到的差异仅是 alert 类型；记入"已知偏离"表
 - ✓ DTLS 失败时自动 fallback 到 DoT（RFC 8094 §3.3 PMTU 场景）
+- 上游 DTLS 线按 §3.3 发送裸 record（不加 2 字节长度前缀），响应接受裸 record 与 2 字节前缀帧两种形式
 
 ---
 
@@ -1159,8 +1178,9 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 **利用缓存的 NSEC/NSEC3 范围推导否定回答（2026-09 实现缓存侧合成）。**
 
 - 范围覆盖/通配符证明已在 `dnssec/nsec.go`/`nsec3.go` 实现并用于响应验证（含 RFC 4035 §5.4 通配符不存在证明，2026-09 补齐 NSEC 侧）
-- **缓存侧合成**（`cache/nsec.go`）：递归验证过的应答把 RRSIG 验证过的 NSEC/NSEC3 记录喂入 per-zone 区间索引（copy-on-write 排序表，RLock 读）——否定应答走 `QueryResult.DenialProof`（经 CNAME 链 `cname.go` 透传），正向应答（通配符展开所附带的 covering 证明）由 `harvestDenialProof` 收割；CacheLookup miss 命中区间直接合成 NXDOMAIN/NODATA（authority = SOA + 证明 RRset），并写入普通负缓存使后续同查询走快路径
-- **通配符合成**（§5.3，2026-09 补齐）：验证器按 RFC 4035 §5.3.4（owner 标签数 > RRSIG Labels）从验证过的正向应答中收割通配符展开，缓存到 per-apex 通配符表；后续查询被区间证明不存在且 `*.closest-encloser` 命中通配符表时，正向应答（owner 改写至查询名，RRSIG Labels 不变——RFC 4035 §5.3.2）或通配符 NODATA（NSEC bitmap / RFC 5155 §8.7 `H(*.CE)` exact）直接本地合成；NSEC3 按 §8.8 要求 next-closer 覆盖非 Opt-Out
+- **缓存侧合成**（`cache/nsec.go` 区间索引与合成、`cache/nsec3.go` NSEC3 哈希与 closest-encloser 步进）：递归验证过的应答把 RRSIG 验证过的 NSEC/NSEC3 记录喂入 per-zone 区间索引（copy-on-write 排序表，RLock 读）——否定应答走 `QueryResult.DenialProof`（经 CNAME 链 `cname.go` 透传），正向应答（通配符展开所附带的 covering 证明）由 `harvestDenialProof` 收割；CacheLookup miss 命中区间直接合成 NXDOMAIN/NODATA（authority = SOA + 证明 RRset），并写入普通负缓存使后续同查询走快路径
+- **通配符合成**（§5.3，2026-09 补齐）：验证器按 RFC 4035 §5.3.4（owner 标签数 > RRSIG Labels）从验证过的正向应答中收割通配符展开，缓存到 per-apex 通配符表（`cache/wildcard_index.go`）；后续查询被区间证明不存在且 `*.closest-encloser` 命中通配符表时，正向应答（owner 改写至查询名，RRSIG Labels 不变——RFC 4035 §5.3.2）或通配符 NODATA（NSEC bitmap / RFC 5155 §8.7 `H(*.CE)` exact）直接本地合成；NSEC3 按 §8.8 要求 next-closer 覆盖非 Opt-Out
+- **通配索引只收通用应答**（`resolver.StoreIfCacheable`）：索引不按客户端子网分键，所以只有新鲜密码学验证（`qr.CryptoValidated`）且通用的正向应答才进通配表。通用 = 权威回显 SCOPE 0（RFC 7871 §7.2.1：对该 FAMILY 全部地址有效）或两侧均无 ECS；查询带了 ECS 而权威沉默的应答视为限定在所查前缀内（§7.3.1），不进索引。ECS 默认开启时每个公网客户端的查询都带选项——按"客户端无 ECS"判定会让索引在默认配置下恒空
 - **安全门控**：递归与 forward 密码学验证路径的验证结果参与（原 AD 启发式已随 forward 密码学验证废除，§9）；NSEC3 Opt-Out 区间一律不合成（§5.2）；NSEC 按附录 B 判定 NXDOMAIN vs ENT（parent-zone NS-bit 丢弃）；NXDOMAIN 需通配符不存在证明（`*.closest-encloser` 被覆盖）；CD 位查询不合成（附录 A）；RFC 9824 NXNAME 压缩形式（exact-match NSEC 带 TYPE128）合成 NXDOMAIN
 - **TTL**（§5.4）：合成/索引 TTL = min(SOA TTL, MINIMUM, 10800, 配对 RRSIG 剩余有效期)，响应 TTL 随时间扣减
 - **RFC 6840 §4.1 守卫**：NS 位无 SOA 的委派点记录不参与除 DS 外的 exact-match NODATA 合成——委派名下的类型由子域声明；DS 是父侧例外：无 DS 位的委派 NSEC/NSEC3 即认证的 no-DS NODATA 证明（RFC 4035 §5.2 / RFC 5155 §8.6，2026-09 补齐，DS 查询同样可合成）
@@ -1573,7 +1593,7 @@ Body: [DNS 线格式消息]
 
 ---
 
-## RFC 9230 — Oblivious DNS over HTTPS (oDoH)  `[RFC 9230: Proposed Standard]`  ✅
+## RFC 9230 — Oblivious DNS over HTTPS (ODoH)  `[RFC 9230: Proposed Standard]`  ✅
 
 **客户端与 target 之间的 HPKE 代理查询，配合 relay 隐藏客户端 IP——客户端对 target 不可见，明文对 relay 不可见。**
 
@@ -1599,9 +1619,10 @@ Target --OpenQuery→ServeDNS→SealResponse(aad=0x02||len||resp_nonce)--> Relay
 
 ### 我们的实现
 
-- `internal/odoh/`（wire + HPKE）、`server/protocol/odoh/`（服务端 Service：三家族 + target/relay，注入 TLS 与 HTTP-over-TLCP 两个传输）、`server/transport/odoh/`（客户端，协议名 `odoh`/`odoh-tlcp`/`odoh3`）
+- `internal/odoh/`（wire + HPKE）、`server/protocol/odoh/`（服务端 Service：三家族 TLS / QUIC / TLCP，各自独立的 target/relay/dual 站点，共用一个 HPKE 密钥身份；Service 不依赖任何记录层——装配层把三个 `func(http.Handler) http.Handler`（`DOHMiddleware` / `H3Middleware` / `TLCPMiddleware`）交给各监听器作 rider，TLS 族没有 DoH 监听可骑时绑定 `Standalone` 监听器）、`server/transport/odoh/`（客户端，协议名 `odoh`/`odoh-tlcp`/`odoh3`；`odoh.Client` 自持 seal/open、发现与端点/配置缓存，记录层经 `HopBuilder` 注入）
 - 全部 MUST 合规（2026-12 首轮逐条审计）: 套件钉死 §9、key_id/AAD/nonce 派生逐字节对齐 odoh-go/odoh-rs、§4.1 relay 无客户端头转发、§4.3 状态码路径、§6.1 padding 全零校验 ✓
-- `TestODOHGoInterop` + `TestCrossImplementationVectors`（odoh-go 与 odoh-rs 字节级相同向量）钉死全链路；`TestRefSealsQueryZJDNSOpens` 用 stdlib 独立重写 RFC 9180 双向钉住 ✓
+- **配置列表严格定长**（§5）：`ObliviousDoHConfigs` 恰为 `2 + total_length` 字节——短于即截断，长于即尾随字节，均拒绝（`internal/odoh/config.go` `ParseConfigs`）；多出或缺失的字节不会被静默忽略
+- `TestODoHGoInterop` + `TestCrossImplementationVectors`（odoh-go 与 odoh-rs 字节级相同向量）钉死全链路；`TestRefSealsQueryZJDNSOpens` 用 stdlib 独立重写 RFC 9180 双向钉住 ✓
 - **查询填充**（§11 SHOULD→RFC 8467）: 客户端将查询明文 pad 至 128B 倍数（padding 字段全零）；响应不做明文层填充（EDNS 层 128/468 块负责）✓
 - **模板校验**（§4.1 MUST）: relay URI template 结构校验——targethost/targetpath 各恰好一次、无其他变量、仅限 path/query 分量 ✓
 - **密钥轮换**（§5 RECOMMENDED 每日）: `key_rotation_period` 默认 24h（`"off"` 显式关闭），overlap 默认 24h ✓
@@ -1657,10 +1678,11 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- `cache/nsec.go`：iterations ≤ `DefaultMaxNSEC3Iterations` 才可索引/合成；参数变更（re-sign 过渡）隔离到新表 ✓
+- `cache/nsec.go` / `cache/nsec3.go`：iterations ≤ `DefaultMaxNSEC3Iterations` 才可索引/合成；参数变更（re-sign 过渡）隔离到新表 ✓
 - 激进负缓存（RFC 8198 全套：区间合成 + 通配符 + DS 例外）✓
 - Opt-Out 一律不合成 ✓
 - 验证器迭代上限：`dnssec/nsec3.go`（含上限内全部 iterations 接受）✓
+- 超上限参数 fail-closed：NSEC3 迭代次数超过验证器上限的证明报 **EDE 27（Unsupported NSEC3 Iterations）**，不按 Bogus（EDE 10）报——EDE 10 只表示密码学验证失败（§3.2）
 
 ---
 
@@ -1861,7 +1883,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 ### 我们的实现
 
 - 请求端（上游）: `pool.UDPBufferSize = 1232` ✓（≤1400，符合 R5）；递归路径 `RecursiveUDPBufferSize = 4096`（DNSSEC 链需要，偏离 R5——有意的权衡，见"已知偏离"）
-- 响应端 ✓: `bridge.go` 按 `min(客户端 EDNS, DefaultMaxUDPResponseSize=1400)` 截断（R3）——超限设 TC 位 + TCP 重试，避免 IP 分片
+- 响应端 ✓: `handler_bridge.go` 按 `min(客户端 EDNS, DefaultMaxUDPResponseSize=1400)` 截断（R3）——超限设 TC 位 + TCP 重试，避免 IP 分片
 - 待评估: R6 分片丢弃（防火墙/系统层，非应用可做）
 
 ---
@@ -1989,11 +2011,26 @@ sdns://<base64(BinaryStamp)>
 BinaryStamp = [protocol:1][props:8][addr_len:1][addr:N][hashes...][path...]
 ```
 
+### 关键要求
+
+- §4.1：地址为 `IP[:port]`，IPv6 字面量必须加方括号；缺省端口按协议补齐
+- §4.3.2：`addr` 是服务器自身的 IP，仅在为空时才需要解析主机名
+- §4.3.3：bootstrap 列表沿用 `addr` 的格式
+- §5.3.2：主机名必须是合法 DNS 名（DNSCrypt 的 provider name 不带结尾点，§4.2.3）；端口 1–65535
+- §5.4：stamp 以 Unicode 存主机名，使用时转换为协议编码（A-label）
+- §6.2.1：证书哈希用于钉扎上游证书——拿到哈希的客户端必须核对
+
 ### 我们的实现
 
-- `internal/stamp/parse.go`: 全部 8 种协议解析 ✓
-- `internal/stamp/encode.go`: 编码 ✓
+- `internal/stamp/parse.go`：全部 8 种协议解析；`stamp.go` `ParseRelayTarget` 解析两段式 `sdns://<relay>/<target>`
+- **主机名校验**（§5.3.2，`asciiHostname`）：UTF-8、无控制字符与空格、无 URL 分隔符（`/ \ ? # @ % [ ]`——方括号只许包裹 IPv6 字面量）；非 ASCII 名经 `idna.Lookup.ToASCII` 转 A-label（§5.4）后存入。provider name 可带端口（DoT/DoQ 的非默认端口就写在主机名里，§4.3.2），`Hostname()` 取出去端口、去方括号的形式——证书校验只认这一种
+- **地址规范化**（`canonicalIPField` / `normaliseStampAddr`）：先分 host:port 再规范化——端口十进制无前导零、IPv6 加方括号；`[[::1]]:53` 一类的嵌套括号被拒绝，不会写进拨号地址
+- **定长字段**：证书哈希恰 32 字节（§6.2.1），DNSCrypt 公钥恰 32 字节（§4.2.3）；bootstrap IP 逐个校验；既无地址又无主机名的安全 stamp、尾随字节一律拒绝
+- **一个推导点**（`UpstreamAddr()`）：DoH → `https://` URL，ODoH target → target URL，DoT/DoQ → `ServerAddr()`（拨 stamp 地址，stamp 未带地址时落到主机名），其余 → 地址。配置加载器（`config.resolveStamp`）与 CLI 解码器共用这一个函数，两边不可能给出不同的上游地址
+- **上游身份钉扎**：`config.resolveStamp` 把 provider name 钉到 stamp 地址与 bootstrap 列表（`internal/hostresolve` `Cache.Pin`）——上游拨号不再经系统解析器，stamp 要消除的 bootstrap 依赖被真正消除。证书哈希经 `UpstreamServer.CertHashes` 进入 `transport.VerifyCertPins`，在每个 TLS 栈的 `VerifyConnection` 里、RFC 5280 链校验之后核对，`skip_tls_verify` 下仍然生效（按被钉扎的 provider name 门控，ODoH relay 跳不会继承 target 的哈希）
+- `internal/stamp/encode.go`：编码；端口规范化与解析侧共用同一函数
 - CLI: `--dnsstamp --decode/--encode` ✓
+- Fuzz: `FuzzParse`（`internal/stamp`），属性为解析→再编码的稳定性与字段等价；失败语料留作 `testdata/fuzz/` 回归种子
 
 ---
 
@@ -2077,7 +2114,7 @@ BinaryStamp = [protocol:1][props:8][addr_len:1][addr:N][hashes...][path...]
 - **经中继 1232B 门槛**（§11.6 SHOULD，2026-12 补齐）: 中继 + PQ 场景
   加密线（含 Anonymized 前缀）超 1232B 时走 TCP，内层保持 UDP 填充
 - **临时密钥**: `ephemeral_keys: true` 启用每查询新 X25519 密钥对（前向安全）
-- **PQ 严格模式**（§11.9 MUST，2026-12 真正实现）: `pqdnscrypt: true`
+- **PQ 严格模式**（§11.9 MUST，2026-12 真正实现）: `pq_dnscrypt: true`
   （provisioned PQ knowledge）时证书响应缺可用 PQ 证书即报错，
   **拒绝 Classical 回退**；默认 false（宽松偏好 PQ、可回退）——
   旧实现 true 仅作偏好且静默回退，旧文档的"✓"声明失实
@@ -2099,13 +2136,14 @@ BinaryStamp = [protocol:1][props:8][addr_len:1][addr:N][hashes...][path...]
 - §5.4.7 TCP 4096 字节限制 ✓
 - 证书 TC + Classical 保留 ✓
 - TCP 一次事务一连接（§5.4.4 draft-11 原文）✓
+- 证书 `<protocol-minor-version>` 非 `0x00 0x00` 即拒（§10.2 只定义 `0x00 0x00`，该字段位于签名之前；`ErrCertMinorVersion`，`internal/dnscryptcrypto/certificate.go`）✓
 - Anonymized 中继 UDP + TCP（§10.3-1）✓；special-use 目标段默认姿态内置拒绝
   （§10.3 MUST；显式 `addresses.allow` 条目按 ACL allow-wins 放行——记入下方偏离表；宽 allow 条目 `"0.0.0.0/0"` 即实验姿态）✓
 - 客户端证书查询填充 3200B（直连 + 中继两路，§11.3）✓
 - EWMA 自适应 sizing ✓（SimpleEWMA decay 2/31；均值 < 预算一半 → 减半 ≥512；TC 翻倍 + EWMA 重置）
 - TC → 立即 TCP（§5.4.2）✓；经中继 1232B → TCP（§11.6）✓
 - 临时密钥 ✓
-- PQ 严格模式（§11.9，`pqdnscrypt: true` 缺 PQ 即错）✓
+- PQ 严格模式（§11.9，`pq_dnscrypt: true` 缺 PQ 即错）✓
 - 网络切换弃票（§11.7.3）✓
 - §8 共享密钥缓存（2048-entry LRU）✓
 - 弱密钥检查 ✓
@@ -2229,12 +2267,13 @@ Client ⇄ 数据透传 ⇄ Target
 | DNSCrypt PQ 种子派生有意偏离参考 encrypted-dns-server：`pq_seed = SHA-256("DNSCrypt-PQ-seed-v2" ‖ provider_signing_seed ‖ ts_start)`，而非其 `SHA-256(... ‖ resolver_sk)` 便捷派生 | draft-denis-dprive-dnscrypt §11.4（仅规定 shared-key 派生；附录 `resolver-seed` 为不透明输入，未强制种子来源） | 无 — wire format 字节不变，仅密钥输入源改变 | GHSA-9fq2-m73w-c83w 发现 2：原派生使经典 X25519 失效即 PQ 全失，违背混合体初衷；改绑定签名钥+窗口起点，独立性、重启一致性兼得 |
 | DNSCrypt 服务端 replay cache（同一 (magic,nonce,client-pk[:8]) 10s 窗口内第 4 次起丢弃，allow=3） | DNSCrypt（草案无此要求；§5.4.6 要求接受任意 client nonce） | 低 — 长超时多重传的客户端在 10s 内重传 >3 次会被吞 | 草案外的本地反重放策略（对齐参考实现的披露性立场）；UDPRE 重传场景由 allow=3 覆盖 |
 | `relay.addresses.allow` 条目按 ACL allow-wins 直接放行其地址——含私网/环回段，也含 CGN（RFC 6598，100.64.0.0/10，WARP 段）与其它 §10.3 special-use 段 | DNSCrypt §10.3 MUST（special-use 段 MUST-reject） | 高（仅当启用）— 生产部署把此类段放进 allow 列表即违反 MUST | 与 ACL 语义同步的刻意偏离（allow-wins；两表未命中的默认姿态仍完整执行 §10.3 拒绝 + 私网拒绝 + 仅 443，未配置即合规）；deny 不能否决 allow 条目——例外须在 allow 内切分；宽 allow 条目（`"0.0.0.0/0"` + `::/0`、`"1-65535"`）即整体解除的实验姿态，在列表中可见而非藏在布尔开关后；默认关闭，生产禁开 |
-| oDoH 客户端接受草案版 0xff06 配置版本字节为别名 | RFC 9230 §5（客户端 MUST 忽略不支持版本） | 低 — 对 RFC 合规目标无互通影响 | odoh-go 生态兼容（服务器侧恒发布 0x0001）；2026-12 审计记录 |
-| oDoH 非 443 端口时 targethost 携带 host:port | RFC 9230 §4.1（"hostname"，未定义非默认端口传递方式） | 低 — 仅影响非 443 目标 + 第三方中继组合 | routedns 只发主机名、无法表达非 443 目标；ZJDNS 自家中继可解析该形式 |
-| oDoH 中继转发 URL 的 host 使用解析后 IP 而非 targethost 字面量 | RFC 9230 §4.1（描述性句子，非 2119 关键字） | 低 — 依赖 Host 头虚拟主机路由的目标可见差异 | DNS-rebinding/SSRF 钉扎加固；SNI 与证书验证仍绑定 targethost |
-| oDoH 中继丢弃目标错误响应（非 2xx 且无 oDoH Content-Type）的 body | RFC 9230 §4.3 "without modifications"（非 2119 关键字） | 低 — 合规客户端不读取该 body | 防目标错误页/内部信息泄露；带 oDoH Content-Type 的错误响应原样转发 |
-| oDoH 中继对 2xx 但缺 oDoH Content-Type 的目标响应回 502 | RFC 9230（spec-silent，未定义代理此时行为） | 无 — 合规路径不受影响 | 将 §4.3 违规目标视为网关故障（`Proxy-Status: http_response_error`） |
+| ODoH 客户端接受草案版 0xff06 配置版本字节为别名 | RFC 9230 §5（客户端 MUST 忽略不支持版本） | 低 — 对 RFC 合规目标无互通影响 | odoh-go 生态兼容（服务器侧恒发布 0x0001）；2026-12 审计记录 |
+| ODoH 非 443 端口时 targethost 携带 host:port | RFC 9230 §4.1（"hostname"，未定义非默认端口传递方式） | 低 — 仅影响非 443 目标 + 第三方中继组合 | routedns 只发主机名、无法表达非 443 目标；ZJDNS 自家中继可解析该形式 |
+| ODoH 中继转发 URL 的 host 使用解析后 IP 而非 targethost 字面量 | RFC 9230 §4.1（描述性句子，非 2119 关键字） | 低 — 依赖 Host 头虚拟主机路由的目标可见差异 | DNS-rebinding/SSRF 钉扎加固；SNI 与证书验证仍绑定 targethost |
+| ODoH 中继丢弃目标错误响应（非 2xx 且无 ODoH Content-Type）的 body | RFC 9230 §4.3 "without modifications"（非 2119 关键字） | 低 — 合规客户端不读取该 body | 防目标错误页/内部信息泄露；带 ODoH Content-Type 的错误响应原样转发 |
+| ODoH 中继对 2xx 但缺 ODoH Content-Type 的目标响应回 502 | RFC 9230（spec-silent，未定义代理此时行为） | 无 — 合规路径不受影响 | 将 §4.3 违规目标视为网关故障（`Proxy-Status: http_response_error`） |
 | 递归上游查询 EDNS 载荷 4096 超 R5 推荐 1400 | RFC 9715 | 中 — 可能招致分片 | DNSSEC 签名引用/证明常超 1232，4096 是递归解析的实际需要；客户端侧仍用 1232 |
 | ~~无 EDNS 客户端在加密传输上默认填充~~ **已解决（2026-12）** | RFC 7830 §4 / RFC 6891 §6.1.3 | — | 2026-09 曾刻意为 legacy 客户端附加 OPT+PADDING；2026-12 严格合规批次移除该行为（OPT 需请求携带 EDNS，`shouldAddEDNS = req.UDPSize != 0`），偏离不复存在 |
 | RFC 7958 §5 未验证 IANA 随附 CMS/PGP detached 签名 | RFC 7958 §5 | 低 — 仅 HTTPS + 内部一致性（KeyTag/摘要比对）兜底 | RFC 仅 SHOULD HTTPS（已做）；签名校验需 CMS 解析栈，2026-12 审计记录 |
+| DTLS 会话空闲超时发送 close_notify 而非 fatal alert | RFC 8094 §3（"after idle timeout, the server MUST send a DTLS fatal alert and then destroy its DTLS state"） | 低 — 两种 alert 都终结客户端会话，wire 上仅 alert 类型不同 | pion/dtls 固定版本只提供 `Close()`（发 close_notify），没有发送 fatal alert 的 API；2026-12 审计记录 |
 | 递归上游未启用 `dnssec_enforce`（显式配置 `{"proto": "recursive"}` 时默认关闭）时，验证失败的 bogus 数据仍透传（AD 恒不置位） | RFC 4035 §3.2.3（AD 位 MUST 已满足）/ RFC 4033 §3.1.3（bogus 定义） | 中（仅当显式关闭）— 客户端可据 AD=0 区分，但 bogus 数据到达应用 | operator opt-out 设计：默认配置（`NewDefaultServerConfig`）对递归上游恒 `dnssec_enforce: true`（fail-closed），2026-12 R1 审计实测记录 |

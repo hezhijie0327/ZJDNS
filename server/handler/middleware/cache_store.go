@@ -11,6 +11,7 @@ import (
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
+	"zjdns/internal/stats"
 	"zjdns/server/handler"
 	"zjdns/server/resolver"
 
@@ -67,7 +68,7 @@ func (m *CacheStore) Wrap(next handler.QueryHandler) handler.QueryHandler {
 // result — the single implementation shared by the miss path (CacheStore)
 // and the stale-refresh fast path (serveExpiredWithRefresh): resolution
 // rcode + TC propagation, DNSSEC EDE, the RFC 6840 §5.8 AD gate, RFC 7871
-// §7.2.1 ECS echo verification (mismatch → SERVFAIL, never cached) and the
+// §7.3 ECS echo verification (mismatch → SERVFAIL, never cached) and the
 // §7.3.2 scope echo, cache population through the single cacheability gate,
 // the latency probe, DNSSEC-aware record filtering, and the upstream EDE
 // pass-through.  Classifies the query as "miss" (or "error" on the ECS
@@ -88,8 +89,22 @@ func buildFreshResponse(qctx *handler.QueryContext, qr *resolver.QueryResult, st
 	// server or a compact NODATA restored per RFC 9824 §5.1).  BuildResponseMsg
 	// always starts NOERROR — without this every upstream/recursive NXDOMAIN
 	// was served as NODATA, and the cached wire lost the rcode entirely.
-	if qr.Rcode != 0 && qr.Rcode != dns.RcodeSuccess {
+	if qr.Rcode != dns.RcodeSuccess {
 		msg.Rcode = qr.Rcode
+	}
+
+	// RFC 9824 §5.1: EDNS is a hop-by-hop signal — a compact-restored
+	// NXDOMAIN may be shown as NXDOMAIN only to downstream clients that
+	// signaled the Compact Answers OK bit; everyone else gets the rcode
+	// reset to NOERROR (the NXNAME proof stays in the authority section).
+	// Mirrors the cache-hit path (buildCacheResponse); the fresh response
+	// is built from fields (no pre-packed wire), so only the msg field
+	// carries the rcode.
+	if qr.CompactRestored && !qctx.Req.CompactAnswers && msg.Rcode == dns.RcodeNameError {
+		msg.Rcode = dns.RcodeSuccess
+		if log.IsDebug() {
+			log.Debugf("CACHE: RFC 9824 §5.1 rcode restoration reset for %s — non-CO client served NODATA", qname)
+		}
 	}
 
 	// Propagate TC: a truncated upstream answer carries partial RRsets —
@@ -129,13 +144,13 @@ func buildFreshResponse(qctx *handler.QueryContext, qr *resolver.QueryResult, st
 		// (or a spoofer) hits this branch at full query rate and would
 		// flood the log otherwise.
 		if n := ecsMismatchCount.Add(1); n%config.DefaultECSMismatchWarnEvery == 1 {
-			log.Warnf("EDNS: ECS mismatch for %s — returning SERVFAIL (spoofed or misrouted, RFC 7871 §7.2.1) [%dth]", qname, n)
+			log.Warnf("EDNS: ECS mismatch for %s — returning SERVFAIL (spoofed or misrouted, RFC 7871 §7.3) [%dth]", qname, n)
 		}
 		// Reuse the pooled msg built above — allocating a second one would
 		// leak the first to the GC.
 		msg.Rcode = dns.RcodeServerFailure
 		qctx.EDE = &dns.EDE{InfoCode: dns.ExtendedErrorOther, ExtraText: "ECS response mismatch"}
-		qctx.Result = "error"
+		qctx.Result = stats.ResultError
 		return msg
 	}
 	if responseECS == nil && ecsOpt != nil {
@@ -163,7 +178,7 @@ func buildFreshResponse(qctx *handler.QueryContext, qr *resolver.QueryResult, st
 		log.Debugf("CACHE: populating cache for %s", qname)
 	}
 
-	qctx.Result = "miss"
+	qctx.Result = stats.ResultMiss
 
 	// Latency probe.
 	if prober != nil {
@@ -232,7 +247,7 @@ func (m *CacheStore) buildError(qctx *handler.QueryContext) *dns.Msg {
 				if log.IsDebug() {
 					log.Debugf("CACHE: serving cached result for %s, ttl_remaining=%d", qname, entry.RemainingTTL())
 				}
-				qctx.Result = "error"
+				qctx.Result = stats.ResultError
 				return buildCacheResponse(qctx, entry, isExpired)
 			}
 			// Entry cannot serve stale and is dropped — release the pooled
@@ -263,7 +278,7 @@ func (m *CacheStore) buildError(qctx *handler.QueryContext) *dns.Msg {
 		}
 	}
 
-	qctx.Result = "error"
+	qctx.Result = stats.ResultError
 
 	qctx.EDE = &dns.EDE{InfoCode: edeCode, ExtraText: qr.DNSSECEDEText}
 	return msg
@@ -281,7 +296,7 @@ func (m *CacheStore) buildCIDRRefused(qctx *handler.QueryContext) *dns.Msg {
 	msg.Rcode = dns.RcodeRefused
 
 	qctx.EDE = &dns.EDE{InfoCode: dns.ExtendedErrorBlocked, ExtraText: ""}
-	qctx.Result = "blocked"
+	qctx.Result = stats.ResultBlocked
 
 	return msg
 }
