@@ -23,7 +23,10 @@ type Any struct{}
 // Wrap implements Wrapper.
 func (m *Any) Wrap(next handler.QueryHandler) handler.QueryHandler {
 	return handler.QueryHandlerFunc(func(ctx context.Context, qctx *handler.QueryContext) error {
-		if qctx.Qtype != dns.TypeANY {
+		// IN class only: RFC 8482 is an IN-class rule, and a CHAOS query no
+		// zone rule answered is refused by the terminal — it must not
+		// receive an IN-class HINFO in answer to a CHAOS question.
+		if qctx.Qtype != dns.TypeANY || qctx.Qclass != dns.ClassINET {
 			return next.ServeDNS(ctx, qctx)
 		}
 		qname := qctx.Qname

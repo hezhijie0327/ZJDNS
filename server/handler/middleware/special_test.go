@@ -325,3 +325,26 @@ func TestSpecialDomain_NonSpecialPasses(t *testing.T) {
 		}
 	}
 }
+
+// TestSpecialDomain_NonINClass_Delegates: the special-use registry (RFC 6761
+// et al.) names IN-class data.  A CHAOS query for a registry name that no
+// zone rule answered must fall through — the terminal refuses it — instead
+// of receiving IN-class records in answer to a CHAOS question.
+func TestSpecialDomain_NonINClass_Delegates(t *testing.T) {
+	for _, name := range []string{"localhost.", "invalid.", "some.test."} {
+		nextCalled := false
+		h := specialMW().Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
+			nextCalled = true
+			return nil
+		}))
+		req := new(dns.Msg)
+		req.Question = []dns.RR{&dns.A{Hdr: dns.Header{Name: name, Class: dns.ClassCHAOS}}}
+		qctx := initQuestion(&handler.QueryContext{Req: req})
+		if err := h.ServeDNS(context.Background(), qctx); err != nil {
+			t.Fatalf("%s: ServeDNS: %v", name, err)
+		}
+		if !nextCalled || qctx.Res != nil {
+			t.Errorf("%s: CHAOS query nextCalled=%v res=%v, want a pass-through", name, nextCalled, qctx.Res)
+		}
+	}
+}

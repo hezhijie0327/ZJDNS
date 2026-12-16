@@ -73,3 +73,25 @@ func TestAnyMiddleware_NonANY_Delegates(t *testing.T) {
 		t.Error("non-ANY query must delegate to next")
 	}
 }
+
+// TestAnyMiddleware_NonINClass_Delegates: RFC 8482 is an IN-class rule.  A
+// CHAOS ANY query that no zone rule answered must fall through — the
+// terminal refuses it — instead of receiving an IN-class HINFO in answer to
+// a CHAOS question.
+func TestAnyMiddleware_NonINClass_Delegates(t *testing.T) {
+	nextCalled := false
+	chain := (&Any{}).Wrap(handler.QueryHandlerFunc(func(_ context.Context, _ *handler.QueryContext) error {
+		nextCalled = true
+		return nil
+	}))
+
+	req := new(dns.Msg)
+	req.Question = []dns.RR{&dns.ANY{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassCHAOS}}}
+	qctx := initQuestion(&handler.QueryContext{Req: req})
+	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatal(err)
+	}
+	if !nextCalled || qctx.Res != nil {
+		t.Errorf("CHAOS ANY query: nextCalled=%v res=%v, want a pass-through", nextCalled, qctx.Res)
+	}
+}

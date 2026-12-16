@@ -147,7 +147,10 @@ var specialByLastLabel = func() map[string][]int {
 // Wrap implements Wrapper.
 func (m *Special) Wrap(next handler.QueryHandler) handler.QueryHandler {
 	return handler.QueryHandlerFunc(func(ctx context.Context, qctx *handler.QueryContext) error {
-		if answerSpecialDomain(qctx) {
+		// IN class only: the special-use registries name IN-class data, and
+		// a CHAOS query no zone rule answered is refused by the terminal —
+		// it must not receive IN-class records in answer to a CHAOS question.
+		if qctx.Qclass == dns.ClassINET && answerSpecialDomain(qctx) {
 			return nil
 		}
 		return next.ServeDNS(ctx, qctx)
