@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"zjdns/cache"
@@ -32,7 +33,18 @@ type slowMQResolver struct {
 	delay time.Duration
 }
 
+// countingMQResolver records every query — used to prove a path that must
+// not consult the resolver.
+type countingMQResolver struct{ entered atomic.Int32 }
+
 var errTestNotFound = mqtypeError("not found")
+
+func (c *countingMQResolver) Query(_ context.Context, _ handler.Question, _ *edns.ECSOption) *resolver.QueryResult {
+	c.entered.Add(1)
+	return &resolver.QueryResult{Err: errTestNotFound}
+}
+
+func (c *countingMQResolver) UpstreamServers() []*config.UpstreamServer { return nil }
 
 func (b *blockingMQResolver) Query(ctx context.Context, _ handler.Question, _ *edns.ECSOption) *resolver.QueryResult {
 	<-ctx.Done()
@@ -1008,5 +1020,38 @@ func TestMQTYPE_FailedPrimary_CarriesMQRESPONSE(t *testing.T) {
 	}
 	if !found {
 		t.Error("failed primary carries no MQTYPE-Response option — RFC 10029 §3.4 MUST")
+	}
+}
+
+// TestMQTYPE_NonINClass_NoFanOut: the QTx lookups reach the resolver
+// directly, ahead of the terminal's class gate.  A CHAOS query is served by
+// zone rules alone — its option must not fan out to upstreams from here.
+func TestMQTYPE_NonINClass_NoFanOut(t *testing.T) {
+	store := mqTestStore(t)
+	defer func() { _ = store.Close() }()
+
+	counting := &countingMQResolver{}
+	m := &MQType{store: store, secondary: handler.NewSecondary(store, counting, nil)}
+	nextCalled := false
+	chain := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
+		nextCalled = true
+		qctx.Res = handler.BuildResponseMsg(qctx.Req)
+		qctx.Res.Rcode = dns.RcodeRefused // what the terminal does for CHAOS
+		return nil
+	}))
+
+	req := mqQuery(t, dns.TypeAAAA)
+	req.Question[0].Header().Class = dns.ClassCHAOS
+	qctx := initQuestion(&handler.QueryContext{Req: req})
+	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatal(err)
+	}
+	if !nextCalled {
+		t.Fatal("the query must still travel to the terminal")
+	}
+	// A spawned QTx runs on its own goroutine: let one show up before judging.
+	time.Sleep(50 * time.Millisecond)
+	if n := counting.entered.Load(); n != 0 {
+		t.Fatalf("resolver entered %d time(s) for a CHAOS query — the QTx fan-out bypassed the terminal's class gate", n)
 	}
 }

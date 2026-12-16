@@ -83,6 +83,14 @@ func (m *MQType) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			return nil
 		}
 
+		// The QTx lookups reach the resolver directly, ahead of the
+		// terminal's class gate.  CHAOS is served by zone rules alone — its
+		// option is neither merged here nor fanned out to upstreams; the
+		// query travels on and the terminal refuses it.
+		if qctx.Qclass != dns.ClassINET {
+			return next.ServeDNS(ctx, qctx)
+		}
+
 		// RFC 10029 §3.4: resolve the additional QTx types CONCURRENTLY
 		// with the primary — a sequential resolve-then-merge doubled the
 		// end-to-end latency of every MQTYPE query (the AAAA QTx paid its
