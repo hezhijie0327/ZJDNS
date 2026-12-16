@@ -333,7 +333,7 @@ Each item was decided with a reason; re-open it only with new evidence (an upstr
 |------|------|
 | DTLS idle close sends close_notify, not the fatal alert of RFC 8094 §3 | pion/dtls exposes no fatal-alert send; both alerts end the client session — recorded in the guideline deviation table |
 | RFC 5011 trust-anchor rollover, RFC 9567 error reporting, RFC 7958 §5 detached signatures | Static root anchors + REVOKE check today; optional or out of proportion to the risk — `docs/rfc/guideline.md` marks them ⚠️ |
-| A compat shim for a renamed config key, or a reader for an old on-disk format | Policy: strict decoding, single-version formats; a rename lands in the README "配置键变更" table and the old key fails loudly |
+| A compat shim for a renamed config key, or a reader for an old on-disk format | Policy: strict decoding, single-version formats; the old key fails loudly |
 | `infourl` as the one JSON key that is neither snake_case nor `proto` | The RFC 9606 SvcParam name, kept verbatim |
 | Per-IP rate limits or connection limiters, Prometheus/REST endpoints, RR shuffling, fastest-IP selection, plugin DSL | Anti-patterns or out of scope (AGENTS.md "Anti-patterns"); the explicit `address_family` replaces fastest-IP |
 | QUIC / DTLS one-shot 8 KiB read buffer | Responses are bounded by the advertised EDNS size (≤ 4096) — not a defect |

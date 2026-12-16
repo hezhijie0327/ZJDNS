@@ -405,7 +405,7 @@ All layers share a mutable `QueryContext`. Any layer may short-circuit by settin
 - PascalCase exported, camelCase unexported. Acronyms all-caps (`DNS`, `TLS`, `QUIC`) except as first word (`dnssecStatus`). `ODoH` (the RFC 9230 spelling) in identifiers.
 - `Default` prefix for value constants. `ErrXxx` for sentinel errors. Constructors: `New`/`NewXxx`. No `Get` prefix. Bool: `IsXxx`/`HasXxx` (or a predicate-shaped word such as `KeepsToOnFailure`).
 - Avoid stutter: `cache.Entry` not `cache.CacheEntry`.
-- Config JSON keys are `snake_case`, arrays are plural (`listeners`, `upstreams`, `rulesets`) and protocol fields are `proto` — with one exception carried verbatim from its RFC (`infourl`, RFC 9606).  A renamed key gets NO compatibility shim: strict decoding rejects it as an unknown field and the rename table in the README tells the operator what to change.
+- Config JSON keys are `snake_case`, arrays are plural (`listeners`, `upstreams`, `rulesets`) and protocol fields are `proto` — with one exception carried verbatim from its RFC (`infourl`, RFC 9606).  A renamed key gets NO compatibility shim: strict decoding rejects it as an unknown field.
 
 ### Performance
 - `log.NowUnix()` instead of `time.Now()` on hot paths (zero-alloc).

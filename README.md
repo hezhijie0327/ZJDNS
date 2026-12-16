@@ -239,24 +239,6 @@ ODoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）�
 
 `domain` 后缀匹配（`file` 每行一条，`#` 注释）；`ip` CIDR（radix trie）；`match` 兼作 zone 的客户端过滤。
 
-### 配置键变更
-
-配置按严格模式解码：未知键直接报错，没有兼容层。旧版本配置按下表改名后才能加载：
-
-| 旧键 | 新键 | 依据 |
-|------|------|------|
-| `features.ecs_subnet` | `features.ecs` | 与 `dns64`、`ddr` 等功能键同为功能名，去掉冗余后缀 |
-| `upstream[]` | `upstreams[]` | 数组键用复数 |
-| `ruleset[]` | `rulesets[]` | 数组键用复数 |
-| `features.latency_probe[].protocol` | `features.latency_probe[].proto` | 协议字段统一为 `proto` |
-| `upstreams[].pqdnscrypt` | `upstreams[].pq_dnscrypt` | 缩写 `pq` 与协议名用下划线分隔 |
-
-`features.ecs.ipv4_prefix` / `ipv6_prefix` 为新增键：客户端 ECS 选项被截断到的最大源前缀，默认取 RFC 7871 §11 的 /24、/56，0 表示沿用该默认值。
-
-行为变更：`skip_tls_verify: true` 现在必须与 `privacy_profile: "opportunistic"` 同设（RFC 8310 §5），否则配置加载失败——只写了 `skip_tls_verify` 的旧配置需要补上这一键。
-
-行为变更：递归上游（`"proto": "recursive"`）的 `dnssec_enforce` 默认开启——密码学验证失败的应答返回 SERVFAIL + EDE（RFC 4035 §5.5），不再当作未验证数据发出；需要旧行为时显式写 `"dnssec_enforce": false`。转发上游的默认值不变（关闭）。注意未签名区域的伪造应答在密码学上无法与真实应答区分，`dnssec_enforce` 对其无能为力——被投毒的网络下需要启用 `defense` 管道（`poisonguard` / `spoofguard` / `hopguard` 等），其中 hopguard 的 TTL 指纹依赖 Unix 的控制消息捕获，在 Windows 上不可用。
-
 ## 文档
 
 | 文档 | 内容 |
