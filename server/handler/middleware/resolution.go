@@ -16,7 +16,8 @@ import (
 // deduplication of concurrent identical queries (handler.PendingRequests).
 //
 // Resolution is the innermost middleware — it ignores the next
-// handler and always produces a resolution result.
+// handler and always answers: REFUSED for a non-IN class, a resolution
+// result otherwise.
 type Resolution struct {
 	resolver handler.Resolver
 	pending  *handler.PendingRequests
