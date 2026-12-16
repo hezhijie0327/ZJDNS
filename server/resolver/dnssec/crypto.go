@@ -41,6 +41,9 @@ type CryptoValidator struct {
 	// per (scope, zone) during forward chain validation.
 	keyFlight *pending.ResultGroup[string, []*dns.DNSKEY]
 	dsFlight  *pending.ResultGroup[string, dsLookupResult]
+	// keyFetchFlight deduplicates the bare DNSKEY fetches the chain walk
+	// starts beside their DS lookup (chain.go findZone).
+	keyFetchFlight *pending.ResultGroup[string, keyFetch]
 }
 
 // zoneKeyMemoEntry is one memoised zone-key set with its expiry (cache
@@ -62,6 +65,13 @@ type dsCacheEntry struct {
 type dsLookupResult struct {
 	ds       []*dns.DS
 	insecure bool
+}
+
+// keyFetch is a zone's DNSKEY RRset as the upstream returned it — unverified
+// until matched against the zone's DS.
+type keyFetch struct {
+	rrset []dns.RR
+	sigs  []*dns.RRSIG
 }
 
 // workBudget bounds cryptographic operations and upstream lookups performed
@@ -142,11 +152,12 @@ var sigBufPool = dnspool.New(8192)
 // to populate root trust anchors before chain validation.
 func NewCryptoValidator(store cache.Store) *CryptoValidator {
 	return &CryptoValidator{
-		cache:       store,
-		zoneKeyMemo: lrumap.New[string, zoneKeyMemoEntry](512),
-		dsCache:     lrumap.New[string, dsCacheEntry](config.DefaultDSCacheMaxEntries),
-		keyFlight:   pending.NewResultGroup[string, []*dns.DNSKEY](),
-		dsFlight:    pending.NewResultGroup[string, dsLookupResult](),
+		cache:          store,
+		zoneKeyMemo:    lrumap.New[string, zoneKeyMemoEntry](512),
+		dsCache:        lrumap.New[string, dsCacheEntry](config.DefaultDSCacheMaxEntries),
+		keyFlight:      pending.NewResultGroup[string, []*dns.DNSKEY](),
+		keyFetchFlight: pending.NewResultGroup[string, keyFetch](),
+		dsFlight:       pending.NewResultGroup[string, dsLookupResult](),
 	}
 }
 

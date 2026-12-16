@@ -11,6 +11,8 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"zjdns/config"
@@ -34,7 +36,7 @@ type chainTestEnv struct {
 	other    *chainTestZone
 	answers  map[rrsetKey][]dns.RR
 	auth     map[rrsetKey][]dns.RR
-	lookups  int
+	lookups  atomic.Int32 // the signer path looks DS and DNSKEY up concurrently
 	noDSAuth map[string][]dns.RR
 }
 
@@ -173,7 +175,7 @@ func newChainTestEnv(t *testing.T) *chainTestEnv {
 }
 
 func (e *chainTestEnv) lookup(ctx context.Context, name string, qtype uint16) (*dns.Msg, error) {
-	e.lookups++
+	e.lookups.Add(1)
 	key := rrsetKey{dnsutil.Canonical(dnsutil.Fqdn(name)), qtype}
 	msg := &dns.Msg{Rcode: dns.RcodeSuccess}
 	dnsutil.SetQuestion(msg, key.name, qtype)
@@ -210,16 +212,87 @@ func TestValidateResponse_ChainSecureAndCached(t *testing.T) {
 	if len(resp.Ns) != 0 {
 		t.Errorf("unauthenticated authority record survived sanitization: %d records", len(resp.Ns))
 	}
-	if env.lookups != 3 { // . DNSKEY, child. DS, child. DNSKEY
-		t.Errorf("cold lookups = %d, want 3", env.lookups)
+	if got := env.lookups.Load(); got != 3 { // . DNSKEY, child. DS, child. DNSKEY
+		t.Errorf("cold lookups = %d, want 3", got)
 	}
 
 	// Second validation hits cached DNSKEYs with zero upstream lookups.
-	env.lookups = 0
+	env.lookups.Store(0)
 	resp2 := makeResponse("www.child.", dns.TypeA, dns.RcodeSuccess, env.child.signedA(t, "www.child.", "192.0.2.1"), nil)
 	res2 := env.cv.ValidateResponse(context.Background(), resp2, "upstream-1", env.lookup)
-	if res2.Status != ChainSecure || env.lookups != 0 {
-		t.Fatalf("warm status=%d lookups=%d, want ChainSecure/0", res2.Status, env.lookups)
+	if res2.Status != ChainSecure || env.lookups.Load() != 0 {
+		t.Fatalf("warm status=%d lookups=%d, want ChainSecure/0", res2.Status, env.lookups.Load())
+	}
+}
+
+// TestValidateResponse_DSAndDNSKEYLookupsOverlap pins the chain walk's round
+// trips: a signed RRset's DS and DNSKEY lookups for one delegation level are in
+// flight together — one upstream round trip per level instead of two.
+func TestValidateResponse_DSAndDNSKEYLookupsOverlap(t *testing.T) {
+	env := newChainTestEnv(t)
+	// One validation first: root and child keys warm, so the cold chain
+	// measured below is the new zone's level alone.
+	warm := makeResponse("www.child.", dns.TypeA, dns.RcodeSuccess, env.child.signedA(t, "www.child.", "192.0.2.1"), nil)
+	if res := env.cv.ValidateResponse(context.Background(), warm, "warm", env.lookup); res.Status != ChainSecure {
+		t.Fatalf("warm-up status=%d err=%v", res.Status, res.Err)
+	}
+
+	const step = 60 * time.Millisecond
+	var mu sync.Mutex
+	var inflight, peak int
+	slow := func(ctx context.Context, name string, qtype uint16) (*dns.Msg, error) {
+		mu.Lock()
+		inflight++
+		peak = max(peak, inflight)
+		mu.Unlock()
+		time.Sleep(step) // one upstream round trip
+		mu.Lock()
+		inflight--
+		mu.Unlock()
+		return env.lookup(ctx, name, qtype)
+	}
+	// A second signed zone: its DS and DNSKEY are the two lookups in flight.
+	third := newTestZone(t, "third.")
+	env.answers[rrsetKey{"third.", dns.TypeDS}] = env.root.dsFor(t, third)
+	env.answers[rrsetKey{"third.", dns.TypeDNSKEY}] = third.dnskeyAnswer(t)
+
+	start := time.Now()
+	res := env.cv.ValidateResponse(context.Background(),
+		makeResponse("www.third.", dns.TypeA, dns.RcodeSuccess, third.signedA(t, "www.third.", "192.0.2.9"), nil), "slow", slow)
+	elapsed := time.Since(start)
+	if res.Status != ChainSecure {
+		t.Fatalf("status=%d err=%v, want ChainSecure", res.Status, res.Err)
+	}
+	if peak != 2 {
+		t.Fatalf("peak concurrent lookups = %d, want 2 (DS and DNSKEY of one level in flight together)", peak)
+	}
+	if elapsed >= 2*step {
+		t.Fatalf("validation took %v with %v lookups — the level's two lookups ran one after the other", elapsed, step)
+	}
+}
+
+// TestValidateResponse_BareOwnerLookupDoesNotPrefetch pins the other side: a
+// bare owner name (no RRSIG) may not be a zone cut, so its walk looks DS up
+// alone — the prefetch there would be one wasted DNSKEY lookup per unique name.
+func TestValidateResponse_BareOwnerLookupDoesNotPrefetch(t *testing.T) {
+	env := newChainTestEnv(t)
+	// One validation first: root and child keys warm.
+	warm := makeResponse("www.child.", dns.TypeA, dns.RcodeSuccess, env.child.signedA(t, "www.child.", "192.0.2.1"), nil)
+	if res := env.cv.ValidateResponse(context.Background(), warm, "warm", env.lookup); res.Status != ChainSecure {
+		t.Fatalf("warm-up status=%d err=%v", res.Status, res.Err)
+	}
+	env.lookups.Store(0)
+	// A bare name under the signed zone: its NSEC proves no delegation, so
+	// it is not a zone cut.
+	env.auth[rrsetKey{"nx.child.", dns.TypeDS}] = env.child.signedNSEC(t, "nx.child.", "zzz.child.", dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC)
+	bare := &dns.A{Hdr: dns.Header{Name: dnsutil.Canonical(dnsutil.Fqdn("nx.child.")), Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("192.0.2.5")}
+	res := env.cv.ValidateResponse(context.Background(),
+		makeResponse("nx.child.", dns.TypeA, dns.RcodeSuccess, []dns.RR{bare}, nil), "bare", env.lookup)
+	if res.Status != ChainBogus {
+		t.Fatalf("unsigned data in a signed zone: status=%d err=%v, want ChainBogus", res.Status, res.Err)
+	}
+	if got := env.lookups.Load(); got != 1 { // nx.child. DS
+		t.Errorf("lookups = %d, want 1 — a DNSKEY lookup for a non-cut name was prefetched", got)
 	}
 }
 
@@ -356,8 +429,8 @@ func TestValidateResponse_KeyTrapLimits(t *testing.T) {
 	if res2.Status != ChainBogus || !errors.Is(res2.Err, ErrLimitExceeded) {
 		t.Fatalf("lookup limit: status=%d err=%v, want ChainBogus/ErrLimitExceeded", res2.Status, res2.Err)
 	}
-	if env2.lookups > config.DefaultMaxDNSSECLookups {
-		t.Errorf("lookups = %d exceeded cap %d", env2.lookups, config.DefaultMaxDNSSECLookups)
+	if got := env2.lookups.Load(); got > int32(config.DefaultMaxDNSSECLookups) {
+		t.Errorf("lookups = %d exceeded cap %d", got, config.DefaultMaxDNSSECLookups)
 	}
 }
 

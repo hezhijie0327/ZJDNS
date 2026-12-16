@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"zjdns/config"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 
 	"codeberg.org/miekg/dns"
@@ -47,6 +48,13 @@ type chainValidation struct {
 
 	lastSigner string
 	lastKeyTag uint16
+}
+
+// keyFetchResult is one started DNSKEY fetch's outcome, delivered exactly
+// once on its channel.
+type keyFetchResult struct {
+	fetch keyFetch
+	err   error
 }
 
 // EDEZJDNSValidationLimit is the ZJDNS private-use EDE (RFC 8914 §5.2
@@ -296,7 +304,7 @@ func (v *chainValidation) validateAnswerRRset(key rrsetKey, rrset []dns.RR, sigs
 		}
 		return false, nil
 	}
-	if _, _, err := v.findZone(key.name); err != nil {
+	if _, _, err := v.findZone(key.name, false); err != nil {
 		return false, err
 	}
 	return false, fmt.Errorf("%w: %s/%s", ErrMissingRRSIG, key.name, dns.TypeToString[key.rrtype])
@@ -341,7 +349,9 @@ func (v *chainValidation) verifyRRset(rrset []dns.RR, sigs []*dns.RRSIG) (*dns.R
 
 func (v *chainValidation) buildChainOfTrust(zone string) ([]*dns.DNSKEY, error) {
 	zone = dnsutil.Canonical(zone)
-	found, keys, err := v.findZone(zone)
+	// A signer name is a zone cut on every level below the trusted ancestor:
+	// the DNSKEY prefetch of findZone can never be wasted here.
+	found, keys, err := v.findZone(zone, true)
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +361,13 @@ func (v *chainValidation) buildChainOfTrust(zone string) ([]*dns.DNSKEY, error) 
 	return keys, nil
 }
 
-func (v *chainValidation) findZone(name string) (zone string, keys []*dns.DNSKEY, err error) {
+// findZone walks from the closest trusted ancestor down to name, returning the
+// deepest signed zone at-or-above name with its verified keys.  prefetch
+// starts each level's DNSKEY lookup beside its DS lookup — only for a signer
+// name, where every level is a zone cut; a bare owner name may not be one,
+// and the prefetch of a non-cut level would be a wasted lookup per unique
+// name (every negative answer walks the qname's levels).
+func (v *chainValidation) findZone(name string, prefetch bool) (zone string, keys []*dns.DNSKEY, err error) {
 	name = dnsutil.Canonical(name)
 	total := countLabels(name)
 
@@ -375,6 +391,14 @@ func (v *chainValidation) findZone(name string) (zone string, keys []*dns.DNSKEY
 
 	for n++; n <= total; n++ {
 		child := lastNLabels(name, n)
+		// RFC 4035 §5.3.1 needs the DS only to choose which DNSKEY to trust;
+		// the DNSKEY lookup depends on nothing but the zone name.  While the
+		// DS lookup needs the network, the DNSKEY lookup runs beside it: one
+		// round trip per delegation level instead of two.
+		var keysInFlight <-chan keyFetchResult
+		if prefetch && len(v.cv.ZoneKeys(child)) == 0 && !v.dsMemoized(child) {
+			keysInFlight = v.startKeyFetch(child)
+		}
 		ds, insecure, err := v.lookupDS(child, keys)
 		if err != nil {
 			return "", nil, err
@@ -386,11 +410,52 @@ func (v *chainValidation) findZone(name string) (zone string, keys []*dns.DNSKEY
 			continue // not a zone cut
 		}
 		zone = child
-		if keys, err = v.childZoneKeys(zone, ds); err != nil {
+		if keys, err = v.childZoneKeys(zone, ds, keysInFlight); err != nil {
 			return "", nil, err
 		}
 	}
 	return zone, keys, nil
+}
+
+// dsMemoized reports whether the DS lookup for name needs no network.
+func (v *chainValidation) dsMemoized(name string) bool {
+	if _, ok := v.noDS[name]; ok {
+		return true
+	}
+	_, ok := v.cv.cachedDS(name)
+	return ok
+}
+
+// startKeyFetch begins the zone's DNSKEY lookup and returns the channel its
+// single result arrives on.  The lookup is charged to the budget here, as
+// childZoneKeys charges its own; a result the walk never adopts (an insecure
+// delegation) is a lookup spent, never a lookup outside the budget.
+func (v *chainValidation) startKeyFetch(zone string) <-chan keyFetchResult {
+	ch := make(chan keyFetchResult, 1)
+	if err := v.budget.spendLookup(); err != nil {
+		ch <- keyFetchResult{err: err}
+		return ch
+	}
+	go func() {
+		var (
+			fetch keyFetch
+			err   error
+		)
+		defer func() {
+			if r := recover(); r != nil {
+				// A panicked lookup says nothing about the data — the
+				// validator limit, never a bogus verdict.
+				zdnsutil.LogPanic("DNSKEY prefetch", r)
+				err = ErrLimitExceeded
+			}
+			ch <- keyFetchResult{fetch: fetch, err: err}
+		}()
+		fetch, err, _ = v.cv.keyFetchFlight.Do(v.ctx, v.scope+"|"+zone, func(ctx context.Context) (keyFetch, error) {
+			rrset, sigs, _, err := v.fetchRaw(ctx, zone, dns.TypeDNSKEY)
+			return keyFetch{rrset: rrset, sigs: sigs}, err
+		})
+	}()
+	return ch
 }
 
 func (v *chainValidation) rootZoneKeys() ([]*dns.DNSKEY, error) {
@@ -432,8 +497,23 @@ func (v *chainValidation) rootZoneKeys() ([]*dns.DNSKEY, error) {
 	return keys, err
 }
 
-func (v *chainValidation) childZoneKeys(zone string, ds []*dns.DS) ([]*dns.DNSKEY, error) {
+// childZoneKeys returns the zone's verified DNSKEYs, fetching them through
+// the shared flight — or adopting keysInFlight, the fetch startKeyFetch began
+// beside the DS lookup (already charged, already deduplicated).
+func (v *chainValidation) childZoneKeys(zone string, ds []*dns.DS, keysInFlight <-chan keyFetchResult) ([]*dns.DNSKEY, error) {
 	if keys := v.cv.ZoneKeys(zone); len(keys) > 0 {
+		return keys, nil
+	}
+	if keysInFlight != nil {
+		res := <-keysInFlight
+		if res.err != nil {
+			return nil, res.err
+		}
+		keys, err := v.verifyZoneKeys(zone, ds, res.fetch.rrset, res.fetch.sigs)
+		if err != nil {
+			return nil, err
+		}
+		v.cv.CacheZoneKeysWithCap(zone, keys, res.fetch.sigs, minDSTTL(ds))
 		return keys, nil
 	}
 	if err := v.budget.spendLookup(); err != nil {
@@ -448,24 +528,35 @@ func (v *chainValidation) childZoneKeys(zone string, ds []*dns.DS) ([]*dns.DNSKE
 		if err != nil {
 			return nil, err
 		}
-		allKeys := extractUsableKeys(rrset)
-		if len(allKeys) == 0 {
-			return nil, fmt.Errorf("%w: no DNSKEY for %s", ErrNoDNSKEY, zone)
-		}
-		trusted, err := v.cv.verifyDelegationDSAll(ds, allKeys, v.budget)
+		keys, err := v.verifyZoneKeys(zone, ds, rrset, sigs)
 		if err != nil {
 			return nil, err
 		}
-		if len(sigs) == 0 {
-			return nil, fmt.Errorf("%w: no RRSIG covering DNSKEY for %s", ErrNoRRSIG, zone)
-		}
-		if err := v.cv.verifyDNSKEYSetWithBudget(allKeys, trusted, sigs, v.budget); err != nil {
-			return nil, err
-		}
-		v.cv.CacheZoneKeysWithCap(zone, allKeys, sigs, minDSTTL(ds))
-		return allKeys, nil
+		v.cv.CacheZoneKeysWithCap(zone, keys, sigs, minDSTTL(ds))
+		return keys, nil
 	})
 	return keys, err
+}
+
+// verifyZoneKeys matches the fetched DNSKEY RRset against its parent's DS and
+// the RRset's own signatures — RFC 4035 §5.3.1's key selection, on data the
+// caller fetched by either path.
+func (v *chainValidation) verifyZoneKeys(zone string, ds []*dns.DS, rrset []dns.RR, sigs []*dns.RRSIG) ([]*dns.DNSKEY, error) {
+	allKeys := extractUsableKeys(rrset)
+	if len(allKeys) == 0 {
+		return nil, fmt.Errorf("%w: no DNSKEY for %s", ErrNoDNSKEY, zone)
+	}
+	trusted, err := v.cv.verifyDelegationDSAll(ds, allKeys, v.budget)
+	if err != nil {
+		return nil, err
+	}
+	if len(sigs) == 0 {
+		return nil, fmt.Errorf("%w: no RRSIG covering DNSKEY for %s", ErrNoRRSIG, zone)
+	}
+	if err := v.cv.verifyDNSKEYSetWithBudget(allKeys, trusted, sigs, v.budget); err != nil {
+		return nil, err
+	}
+	return allKeys, nil
 }
 
 func (v *chainValidation) lookupDS(name string, parentKeys []*dns.DNSKEY) (ds []*dns.DS, insecure bool, err error) {

@@ -143,7 +143,7 @@ func (v *chainValidation) validateDenial(qname string, qtype, rcode uint16) (opt
 	}
 	// No authenticated proof of denial: check whether qname sits beneath a
 	// provably unsigned delegation.
-	if _, _, err := v.findZone(qname); err != nil {
+	if _, _, err := v.findZone(qname, false); err != nil {
 		return false, nil, err
 	}
 	return false, nil, fmt.Errorf("%w: %s/%s", ErrMissingNSEC, qname, dns.TypeToString[qtype])
