@@ -328,10 +328,25 @@ func (r *Resolver) processUpstreamResponse(execCtx context.Context, queryResult 
 			compactRestored = true
 		}
 
+		// RFC 10029: bundled types never reach the client — it asked for the
+		// primary type alone.  The strip uses the completed list, never
+		// server.MQType, which would remove the primary records, and is not
+		// gated: an answer served unvalidated, a skip-cache upstream and a
+		// fallback upstream all block the cache warm below, and none of them
+		// may leave the bundled records in the answer (found live: an mqtype
+		// client in front of a signature-stripping upstream — EDE ≠ 0 on
+		// every answer — returned AAAA records for an A question).
+		stripBundled := func() {
+			if len(server.MQType) > 0 && mqr != nil && !mqInvalid {
+				queryResult.Response.Answer = stripMQBundled(queryResult.Response.Answer, mqr.Types)
+			}
+		}
+
 		// Fallback upstreams never win the race directly: their result is
 		// stashed and only adopted after the fallback timeout.  Never
 		// cacheable, always marked with the ZJDNS fallback EDE.
 		if server.Fallback {
+			stripBundled()
 			coord.stash(&QueryResult{
 				Answer:             queryResult.Response.Answer,
 				Authority:          queryResult.Response.Ns,
@@ -357,14 +372,13 @@ func (r *Resolver) processUpstreamResponse(execCtx context.Context, queryResult 
 			return true
 		}
 
-		// RFC 10029: warm the merged types and strip them from the answer —
-		// the strip uses the completed list, never server.MQType, which
-		// would remove the primary records.  Bogus and fallback-marked
-		// responses must not warm the cache.
-		if len(server.MQType) > 0 && mqr != nil && !mqInvalid && r.cache != nil && !server.SkipCache && !fallbackMarked && sec.edeCode == 0 {
+		// The cache warm is the gated half: bogus and fallback-marked
+		// responses, a skip-cache upstream and a cache-less resolver warm
+		// nothing (warmFromMQResponse re-checks the EDE gate).
+		if len(server.MQType) > 0 && mqr != nil && !mqInvalid && !server.SkipCache && !fallbackMarked {
 			r.warmFromMQResponse(queryResult.Response, question.Name, question.Qclass, mqr, ecs, ecsResponse, sec.validated, sec.edeCode, sec.adSuppressed)
-			queryResult.Response.Answer = stripMQBundled(queryResult.Response.Answer, mqr.Types)
 		}
+		stripBundled()
 
 		res := QueryResult{
 			Answer:             queryResult.Response.Answer,
