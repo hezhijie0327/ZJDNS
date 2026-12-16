@@ -1479,29 +1479,6 @@ func TestGetTypes_Miss(t *testing.T) {
 	}
 }
 
-// ── PruneQueryJournal (no-op: journal is pure memory) ────────────────────────
-
-func TestPruneQueryJournal(t *testing.T) {
-	mc := testStore()
-	defer func() { _ = mc.Close() }()
-
-	mc.RecordRequest(&stats.RequestRecord{Qname: "stale.com.", Protocol: "udp", Result: "miss", Rcode: dns.RcodeNameError})
-
-	// The journal is pure memory and bounded, so pruning is a no-op that must
-	// neither error nor clear the journal.
-	n, err := mc.PruneQueryJournal(2 * 86400)
-	if err != nil {
-		t.Fatalf("PruneQueryJournal: %v", err)
-	}
-	if n != 0 {
-		t.Errorf("deleted %d rows, want 0 (no-op)", n)
-	}
-	snap := mc.statsMgr.Snapshot(0)
-	if top := snap.TopByRcode[dns.RcodeNameError]; len(top) != 1 || top[0].Key != "stale.com." {
-		t.Errorf("journal after prune = %+v, want [stale.com. 1] (prune must not clear)", top)
-	}
-}
-
 // ── FlushDB ──────────────────────────────────────────────────────────────────
 
 // TestFlushDBReportsDroppedCount pins the count each clear reports: the

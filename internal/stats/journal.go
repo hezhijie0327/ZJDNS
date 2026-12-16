@@ -77,8 +77,7 @@ type counters struct {
 // again — record() is a lock-free map read plus the sharded topk.Inc (the
 // per-query stats path must not serialise on a journal-wide mutex).
 type rcodeJournal struct {
-	byRcode  map[int]*topk.Map[string]
-	capacity int
+	byRcode map[int]*topk.Map[string]
 }
 
 // Journal combines the atomic counters and the per-RCODE journal. It is the
@@ -228,10 +227,7 @@ func NewJournal(journalCapacity int) *Journal {
 		byRcode[rc] = topk.New[string](journalCapacity)
 	}
 	return &Journal{
-		journal: &rcodeJournal{
-			byRcode:  byRcode,
-			capacity: journalCapacity,
-		},
+		journal: &rcodeJournal{byRcode: byRcode},
 		created: time.Now(),
 	}
 }

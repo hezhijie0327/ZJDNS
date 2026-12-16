@@ -274,11 +274,3 @@ func (s *Cache) Latency(ip string) (int, bool) {
 	}
 	return e.latency, true
 }
-
-// PruneQueryJournal is a no-op: the query journal is pure memory (per-RCODE
-// top-N counters, bounded by topk capacity) and never grows beyond its bound,
-// so there is nothing to prune.  Kept to satisfy StoreLifecycle and its
-// existing callers.
-func (s *Cache) PruneQueryJournal(retentionSec int64) (int64, error) {
-	return 0, nil
-}
