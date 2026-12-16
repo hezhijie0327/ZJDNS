@@ -10,6 +10,7 @@ import (
 	"time"
 	"zjdns/config"
 	"zjdns/edns"
+	"zjdns/internal/log"
 	"zjdns/internal/pending"
 
 	"codeberg.org/miekg/dns"
@@ -20,6 +21,9 @@ type stubCacheSetter struct {
 	lastProbe int64
 	ok        bool
 }
+
+// mapCacheSetter is a per-IP LatencyLastProbe stub.
+type mapCacheSetter struct{ last map[string]int64 }
 
 // multiAAnswer builds n A records with distinct public IPs.
 func multiAAnswer(n int) []dns.RR {
@@ -365,5 +369,47 @@ func TestStart_PendingReleasedOnCapDrop(t *testing.T) {
 			t.Fatal("pending key still held after cap drop — later probes for this qname are locked out forever")
 		case <-time.After(10 * time.Millisecond):
 		}
+	}
+}
+
+func (m *mapCacheSetter) Set(string, uint16, uint16, *edns.ECSOption, []dns.RR, []dns.RR, []dns.RR, bool, uint16) {
+}
+func (m *mapCacheSetter) UpdateLatency(string, int)         {}
+func (m *mapCacheSetter) UpdateLatencyBatch(map[string]int) {}
+func (m *mapCacheSetter) LatencyLastProbe(ip string) (int64, bool) {
+	v, ok := m.last[ip]
+	return v, ok
+}
+
+func TestTryProbeNSAddrs_SingleNewIP(t *testing.T) {
+	now := log.NowUnix()
+	cache := &mapCacheSetter{last: map[string]int64{"203.0.113.1": now}}
+
+	if !TryProbeNSAddrs(cache, []string{"203.0.113.1:53", "203.0.113.2:53"}) {
+		t.Fatal("a single unprobed address among probed siblings must be worth probing")
+	}
+}
+
+func TestTryProbeNSAddrs_AllRecent(t *testing.T) {
+	now := log.NowUnix()
+	cache := &mapCacheSetter{last: map[string]int64{"203.0.113.1": now, "203.0.113.2": now}}
+
+	if TryProbeNSAddrs(cache, []string{"203.0.113.1:53", "203.0.113.2:53"}) {
+		t.Fatal("all addresses recently probed — no probe expected")
+	}
+}
+
+func TestTryProbeNSAddrs_PrivateOnly(t *testing.T) {
+	cache := &mapCacheSetter{last: map[string]int64{}}
+
+	if TryProbeNSAddrs(cache, []string{"10.0.0.1:53", "192.168.1.1:53"}) {
+		t.Fatal("private-only set must not probe")
+	}
+}
+
+func TestSharedNSProber_Singleton(t *testing.T) {
+	first := sharedNSProber()
+	if first != sharedNSProber() {
+		t.Fatal("sharedNSProber must return one engine")
 	}
 }

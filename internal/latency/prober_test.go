@@ -182,3 +182,24 @@ func TestMeasureSteps_FailedStepPenalty(t *testing.T) {
 		}
 	})
 }
+
+func TestProbeIPLatency_LoopbackPrivate(t *testing.T) {
+	p := New([]config.LatencyProbeStep{{Protocol: config.ProtoTCP, Port: 9, Timeout: 50}}, context.Background())
+	defer p.Close()
+
+	if _, ok := p.ProbeIPLatency(context.Background(), net.ParseIP("127.0.0.1")); ok {
+		t.Fatal("loopback must not be probed")
+	}
+	if _, ok := p.ProbeIPLatency(context.Background(), net.ParseIP("192.0.2.1")); ok {
+		t.Fatal("private address must not be probed")
+	}
+}
+
+func TestProbeIPLatency_NoSteps(t *testing.T) {
+	p := New(nil, context.Background())
+	defer p.Close()
+
+	if _, ok := p.ProbeIPLatency(context.Background(), net.ParseIP("203.0.113.1")); ok {
+		t.Fatal("no probe steps must report failure")
+	}
+}

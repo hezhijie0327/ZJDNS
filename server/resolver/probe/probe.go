@@ -7,6 +7,8 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 	"zjdns/config"
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
@@ -48,13 +50,29 @@ type probeKey struct {
 	qtype uint16
 }
 
-// nsPending deduplicates concurrent ProbeNSAddrs calls by sorted IP set.
-// It is deliberately global — NS latency probing is naturally cross-query
-// (the same authoritative nameservers serve many domains), so sharing a
-// single singleflight group across all Prober instances is correct behaviour.
-//
-//nolint:gochecknoglobals // cross-query singleflight: intentional global
-var nsPending = pending.NewGroup[string]()
+var (
+	// nsPending deduplicates concurrent ProbeNSAddrs calls by sorted IP set.
+	// It is deliberately global — NS latency probing is naturally cross-query
+	// (the same authoritative nameservers serve many domains), so sharing a
+	// single singleflight group across all Prober instances is correct behaviour.
+	nsPending = pending.NewGroup[string]()
+
+	// nsProber is the process-wide NS probe engine.  NS probes are
+	// cross-query by nature, so one engine shares the global
+	// DefaultMaxProbes semaphore across every ProbeNSAddrs call — a
+	// per-call engine let each distinct NS set run a full probe budget and
+	// oversubscribe the network.
+	nsProberOnce sync.Once
+	nsProber     *latency.Prober
+)
+
+//nolint:gochecknoglobals // cross-query singleflight + shared probe engine: intentional globals
+func sharedNSProber() *latency.Prober {
+	nsProberOnce.Do(func() {
+		nsProber = latency.New(defaultNSProbeSteps(), context.Background())
+	})
+	return nsProber
+}
 
 // New creates a new Prober with the given cache setter, background group
 // executor, context, and probe configuration steps.
@@ -231,8 +249,9 @@ func TryProbeNSAddrs(cache CacheSetter, addrs []string) bool {
 		return false
 	}
 
-	// Count public IPs — ProbeNSAddrs skips loopback + private.
-	needProbe := 0
+	// A single unprobed public address is enough: among already-probed
+	// siblings it still needs a measurement to be ranked instead of sitting
+	// unprobed at the end of the latency-sorted list.
 	now := log.NowUnix()
 	for _, addr := range addrs {
 		host, _, err := net.SplitHostPort(addr)
@@ -245,10 +264,7 @@ func TryProbeNSAddrs(cache CacheSetter, addrs []string) bool {
 		}
 		lastProbe, ok := cache.LatencyLastProbe(ip.String())
 		if !ok || now-lastProbe >= int64(config.DefaultLatencyProbeMinInterval) {
-			needProbe++
-			if needProbe > 1 {
-				return true // enough unprobed IPs — probe is worth spawning
-			}
+			return true
 		}
 	}
 	return false
@@ -292,7 +308,7 @@ func ProbeNSAddrs(ctx context.Context, cache CacheSetter, addrs []string) {
 			needProbe = append(needProbe, ip)
 		}
 	}
-	if len(needProbe) <= 1 {
+	if len(needProbe) == 0 {
 		return
 	}
 
@@ -303,11 +319,19 @@ func ProbeNSAddrs(ctx context.Context, cache CacheSetter, addrs []string) {
 	}
 	defer nsPending.Done(key)
 
-	prober := latency.New(defaultNSProbeSteps(), context.Background())
-	defer prober.Close()
 	ctx, cancel := context.WithTimeout(ctx, config.DefaultNSProbeTimeout)
 	defer cancel()
-	_, latencies := prober.ProbeIPsLatency(ctx, needProbe)
+	if len(needProbe) == 1 {
+		// ProbeIPsLatency returns early for one IP (reordering one address
+		// is a no-op), but this address still needs a measurement to be
+		// ranked against its already-probed siblings.
+		ip := needProbe[0]
+		if d, ok := sharedNSProber().ProbeIPLatency(ctx, ip); ok {
+			cache.UpdateLatency(ip.String(), int(d/time.Millisecond))
+		}
+		return
+	}
+	_, latencies := sharedNSProber().ProbeIPsLatency(ctx, needProbe)
 	if len(latencies) == 0 {
 		return
 	}

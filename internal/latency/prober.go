@@ -181,3 +181,21 @@ sendJobs:
 
 	return sorted, latencyMS
 }
+
+// ProbeIPLatency measures one IP with the configured step ladder and reports
+// whether any step succeeded.  ProbeIPsLatency returns early for a single IP
+// (reordering one address is a no-op), but NS ranking still needs the
+// measurement for one newly-seen address among already-probed siblings.
+func (p *Prober) ProbeIPLatency(ctx context.Context, ip net.IP) (time.Duration, bool) {
+	if p == nil || ip == nil || len(p.steps) == 0 {
+		return 0, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	d := measureIPLatency(ctx, ip, p.steps, p.httpPool)
+	if d == time.Duration(math.MaxInt64) {
+		return 0, false
+	}
+	return d, true
+}

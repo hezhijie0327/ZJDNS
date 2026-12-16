@@ -515,5 +515,9 @@ const (
 )
 
 // DefaultNSProbeStepTimeoutMS is the per-step timeout (milliseconds) for
-// NS-address latency probes.
-const DefaultNSProbeStepTimeoutMS = 100
+// NS-address latency probes.  500ms covers a high-RTT authoritative (a
+// trans-continental anycast PoP answers in 250-300ms) that a 100ms step timed
+// out and left unprobed — an unprobed address ranks last, so the
+// latency-ranked first batch could miss it.  The overall round stays under
+// DefaultNSProbeTimeout.
+const DefaultNSProbeStepTimeoutMS = 500
