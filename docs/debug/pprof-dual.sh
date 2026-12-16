@@ -52,10 +52,13 @@ import json, sys
 work = sys.argv[1]
 srv = json.load(open('docs/debug/loopback/server.json'))
 srv['server']['pprof'] = '16060'
-srv['server'].setdefault('features', {})['cache'] = {
-    'entries':   {'limit': {'mem': 2000, 'disk': 20000}, 'state_file': f'{work}/cache.snap'},
-    'latency':   {'limit': {'mem': 1000, 'disk': 5000}, 'state_file': f'{work}/lat.snap'},
-    'delegation': {'limit': {'mem': 1000, 'disk': 20000}, 'state_file': f'{work}/deleg.snap'},
+# One unified state file (features.state_file) carries every namespace — the
+# per-module state_file keys are gone (strict decoding rejects them).
+srv['server'].setdefault('features', {})['state_file'] = f'{work}/zjdns.state'
+srv['server']['features']['cache'] = {
+    'entries':    {'limit': {'mem': 2000, 'disk': 20000}},
+    'latency':    {'limit': {'mem': 1000, 'disk': 5000}},
+    'delegation': {'limit': {'mem': 1000, 'disk': 20000}},
 }
 json.dump(srv, open(f'{work}/server.json', 'w'), indent=1)
 rly = json.load(open('docs/debug/loopback/server-odoh-relay.json'))
@@ -95,8 +98,10 @@ for c in "${CLIENTS[@]}"; do
 
   # 冒烟
   SMOKE=$(dig @127.0.0.1 -p "$port" www.baidu.com A +short +time=3 +tries=1 2>&1 | head -1)
-  # 压测
-  LOAD=$(/tmp/benchclient -proto udp -addr "127.0.0.1:$port" -workers "$WORKERS" -seconds "$DUR" 2>&1 | tail -1)
+  # 压测 — qname 与冒烟同名：benchclient 默认的 www.bench.test. 落在 .test
+  # 特殊域名下，转发客户端的 Special 中间件本地回 NXDOMAIN（RFC 6761 §6.1），
+  # 负载根本到不了 server。
+  LOAD=$(/tmp/benchclient -proto udp -addr "127.0.0.1:$port" -qname www.baidu.com. -workers "$WORKERS" -seconds "$DUR" 2>&1 | tail -1)
   # 采样（client goroutine + heap, server heap）
   curl -s "http://127.0.0.1:${PPROF[$c]}/debug/pprof/goroutine" -o "$WORK/g-$c.prof"
   curl -s "http://127.0.0.1:${PPROF[$c]}/debug/pprof/goroutineleak" -o "$WORK/gl-$c.prof"
