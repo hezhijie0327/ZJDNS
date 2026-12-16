@@ -45,9 +45,9 @@ func (c *dnssecProbeClient) ExecuteQuery(_ context.Context, msg *dns.Msg, server
 func TestProbeDNSSECUpstreams(t *testing.T) {
 	r := &Resolver{
 		upstream: &upstreamSet{servers: []*config.UpstreamServer{
-			{Address: "strip.test:53", Protocol: config.ProtoUDP, DNSSECEnforce: true},
-			{Address: "ok.test:53", Protocol: config.ProtoUDP, DNSSECEnforce: true},
-			{Address: "recursive", Protocol: config.ProtoRecursive, DNSSECEnforce: true},
+			{Address: "strip.test:53", Protocol: config.ProtoUDP, DNSSECEnforce: new(true)},
+			{Address: "ok.test:53", Protocol: config.ProtoUDP, DNSSECEnforce: new(true)},
+			{Address: "recursive", Protocol: config.ProtoRecursive, DNSSECEnforce: new(true)},
 			{Address: "unenforced.test:53", Protocol: config.ProtoUDP},
 		}},
 		queryClient: &dnssecProbeClient{signs: map[string]bool{"ok.test:53": true}},
@@ -64,7 +64,7 @@ func TestProbeDNSSECUpstreams(t *testing.T) {
 func TestProbeDNSSECUpstreams_InconclusiveNotReported(t *testing.T) {
 	r := &Resolver{
 		upstream: &upstreamSet{servers: []*config.UpstreamServer{
-			{Address: "down.test:53", Protocol: config.ProtoUDP, DNSSECEnforce: true},
+			{Address: "down.test:53", Protocol: config.ProtoUDP, DNSSECEnforce: new(true)},
 		}},
 		queryClient: &dnssecProbeErrorClient{},
 	}

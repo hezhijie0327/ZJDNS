@@ -54,7 +54,7 @@ func newAlgoRelayResolver(t *testing.T, dnssecEnforce bool, client UpstreamClien
 		t.Fatalf("resolver: %v", err)
 	}
 	t.Cleanup(func() { _ = r.cache.Close() })
-	r.ConfigureServers([]config.UpstreamServer{{Address: "10.0.0.1:53", Protocol: config.ProtoUDP, DNSSECEnforce: dnssecEnforce}})
+	r.ConfigureServers([]config.UpstreamServer{{Address: "10.0.0.1:53", Protocol: config.ProtoUDP, DNSSECEnforce: &dnssecEnforce}})
 	return r
 }
 

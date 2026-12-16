@@ -17,7 +17,8 @@ type UpstreamServer struct {
 	// RFC 8914 EDE) when cryptographic DNSSEC validation fails on this upstream
 	// (both forward and recursive upstreams validate unconditionally; this knob
 	// controls only whether bogus responses are rejected or served unvalidated).
-	DNSSECEnforce bool `json:"dnssec_enforce,omitzero"`
+	// nil takes the protocol default — EnforcesDNSSEC.
+	DNSSECEnforce *bool `json:"dnssec_enforce,omitzero"`
 	// Fallback marks the server as a fallback upstream: it races every
 	// primary at t=0 but its result is only adopted when no primary has
 	// answered within DefaultFallbackTimeout.  Fallback results are never
@@ -91,4 +92,17 @@ func (s *UpstreamServer) IsRecursive() bool {
 		return false
 	}
 	return s.Protocol == ProtoRecursive
+}
+
+// EnforcesDNSSEC reports whether a cryptographically bogus answer from this
+// upstream fails closed (SERVFAIL + RFC 8914 EDE) instead of being served
+// unvalidated.  A recursive upstream defaults to fail-closed — RFC 4035 §5.5:
+// a validator serving a recursive query MUST return RCODE 2 — so
+// "dnssec_enforce": false is the explicit opt-out; a forwarding upstream
+// defaults to serving unvalidated, and the key is the opt-in.
+func (s *UpstreamServer) EnforcesDNSSEC() bool {
+	if s.DNSSECEnforce != nil {
+		return *s.DNSSECEnforce
+	}
+	return s.IsRecursive()
 }

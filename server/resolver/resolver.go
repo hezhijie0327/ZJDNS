@@ -285,7 +285,7 @@ func (r *Resolver) ConfigureServers(servers []config.UpstreamServer) {
 			if s.Proxy != "" {
 				r.recursiveProxyURL = s.Proxy
 			}
-			r.recursive.dnssecEnforce = r.recursive.dnssecEnforce || s.DNSSECEnforce
+			r.recursive.dnssecEnforce = r.recursive.dnssecEnforce || s.EnforcesDNSSEC()
 			r.recursive.spoofguard = r.recursive.spoofguard || s.HasDefense(config.DefenseSpoofguard)
 			r.recursive.splitguard = r.recursive.splitguard || s.HasDefense(config.DefenseSplitguard)
 			r.recursive.poisonguard = r.recursive.poisonguard || s.HasDefense(config.DefensePoisonguard)

@@ -249,7 +249,7 @@ func generateExampleConfig() (string, error) {
 		},
 		{Address: "203.0.113.10:53", Protocol: config.ProtoTCP, Defense: []string{config.DefenseSplitguard}},
 		// Built-in recursion: resolve from the root hints, no upstream.
-		{Protocol: config.ProtoRecursive, DNSSECEnforce: true},
+		{Protocol: config.ProtoRecursive, DNSSECEnforce: new(true)},
 		// Fallback upstream: results adopted only after DefaultFallbackTimeout
 		// (or when every primary has exited without a result) — EDE 65280
 		// marks fallback-served answers, which are never cached.

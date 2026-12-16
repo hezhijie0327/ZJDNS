@@ -199,7 +199,7 @@ func TestForwardDNSSEC_ValidatesNonValidatingUpstream(t *testing.T) {
 		"223.5.5.5:53": makeForwardMock(t, root, signed, false, &sawCD),
 	}}
 	r := newForwardDNSSECResolver(t, client, root.ksk, []config.UpstreamServer{
-		{Address: "223.5.5.5:53", Protocol: config.ProtoUDP, DNSSECEnforce: true},
+		{Address: "223.5.5.5:53", Protocol: config.ProtoUDP, DNSSECEnforce: new(true)},
 	})
 
 	// 1. Signed answer from AD=0 upstream validates cryptographically -> Validated=true, CryptoValidated=true.
@@ -250,7 +250,7 @@ func TestForwardDNSSEC_PerUpstreamEnforceAndFailover(t *testing.T) {
 		"223.5.5.5:53": makeForwardMock(t, root, signed, true, nil),
 	}}
 	rOff := newForwardDNSSECResolver(t, clientOff, root.ksk, []config.UpstreamServer{
-		{Address: "223.5.5.5:53", Protocol: config.ProtoUDP, DNSSECEnforce: false},
+		{Address: "223.5.5.5:53", Protocol: config.ProtoUDP, DNSSECEnforce: new(false)},
 	})
 	qrOff := rOff.Query(context.Background(), Question{Name: "www.signed.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil)
 	if qrOff.Err != nil || len(qrOff.Answer) != 1 || qrOff.Validated || DNSSECCacheable(qrOff.Validated, qrOff.DNSSECEDE) {
@@ -286,8 +286,8 @@ func TestForwardDNSSEC_PerUpstreamEnforceAndFailover(t *testing.T) {
 		"10.0.0.2:53": makeForwardMock(t, root, signed, false, nil),
 	}}
 	rMix := newForwardDNSSECResolver(t, clientMix, root.ksk, []config.UpstreamServer{
-		{Address: "10.0.0.1:53", Protocol: config.ProtoUDP, DNSSECEnforce: true},
-		{Address: "10.0.0.2:53", Protocol: config.ProtoUDP, DNSSECEnforce: true},
+		{Address: "10.0.0.1:53", Protocol: config.ProtoUDP, DNSSECEnforce: new(true)},
+		{Address: "10.0.0.2:53", Protocol: config.ProtoUDP, DNSSECEnforce: new(true)},
 	})
 	qrMix := rMix.Query(context.Background(), Question{Name: "www.signed.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil)
 	if qrMix.Err != nil || !qrMix.Validated || qrMix.Server != "10.0.0.2:53" {

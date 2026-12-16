@@ -229,7 +229,7 @@ func (r *Resolver) checkForwardDNSSEC(ctx context.Context, resp *dns.Msg, server
 	case dnssec.ChainSkipped:
 		return forwardDNSSECOutcome{}
 	default:
-		if server.DNSSECEnforce && !question.CD {
+		if server.EnforcesDNSSEC() && !question.CD {
 			dnssecFailure.Store(&dnssecFailureCapture{
 				ede:    chainRes.EDECode,
 				signer: chainRes.Signer,
@@ -243,7 +243,7 @@ func (r *Resolver) checkForwardDNSSEC(ctx context.Context, resp *dns.Msg, server
 		}
 		if log.IsDebug() {
 			log.Debugf("SECURITY: forward DNSSEC validation failed for %s via %s (ede=%d, enforce=%t, cd=%t) — serving unvalidated: %v",
-				question.Name, server.Address, chainRes.EDECode, server.DNSSECEnforce, question.CD, chainRes.Err)
+				question.Name, server.Address, chainRes.EDECode, server.EnforcesDNSSEC(), question.CD, chainRes.Err)
 		}
 		return forwardDNSSECOutcome{
 			edeCode: chainRes.EDECode,

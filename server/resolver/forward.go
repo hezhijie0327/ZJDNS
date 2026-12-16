@@ -306,7 +306,7 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 				msg.CompactAnswers = base.CompactAnswers
 				msg.UDPSize = base.UDPSize
 				msg.Pseudo = append(msg.Pseudo, base.Pseudo...)
-				edns.AttachAlgoSignal(msg, algorithmSignal(server.DNSSECEnforce, question.Algo))
+				edns.AttachAlgoSignal(msg, algorithmSignal(server.EnforcesDNSSEC(), question.Algo))
 				// RFC 10029: attach the configured list minus the primary
 				// QTYPE.  Client MQTYPE-Query options are never forwarded —
 				// the server-side MQTYPE middleware merges locally.

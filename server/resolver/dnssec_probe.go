@@ -29,7 +29,7 @@ func (r *Resolver) ProbeDNSSECUpstreams(ctx context.Context) []string {
 	}
 	var stripping []string
 	for _, server := range r.upstream.list() {
-		if server == nil || !server.DNSSECEnforce || server.Protocol == config.ProtoRecursive {
+		if server == nil || !server.EnforcesDNSSEC() || server.Protocol == config.ProtoRecursive {
 			continue
 		}
 		if log.IsDebug() {

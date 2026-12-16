@@ -111,7 +111,7 @@ func NewDefaultServerConfig() *ServerConfig {
 
 	cfg.Server.Features.ECS = ECSConfig{IPv4: "auto", IPv6: "auto"}
 
-	cfg.Upstream = []UpstreamServer{{Protocol: ProtoRecursive, DNSSECEnforce: true}}
+	cfg.Upstream = []UpstreamServer{{Protocol: ProtoRecursive}}
 
 	return cfg
 }
