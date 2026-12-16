@@ -346,6 +346,7 @@ func (r *Resolver) processUpstreamResponse(execCtx context.Context, queryResult 
 				Server:             server.Address,
 				UpstreamEDE:        fallbackMarkEDE(),
 				DNSSECEDE:          sec.edeCode,
+				DNSSECEDEText:      dnssecFailureText(sec.edeCode),
 				DNSSECSigner:       sec.signer,
 				DNSSECKeyTag:       sec.keyTag,
 				Truncated:          queryResult.Response.Truncated,
@@ -379,6 +380,7 @@ func (r *Resolver) processUpstreamResponse(execCtx context.Context, queryResult 
 			Server:             server.Address,
 			UpstreamEDE:        noCacheEDE,
 			DNSSECEDE:          sec.edeCode,
+			DNSSECEDEText:      dnssecFailureText(sec.edeCode),
 			DNSSECSigner:       sec.signer,
 			DNSSECKeyTag:       sec.keyTag,
 			Truncated:          queryResult.Response.Truncated,
@@ -429,6 +431,7 @@ func (r *Resolver) processUpstreamResponse(execCtx context.Context, queryResult 
 				Server:             server.Address,
 				UpstreamEDE:        fallbackMarkEDE(),
 				DNSSECEDE:          sec.edeCode,
+				DNSSECEDEText:      dnssecFailureText(sec.edeCode),
 				DNSSECSigner:       sec.signer,
 				DNSSECKeyTag:       sec.keyTag,
 			})
@@ -450,6 +453,7 @@ func (r *Resolver) processUpstreamResponse(execCtx context.Context, queryResult 
 			Server:             server.Address,
 			UpstreamEDE:        noCacheEDE,
 			DNSSECEDE:          sec.edeCode,
+			DNSSECEDEText:      dnssecFailureText(sec.edeCode),
 			DNSSECSigner:       sec.signer,
 			DNSSECKeyTag:       sec.keyTag,
 		}

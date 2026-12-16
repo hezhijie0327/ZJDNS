@@ -135,12 +135,13 @@ func cloneRRs(rrs []dns.RR) []dns.RR {
 	return out
 }
 
-func makeForwardMock(t *testing.T, root, signed *forwardZone, stripA bool, seenCD *bool) nsScriptHandler {
+func makeForwardMock(t *testing.T, root, signed *forwardZone, strip bool, seenCD *bool) nsScriptHandler {
 	t.Helper()
 	rootDNSKEY := root.dnskeyRRs(t)
 	signedDS := root.dsRRs(t, signed)
 	signedDNSKEY := signed.dnskeyRRs(t)
 	signedA := signed.signedA(t, "www.signed.", "192.0.2.1")
+	apexA := signed.signedA(t, "signed.", "192.0.2.10")
 	unsignedNoDS := root.signedNSEC(t, "unsigned.", "zzz.", dns.TypeNS, dns.TypeRRSIG, dns.TypeNSEC)
 	nxProof := signed.signedNSEC(t, "signed.", "zzz.signed.", dns.TypeNS, dns.TypeSOA, dns.TypeRRSIG, dns.TypeNSEC)
 
@@ -161,8 +162,14 @@ func makeForwardMock(t *testing.T, root, signed *forwardZone, stripA bool, seenC
 			resp.Answer = cloneRRs(signedDS)
 		case qname == "signed." && qtype == dns.TypeDNSKEY:
 			resp.Answer = cloneRRs(signedDNSKEY)
+		case qname == "signed." && qtype == dns.TypeA:
+			if strip {
+				resp.Answer = []dns.RR{apexA[0].Clone()} // RRSIG stripped
+			} else {
+				resp.Answer = cloneRRs(apexA)
+			}
 		case qname == "www.signed." && qtype == dns.TypeA:
-			if stripA {
+			if strip {
 				resp.Answer = []dns.RR{signedA[0].Clone()} // RRSIG stripped
 			} else {
 				resp.Answer = cloneRRs(signedA)
@@ -172,7 +179,9 @@ func makeForwardMock(t *testing.T, root, signed *forwardZone, stripA bool, seenC
 			resp.Answer = []dns.RR{tampered, signedA[1].Clone()}
 		case qname == "nx.signed." && qtype == dns.TypeA:
 			resp.Rcode = dns.RcodeNameError
-			resp.Ns = cloneRRs(nxProof)
+			if !strip {
+				resp.Ns = cloneRRs(nxProof) // stripped: no denial proof at all
+			}
 		case qname == "unsigned." && qtype == dns.TypeDS:
 			resp.Ns = cloneRRs(unsignedNoDS)
 		case qname == "www.unsigned." && qtype == dns.TypeA:
@@ -246,6 +255,29 @@ func TestForwardDNSSEC_PerUpstreamEnforceAndFailover(t *testing.T) {
 	qrOff := rOff.Query(context.Background(), Question{Name: "www.signed.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil)
 	if qrOff.Err != nil || len(qrOff.Answer) != 1 || qrOff.Validated || DNSSECCacheable(qrOff.Validated, qrOff.DNSSECEDE) {
 		t.Fatalf("enforce=false stripped answer: err=%v ans=%d val=%t ede=%d", qrOff.Err, len(qrOff.Answer), qrOff.Validated, qrOff.DNSSECEDE)
+	}
+	// A served answer names its cause like a rejected one does: the default
+	// (non-enforcing) configuration is where an operator meets these EDEs.
+	// A host name under the zone reads as NSEC Missing, not RRSIGs Missing:
+	// proving the name is inside the zone needs a denial of DS for it, and
+	// the stripping upstream returned no NSEC for that either.
+	if qrOff.DNSSECEDE != dns.ExtendedErrorNSECMissing || qrOff.DNSSECEDEText != edeTextProofStripped {
+		t.Fatalf("enforce=false stripped answer: ede=%d text=%q, want EDE 12 with the stripping hint", qrOff.DNSSECEDE, qrOff.DNSSECEDEText)
+	}
+	// At the zone apex the keys are already at hand, so the missing
+	// signature is the verdict.
+	qrApex := rOff.Query(context.Background(), Question{Name: "signed.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil)
+	if qrApex.Err != nil || qrApex.Validated || qrApex.DNSSECEDE != dns.ExtendedErrorRRSIGsMissing || qrApex.DNSSECEDEText != edeTextRRSIGsStripped {
+		t.Fatalf("enforce=false stripped apex answer: err=%v val=%t ede=%d text=%q, want EDE 10 with the stripping hint", qrApex.Err, qrApex.Validated, qrApex.DNSSECEDE, qrApex.DNSSECEDEText)
+	}
+
+	// A stripped denial reads as NSEC Missing too and carries the same hint.
+	qrNX := rOff.Query(context.Background(), Question{Name: "nx.signed.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil)
+	if qrNX.Err != nil || qrNX.Rcode != dns.RcodeNameError || qrNX.Validated {
+		t.Fatalf("enforce=false stripped denial: err=%v rcode=%d val=%t", qrNX.Err, qrNX.Rcode, qrNX.Validated)
+	}
+	if qrNX.DNSSECEDE != dns.ExtendedErrorNSECMissing || qrNX.DNSSECEDEText != edeTextProofStripped {
+		t.Fatalf("enforce=false stripped denial: ede=%d text=%q, want EDE 12 with the stripping hint", qrNX.DNSSECEDE, qrNX.DNSSECEDEText)
 	}
 
 	// Multi-upstream race: enforced stripped upstream is rejected; healthy peer wins with Validated=true.

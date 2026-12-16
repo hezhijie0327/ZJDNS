@@ -28,15 +28,25 @@ type dnssecFailureCapture struct {
 	keyTag uint16
 }
 
+// The actionable EDE extra texts for a forward validation failure.  A
+// forwarding upstream that strips DNSSEC records (RFC 4035 §3.2.2 asked it
+// with CD=1 and DO=1) surfaces as either symptom: the zone proved signed
+// but the answer carried no signature (EDE 10, RFC 8914 §4.11), or the
+// denial carried no proof (EDE 12, §4.13).  Naming the cause and the fix
+// keeps an operator from reading the EDE as a resolver bug.
+const (
+	edeTextRRSIGsStripped = "upstream returned no RRSIGs — it likely strips DNSSEC records; use a DNSSEC-preserving upstream (RFC 4035 §3.2.2)"
+	edeTextProofStripped  = "upstream returned no NSEC/NSEC3 proof — it likely strips DNSSEC records; use a DNSSEC-preserving upstream (RFC 4035 §3.2.2)"
+)
+
 // dnssecFailureText returns the actionable EDE extra text for a forward
-// validation failure.  EDE 10 (RRSIGs Missing, RFC 8914 §4.11) from a
-// forwarding upstream almost always means the upstream strips DNSSEC
-// records: the zone proved signed but the response carried no signature to
-// verify.  Naming the cause and the fix keeps an operator from reading the
-// SERVFAIL as a resolver bug.
+// validation failure — empty when the code alone says it all.
 func dnssecFailureText(ede uint16) string {
-	if ede == dns.ExtendedErrorRRSIGsMissing {
-		return "upstream returned no RRSIGs — it likely strips DNSSEC records; use a DNSSEC-preserving upstream (RFC 4035 §3.2.2)"
+	switch ede {
+	case dns.ExtendedErrorRRSIGsMissing:
+		return edeTextRRSIGsStripped
+	case dns.ExtendedErrorNSECMissing:
+		return edeTextProofStripped
 	}
 	return ""
 }
