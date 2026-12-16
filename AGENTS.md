@@ -317,8 +317,8 @@ Execution order (outermost → innermost):
 6. `ValidationMiddleware` — domain / label / NXNAME-AXFR-IXFR rejection (RFC 9824 §3.5); admits the IN and CHAOS classes only (other classes REFUSED, RFC 6895 §3.2) — CHAOS closes at Resolution (step 13)
 7. `ACL` — access control (`server.acl`): entries are CIDR / bare IP / client-name; allow-wins (exception model) / allowlist default-deny; REFUSED + EDE 18 Prohibited (RFC 8914 §4.19); wired only when configured
 8. `ZoneMiddleware` — zone rule evaluation, synthetic response (runs before Special/Any so rules win)
-9. `Special` — RFC 6761 §6 / 6303 / 7686 / 8375 special-use registry served locally; **always mounted** (RFC-mandated resolver behaviour, not operator configuration); sits inside Zone (an operator rule for a registry name outranks the registry default, §6.1.4/§6.2.4) and outside Any; a last-label index keeps non-special names at one map lookup
-10. `AnyMiddleware` — RFC 8482 minimal ANY response (HINFO "RFC8482")
+9. `Special` — RFC 6761 §6 / 6303 / 7686 / 8375 special-use registry served locally; **always mounted** (RFC-mandated resolver behaviour, not operator configuration); sits inside Zone (an operator rule for a registry name outranks the registry default, §6.1.4/§6.2.4) and outside Any; a last-label index keeps non-special names at one map lookup; IN class only — the registries name IN-class data
+10. `AnyMiddleware` — RFC 8482 minimal ANY response (HINFO "RFC8482"); IN class only
 11. `CacheLookupMiddleware` — fresh→serve, stale→serve+refresh (delegates to the refreshCoordinator), miss→delegate
 12. `DNS64Middleware` — AAAA synthesis from A records (RFC 6147); secondary A lookup via `handler.Secondary`
 13. `ResolutionMiddleware` — terminal: a non-IN class that reached it was answered by no zone rule and is REFUSED + EDE 18 (CHAOS is served by zone rules alone, never forwarded — RFC 8914 §4.19); otherwise upstream (first-win) or recursive with singleflight dedup

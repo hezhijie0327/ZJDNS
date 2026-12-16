@@ -766,7 +766,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ### 我们的实现
 
-- Zone 中间件未命中分支做 §6 registry 本地应答（`server/handler/middleware/special.go`，journal 分类 `special`）——**zone 规则优先**：规则命中即按规则响应，未命中才走 registry 默认；zone 规则正是 RFC 要求的"启用上游解析的配置选项"（§6.1.4/§6.2.4）
+- Special 中间件（`server/handler/middleware/special.go`，journal 分类 `special`）做 §6 registry 本地应答，始终挂载于 Zone 之内、Any 之外——**zone 规则优先**：规则命中即按规则响应，未命中才走 registry 默认；zone 规则正是 RFC 要求的"启用上游解析的配置选项"（§6.1.4/§6.2.4）。registry 记录的是 IN 类数据，只应答 IN 类查询；CHAOS 类的 registry 名落到 Resolution 终端被 REFUSED
 - `localhost.` / `*.localhost.`（§6.3.4）：A → 127.0.0.1、AAAA → ::1（AA=1，TTL `DefaultSpecialDomainTTL` 86400——协议定义数据不变），其余类型本地 NXDOMAIN
 - `test.` / `invalid.`（§6.2.4/§6.4.4）与私有地址反向区域 `10.in-addr.arpa.`、`16–31.172.in-addr.arpa.`、`168.192.in-addr.arpa.`（§6.1.4）：全部类型本地 NXDOMAIN（不设 AA——缓存拒绝而非权威语义），不转发上游
 - §6.5 example 域名刻意不做——RFC 明确缓存服务器 SHOULD NOT 特判，正常解析
@@ -1309,7 +1309,7 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 
 ### 我们的实现
 
-- ✓ ANY 查询由 Any 中间件（`middleware/any.go`，位于 Zone 之后）应答 `HINFO "RFC8482" ""`（TTL 3600）；zone 规则优先
+- ✓ ANY 查询由 Any 中间件（`middleware/any.go`，位于 Zone 之后）应答 `HINFO "RFC8482" ""`（TTL 3600）；zone 规则优先；仅 IN 类——CHAOS 类的 ANY 不应答，落到 Resolution 终端被 REFUSED
 - ✓ NXNAME(128) 查询在 Validation 中间件拒绝（FORMERR + EDE 30，RFC 9824 §3.5 MUST），不转发
 
 ---
