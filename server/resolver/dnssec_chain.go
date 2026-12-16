@@ -41,6 +41,11 @@ type dnssecChain struct {
 	lastKeyTag             uint16
 	zoneCutDetected        bool // set when answer RRSIGs are signed by a child zone's keys
 	dsPresentButUnverified bool // DS records found but RRSIG verification failed
+	// forceTCP is the walk's transport posture (the poisonguard restart puts
+	// the whole walk on TCP).  The validation sub-queries — DS, DNSKEY, CDS,
+	// CDNSKEY — inherit it through the chain: an injection that moved the walk
+	// to TCP would otherwise still own the UDP path the chain of trust rides.
+	forceTCP bool
 
 	// verifyMemo caches the IsResponseValid outcome for the response of the
 	// CURRENT delegation level: isValidWithDNSSEC runs at the level gate

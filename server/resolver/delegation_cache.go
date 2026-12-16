@@ -288,7 +288,7 @@ func (r *Recursive) applyDelegationStart(nameservers *[]string, currentDomain *s
 	// NS for fresh DNSKEYs and verifies them against the cached DS in-band.
 	// Pre-seeding stale DNSKEYs from cache can produce false "bogus" errors
 	// when the cached key tags don't match the answer's RRSIG.
-	*chain = dnssecChain{childDS: record.ds}
+	*chain = dnssecChain{childDS: record.ds, forceTCP: chain.forceTCP}
 
 	// A single-label zone is a TLD — save its servers for the hijack probe.
 	// For deeper cached delegations (e.g. google.com.), resolve the ancestor

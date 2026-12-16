@@ -169,7 +169,7 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 	}
 
 	// Initialize DNSSEC trust chain with root trust anchors (when available).
-	chain := &dnssecChain{}
+	chain := &dnssecChain{forceTCP: forceTCP}
 
 	// Delegation cache: if a cached zone cut exists for an ancestor of the
 	// qname, start the walk from the deepest fresh zone instead of the root.
