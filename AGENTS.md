@@ -312,7 +312,7 @@ Execution order (outermost → innermost):
 1. `Stats` — the single request-journal recording site; materialises the outcome classification (`qctx.Result`) set by the deciding middleware
 2. `ResponseMiddleware` — EDNS / Cookie / EDE finalisation
 3. `EDNSMiddleware` — ECS parsing, DNS Cookie validation (RFC 7873/9018; the RDATA legality set is 16-40 server-side — RFC 7873 §5.2.2 sets the 40-byte maximum and RFC 9018 amends no length; `certificate.cookie_secret` seeds the anycast-shared signing secret per RFC 9018 §4.4); parse-then-validate — every qctx EDNS field is populated before any short-circuit
-4. `MQTYPE` — RFC 10029 multi-QTYPE merge (recursive mode) + FORMERR (§3.3); forwarding mode also merges locally
+4. `MQTYPE` — RFC 10029 multi-QTYPE merge (recursive mode) + FORMERR (§3.3); forwarding mode also merges locally; the merge and the QTx fan-out are IN-class only (the QTx lookups reach the resolver ahead of the terminal's class gate)
 5. `CacheStoreMiddleware` — miss-path response building (via the shared `buildFreshResponse`, see below), cache write (via `resolver.StoreIfCacheable` — THE single cache-write funnel every writer shares: miss path, background refresh, MQTYPE warm, fallback fill; `handler.StoreIfCacheable` is its one-line delegate), latency probe
 6. `ValidationMiddleware` — domain / label / NXNAME-AXFR-IXFR rejection (RFC 9824 §3.5); admits the IN and CHAOS classes only (other classes REFUSED, RFC 6895 §3.2) — CHAOS closes at Resolution (step 13)
 7. `ACL` — access control (`server.acl`): entries are CIDR / bare IP / client-name; allow-wins (exception model) / allowlist default-deny; REFUSED + EDE 18 Prohibited (RFC 8914 §4.19); wired only when configured
@@ -336,7 +336,7 @@ All layers share a mutable `QueryContext`. Any layer may short-circuit by settin
 
 ### RFC 10029 MQTYPE (`upstreams[*].mqtype`, numeric QTYPE list)
 - Client: outbound queries attach `MQQUERY{config − primary}`; merged records (with RRSIGs) warm the cache; bundled types stripped from the client response **across the whole CNAME chain** (owner-independent, `stripMQBundled`); an upstream that fails/refuses the optioned query (observed: CN resolvers SERVFAILing the unknown EDNS option) is retried once optionless on BOTH the recursive and forwarding paths (§3.5)
-- Server: `middleware/mqtype.go` merges per §3.4 (RCODE/AA/AD match, RR dedup, size budget that never self-triggers TC, empty-list support signal; QTx resolutions prefetched concurrently with the primary); 8 FORMERR cases §3.3
+- Server: `middleware/mqtype.go` merges per §3.4 (RCODE/AA/AD match, RR dedup, size budget that never self-triggers TC, empty-list support signal; QTx resolutions prefetched concurrently with the primary); 8 FORMERR cases §3.3, class-agnostic; merge and fan-out IN-class only
 - Never: zonecut DS+NS (RFC A.3 failure), NS-walk serialization
 
 ### Anonymized DNSCrypt Relay (the `anonymized` rider on the dnscrypt listener)

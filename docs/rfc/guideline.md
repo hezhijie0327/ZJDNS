@@ -1943,7 +1943,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 - §3.5 客户端：无效 MQTYPE-Response（重复选项/重复 QTx/重复主类型）→ 丢弃该响应并 optionless 重试一次（`mqResponseInvalid` 接入两条重试路径，`TestMQResponseInvalid`，2026-09）
 - **客户端（出站）**：查询 qtype Q 时附加 `MQQUERY{配置 − Q}`（零分配，栈数组）。响应按 §3.5 验证（重复 MQRESPONSE / QTx 重复主类型 → 无效；MQQUERY 出现在响应 → 视为不支持）；完成的 QTx 记录（含 RRSIG）warm cache（正记录按 owner==qname 提取，负记录带 SOA 证明），并从客户端响应中**剥离**（客户端只问了主类型）；权威不支持 → fallback 独立查询（§3.5 义务，现有并发 walk 天然满足）
-- **服务端（合并）**：`middleware/mqtype.go` —— §3.3 八条 FORMERR（opcode/QDCOUNT=0/主类型非 data/空列表/元类型/重复/重复主类型/入站 MQRESPONSE）；§3.4 合并（RCODE/AA/AD 与主响应一致才并入、RR 去重、预算 ≤ client UDP size 且**合并本身不触发 TC**、完整 QTx 必入列表、空列表也必返以宣告支持）；每个 QTx 解析带 3s 超时（`DefaultMQTypeResolveTimeout`，§4 DoS 防护）
+- **服务端（合并）**：`middleware/mqtype.go` —— §3.3 八条 FORMERR（opcode/QDCOUNT=0/主类型非 data/空列表/元类型/重复/重复主类型/入站 MQRESPONSE）；§3.4 合并（RCODE/AA/AD 与主响应一致才并入、RR 去重、预算 ≤ client UDP size 且**合并本身不触发 TC**、完整 QTx 必入列表、空列表也必返以宣告支持）；每个 QTx 解析带 3s 超时（`DefaultMQTypeResolveTimeout`，§4 DoS 防护）。FORMERR 校验与 class 无关；合并与 QTx 扇出仅限 IN 类——QTx 直接调 resolver、先于终端的类门控，CHAOS 查询的选项既不合并也不扇出，查询继续下行由终端 REFUSED
 - **本地合并（所有模式）**：客户端 MQQUERY 由 ZJDNS 本地合并（forward 也如此——ZJDNS 是完整解析器，QTx 走自己的上游解析），不透传；链上任一节点不支持 MQTYPE 也不影响响应支持性
 
 ### 明确不做
