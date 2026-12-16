@@ -17,8 +17,9 @@ import (
 // exactly the one whose plain answers arrive without signatures) and
 // reports the addresses whose NOERROR answer carries no covering RRSIG.  An upstream
 // that strips DNSSEC records can never satisfy local validation, so every
-// signed name would fail closed with EDE 10 — the startup warning names the
-// configuration problem before the first query.
+// signed name would fail closed with a DNSSEC EDE (10 at a zone apex, 12
+// below it) — the startup warning names the configuration problem before
+// the first query.
 //
 // Transport errors and non-NOERROR rcodes are inconclusive and never
 // reported: only an answer that positively lacks the signature counts.
