@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Guard A/B walk: one Linux binary, two recursive instances — the defense
+# Guard A/B walk: one Unix binary, two recursive instances — the defense
 # pipeline vs no defense, both on the default dnssec_enforce posture — over
 # every domain of a list, A and AAAA, queried in parallel so both instances
 # see the same network.
 #
-# Run it ON LINUX (native or WSL): hopguard's TTL capture builds only on Unix,
-# so a Windows build proves nothing about the pipeline.
+# Run it on Linux (native or WSL) or macOS: hopguard's TTL capture builds
+# only on Unix, so a Windows build proves nothing about the pipeline.
 #
 # Output, under $WORK/out/<timestamp>-<family>/:
 #   pairs.txt     one line per (domain, type): "<domain> <type> | <guard> | <nodefense>",
@@ -17,10 +17,10 @@
 # Exit status is non-zero when an instance fails to answer before or after the
 # walk — a run whose instances died must not read as a clean walk.
 #
-# Usage (inside Linux):
+# Usage (on Linux or macOS):
 #   bash docs/debug/guard-ab.sh [domains-file] [parallel] [dual|ipv4]
 # Environment:
-#   ZJDNS_BIN   a prebuilt Linux binary; unset = build from the repo (needs Go)
+#   ZJDNS_BIN   a prebuilt Unix binary; unset = build from the repo (needs Go)
 #   WORK        staging directory (default ~/zjdns-guard-ab)
 #   PORT_BASE   first of two consecutive ports (default 10553)
 #   KEEP=1      leave both instances running after the walk (ad-hoc probing);
@@ -42,7 +42,7 @@ dual | ipv4) ;;
 	exit 2
 	;;
 esac
-for tool in dig flock awk xargs setsid pgrep; do
+for tool in dig awk xargs pgrep; do
 	command -v "$tool" >/dev/null || {
 		echo "missing tool: $tool" >&2
 		exit 2
@@ -123,8 +123,8 @@ trap 'exit 130' INT TERM
 stop_instances
 sleep 1
 
-setsid nohup "$BIN" --config "$WORK/guard.json" >"$OUT/guard.log" 2>&1 </dev/null &
-setsid nohup "$BIN" --config "$WORK/nodefense.json" >"$OUT/nodefense.log" 2>&1 </dev/null &
+nohup "$BIN" --config "$WORK/guard.json" >"$OUT/guard.log" 2>&1 </dev/null &
+nohup "$BIN" --config "$WORK/nodefense.json" >"$OUT/nodefense.log" 2>&1 </dev/null &
 
 # dig prints its failure banner on stdout even with +short, so a non-empty
 # output proves nothing — the probe must see an address.
@@ -156,10 +156,9 @@ worker() { # domain type
 	one "$PG" "$d" "$t" >"$T/guard" &
 	one "$PN" "$d" "$t" >"$T/nodefense" &
 	wait
-	{
-		flock 9
-		echo "$d $t | $(cat "$T/guard") | $(cat "$T/nodefense")" >>"$OUT/pairs.txt"
-	} 9>>"$OUT/pairs.txt"
+	# O_APPEND makes each short line atomic on the local filesystem; the
+	# workers write one line each, so no lock is needed (macOS has no flock).
+	echo "$d $t | $(cat "$T/guard") | $(cat "$T/nodefense")" >>"$OUT/pairs.txt"
 	rm -rf "$T"
 }
 export -f one worker
@@ -177,7 +176,7 @@ fi
 
 # ── Summary ──────────────────────────────────────────────────────────────────
 {
-	echo "date=$(date -Is)"
+	echo "date=$(date +%Y-%m-%dT%H:%M:%S%z)"
 	echo "family=$FAMILY"
 	echo "parallel=$PAR"
 	echo "domains=$(grep -vc '^\s*$' "$DOM")"

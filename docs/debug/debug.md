@@ -1559,13 +1559,14 @@ dig @127.0.0.1 -p 15353 no-such-endpoint.zjdns CH TXT +short
 # above sets it — set features.state_file and inspect that file instead.
 ```
 
-### Guard A/B Walk (Linux Only)
+### Guard A/B Walk (Linux / macOS)
 
-`guard-ab.sh` runs one Linux binary twice — the `defense` pipeline vs no defense, both recursive on the default `dnssec_enforce` posture — over `docs/debug/domains.txt` (A and AAAA, in parallel so both instances see the same network).  It prints the per-instance SERVFAIL / TIMEOUT / AD counts and every line whose rcode differs, and leaves `pairs.txt` plus both server logs under `~/zjdns-guard-ab/out/<timestamp>-<family>/`.  The exit status is non-zero when an instance fails to answer before or after the walk.
+`guard-ab.sh` runs one Unix binary twice — the `defense` pipeline vs no defense, both recursive on the default `dnssec_enforce` posture — over `docs/debug/domains.txt` (A and AAAA, in parallel so both instances see the same network).  It prints the per-instance SERVFAIL / TIMEOUT / AD counts and every line whose rcode differs, and leaves `pairs.txt` plus both server logs under `~/zjdns-guard-ab/out/<timestamp>-<family>/`.  The exit status is non-zero when an instance fails to answer before or after the walk.
 
 ```bash
-# Inside Linux (native or WSL).  From Git Bash prefix wsl.exe calls with MSYS_NO_PATHCONV=1
+# Linux (native or WSL) or macOS.  From Git Bash prefix wsl.exe calls with MSYS_NO_PATHCONV=1
 # and hand it a script file — it re-parses an inline command's variables.
+go build -o /tmp/zjdns ./cmd/zjdns                                              # native build (Linux or macOS)
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/zjdns-linux ./cmd/zjdns   # host cross-compile when WSL has no Go
 ZJDNS_BIN=/path/to/zjdns-linux bash docs/debug/guard-ab.sh                    # dual stack, 8 workers
 ZJDNS_BIN=/path/to/zjdns-linux bash docs/debug/guard-ab.sh "" 8 ipv4          # IPv4 only — removes the no-IPv6-route confound of a guest
@@ -1577,7 +1578,7 @@ pkill -f zjdns-guard-ab/guard.json                                           # t
 bash docs/debug/guard-ab-trace.sh ~/zjdns-guard-ab/out/<run>/guard.log yandex.com A
 ```
 
-Run it on Linux: hopguard's TTL capture builds only on Unix, so a Windows build proves nothing about the pipeline.  The `ipv4` family matters on a guest without an IPv6 default route — there an NS set reduced to its v6 glue is unreachable and reads as a guard-only failure.
+Run it on Linux or macOS: hopguard's TTL capture builds only on Unix, so a Windows build proves nothing about the pipeline.  The `ipv4` family matters on a guest without an IPv6 default route — there an NS set reduced to its v6 glue is unreachable and reads as a guard-only failure.
 
 Reading the result: EDE 23 on a recursive SERVFAIL is the middleware's default for a walk that ended without a validation verdict ("all N nameservers failed", a deadline) — look in the walk log; EDE 6 / 10 are DNSSEC verdicts.  The no-defense instance serves a forged answer inside an unsigned zone as insecure data (AD=0), so compare rescued answers against a trusted path before calling them correct.
 

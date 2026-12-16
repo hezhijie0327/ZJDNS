@@ -15,7 +15,7 @@ LOG="$1"
 D="$2"
 T="${3:-A}"
 MAXN="${4:-200}"
-S=$(grep -n "CNAME step 1/16: resolving $D. $T" "$LOG" | tail -1 | cut -d: -f1)
+S=$(grep -n "CNAME step 1/16: resolving $D\. $T\$" "$LOG" | tail -1 | cut -d: -f1)
 [ -z "$S" ] && {
 	echo "no resolution of $D $T in $LOG"
 	exit 1
