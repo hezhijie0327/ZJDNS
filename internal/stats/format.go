@@ -35,14 +35,18 @@ func rcodeMnemonic(rcode int) string {
 // the totals with a latency summary, result classes, rcodes, transport
 // protocols, and DNSSEC validation classes, zero-count entries omitted.
 // The result and protocol lines each sum to total by construction (Other
-// included).  entryCount (the cache's entry count) is passed through by the
-// caller.
+// included).  The DNSSEC line covers only the results that reached
+// resolution: secure = locally validated, bogus = a DNSSEC validation
+// verdict (dnssec.ValidationEDE), insecure = no verdict — a provably
+// unsigned delegation, or none reached (validation disabled, not
+// applicable, out of budget).  entryCount (the cache's entry count) is
+// passed through by the caller.
 func (m *Journal) FormatLines(entryCount int64) []string {
 	snap := m.Snapshot(entryCount)
 	total := snap.Total
 
-	// Percentages relative to total (DNSSEC rows relative to the validated
-	// subset).
+	// Percentages relative to total (DNSSEC rows relative to the DNSSEC
+	// classes — every resolved miss plus the errors carrying a verdict).
 	pct := func(v int64) float64 {
 		if total == 0 {
 			return 0
