@@ -53,6 +53,7 @@ mkdir -p /tmp/zjdns-bench && cat > /tmp/zjdns-bench/server.json << 'EOF'
       { "proto": "https", "port": "10443", "path": "/dns-query" },
       { "proto": "http3", "port": "10444", "path": "/dns-query",
         "riders": [ { "name": "odoh", "mode": "dual" } ] },
+      { "proto": "odoh", "port": "10445", "path": "/dns-query" },
       { "proto": "dtls", "port": "10434" },
       { "proto": "dnscrypt", "port": "12443" },
       { "proto": "tlcp", "port": "10850" },
@@ -128,7 +129,7 @@ Per-protocol address reference (matching the server config above):
 | QUIC | `quic` | `127.0.0.1:10784` | |
 | HTTPS | `https` | `https://127.0.0.1:10443/dns-query` | |
 | HTTP3 | `http3` | `https://127.0.0.1:10444/dns-query` | |
-| ODoH | `odoh` | `https://127.0.0.1:10445/dns-query` | RFC 9230; `-odoh-relay` needs a relay instance — see [ODoH over TLCP / HTTP/3](#odoh-over-tlcp--http3-and-the-shared-web-port) |
+| ODoH | `odoh` | `https://127.0.0.1:10445/dns-query` | RFC 9230; the standalone `odoh` entry of the sample config. `-odoh-relay` needs a relay instance — see [ODoH over TLCP / HTTP/3](#odoh-over-tlcp--http3-and-the-shared-web-port) |
 | DTLS | `dtls` | `127.0.0.1:10434` | |
 | TLCP | `tlcp` | `127.0.0.1:10850` | |
 | HTTP-TLCP | `http-tlcp` | `https://127.0.0.1:10440/dns-query` | |
