@@ -107,28 +107,19 @@ func (c *Client) ExecuteDTLS(ctx context.Context, msg *dns.Msg, server *config.U
 
 	respBuf := pool.DefaultBuffer.Get()
 	defer pool.DefaultBuffer.Put(respBuf)
-	// Read with the prefix reserved so FrameDTLSRecord can wrap a bare
+	// Read with the prefix reserved so UnpackDTLSRecord can wrap a bare
 	// record in place; a legacy framed record (RFC 1035 §4.2.2) is accepted
 	// too.
 	n, err := conn.Read(respBuf[dns.MsgPrefixSize:])
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
-	frame := zdnsutil.FrameDTLSRecord(respBuf, n)
-	if frame == nil {
-		return nil, fmt.Errorf("response too short (%d bytes)", n)
-	}
 
 	response := pool.DefaultMessage.Get()
-	// Keep prefix + body together — the fork-style frame is what Unpack wants.
-	response.Data = frame
-	if err := response.Unpack(); err != nil {
-		response.Data = nil
+	if err := zdnsutil.UnpackDTLSRecord(response, respBuf, n); err != nil {
 		pool.DefaultMessage.Put(response)
 		return nil, fmt.Errorf("unpack response: %w", err)
 	}
-
-	response.Data = nil // detach from pooled buffer before deferred Put
 	// Reject ID mismatches like the TLS/plain-TCP paths — silently
 	// rewriting the ID would accept a datagram belonging to another query.
 	if response.ID != msg.ID {

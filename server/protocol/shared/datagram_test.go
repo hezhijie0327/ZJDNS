@@ -404,6 +404,44 @@ func TestServeDatagrams_BareQueryBareReply(t *testing.T) {
 	}
 }
 
+// TestServeDatagrams_BareQueryIDEqualsLength: the frame test is a heuristic —
+// a bare RFC 8094 §3.3 query whose random message ID equals its own length
+// minus the 2-byte prefix passes it (1 query in 65536), and its "body" never
+// unpacks.  The datagram used to be dropped there, so the client — which does
+// not retransmit — waited out its whole budget: a small deterministic fail
+// count with a full-timeout max on the dtls load row.  A failed framed read
+// falls back to the bare reading.
+func TestServeDatagrams_BareQueryIDEqualsLength(t *testing.T) {
+	client, _ := startDatagramServer(t, echoHandler(), testDatagramConfig())
+
+	// The ID does not change the packed length: measure, then rebuild with
+	// ID = bare length - prefix.
+	bareLen := len(streamQuery(t, 1, "collide.example.org.")) - int(zdnsutil.DNSFramePrefixLen)
+	wantID := uint16(bareLen - int(zdnsutil.DNSFramePrefixLen)) //nolint:gosec // G115: test message length, protocol-bounded uint16
+	bare := streamQuery(t, wantID, "collide.example.org.")[zdnsutil.DNSFramePrefixLen:]
+	if int(binary.BigEndian.Uint16(bare))+int(zdnsutil.DNSFramePrefixLen) != len(bare) {
+		t.Fatalf("harness sanity: ID %d + prefix must equal the bare length %d", binary.BigEndian.Uint16(bare), len(bare))
+	}
+
+	if _, err := client.Write(bare); err != nil {
+		t.Fatalf("write bare query: %v", err)
+	}
+	reply := readRawDatagram(t, client)
+	if got := binary.BigEndian.Uint16(reply); got != wantID {
+		t.Fatalf("reply leads with %d, want the bare message ID %d", got, wantID)
+	}
+	resp := new(dns.Msg)
+	resp.Data = make([]byte, zdnsutil.DNSFramePrefixLen, len(reply)+zdnsutil.DNSFramePrefixLen)
+	binary.BigEndian.PutUint16(resp.Data, uint16(len(reply))) //nolint:gosec // G115: DNS datagram — protocol-bounded uint16
+	resp.Data = append(resp.Data, reply...)
+	if err := resp.Unpack(); err != nil {
+		t.Fatalf("bare reply unpack failed: %v", err)
+	}
+	if q := resp.Question[0].Header().Name; q != "collide.example.org." {
+		t.Fatalf("reply question = %q, want collide.example.org. — the bare query was read as a frame", q)
+	}
+}
+
 // TestServeDatagrams_IdleTimeout pins the RFC 8094 §3.3 idle close: a silent
 // peer ends the loop, freeing its goroutine.
 func TestServeDatagrams_IdleTimeout(t *testing.T) {

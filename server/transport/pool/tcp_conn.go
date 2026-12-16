@@ -443,28 +443,16 @@ func (c *Conn) dispatchResponse(resp *dns.Msg) {
 // exit, resp.Data detached before release.
 func (c *Conn) deliverBare(bufPtr *[]byte, n int) {
 	b := *bufPtr
-	frame := zdnsutil.FrameDTLSRecord(b, n)
-	if frame == nil {
-		if log.IsDebug() {
-			log.Debugf("TCPPOOL: short record from %s (%d bytes)", c.addr, n)
-		}
-		clear(b[:dns.MsgPrefixSize+n])
-		bareBufPool.Put(bufPtr)
-		return
-	}
 	resp := msgpool.DefaultMessage.Get()
-	resp.Data = frame
-	if err := resp.Unpack(); err != nil {
+	if err := zdnsutil.UnpackDTLSRecord(resp, b, n); err != nil {
 		if log.IsDebug() {
-			log.Debugf("TCPPOOL: unpack from %s failed: %v", c.addr, err)
+			log.Debugf("TCPPOOL: record unpack from %s failed: %v", c.addr, err)
 		}
-		resp.Data = nil
 		msgpool.DefaultMessage.Put(resp)
 		clear(b[:dns.MsgPrefixSize+n])
 		bareBufPool.Put(bufPtr)
 		return
 	}
-	resp.Data = nil
 	clear(b[:dns.MsgPrefixSize+n])
 	bareBufPool.Put(bufPtr)
 	c.dispatchResponse(resp)

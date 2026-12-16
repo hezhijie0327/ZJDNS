@@ -2,11 +2,17 @@ package dnsutil
 
 import (
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"net"
 	"zjdns/internal/log"
 
 	"codeberg.org/miekg/dns"
 )
+
+// ErrShortDTLSRecord is UnpackDTLSRecord's verdict on a record payload too
+// short to carry a DNS message.
+var ErrShortDTLSRecord = errors.New("dtls record too short")
 
 // TruncateWire shrinks a packed DNS response wire to its header + question
 // section, setting the TC bit — the RFC 1035 §6.2 truncation used when a
@@ -102,14 +108,51 @@ func sealTruncation(data, truncated []byte) []byte {
 // frame, a bare payload gets the prefix prepended in place.  Returns nil
 // when the payload is too short to carry a DNS message.
 func FrameDTLSRecord(buf []byte, n int) []byte {
-	if n >= dns.MsgPrefixSize && int(binary.BigEndian.Uint16(buf[dns.MsgPrefixSize:dns.MsgPrefixSize+2]))+dns.MsgPrefixSize == n {
+	if framedDTLSPayload(buf, n) {
 		return buf[dns.MsgPrefixSize : dns.MsgPrefixSize+n]
 	}
 	if n < dns.MsgHeaderSize {
 		return nil
 	}
+	return frameBareDTLS(buf, n)
+}
+
+// framedDTLSPayload reports whether the payload read at buf[dns.MsgPrefixSize:]
+// carries its own RFC 1035 §4.2.2 length prefix.  It is a heuristic: a bare
+// DNS message whose ID equals its own length minus the prefix passes it too.
+func framedDTLSPayload(buf []byte, n int) bool {
+	return n >= dns.MsgPrefixSize && int(binary.BigEndian.Uint16(buf[dns.MsgPrefixSize:]))+dns.MsgPrefixSize == n
+}
+
+// frameBareDTLS prepends the fork-style length prefix to the bare payload in
+// place — buf[dns.MsgPrefixSize:] is the message and the reserved bytes in
+// front take its length.
+func frameBareDTLS(buf []byte, n int) []byte {
 	binary.BigEndian.PutUint16(buf[:dns.MsgPrefixSize], uint16(n)) //nolint:gosec // G115: message length, protocol-bounded
 	return buf[:dns.MsgPrefixSize+n]
+}
+
+// UnpackDTLSRecord frames one DTLS/DTLCP record payload — bare (RFC 8094
+// §3.3) or RFC 1035 §4.2.2 length-prefixed (a legacy peer) — read at
+// buf[dns.MsgPrefixSize:] with n bytes, and unpacks it into msg; Data is
+// detached again.  The frame test is a heuristic: a bare message whose ID
+// equals its own length minus the prefix passes it and never unpacks as a
+// frame, so a failed framed read is retried as bare — a dropped record cost
+// the client its whole query budget (1 query in 65536: the upstream client
+// does not retransmit).
+func UnpackDTLSRecord(msg *dns.Msg, buf []byte, n int) error {
+	frame := FrameDTLSRecord(buf, n)
+	if frame == nil {
+		return fmt.Errorf("%w: %d bytes", ErrShortDTLSRecord, n)
+	}
+	msg.Data = frame
+	err := msg.Unpack()
+	if err != nil && framedDTLSPayload(buf, n) && n >= dns.MsgHeaderSize {
+		msg.Data = frameBareDTLS(buf, n)
+		err = msg.Unpack()
+	}
+	msg.Data = nil
+	return err
 }
 
 // WriteDTLSFrame packs resp and writes it over a datagram-oriented secure

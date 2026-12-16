@@ -120,6 +120,13 @@ func ServeDatagrams(conn net.Conn, handler edns.DNSHandler, cfg *DatagramConfig)
 		// the 2-byte shift — zero alloc), and the reply mirrors the query.
 		framed := n >= int(zdnsutil.DNSFramePrefixLen) &&
 			int(binary.BigEndian.Uint16(buf))+int(zdnsutil.DNSFramePrefixLen) == n
+		frameBare := func() {
+			copy(buf[zdnsutil.DNSFramePrefixLen:], buf[:n])
+			//nolint:gosec // G115: DNS datagram — read length is bounded by the pooled buffer (SecureBufferSize)
+			binary.BigEndian.PutUint16(buf, uint16(n))
+			n += int(zdnsutil.DNSFramePrefixLen)
+			framed = false
+		}
 		if !framed {
 			if n+int(zdnsutil.DNSFramePrefixLen) > len(buf) {
 				if log.IsDebug() {
@@ -128,16 +135,24 @@ func ServeDatagrams(conn net.Conn, handler edns.DNSHandler, cfg *DatagramConfig)
 				pool.DefaultBuffer.Put(buf)
 				continue
 			}
-			copy(buf[zdnsutil.DNSFramePrefixLen:], buf[:n])
-			//nolint:gosec // G115: DNS datagram — read length is bounded by the pooled buffer (SecureBufferSize)
-			binary.BigEndian.PutUint16(buf, uint16(n))
-			n += int(zdnsutil.DNSFramePrefixLen)
+			frameBare()
 		}
 
 		query := pool.DefaultMessage.Get()
 		// Keep prefix + body together — the fork-style frame is what Unpack wants.
 		query.Data = buf[:n]
-		if err := query.Unpack(); err != nil {
+		err = query.Unpack()
+		// The prefix test is a heuristic: a bare query whose message ID equals
+		// its own length minus the prefix passes it, and its body never unpacks
+		// (1 query in 65536 — a full client budget per miss, since the RFC 8094
+		// client does not retransmit).  A failed framed read falls back to the
+		// bare reading; Unpack rebuilds every section, so the message is reused.
+		if err != nil && framed && n+int(zdnsutil.DNSFramePrefixLen) <= len(buf) {
+			frameBare()
+			query.Data = buf[:n]
+			err = query.Unpack()
+		}
+		if err != nil {
 			if log.IsDebug() {
 				log.Debugf("%s: %s unpack failed: %v", prefix, name, err)
 			}
