@@ -2,13 +2,17 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 	"zjdns/cache"
+	"zjdns/config"
 	"zjdns/edns"
 	"zjdns/internal/stats"
 	"zjdns/server/handler"
+	"zjdns/server/resolver"
+	"zjdns/server/resolver/dnssec"
 
 	"codeberg.org/miekg/dns"
 )
@@ -62,6 +66,53 @@ func TestStatsRecordLatencyResolution(t *testing.T) {
 	rec := records[0]
 	if rec.Elapsed < 2*time.Millisecond {
 		t.Fatalf("journalled elapsed = %v, want >= 2ms — the clock cannot resolve millisecond-scale queries", rec.Elapsed)
+	}
+}
+
+// TestStatsDNSSECClass pins the DNSSEC class of the journal: only a
+// validation verdict reads as bogus.  Resolution failures carry their EDE in
+// the same field — a lame delegation's No Reachable Authority, an upstream's
+// own code — and those are reachability problems, not DNSSEC.
+func TestStatsDNSSECClass(t *testing.T) {
+	for _, tc := range []struct {
+		label  string
+		result string
+		qr     *resolver.QueryResult
+		want   string
+	}{
+		{"validated", stats.ResultMiss, &resolver.QueryResult{Validated: true}, config.DNSSECStatusSecure},
+		{"unvalidated", stats.ResultMiss, &resolver.QueryResult{}, config.DNSSECStatusInsecure},
+		{"rrsigs missing", stats.ResultMiss, &resolver.QueryResult{DNSSECEDE: dns.ExtendedErrorRRSIGsMissing}, config.DNSSECStatusBogus},
+		{"validation limit", stats.ResultMiss, &resolver.QueryResult{DNSSECEDE: dnssec.EDEZJDNSValidationLimit}, config.DNSSECStatusInsecure},
+		{"lame delegation", stats.ResultError, &resolver.QueryResult{Err: errors.New("lame delegation"), DNSSECEDE: dns.ExtendedErrorNoReachableAuthority}, ""},
+		{"upstream network error", stats.ResultError, &resolver.QueryResult{Err: &resolver.DNSSECError{EDECode: dns.ExtendedErrorNetworkError}}, ""},
+		{"upstream bogus report", stats.ResultError, &resolver.QueryResult{Err: &resolver.DNSSECError{EDECode: dns.ExtendedErrorDNSBogus}}, config.DNSSECStatusBogus},
+		{"transport failure", stats.ResultError, &resolver.QueryResult{Err: errors.New("deadline exceeded")}, ""},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			store := &statsCaptureStore{}
+			m := (&Stats{store: store}).Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
+				qctx.Result = tc.result
+				qctx.ResolutionResult = tc.qr
+				if tc.qr.Err != nil {
+					return tc.qr.Err
+				}
+				qctx.Res = handler.BuildResponseMsg(qctx.Req)
+				return nil
+			}))
+
+			req := new(dns.Msg)
+			req.Question = []dns.RR{&dns.A{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET}}}
+			handler.NewHandler(m, context.Background()).ServeDNS(req, &edns.RequestMeta{})
+
+			records := store.captured()
+			if len(records) != 1 {
+				t.Fatalf("journalled %d records, want 1", len(records))
+			}
+			if records[0].DNSSECStatus != tc.want {
+				t.Fatalf("DNSSECStatus = %q, want %q", records[0].DNSSECStatus, tc.want)
+			}
+		})
 	}
 }
 

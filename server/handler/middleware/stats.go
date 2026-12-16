@@ -8,6 +8,7 @@ import (
 	"zjdns/internal/stats"
 	"zjdns/server/handler"
 	"zjdns/server/resolver"
+	"zjdns/server/resolver/dnssec"
 
 	"codeberg.org/miekg/dns"
 )
@@ -73,12 +74,13 @@ func (m *Stats) Wrap(next handler.QueryHandler) handler.QueryHandler {
 
 // dnssecStatusFor derives the journal's DNSSEC classification from a
 // successfully resolved result: secure when validated, bogus when the result
-// carries a DNSSEC EDE, insecure otherwise.
+// carries a DNSSEC validation verdict (dnssec.ValidationEDE), insecure
+// otherwise — provably unsigned, or no verdict reached at all.
 func dnssecStatusFor(qr *resolver.QueryResult) string {
 	switch {
 	case qr.Validated:
 		return config.DNSSECStatusSecure
-	case qr.DNSSECEDE != 0:
+	case dnssec.ValidationEDE(qr.DNSSECEDE):
 		return config.DNSSECStatusBogus
 	default:
 		return config.DNSSECStatusInsecure
@@ -86,13 +88,14 @@ func dnssecStatusFor(qr *resolver.QueryResult) string {
 }
 
 // dnssecBogusFor reports "bogus" when a failed resolution is a DNSSEC
-// failure (EDE on the result, or the error itself is a DNSSECError), ""
-// otherwise.
+// validation failure — a verdict EDE on the result, or a DNSSECError whose
+// code is one (the type also carries an upstream's non-DNSSEC EDE) — ""
+// otherwise: network failures are not validation verdicts.
 func dnssecBogusFor(qr *resolver.QueryResult) string {
-	if qr.DNSSECEDE != 0 {
+	if dnssec.ValidationEDE(qr.DNSSECEDE) {
 		return config.DNSSECStatusBogus
 	}
-	if _, ok := errors.AsType[*resolver.DNSSECError](qr.Err); ok {
+	if dnsErr, ok := errors.AsType[*resolver.DNSSECError](qr.Err); ok && dnssec.ValidationEDE(dnsErr.EDECode) {
 		return config.DNSSECStatusBogus
 	}
 	return ""

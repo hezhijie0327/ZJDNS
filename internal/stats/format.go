@@ -114,7 +114,7 @@ func (m *Journal) FormatLines(entryCount int64) []string {
 		out = append(out, s)
 	}
 
-	// DNSSEC — percentages relative to the DNSSEC-validated subset.
+	// DNSSEC — percentages relative to the DNSSEC classes (see FormatLines).
 	if s := formatStatsLine(
 		statsMetric{"secure", snap.Secure, dnssecR}, statsMetric{"insecure", snap.Insecure, dnssecIR},
 		statsMetric{"bogus", snap.Bogus, dnssecBR},

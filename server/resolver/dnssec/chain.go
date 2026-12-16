@@ -109,6 +109,32 @@ func ErrorToEDE(err error) uint16 {
 	}
 }
 
+// ValidationEDE reports whether an EDE info-code is a DNSSEC validation
+// verdict — a code ErrorToEDE produces that condemns the data.  The
+// validation-limit code is excluded: it says the validator gave up, not
+// that the data is bad.  Resolution failures carry their EDE in the same
+// QueryResult field (a lame delegation's No Reachable Authority, an
+// upstream's own code on a failed query), so "an EDE is set" is not
+// "validation failed" — the stats journal classifies bogus by this
+// predicate.
+func ValidationEDE(code uint16) bool {
+	switch code {
+	case
+		dns.ExtendedErrorUnsupportedDNSKEYAlgorithm,
+		dns.ExtendedErrorUnsupportedDSDigestType,
+		dns.ExtendedErrorDNSBogus,
+		dns.ExtendedErrorSignatureExpired,
+		dns.ExtendedErrorSignatureNotYetValid,
+		dns.ExtendedErrorDNSKEYMissing,
+		dns.ExtendedErrorRRSIGsMissing,
+		dns.ExtendedErrorNoZoneKeyBitSet,
+		dns.ExtendedErrorNSECMissing,
+		dns.ExtendedErrorUnsupportedNSEC3IterValue:
+		return true
+	}
+	return false
+}
+
 // ValidateResponse validates a complete DNS response message from a forwarding
 // upstream against the loaded root trust anchors by resolving auxiliary DS and
 // DNSKEY records via lookup.
