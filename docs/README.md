@@ -12,6 +12,8 @@ the table below as needed.
 | [deps-sync.md](deps-sync.md) | Dependency upstream sync inspection: weekly pin-vs-HEAD check procedure, four-tier change classification, inspection records | Before the weekly dependency inspection |
 | [debug/debug.md](debug/debug.md) | Test configs and E2E guide: loopback all-protocol, defense scenarios, DNSSEC, external tool interop | Before running any manual test |
 | [debug/pprof-dual.sh](debug/pprof-dual.sh) | Dual-end load test & pprof capture script (ZJDNS client ↔ server full chain) | Post-audit-fix leak re-verification |
+| [debug/guard-ab.sh](debug/guard-ab.sh) | Guard A/B walk: one Linux binary, defense pipeline vs no defense, over the domain list (native Linux or WSL) | Verifying the defense pipeline on an injected network |
+| [debug/guard-ab-trace.sh](debug/guard-ab-trace.sh) | Per-domain event trace out of a guard instance's debug log | Root-causing a failure from a `guard-ab.sh` run |
 | [benchmark/benchmark.md](benchmark/benchmark.md) | Go benchmark + external tool (dnsperf/DNSCrypt-proxy) E2E guide | Performance regression detection |
 | [benchmark/loadtest.md](benchmark/loadtest.md) | benchclient direct-connect single-end all-protocol load test + pprof analysis | Protocol-stack egress load test |
 | [benchmark/benchmark-baseline.txt](benchmark/benchmark-baseline.txt) | `go test -bench` unit/integration baseline (with `-benchmem`) | Refreshing/comparing baselines |
