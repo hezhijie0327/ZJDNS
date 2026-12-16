@@ -235,6 +235,11 @@ func allRootAddrs() []string {
 // TypeA/TypeAAAA entries. Triggers background refresh when the cached entry
 // is expired or within the prefetch window (matching regular A/AAAA).
 //
+// Only addresses of a family this host can reach are returned: a name whose
+// cache holds the other family alone reads as a miss, so the caller resolves
+// the usable family instead of treating the name as addressed and then losing
+// every address at the query-time family filter.
+//
 // If refreshEntry is non-nil, it is called before the latency probe to
 // refresh the cache entries themselves (e.g. root hints re-write).
 func (r *Recursive) lookupNSAddrsFromCache(nsName string, refreshEntry func()) []string {
@@ -296,6 +301,10 @@ func (r *Recursive) lookupNSAddrsFromCache(nsName string, refreshEntry func()) [
 			go func() { defer zdnsutil.HandlePanic("NS addr probe"); probe.ProbeNSAddrs(r.ctx, r.cache, addrs) }()
 		}
 	}
+
+	// Filtered before the memo so a single-family host pays the per-address
+	// parse once per memo TTL, not per lookup.
+	addrs = filterByFamily(addrs, r.addressFamily)
 
 	if r.nsAddrFmt != nil && len(addrs) > 0 {
 		r.nsAddrFmt.Set(zdnsutil.Canonical(dnsutil.Fqdn(nsName)), &nsAddrFmtEntry{ts: log.NowUnix(), addrs: addrs})

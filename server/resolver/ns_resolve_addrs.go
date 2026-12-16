@@ -28,7 +28,12 @@ func (r *Recursive) resolveNSAddressesConcurrent(ctx context.Context, nsRecords 
 	// queryNameserversConcurrent (slow NS names held the slots while fast
 	// ones queued behind the launch loop).
 
-	resolveCtx, resolveCancel := withEarlierTimeout(ctx, config.DefaultRecursiveQueryTimeout)
+	// A real cancel is required: the ≥2-names early exit below cancels the
+	// stragglers through it, and withEarlierTimeout hands back a no-op
+	// whenever the parent deadline already bounds the fan-out (always, under
+	// the walk's nested budgets) — the exit then cancelled nothing and every
+	// name's walks ran to their flight budget.
+	resolveCtx, resolveCancel := context.WithTimeout(ctx, config.DefaultRecursiveQueryTimeout)
 	defer resolveCancel()
 
 	g, queryCtx := errgroup.WithContext(resolveCtx)
@@ -94,8 +99,8 @@ func (r *Recursive) resolveNSAddressesConcurrent(ctx context.Context, nsRecords 
 			// once enough names have addresses.
 			//
 			// nameAddressed counts the NS name toward nsNamesDone exactly
-			// once — on the first family that yields addresses (guarded by
-			// allMu, shared with the cache-hit path above).
+			// once — on the first usable family that yields addresses
+			// (guarded by allMu, shared with the cache-hit path above).
 			var nameAddressed bool
 			contribute := func(qtype uint16, addrs []string, records []dns.RR) {
 				// Cache the family's records so future queries hit warm
@@ -120,7 +125,7 @@ func (r *Recursive) resolveNSAddressesConcurrent(ctx context.Context, nsRecords 
 				}
 				allMu.Lock()
 				allAddresses = append(allAddresses, addrs...)
-				if !nameAddressed {
+				if !nameAddressed && usableNSFamily(qtype, r.addressFamily) {
 					nameAddressed = true
 					nsNamesDone++
 				}

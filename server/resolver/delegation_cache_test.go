@@ -438,17 +438,41 @@ func TestCleanupDelegations(t *testing.T) {
 // partial hit returns the stored snapshot (the walk needs every address the
 // delegation recorded, not only the warm NS names); a cold cache returns the
 // snapshot; a delegation without a snapshot keeps the partial cache
-// addresses.
+// addresses.  A v6-only cache hit reads as no hit on an IPv4-only host.
 func TestResolveDelegationAddrsCacheCoverage(t *testing.T) {
 	aRec := func(name, ip string) dns.RR {
 		return &dns.A{Hdr: dns.Header{Name: name, Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr(ip)}
 	}
+	aaaaRec := func(name, ip string) dns.RR {
+		return &dns.AAAA{Hdr: dns.Header{Name: name, Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr(ip)}
+	}
 	cases := []struct {
 		desc     string
 		warm     map[string]string // NS name → cached A address
+		warm6    map[string]string // NS name → cached AAAA address
+		family   string
 		snapshot []string
 		want     []string
 	}{
+		{
+			desc:   "v6-only full hit on an IPv4-only host without a snapshot is empty",
+			warm6:  map[string]string{"ns1.example.com.": "2001:db8::1", "ns2.example.com.": "2001:db8::2"},
+			family: "ipv4",
+			want:   nil,
+		},
+		{
+			desc:     "v6-only hit on an IPv4-only host falls back to the snapshot",
+			warm6:    map[string]string{"ns1.example.com.": "2001:db8::1", "ns2.example.com.": "2001:db8::2"},
+			family:   "ipv4",
+			snapshot: []string{"192.0.2.1:53", "192.0.2.2:53"},
+			want:     []string{"192.0.2.1:53", "192.0.2.2:53"},
+		},
+		{
+			desc:   "v6-only full hit on a dual-stack host returns the cache addresses",
+			warm6:  map[string]string{"ns1.example.com.": "2001:db8::1", "ns2.example.com.": "2001:db8::2"},
+			family: "dual",
+			want:   []string{"[2001:db8::1]:53", "[2001:db8::2]:53"},
+		},
 		{
 			desc:     "full hit returns the cache addresses",
 			warm:     map[string]string{"ns1.example.com.": "192.0.2.1", "ns2.example.com.": "192.0.2.2"},
@@ -478,7 +502,10 @@ func TestResolveDelegationAddrsCacheCoverage(t *testing.T) {
 			for name, ip := range c.warm {
 				store.Set(name, dns.TypeA, dns.ClassINET, nil, []dns.RR{aRec(name, ip)}, nil, nil, false, 0)
 			}
-			r := &Recursive{cache: store}
+			for name, ip := range c.warm6 {
+				store.Set(name, dns.TypeAAAA, dns.ClassINET, nil, []dns.RR{aaaaRec(name, ip)}, nil, nil, false, 0)
+			}
+			r := &Recursive{cache: store, addressFamily: c.family}
 			rec := &delegationEntry{
 				zone:    "example.com.",
 				nsNames: []string{"ns1.example.com.", "ns2.example.com."},

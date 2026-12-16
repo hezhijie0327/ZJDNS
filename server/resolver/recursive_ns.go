@@ -121,7 +121,10 @@ func (r *Recursive) resolveNextNameservers(
 	uncovered := make([]*dns.NS, 0, len(bestNSRecords))
 	for _, ns := range bestNSRecords {
 		nsName := dnsutil.Fqdn(ns.Ns)
-		if cachedNSNames[nsName] || len(result.glue[nsName]) > 0 {
+		// Addressed means in a family this host can reach — v6-only glue on
+		// an IPv4-only host leaves the name to resolve its A walk.
+		glueAddrs := filterByFamily(addrsFromRRs(result.glue[nsName]), r.addressFamily)
+		if cachedNSNames[nsName] || len(glueAddrs) > 0 {
 			continue
 		}
 		if zone != "" && zone != "." && dnsutil.IsBelow(zone, nsName) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -188,6 +189,41 @@ func TestResolveNextNameservers_UsesInBailiwickGlue(t *testing.T) {
 	}
 	if res.source != "glue" {
 		t.Fatalf("expected source=glue, got %q", res.source)
+	}
+}
+
+// TestResolveNextNameservers_IgnoresNonUsableFamilyCache pins the
+// address-family contract on the walk's NS-name path: an AAAA-only cache entry
+// must not read as the name being addressed on an IPv4-only host — the walk
+// then carried v6 addresses to the query-time filter and lost every one of
+// them (IPv4-only makerworld.com.cn fast SERVFAIL, 2026-12).  The name falls
+// through as uncovered; the in-bailiwick guard skips it, so the decision is
+// observable without a network.  A dual-stack host keeps the addresses.
+func TestResolveNextNameservers_IgnoresNonUsableFamilyCache(t *testing.T) {
+	nsRecords := []*dns.NS{
+		{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET}, Ns: "ns1.example.com."},
+	}
+	cases := []struct {
+		family string
+		want   []string
+	}{
+		{family: "ipv4", want: nil},
+		{family: "ipv6", want: []string{"[2001:db8::1]:53"}},
+		{family: "dual", want: []string{"[2001:db8::1]:53"}},
+	}
+	for _, c := range cases {
+		t.Run(c.family, func(t *testing.T) {
+			r := newTestRecursive()
+			r.cache = cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+			r.addressFamily = c.family
+			r.cache.Set("ns1.example.com.", dns.TypeAAAA, dns.ClassINET, nil,
+				[]dns.RR{aaaaRec("ns1.example.com", "2001:db8::1")}, nil, nil, false, 0)
+
+			res := r.resolveNextNameservers(t.Context(), nsRecords, &dns.Msg{}, "www.example.com.", "com.", 0, false)
+			if !slices.Equal(res.addrs, c.want) {
+				t.Fatalf("addrs = %v, want %v", res.addrs, c.want)
+			}
+		})
 	}
 }
 

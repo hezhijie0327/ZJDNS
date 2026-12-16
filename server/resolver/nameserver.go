@@ -53,6 +53,21 @@ func familyFiltered(host string, keepV4, keepV6 bool) bool {
 	}
 }
 
+// usableNSFamily reports whether addresses of qtype can serve this host.  A
+// single-family deployment drops the other family at query time, so its
+// addresses must not count an NS name toward the fan-out's early exit — the
+// early cancel would abort the sibling walk still fetching the usable family.
+func usableNSFamily(qtype uint16, family string) bool {
+	switch family {
+	case "ipv4":
+		return qtype == dns.TypeA
+	case "ipv6":
+		return qtype == dns.TypeAAAA
+	default:
+		return true
+	}
+}
+
 // responseEchoesQuestion verifies that a response echoes the query's question
 // section (RFC 5452 §9.1).  Without this check, an on-path attacker could
 // replay a captured signed response for ANY name in the same zone: the DNSSEC
