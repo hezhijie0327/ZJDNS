@@ -7,6 +7,7 @@ import (
 	"time"
 	"zjdns/config"
 	"zjdns/edns"
+	"zjdns/internal/stats"
 	"zjdns/server/handler"
 	"zjdns/server/resolver"
 
@@ -135,5 +136,35 @@ func TestResolution_CDLeaderNeverSharesCDZeroLeaderResult(t *testing.T) {
 	}
 	if follower.Err != nil || len(follower.Answer) != 1 {
 		t.Fatalf("CD=1 follower shared the CD=0 leader's failure: %+v — RFC 4035 §5.5 wants the full response", follower)
+	}
+}
+
+// TestResolution_RefusesUnansweredNonINClass pins the terminal's class gate:
+// CHAOS is served by zone rules alone (the introspection endpoints and
+// operator data).  A CH query no rule answered has nothing upstream that
+// could answer it for this server — forwarding it leaked the query and came
+// back an upstream-dependent SERVFAIL.
+func TestResolution_RefusesUnansweredNonINClass(t *testing.T) {
+	res := &cdFakeResolver{started: make(chan struct{}), release: make(chan struct{})}
+	close(res.release)
+	h := resolutionHandler(res)
+
+	req := new(dns.Msg)
+	req.Question = []dns.RR{&dns.TXT{Hdr: dns.Header{Name: "no-such-endpoint.zjdns.", Class: dns.ClassCHAOS}}}
+	qctx := initQuestion(&handler.QueryContext{Req: req})
+	if err := h.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatalf("ServeDNS: %v", err)
+	}
+	if n := res.entered.Load(); n != 0 {
+		t.Fatalf("resolver entered %d time(s), want 0 — a CH query must not be forwarded", n)
+	}
+	if qctx.Res == nil || qctx.Res.Rcode != dns.RcodeRefused {
+		t.Fatalf("response = %v, want REFUSED", qctx.Res)
+	}
+	if qctx.EDE == nil || qctx.EDE.InfoCode != dns.ExtendedErrorProhibited {
+		t.Fatalf("EDE = %v, want Prohibited (RFC 8914 §4.19)", qctx.EDE)
+	}
+	if qctx.Result != stats.ResultRejected {
+		t.Fatalf("Result = %q, want %q", qctx.Result, stats.ResultRejected)
 	}
 }

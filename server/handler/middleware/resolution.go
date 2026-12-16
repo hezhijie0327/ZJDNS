@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"zjdns/internal/log"
+	"zjdns/internal/stats"
 	"zjdns/server/handler"
 	"zjdns/server/resolver"
 
@@ -39,6 +40,25 @@ func (m *Resolution) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		qname := qctx.Qname
 		qtype := qctx.Qtype
 		qclass := qctx.Qclass
+
+		// CHAOS is served by zone rules alone (the introspection endpoints
+		// and operator data): a query reaching this terminal in that class
+		// was answered by none, and no upstream answers it for this server —
+		// forwarding it leaked the query and came back an upstream-dependent
+		// SERVFAIL.  REFUSED with EDE 18 Prohibited (RFC 8914 §4.19), the
+		// ACL's vocabulary.
+		if qclass != dns.ClassINET {
+			if log.IsDebug() {
+				log.Debugf("QUERY: refusing unanswered class %d query for %s — only zone rules serve it", qclass, qname)
+			}
+			msg := handler.BuildResponseMsg(qctx.Req)
+			msg.Rcode = dns.RcodeRefused
+			qctx.EDE = &dns.EDE{InfoCode: dns.ExtendedErrorProhibited, ExtraText: "only zone rules are served in this class"}
+			qctx.Result = stats.ResultRejected
+			qctx.Res = msg
+			return nil
+		}
+
 		ecsOpt := qctx.ECSOpt
 		// RFC 4035 §5.5: the client's CD bit rides into resolution on the
 		// question — with dnssec_enforce on, CD=1 must receive the full
