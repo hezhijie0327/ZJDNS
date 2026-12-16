@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"strings"
+	zdnsutil "zjdns/internal/dnsutil"
 
 	"codeberg.org/miekg/dns"
 )
@@ -84,10 +85,14 @@ func addChaosRecord(cfg *ServerConfig) {
 	}
 }
 
-// hasZoneRule reports whether a zone rule with the given name already exists.
+// hasZoneRule reports whether a zone rule with the given name already
+// exists.  Names compare canonically — case-folded, trailing dot optional —
+// the way the zone evaluator matches them: an operator rule spelled
+// "zjdns.stats" is the same rule as the built-in "ZJDNS.stats.".
 func hasZoneRule(cfg *ServerConfig, name string) bool {
+	name = zdnsutil.Canonical(name)
 	for i := range cfg.Zone {
-		if strings.EqualFold(cfg.Zone[i].Name, name) {
+		if zdnsutil.Canonical(cfg.Zone[i].Name) == name {
 			return true
 		}
 	}
