@@ -401,11 +401,18 @@ func isASCII(s string) bool {
 
 func stripAndValidatePort(s string) (string, error) {
 	host, port := splitOptionalPort(s)
+	if strings.HasSuffix(s, ":") {
+		return "", errors.New("stamp: empty port")
+	}
+	// A DNS name carries no colon (draft-denis-dns-stamps §5.3.2) — only an
+	// IPv6 literal does, and only inside its brackets.  An unbracketed one is
+	// ambiguous with the host:port separator: splitOptionalPort reads "::1:53"
+	// as one bare literal, so a port appended to such a name is lost.
+	if !strings.HasPrefix(host, "[") && strings.Contains(host, ":") {
+		return "", fmt.Errorf("%w: %q — bracket an IPv6 literal", ErrInvalidHostname, s)
+	}
 	if port == "" {
-		if strings.HasSuffix(s, ":") {
-			return "", errors.New("stamp: empty port")
-		}
-		return s, nil
+		return host, nil
 	}
 	if _, err := parsePort(port); err != nil {
 		return "", errors.New("stamp: port range")

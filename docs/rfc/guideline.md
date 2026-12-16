@@ -2023,7 +2023,7 @@ BinaryStamp = [protocol:1][props:8][addr_len:1][addr:N][hashes...][path...]
 ### 我们的实现
 
 - `internal/stamp/parse.go`：全部 8 种协议解析；`stamp.go` `ParseRelayTarget` 解析两段式 `sdns://<relay>/<target>`
-- **主机名校验**（§5.3.2，`asciiHostname`）：UTF-8、无控制字符与空格、无 URL 分隔符（`/ \ ? # @ % [ ]`——方括号只许包裹 IPv6 字面量）；非 ASCII 名经 `idna.Lookup.ToASCII` 转 A-label（§5.4）后存入。provider name 可带端口（DoT/DoQ 的非默认端口就写在主机名里，§4.3.2），`Hostname()` 取出去端口、去方括号的形式——证书校验只认这一种
+- **主机名校验**（§5.3.2，`stripAndValidatePort` + `asciiHostname`）：UTF-8、无控制字符与空格、无 URL 分隔符（`/ \ ? # @ % [ ]`——方括号只许包裹 IPv6 字面量）；DNS 名里没有冒号——去掉可选端口后，未加方括号的主机名不得含冒号（`dot.example.com:8533:1`、裸 IPv6 `::1` 一律拒绝：拆端口时 `::1:53` 会被当成一个裸字面量，搬上去的端口就此丢失）。非 ASCII 名经 `idna.Lookup.ToASCII` 转 A-label（§5.4）后存入。provider name 可带端口（DoT/DoQ 的非默认端口就写在主机名里，§4.3.2），`Hostname()` 取出去端口、去方括号的形式——证书校验只认这一种
 - **地址规范化**（`canonicalIPField` / `normaliseStampAddr`）：先分 host:port 再规范化——端口十进制无前导零、IPv6 加方括号；`[[::1]]:53` 一类的嵌套括号被拒绝，不会写进拨号地址
 - **定长字段**：证书哈希恰 32 字节（§6.2.1），DNSCrypt 公钥恰 32 字节（§4.2.3）；bootstrap IP 逐个校验；既无地址又无主机名的安全 stamp、尾随字节一律拒绝
 - **一个推导点**（`UpstreamAddr()`）：DoH → `https://` URL，ODoH target → target URL，DoT/DoQ → `ServerAddr()`（拨 stamp 地址，stamp 未带地址时落到主机名），其余 → 地址。配置加载器（`config.resolveStamp`）与 CLI 解码器共用这一个函数，两边不可能给出不同的上游地址

@@ -47,6 +47,8 @@ func TestParseHostnameRules(t *testing.T) {
 		{"fragment", "dot.example.com#x", ""},
 		{"percent", "dot%2eexample.com", ""},
 		{"unbracketed ipv6", "[::1", ""},
+		{"bare ipv6 literal", "::1", ""},
+		{"colon in name", "dot.example.com:8533:1", ""},
 		{"bracketed non-ip", "[dot.example.com]", ""},
 		{"port zero", "dot.example.com:0", ""},
 		{"port range", "dot.example.com:65536", ""},
