@@ -259,10 +259,18 @@ func (r *Recursive) maybeRefreshDelegation(e *delegationEntry) {
 // is cold.
 func (r *Recursive) resolveDelegationAddrs(record *delegationEntry) []string {
 	var addrs []string
+	covered := 0
 	for _, nsName := range record.nsNames {
-		addrs = append(addrs, r.lookupNSAddrsFromCache(nsName, nil)...)
+		cached := r.lookupNSAddrsFromCache(nsName, nil)
+		if len(cached) > 0 {
+			covered++
+			addrs = append(addrs, cached...)
+		}
 	}
-	if len(addrs) > 0 {
+	// A partial cache hit must not shadow the stored snapshot: the walk
+	// needs every address the delegation recorded, not only the NS names
+	// that happen to be warm in the cache.
+	if (len(record.nsNames) > 0 && covered == len(record.nsNames)) || len(record.addrs) == 0 {
 		return addrs
 	}
 	return record.addrs

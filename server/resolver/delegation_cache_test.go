@@ -2,10 +2,13 @@ package resolver
 
 import (
 	"context"
+	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"zjdns/cache"
 	"zjdns/config"
 	"zjdns/internal/lrumap"
 	"zjdns/internal/statestore"
@@ -427,5 +430,64 @@ func TestCleanupDelegations(t *testing.T) {
 	r.CleanupDelegations()
 	if r.delegations.Len() != 0 {
 		t.Error("expired delegation should be physically removed")
+	}
+}
+
+// TestResolveDelegationAddrsCacheCoverage pins the cache/snapshot contract:
+// a full NS-name cache hit returns the latency-sorted cache addresses; a
+// partial hit returns the stored snapshot (the walk needs every address the
+// delegation recorded, not only the warm NS names); a cold cache returns the
+// snapshot; a delegation without a snapshot keeps the partial cache
+// addresses.
+func TestResolveDelegationAddrsCacheCoverage(t *testing.T) {
+	aRec := func(name, ip string) dns.RR {
+		return &dns.A{Hdr: dns.Header{Name: name, Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr(ip)}
+	}
+	cases := []struct {
+		desc     string
+		warm     map[string]string // NS name → cached A address
+		snapshot []string
+		want     []string
+	}{
+		{
+			desc:     "full hit returns the cache addresses",
+			warm:     map[string]string{"ns1.example.com.": "192.0.2.1", "ns2.example.com.": "192.0.2.2"},
+			snapshot: []string{"192.0.2.1:53", "192.0.2.2:53"},
+			want:     []string{"192.0.2.1:53", "192.0.2.2:53"},
+		},
+		{
+			desc:     "partial hit returns the snapshot",
+			warm:     map[string]string{"ns1.example.com.": "192.0.2.1"},
+			snapshot: []string{"192.0.2.1:53", "192.0.2.2:53"},
+			want:     []string{"192.0.2.1:53", "192.0.2.2:53"},
+		},
+		{
+			desc:     "cold cache returns the snapshot",
+			snapshot: []string{"192.0.2.1:53", "192.0.2.2:53"},
+			want:     []string{"192.0.2.1:53", "192.0.2.2:53"},
+		},
+		{
+			desc: "no snapshot keeps the partial cache addresses",
+			warm: map[string]string{"ns1.example.com.": "192.0.2.1"},
+			want: []string{"192.0.2.1:53"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.desc, func(t *testing.T) {
+			store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+			for name, ip := range c.warm {
+				store.Set(name, dns.TypeA, dns.ClassINET, nil, []dns.RR{aRec(name, ip)}, nil, nil, false, 0)
+			}
+			r := &Recursive{cache: store}
+			rec := &delegationEntry{
+				zone:    "example.com.",
+				nsNames: []string{"ns1.example.com.", "ns2.example.com."},
+				addrs:   c.snapshot,
+			}
+			got := r.resolveDelegationAddrs(rec)
+			if !slices.Equal(got, c.want) {
+				t.Fatalf("resolveDelegationAddrs = %v, want %v", got, c.want)
+			}
+		})
 	}
 }

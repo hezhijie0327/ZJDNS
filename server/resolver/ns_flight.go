@@ -35,8 +35,9 @@ type nsAddrFlightResult struct {
 // referring to each other) that wedge until the leader's own ctx expires.
 // The nested WithTimeout composes — the flight ends at whichever deadline
 // is earlier, so the leader still respects a shorter caller budget while
-// never running longer than 1s regardless of who started the flight.  The
-// result still populates the NS-address cache for later queries.
+// never running longer than DefaultNSAddrFlightTimeout regardless of who
+// started the flight.  The result still populates the NS-address cache for
+// later queries.
 //
 // Cross-name cycles (A's NS addresses need B's walk and vice versa) degrade
 // into bounded waits: the nested join becomes a follower, its level ctx
@@ -67,7 +68,7 @@ func (r *Recursive) resolveNSAddrFlight(ctx context.Context, nsName string, qtyp
 // response to addresses + answer records.  It starts on UDP regardless of
 // whether the parent walk switched to TCP: an out-of-bailiwick NS hostname
 // (e.g. googles/aws/twtrdns infrastructure) is an unrelated zone whose 3-hop
-// TCP+splitguard walk otherwise exceeds the 1s DefaultNSAddrFlightTimeout.
+// TCP+splitguard walk otherwise exceeds the DefaultNSAddrFlightTimeout.
 // If the NS hostname itself is poisoned, depth>0 disables QNAME minimisation
 // so poisonguard's root/TLD detector catches it and upgrades this walk to TCP.
 func (r *Recursive) nsAddrWalk(ctx context.Context, nsName string, qtype uint16, depth int, _ bool) nsAddrFlightResult {

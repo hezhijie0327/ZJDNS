@@ -114,7 +114,13 @@ const (
 	// hwclouds-dns.net/.com) that wedge until the leader's own ctx expires.
 	// Composes with the caller's budget (whichever deadline is earlier) so a
 	// shorter caller budget still cuts the flight.
-	DefaultNSAddrFlightTimeout = 1 * time.Second
+	//
+	// 2s covers a legitimate out-of-bailiwick NS walk (a TLD referral plus
+	// the authoritative answer — two RTTs at a 300ms RTT) under the defense
+	// pipeline's collect window and TCP upgrade, which a 1s budget cut; the
+	// bound still ends the cross-zone cycles above at 2s instead of the
+	// caller's deadline.
+	DefaultNSAddrFlightTimeout = 2 * time.Second
 
 	// Recursive fan-out batching: race the latency-ranked first batch
 	// immediately, widen to all authorities after the delay; widening is
