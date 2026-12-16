@@ -602,11 +602,13 @@ client queries) and logs a Warn when the NOERROR answer carries no RRSIG:
 # /tmp/enforce-forward.json: upstream 223.5.5.5:53 with dnssec_enforce
 /tmp/zjdns -config /tmp/enforce-forward.json &
 # Expected: SECURITY: upstream 223.5.5.5:53 answered . DNSKEY without an RRSIG —
-#           it strips DNSSEC records; dnssec_enforce will fail closed with EDE 10 ...
+#           it strips DNSSEC records; dnssec_enforce will fail closed for signed names ...
 # 8.8.8.8 / Quad9 DNSCrypt preserve RRSIGs → no warning.
 
 dig @127.0.0.1 -p 15357 www.dnssec-failed.org A +dnssec
-# Expected: SERVFAIL + EDE 10 whose extra text names the stripping upstream.
+# Expected: SERVFAIL + a DNSSEC EDE whose extra text names the stripping upstream —
+#           EDE 12 (NSEC Missing) for a host name under the signed zone,
+#           EDE 10 (RRSIGs Missing) at a zone apex.
 ```
 
 The probe rides the normal transport dispatch, so DoH/DoH3/DoT/DoQ/
@@ -1532,14 +1534,18 @@ dig @127.0.0.1 -p 15353 zhijie-online.mail.protection.outlook.com A +short
 dig @127.0.0.1 -p 15353 home.console.aliyun.com A
 
 # Stats
-dig @127.0.0.1 -p 15353 zjdns.whoami CH TXT +short        # client source IP (a8f15d4)
+dig @127.0.0.1 -p 15353 zjdns.whoami CH TXT +short        # client source IP
 dig @127.0.0.1 -p 15353 zjdns.stats CH TXT +short
 dig @127.0.0.1 -p 15353 zjdns.stats.rcode CH TXT +short
-dig @127.0.0.1 -p 15353 zjdns.stats.clear CH TXT +short
-dig @127.0.0.1 -p 15353 zjdns.cache.clear CH TXT +short
-dig @127.0.0.1 -p 15353 zjdns.latency.clear CH TXT +short
-dig @127.0.0.1 -p 15353 zjdns.querylog.clear CH TXT +short
-dig @127.0.0.1 -p 15353 zjdns.dnscrypt.clear CH TXT +short
+dig @127.0.0.1 -p 15353 zjdns.stats.clear CH TXT +short   # "cleared=<recorded queries>"
+dig @127.0.0.1 -p 15353 zjdns.cache.clear CH TXT +short   # "cleared=<cache entries>"
+dig @127.0.0.1 -p 15353 zjdns.latency.clear CH TXT +short # "cleared=<latency entries>"
+dig @127.0.0.1 -p 15353 zjdns.querylog.clear CH TXT +short # "cleared=<journal counters>"
+dig @127.0.0.1 -p 15353 zjdns.dnscrypt.clear CH TXT +short # "reset=1", or "error=dnscrypt server not enabled"
+
+# A CH-class query no zone rule answers is REFUSED with EDE 18 (Prohibited) —
+# CHAOS is served by zone rules alone and never forwarded upstream
+dig @127.0.0.1 -p 15353 no-such-endpoint.zjdns CH TXT +short
 
 # DNSCrypt cert-window persistence lives in the unified state file's dnscrypt
 # namespace, written only when features.state_file is set (server/protocol/dnscrypt/persist.go);
@@ -1549,35 +1555,61 @@ dig @127.0.0.1 -p 15353 zjdns.dnscrypt.clear CH TXT +short
 
 ## Query Stats & Debug
 
-Query statistics (`query_stats`) and the query log (`query_log`) are pure in-memory implementations (`internal/stats/journal.go`, recorded centrally by the Stats middleware): atomic counters + a per-RCODE top-N domain journal, reset to zero on restart. The entire server has no SQLite — cache/latency/delegations (lrumap) and rules (snapshots) are all in memory; there is one kind of persistence: the unified multi-namespace state file (enabled by configuring `features.state_file`; `internal/statestore` over the `internal/spillfile` append-log: spill on eviction, promotion on miss, flush on shutdown, periodic single-pass compaction; one namespace each for cache entries, latency, delegation snapshots and the DNSCrypt identity).
+Query statistics and the per-RCODE domain journal are pure in-memory implementations (`internal/stats`): atomic counters plus a bounded top-N journal, recorded once per query by the Stats middleware and reset to zero on restart. The entire server has no SQLite — cache/latency/delegations (lrumap) and rules (snapshots) are all in memory; there is one kind of persistence: the unified multi-namespace state file (enabled by configuring `features.state_file`; `internal/statestore` over the `internal/spillfile` append-log: spill on eviction, promotion on miss, flush on shutdown, periodic single-pass compaction; one namespace each for cache entries, latency, delegation snapshots and the DNSCrypt identity).
 
 ```bash
 # Real-time stats (aggregate counters)
 dig @127.0.0.1 -p 15353 zjdns.stats CH TXT +short
 # Example output:
-# "entries=4 total=6 avg=0.0ms"
+# "entries=4 total=6 avg=12.7ms p50<=1ms p99<=100ms uptime=132s"
 # "hit=2(33.3%) miss=4(66.7%)"
+# "noerror=5(83.3%) nxdomain=1(16.7%)"
+# "udp=6(100.0%)"
+# "secure=3(50.0%) insecure=1(16.7%) bogus=2(33.3%)"
 
 # Per-RCODE top-N domains (NXDOMAIN/SERVFAIL troubleshooting)
 dig @127.0.0.1 -p 15353 zjdns.stats.rcode CH TXT +short
-# Example output:
-# "top-rcode0: www.baidu.com.=1 www.qq.com.=1 ..."
-# "top-rcode3: nonexistent.example.com.=3"
+# Example output (RFC 1035 §4.1.1 mnemonics as labels):
+# "noerror: example.com.=2 zjdns.stats.=1 ..."
+# "nxdomain: nonexistent.example.com.=3"
+# "servfail: dead.example.=5"
 
-# Reset counters / clear the journal (CHAOS control endpoints, loopback addresses only)
-dig @127.0.0.1 -p 15353 zjdns.stats.clear CH TXT +short
-dig @127.0.0.1 -p 15353 zjdns.querylog.clear CH TXT +short
+# Clear endpoints (loopback addresses only) — each answers with what it dropped
+dig @127.0.0.1 -p 15353 zjdns.cache.clear CH TXT +short    # "cleared=<cache entries>"
+dig @127.0.0.1 -p 15353 zjdns.stats.clear CH TXT +short    # "cleared=<recorded queries>"
+dig @127.0.0.1 -p 15353 zjdns.querylog.clear CH TXT +short # "cleared=<journal counters>"
+dig @127.0.0.1 -p 15353 zjdns.latency.clear CH TXT +short  # "cleared=<latency entries>"
 ```
 
-The entire server has **no database and no SQL tooling** — hot data lives in memory (`lrumap` cache/latency/delegations + `statsjournal` statistics + snapshot rules); when `features.state_file` is configured, cache/latency/delegations get disk spill tiers as namespaces of the one unified state file (`internal/statestore`). All routine troubleshooting is done through `zjdns.stats`.
+Line semantics of `zjdns.stats` (zero-count entries are omitted):
+
+| Line | Meaning |
+|------|---------|
+| `entries=` | Cache entries in the memory tier |
+| `total=` | Journaled queries; every partition below sums to it |
+| `avg=`, `p50<=`, `p99<=` | Mean elapsed time; the upper bound of the histogram bucket holding the rank (no interpolation; `>5s` when it lands in the overflow bucket) |
+| `uptime=` | Seconds since start |
+| Results | `hit` / `miss` / `stale` / `zone` / `any` / `acl` / `special` / `rejected` / `blocked` / `badcookie` / `error` / `other` — the outcome the deciding middleware set |
+| RCODEs | RFC 1035 mnemonics `noerror` … `refused`; extended RCODEs fold into `other` |
+| Protocols | The listener protocol (`udp` … `odoh-tlcp`); an unrecognised label folds into `other` |
+| DNSSEC | `secure` = locally validated; `bogus` = a DNSSEC validation verdict (EDE 10, 12, …); `insecure` = no verdict — a provably unsigned delegation, or none reached (validation disabled, not applicable, out of budget). Percentages are relative to the three classes, which cover only the results that reached resolution |
+| `poisoned` | Answers the poison detector flagged, relative to `total` |
+
+A reachability failure is never `bogus`: a lame delegation (EDE 22) or an upstream's own network error (EDE 23) carries its code in the journal but no DNSSEC class. The lines are read without stopping writers — a query completing mid-read can land in `total` and miss a dimension (±1 per in-flight query).
+
+`zjdns.stats.rcode` journals every non-hit result per `(rcode, qname)` — top 10 per RCODE, hits excluded. A `refused:` line grows when clients probe names that are refused (destructive endpoints from non-loopback addresses, CH queries no rule answers).
+
+The entire server has **no database and no SQL tooling** — hot data lives in memory (`lrumap` cache/latency/delegations + `internal/stats` counters + snapshot rules); when `features.state_file` is configured, cache/latency/delegations get disk spill tiers as namespaces of the one unified state file (`internal/statestore`). All routine troubleshooting is done through `zjdns.stats`.
 
 ### Troubleshooting SERVFAIL Domains
 
-Find domains that **only ever return SERVFAIL and never succeed** — these are often misjudged DNSSEC bogus, unreachable upstreams, and similar issues. First use `.stats` to see the `top-rcode2` (SERVFAIL) domains, then confirm the corresponding cache entries:
+Find domains that **only ever return SERVFAIL and never succeed** — these are often misjudged DNSSEC bogus, unreachable upstreams, and similar issues. First use `.stats.rcode` to see the `servfail` domains, then confirm the corresponding cache entries:
 
 ```bash
-dig @127.0.0.1 -p 15353 zjdns.stats CH TXT +short | grep top-rcode2
+dig @127.0.0.1 -p 15353 zjdns.stats.rcode CH TXT +short | grep '^"servfail:'
 ```
+
+An EDE on the answer names the cause: EDE 10 (RRSIGs Missing) or EDE 12 (NSEC Missing) with the text "upstream returned no … — it likely strips DNSSEC records" means the forwarding upstream strips DNSSEC records even for CD=1, DO=1 queries; a host name under a signed zone reads as EDE 12 (the denial of DS for the name lost its NSEC too), a zone apex as EDE 10. Switch to a DNSSEC-preserving upstream — with `dnssec_enforce: true` the same answers fail closed.
 
 ### TLCP (Guomi / Shangmi) Test
 

@@ -399,10 +399,10 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 ### 我们的实现
 
 - §3.2.3 跨区 RRset：跳过未验证的跨区集合时响应仍可服务但不置 AD（`adSuppressed`）；§5.2：no-DS 证明在子名存在 exact-match NSEC/NSEC3 时须带 NS 位（`ProvesNoDSAtDelegation`）——Opt-Out 覆盖形状（子名无记录，RFC 5155 §9）直接接受，2026-09 实测回归修正：对覆盖形状强求 NS 位曾断掉所有 .com/.net 相邻的粘胶追踪（dnssec.works→udag.net 一例 3/3 复现）、CDS/CDNSKEY 回退接受的 DNSKEY 集须由匹配 KSK 的 RRSIG 绑定（`dnskeySetSignedBy`）；§5.3.3：缓存 zone-key TTL 由覆盖 RRSIG 剩余有效期封顶（`CacheZoneKeys`，2026-09）；内部 zone-key memo 存于响应缓存的 TYPE65534 私有命名空间（不与客户端 `(zone, DNSKEY)` 键冲突），条目携带覆盖 RRSIG
-- **可归因的验证结论**（`dnssec/chain.go` `ErrorToEDE`）：签名过期/未生效、不支持的算法/摘要、缺 NSEC/RRSIG/DNSKEY、NSEC3 迭代超上限各映射到对应的 RFC 8914 码；只有密码学验证失败才报 DNSSEC Bogus（EDE 10）。验证超出 `DefaultDNSSECValidationTimeout`（5s）或工作预算时报 ZJDNS 私有 EDE 65281——那是验证器的限制，不是对数据的裁决，RFC 8914 没有对应的已分配码
+- **可归因的验证结论**（`dnssec/chain.go` `ErrorToEDE`）：签名过期/未生效、不支持的算法/摘要、缺 NSEC/RRSIG/DNSKEY、NSEC3 迭代超上限各映射到对应的 RFC 8914 码（签名不成立报 EDE 6 DNSSEC Bogus，缺 RRSIG 报 EDE 10）。验证超出 `DefaultDNSSECValidationTimeout`（5s）或工作预算时报 ZJDNS 私有 EDE 65281——那是验证器的限制，不是对数据的裁决，RFC 8914 没有对应的已分配码。`ValidationEDE` 是裁决码的闭集（`ErrorToEDE` 的输出减去 65281）：`zjdns.stats` 的 `bogus` 只认它——lame delegation 塞进同一字段的 EDE 22、上游自带的任意 EDE 都是可达性问题，不计入 bogus
 - **RRSIG Labels 检查**（§5.3.1 第 4 点，`dnssec/crypto.go`）：owner 的标签数必须不少于签名的 Labels 字段——签名声称的标签数多于 owner 实际携带时，会被当成 exact-name 签名验证通过而无 closest-encloser 证明（依赖库的 Verify 不检查 Labels）
 - **跨 zone RRset**（§5.3/§5.5，`dnssec/crypto_response.go`）：RRSIG 签名者位于本次链步无法验证的 zone 的应答 RRset 被剥离（连同 RRSIG）；问题自身的 RRset 无法验证则整级失败
-- **转发路径本地验证**：`dnssec_enforce` 上游的应答不继承上游 AD——`checkForwardDNSSEC` → `ValidateResponse` 以 CD=1 经同一上游取 DS/DNSKEY，对内嵌根锚验证信任链；已证明签名的 zone 却不带 RRSIG 的应答 fail-closed（EDE 10），EDE 文本给出可执行原因（"upstream returned no RRSIGs — it likely strips DNSSEC records…"）。启动时每个 `dnssec_enforce` 转发上游探测一次（根 DNSKEY，CD=0；`server/resolver/dnssec_probe.go`），剥离 RRSIG 的上游记一条 Warn——探测走正常传输分发，DoH/DoH3/DoT/DoQ/DNSCrypt/TLCP 上游全覆盖
+- **转发路径本地验证**：`dnssec_enforce` 上游的应答不继承上游 AD——`checkForwardDNSSEC` → `ValidateResponse` 以 CD=1 经同一上游取 DS/DNSKEY，对内嵌根锚验证信任链。已证明签名的 zone 却不带 RRSIG 的应答：`dnssec_enforce` 下 fail-closed，否则以未验证状态服务（不进缓存）——两种情况 EDE 文本都给出可执行原因，点名剥离 DNSSEC 记录的上游：区域顶点读作 EDE 10（RRSIGs Missing），区域下的主机名读作 EDE 12（NSEC Missing——该名字的 DS 否定证明所依赖的 NSEC 同样被剥掉）。启动时每个 `dnssec_enforce` 转发上游探测一次（根 DNSKEY，CD=0；`server/resolver/dnssec_probe.go`），剥离 RRSIG 的上游记一条 Warn——探测走正常传输分发，DoH/DoH3/DoT/DoQ/DNSCrypt/TLCP 上游全覆盖
 - **算法信号**：出站查询携带客户端 DAU/DHU/N3U 与验证器自身列表的并集（RFC 6975 §4.2.1 MUST，见该条目）
 - `server/resolver/dnssec/` 完整实现：签名验证、信任链、NSEC/NSEC3 否定回答
 - `dnssec_chain.go`：逐级 DS/DNSKEY/RRSIG 验证
@@ -488,7 +488,8 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ### 我们的实现
 
-- CHAOS 类查询已放行（Validation 中间件允许 ClassCHAOS），内省支持在 handler 层 ✓
+- CHAOS 类查询已放行（Validation 中间件允许 ClassCHAOS），内省支持在 handler 层：`id.server`/`hostname.bind` 返回本机主机名，`version.bind`/`version.server` 返回版本（均 CH TXT）✓
+- CHAOS 只由 zone 规则应答：未命中任何规则的 CH 类查询走到 Resolution 终端即被 REFUSED + EDE 18（RFC 8914 §4.19），不会转发给上游
 
 ---
 
@@ -1428,8 +1429,10 @@ Body: [DNS 线格式消息]
 | 6   | DNSSEC Bogus                 | 签名验证失败                   |
 | 7   | Signature Expired            | RRSIG 过期                     |
 | 9   | DNSKEY Missing               | 缺少密钥                       |
+| 10  | RRSIGs Missing               | 已证明签名的 zone 应答无 RRSIG（上游剥离） |
+| 12  | NSEC Missing                 | 缺否定证明（剥离上游下主机名的 DS 否定同此） |
 | 15  | Blocked                      | 被策略阻止（CIDR 规则拒绝）    |
-| 18  | Prohibited                   | 被禁止（ACL 未授权客户端拒绝） |
+| 18  | Prohibited                   | 被禁止（ACL 未授权客户端；未命中 zone 规则的 CH 类查询） |
 | 22  | No Reachable Authority       | 权威不可达                     |
 | 23  | Network Error                | 网络错误                       |
 | 30  | Invalid Query Type           | NXNAME/AXFR/IXFR 拒绝          |
@@ -1444,7 +1447,7 @@ Body: [DNS 线格式消息]
 
 - `handler/response.go`：透传 EDE 到客户端
 - `middleware/cache_lookup.go`：stale 响应附加 EDE 3
-- 前向验证失败：EDE 10 携带可执行 extra text（"upstream ... strips DNSSEC records"）；启动时对每个 `dnssec_enforce` 转发上游做一次 `. DNSKEY` 能力探测（CD=0，DoH/DNSCrypt 等全部线路覆盖，`dnssec_probe.go`）
+- 前向验证失败携带可执行 extra text，点名剥离 DNSSEC 记录的上游：区域顶点 EDE 10（"upstream returned no RRSIGs…"），区域下主机名与否定应答 EDE 12（"upstream returned no NSEC/NSEC3 proof…"）；无论该应答以未验证状态被服务还是 fail-closed 都带。启动时对每个 `dnssec_enforce` 转发上游做一次 `. DNSKEY` 能力探测（CD=0，DoH/DNSCrypt 等全部线路覆盖，`dnssec_probe.go`）
 
 ---
 
@@ -1682,7 +1685,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 - 激进负缓存（RFC 8198 全套：区间合成 + 通配符 + DS 例外）✓
 - Opt-Out 一律不合成 ✓
 - 验证器迭代上限：`dnssec/nsec3.go`（含上限内全部 iterations 接受）✓
-- 超上限参数 fail-closed：NSEC3 迭代次数超过验证器上限的证明报 **EDE 27（Unsupported NSEC3 Iterations）**，不按 Bogus（EDE 10）报——EDE 10 只表示密码学验证失败（§3.2）
+- 超上限参数 fail-closed：NSEC3 迭代次数超过验证器上限的证明报 **EDE 27（Unsupported NSEC3 Iterations）**，不笼统地报 Bogus（EDE 6）。EDE 27 只在覆盖该 NSEC3 的 RRSIG 验证通过之后才报（`filterVerifiedNSEC3` 先验签、再用已验证记录的参数做哈希）——未验签就忽略应答的解析器 MUST NOT 返回该 EDE（§3.2）
 
 ---
 

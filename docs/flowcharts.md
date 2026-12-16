@@ -422,7 +422,7 @@ graph TD
 > When a delegation has no DS, a **validated no-DS denial** (NSEC/NSEC3) marks it insecure rather than outright bogus;
 > CDS/CDNSKEY (RFC 7344) is tried only when the DS→DNSKEY match fails (offline KSK deployments).
 > Bogus → SERVFAIL only when `dnssec_enforce` is on.
-> The forwarding path validates locally too: `checkForwardDNSSEC` fetches DS/DNSKEY with CD=1 and verifies against the embedded anchors (the upstream's AD is never trusted).  A signed zone whose answer arrives without RRSIGs is EDE 10 with the "upstream strips DNSSEC records" hint, and a startup probe warns about such `dnssec_enforce` upstreams on every transport line.  Referral scope: an NS owner above the current zone is not a referral — the response falls through to the NODATA terminal.
+> The forwarding path validates locally too: `checkForwardDNSSEC` fetches DS/DNSKEY with CD=1 and verifies against the embedded anchors (the upstream's AD is never trusted).  A signed zone whose answer arrives without RRSIGs carries an EDE with a "it likely strips DNSSEC records" hint — EDE 10 at a zone apex, EDE 12 for a host name under it — whether served unvalidated or failed closed, and a startup probe warns about such `dnssec_enforce` upstreams on every transport line.  Referral scope: an NS owner above the current zone is not a referral — the response falls through to the NODATA terminal.
 
 ## EDNS Processing Flow
 
@@ -1276,20 +1276,26 @@ graph TD
 
 ```mermaid
 graph LR
-    REQ[Stats middleware<br/>qctx.Result → RequestRecord] -->|Synchronous · in request path| ATOMIC[Atomic counters<br/>total · hit · miss<br/>rcode counts]
-    ATOMIC --> TOPK[Non-hit events<br/>per-RCODE top-N domains<br/>bounded topk.Map]
+    REQ[Stats middleware<br/>qctx.Result → RequestRecord] -->|Synchronous · in request path| ATOMIC["Atomic counters<br/>result×protocol · rcode×dnssec×poison<br/>latency histogram"]
+    REQ --> TOPK[Non-hit results<br/>per-RCODE top-N domains<br/>bounded sharded topk.Map]
     TOPK --> DONE[Done<br/>no channel · no background goroutine<br/>reset on restart]
-    QUERY[zjdns.stats CHAOS] --> SNAP["Read in-memory snapshot<br/>O(1) counts + top-N sort"]
-    SNAP --> TXT[TXT output<br/>overview / hit / rcode / top-rcodeN]
+    QUERY[zjdns.stats CH TXT] --> SNAP[Lock-free snapshot<br/>O(1) counters]
+    SNAP --> TXT["TXT lines: totals + latency / results /<br/>rcodes / protocols / dnssec / poisoned"]
+    RQ[zjdns.stats.rcode CH TXT] --> TOPN[Top-10 per RCODE]
+    TOPK --> TOPN
+    TOPN --> RTXT["TXT lines labelled by RFC 1035 mnemonic:<br/>name=count …"]
     classDef io fill:#dbeafe,stroke:#3b82f6,color:#1e3a5f
     classDef proc fill:#fef3c7,stroke:#f59e0b,color:#78350f
     classDef done fill:#d1fae5,stroke:#10b981,color:#064e3b
-    class REQ,QUERY io
-    class ATOMIC,TOPK,SNAP,TXT proc
+    class REQ,QUERY,RQ io
+    class ATOMIC,TOPK,SNAP,TXT,TOPN,RTXT proc
     class DONE done
 ```
 
-> Statistics are a purely synchronous in-memory implementation (`internal/stats/journal.go`): atomic counters + a mutex-protected topk journal;
-> no buffered channels, no batch flushes, no overload drops. Middleware only sets the `qctx.Result` classification (hit/miss/stale/
-> zone/special/any/badcookie/blocked/error); the `Stats` middleware (outermost) generates the single RequestRecord from it.
-> The clear endpoints `zjdns.stats.clear` / `zjdns.querylog.clear` are loopback-only.
+> Statistics are a purely synchronous in-memory implementation (`internal/stats`): lock-free atomic counters plus a
+> sharded topk journal; no buffered channels, no batch flushes, no overload drops. Middleware only sets the
+> `qctx.Result` classification (hit/miss/stale/zone/any/acl/special/rejected/blocked/badcookie/error); the `Stats`
+> middleware (outermost) generates the single RequestRecord from it, deriving the DNSSEC class from the resolution
+> result (secure = validated, bogus = a validation-verdict EDE, insecure = no verdict). The clear endpoints
+> `zjdns.stats.clear` / `zjdns.querylog.clear` / `zjdns.cache.clear` / `zjdns.latency.clear` are loopback-only and
+> answer with the count each dropped.

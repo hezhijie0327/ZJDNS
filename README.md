@@ -48,7 +48,7 @@
 ### DNSSEC
 
 - **完整信任链**：DNSKEY→DS→RRSIG 逐级验证，根信任锚静态加载（[RFC 7958](docs/rfc/rfc7958.txt)）；CDS/CDNSKEY 自动化信任锚接受（[RFC 7344](docs/rfc/rfc7344.txt)）；REVOKE 位检查（[RFC 5011](docs/rfc/rfc5011.txt)）；每上游 `dnssec_enforce` fail-closed 强制验证
-- **上游 DNSSEC 能力探测**：`dnssec_enforce` 转发上游启动时探测一次（DoH/DoH3/DoT/DoQ/DNSCrypt/TLCP 全协议覆盖）；剥夺 RRSIG 的上游会告警，签名区请求以 EDE 10（含可执行原因）fail-closed 拒绝；本地密码学验证从上游 AD 独立（DS/DNSKEY 以 CD=1 拉取 + 内嵌信任锚验证），已验 zone-key 与 DS 分层缓存，后续请求不再重复取链
+- **上游 DNSSEC 能力探测**：`dnssec_enforce` 转发上游启动时探测一次（DoH/DoH3/DoT/DoQ/DNSCrypt/TLCP 全协议覆盖）；剥夺 RRSIG 的上游会告警，其签名区应答带可执行原因的 EDE（区域顶点 EDE 10、区域下主机名 EDE 12），`dnssec_enforce` 下 fail-closed 拒绝；本地密码学验证从上游 AD 独立（DS/DNSKEY 以 CD=1 拉取 + 内嵌信任锚验证），已验 zone-key 与 DS 分层缓存，后续请求不再重复取链
 - **签名算法**：RSASHA256/512（[RFC 5702](docs/rfc/rfc5702.txt)）、ECDSA P-256（[RFC 6605](docs/rfc/rfc6605.txt)）、Ed25519 / Ed448（[RFC 8080](docs/rfc/rfc8080.txt)）、SM2SM3 算法 17（[RFC 9563](docs/rfc/rfc9563.txt) 配套 SM3 DS 摘要）、ML-DSA-44 后量子（[draft-westerbaan-dnssec-mldsa](docs/rfc/draft-westerbaan-dnssec-mldsa.txt)）
 - **否定证明**：NSEC / NSEC3（[RFC 5155](docs/rfc/rfc5155.txt)）——Opt-Out 证明有效但不置 AD；祖先委派排除、CNAME 位检查（[RFC 6840](docs/rfc/rfc6840.txt)）
 - **AD 位门控**（RFC 6840 §5.8）：仅客户端带 DO/AD 位时响应才置 AD；缓存按 DO 位分桶隔离（[RFC 3225](docs/rfc/rfc3225.txt)）
