@@ -3,8 +3,11 @@
 package ipttl
 
 import (
+	"errors"
 	"net"
+	"runtime"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -40,8 +43,24 @@ func TestReadFrom_NoAllocsBeyondRecvmsg(t *testing.T) {
 		if _, err := client.Write(payload); err != nil {
 			t.Fatalf("write: %v", err)
 		}
-		if _, _, _, _, err := unix.Recvmsg(int(fd), buf, oob, unix.MSG_DONTWAIT); err != nil {
-			t.Fatalf("Recvmsg: %v", err)
+		// A non-blocking recvmsg may run before the loopback datagram is
+		// visible on every platform (darwin returns EAGAIN first); retry
+		// without allocating so the floor stays at the library's recvmsg
+		// cost.  ReadFrom does not need this — RawConn.Read waits for the
+		// readable signal.
+		deadline := time.Now().Add(time.Second)
+		for {
+			_, _, _, _, err := unix.Recvmsg(int(fd), buf, oob, unix.MSG_DONTWAIT)
+			if err == nil {
+				return
+			}
+			if !errors.Is(err, unix.EAGAIN) && !errors.Is(err, unix.EWOULDBLOCK) {
+				t.Fatalf("Recvmsg: %v", err)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("Recvmsg: datagram not readable within 1s")
+			}
+			runtime.Gosched()
 		}
 	}
 	wrapped := func() {
