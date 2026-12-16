@@ -206,9 +206,11 @@ func wireHasAdditional(data []byte) bool {
 }
 
 // Elapsed returns the time elapsed since start — the time.Now() timestamp
-// captured when the QueryContext was built.  Monotonic: a millisecond-scale
-// query reads as milliseconds, never 0 (the former log.NowUnixNano() anchor
-// refreshed once per second).
+// captured when the QueryContext was built.  Monotonic, so never negative:
+// a millisecond-scale query reads as milliseconds, where log.NowUnix (a
+// once-per-second anchor) would read 0 or 1000 for every fast query.  A
+// cache hit answered inside one clock tick still reads 0 where the monotonic
+// clock is coarse (Windows) — quantisation, not a broken clock.
 func Elapsed(start time.Time) time.Duration {
 	return time.Since(start)
 }
