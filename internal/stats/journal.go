@@ -357,12 +357,15 @@ func boolIndex(b bool) int {
 	return 0
 }
 
-// ResetCounters zeroes all atomic counters. Used by the .stats.clear CHAOS
-// control endpoint.
-func (m *Journal) ResetCounters() {
+// ResetCounters zeroes all atomic counters and reports how many recorded
+// queries the discarded aggregates summed to.  A query landing mid-reset
+// is not part of the count.  Used by the .stats.clear CHAOS control
+// endpoint.
+func (m *Journal) ResetCounters() int64 {
 	c := &m.cnt
+	var total int64
 	for i := range c.resultProto {
-		c.resultProto[i].Store(0)
+		total += c.resultProto[i].Swap(0)
 	}
 	for i := range c.rcodeDnssecPoison {
 		c.rcodeDnssecPoison[i].Store(0)
@@ -371,14 +374,19 @@ func (m *Journal) ResetCounters() {
 		c.latency[i].Store(0)
 	}
 	c.totalElapsedUS.Store(0)
+	return total
 }
 
-// ResetJournal clears the per-RCODE domain journal. Used by the
-// .querylog.clear CHAOS control endpoint.
-func (m *Journal) ResetJournal() {
+// ResetJournal clears the per-RCODE domain journal and reports how many
+// (rcode, qname) counters it dropped.  Used by the .querylog.clear CHAOS
+// control endpoint.
+func (m *Journal) ResetJournal() int64 {
+	var n int64
 	for _, mm := range m.journal.byRcode {
+		n += int64(mm.Len())
 		mm.Clear()
 	}
+	return n
 }
 
 // Snapshot returns a best-effort view of the counters and the per-RCODE

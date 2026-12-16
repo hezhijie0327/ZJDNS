@@ -1,8 +1,16 @@
 package server
 
 import (
+	"net"
+	"net/netip"
+	"strings"
 	"testing"
+	"zjdns/cache"
 	"zjdns/config"
+	zdnsutil "zjdns/internal/dnsutil"
+	"zjdns/internal/stats"
+
+	"codeberg.org/miekg/dns"
 )
 
 // TestWireZoneDynamicContent pins the CHAOS control-endpoint wiring: every
@@ -26,6 +34,48 @@ func TestWireZoneDynamicContent(t *testing.T) {
 	for _, r := range rules {
 		if r.DynamicContent == nil {
 			t.Errorf("%s: dynamic content not wired — the endpoint answers as a static rule", r.Name)
+		}
+	}
+}
+
+// TestClearEndpointsReportDroppedCount pins the clear endpoints' answer:
+// each reports how many items it dropped.  FlushDB used to return 0 for
+// every target, so every endpoint answered "…=0" and an operator could not
+// tell a cleared cache from an untouched one.
+func TestClearEndpointsReportDroppedCount(t *testing.T) {
+	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	defer func() { _ = store.Close() }()
+	store.Set("example.com.", dns.TypeA, dns.ClassINET, nil, []dns.RR{&dns.A{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("192.0.2.1")}}, nil, nil, false, 0)
+	store.RecordRequest(&stats.RequestRecord{Qname: "example.com.", Protocol: "udp", Result: stats.ResultMiss, Rcode: dns.RcodeSuccess})
+	store.RecordRequest(&stats.RequestRecord{Qname: "example.com.", Protocol: "tcp", Result: stats.ResultHit, Rcode: dns.RcodeSuccess})
+	store.UpdateLatency("192.0.2.1", 10)
+
+	rules := []config.ZoneRule{
+		{Name: "ZJDNS.cache.clear."}, {Name: "zjdns.stats.clear"}, {Name: "ZJDNS.Latency.clear."}, {Name: "zjdns.querylog.clear"},
+	}
+	wireZoneDynamicContent(store, rules, nil)
+	answer := func(endpoint string) string {
+		t.Helper()
+		for _, r := range rules {
+			if zdnsutil.Canonical(r.Name) == zdnsutil.Canonical("zjdns."+endpoint) {
+				return strings.Join(r.DynamicContent(net.IPv4(127, 0, 0, 1)), " ")
+			}
+		}
+		t.Fatalf("%s: dynamic content not wired", endpoint)
+		return ""
+	}
+	for endpoint, want := range map[string]string{
+		"cache.clear":    "cleared=1",
+		"stats.clear":    "cleared=2",
+		"latency.clear":  "cleared=1",
+		"querylog.clear": "cleared=1",
+	} {
+		if got := answer(endpoint); got != want {
+			t.Errorf("%s answered %q, want %q", endpoint, got, want)
+		}
+		// A second clear finds nothing left.
+		if got := answer(endpoint); got != "cleared=0" {
+			t.Errorf("second %s answered %q, want %q", endpoint, got, "cleared=0")
 		}
 	}
 }

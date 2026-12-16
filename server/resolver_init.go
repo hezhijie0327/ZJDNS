@@ -79,10 +79,10 @@ func zoneDynamicContent(store cache.Store, resetDNSCrypt func() error) map[strin
 		key("stats"):          func(net.IP) []string { return store.Stats() },
 		key("stats.rcode"):    func(net.IP) []string { return store.StatsRcode() },
 		key("whoami"):         whoamiContent,
-		key("cache.clear"):    makeFlushFunc(func() (int64, error) { return store.FlushDB("cache") }, "flushed"),
-		key("stats.clear"):    makeFlushFunc(func() (int64, error) { return store.FlushDB("stats") }, "reset"),
-		key("latency.clear"):  makeFlushFunc(func() (int64, error) { return store.FlushDB("latency") }, "flushed"),
-		key("querylog.clear"): makeFlushFunc(func() (int64, error) { return store.FlushDB("querylog") }, "flushed"),
+		key("cache.clear"):    makeFlushFunc(func() (int64, error) { return store.FlushDB("cache") }, "cleared"),
+		key("stats.clear"):    makeFlushFunc(func() (int64, error) { return store.FlushDB("stats") }, "cleared"),
+		key("latency.clear"):  makeFlushFunc(func() (int64, error) { return store.FlushDB("latency") }, "cleared"),
+		key("querylog.clear"): makeFlushFunc(func() (int64, error) { return store.FlushDB("querylog") }, "cleared"),
 		key("dnscrypt.clear"): resetDNSCryptContent(resetDNSCrypt),
 		// No delegation flush endpoint: the cache store does not own the
 		// delegation cache.

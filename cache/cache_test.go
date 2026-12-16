@@ -1502,6 +1502,43 @@ func TestPruneQueryJournal(t *testing.T) {
 	}
 }
 
+// ── FlushDB ──────────────────────────────────────────────────────────────────
+
+// TestFlushDBReportsDroppedCount pins the count each clear reports: the
+// zjdns.*.clear CHAOS answers are these numbers, and an endpoint that
+// always says 0 tells the operator nothing happened.
+func TestFlushDBReportsDroppedCount(t *testing.T) {
+	mc := testStore()
+	defer func() { _ = mc.Close() }()
+
+	rr := &dns.A{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300}, Addr: netParseIP("192.0.2.1")}
+	mc.Set("example.com.", dns.TypeA, dns.ClassINET, nil, []dns.RR{rr}, nil, nil, false, 0)
+	mc.Set("other.example.", dns.TypeA, dns.ClassINET, nil, []dns.RR{rr}, nil, nil, false, 0)
+	mc.RecordRequest(&stats.RequestRecord{Qname: "example.com.", Protocol: "udp", Result: "hit", Rcode: dns.RcodeSuccess})
+	mc.RecordRequest(&stats.RequestRecord{Qname: "nx.example.", Protocol: "udp", Result: "miss", Rcode: dns.RcodeNameError})
+	mc.UpdateLatency("192.0.2.1", 10)
+	mc.UpdateLatency("192.0.2.2", 20)
+
+	// One journal counter: hits are not journaled.
+	if n, err := mc.FlushDB("querylog"); err != nil || n != 1 {
+		t.Errorf("querylog: dropped %d (err %v), want 1", n, err)
+	}
+	// Both recorded queries, whatever their result class.
+	if n, err := mc.FlushDB("stats"); err != nil || n != 2 {
+		t.Errorf("stats: dropped %d (err %v), want 2", n, err)
+	}
+	if n, err := mc.FlushDB("latency"); err != nil || n != 2 {
+		t.Errorf("latency: dropped %d (err %v), want 2", n, err)
+	}
+	if n, err := mc.FlushDB("cache"); err != nil || n != 2 {
+		t.Errorf("cache: dropped %d (err %v), want 2", n, err)
+	}
+	// A second clear finds nothing left.
+	if n, err := mc.FlushDB("cache"); err != nil || n != 0 {
+		t.Errorf("second cache clear: dropped %d (err %v), want 0", n, err)
+	}
+}
+
 // TestPoolReturnsToIdleAfterLoad hammers the exact hot paths the recursive
 // resolver exercises (cache Get/GetTypes/LatencyLastProbe + Set + stats
 // RecordRequest + UpdateLatency) under concurrency.

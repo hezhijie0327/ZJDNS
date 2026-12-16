@@ -22,22 +22,24 @@ func (s *Cache) RecordRequest(r *stats.RequestRecord) {
 	s.statsMgr.Record(r)
 }
 
-// FlushDB resets a single store: "stats" (in-memory counters), "querylog"
-// (in-memory per-RCODE journal), "cache" (entries), "latency" (in-memory
-// latency map), "delegation" (in-memory delegation cache), or "zone"
-// (in-memory zone rules).
+// FlushDB resets a single store and reports how many items it dropped:
+// "stats" (the in-memory counters — the count is the recorded queries they
+// summed to), "querylog" (the in-memory per-RCODE journal), "cache" (the
+// memory-tier entries; the disk tier is cleared with them), "latency" (the
+// in-memory latency entries).  "delegation" and "zone" are not owned by the
+// cache store — a no-op reporting zero.
 func (s *Cache) FlushDB(target string) (int64, error) {
-	// All stores are pure memory.
 	switch target {
 	case "stats":
 		if s.statsMgr != nil {
-			s.statsMgr.ResetCounters()
+			return s.statsMgr.ResetCounters(), nil
 		}
 	case "querylog":
 		if s.statsMgr != nil {
-			s.statsMgr.ResetJournal()
+			return s.statsMgr.ResetJournal(), nil
 		}
 	case "cache":
+		dropped := int64(s.entries.Len())
 		// Detach the evict callback for the wipe: Clear() would enqueue a
 		// spill write per entry only for the file to be truncated right
 		// after.
@@ -64,7 +66,9 @@ func (s *Cache) FlushDB(target string) (int64, error) {
 				}
 			})
 		}
+		return dropped, nil
 	case "latency":
+		dropped := int64(s.latencies.Len())
 		// Clear in place (lrumap is internally locked) — replacing the map
 		// pointer unsynchronized would race the cache-hit hot path and the
 		// latency-probe goroutines.  Evict callback detached for the
@@ -89,8 +93,9 @@ func (s *Cache) FlushDB(target string) (int64, error) {
 				}
 			})
 		}
+		return dropped, nil
 	case "delegation", "zone":
-		// Not owned by the cache store — no-op (kept for interface parity).
+		// Not owned by the cache store — no-op.
 	default:
 		return 0, fmt.Errorf("unknown flush target %q", target)
 	}
@@ -125,7 +130,7 @@ func (s *Cache) Clear() (int64, error) {
 
 // Stats returns aggregated cache statistics as formatted TXT records.
 //
-// Reads the in-memory statsjournal snapshot.  O(1) counters plus a
+// Reads the in-memory stats.Journal snapshot.  O(1) counters plus a
 // per-RCODE top-N sort, so Stats() is cheap regardless of query volume.
 func (s *Cache) Stats() []string {
 	if s.statsMgr == nil {
