@@ -49,8 +49,8 @@ docs/debug/
 │                            #   cert outside /tmp) and configure ZJDNS to use it
 ├── dnscrypt/               # ZJDNS ↔ DNSCrypt-proxy tests
 │   ├── zjdns-server.json          # ZJDNS DNSCrypt server (dual-cert: classical + PQ)
-│   ├── proxy-pq.toml                     # DNSCrypt-proxy client (pq_dnscrypt=true, default)
-│   ├── proxy-classic.toml                # DNSCrypt-proxy client (pq_dnscrypt=false)
+│   ├── proxy-pq.toml                     # DNSCrypt-proxy client (pqdnscrypt=true, default)
+│   ├── proxy-classic.toml                # DNSCrypt-proxy client (pqdnscrypt=false)
 │   ├── proxy-classic-ephemeral.toml      # DNSCrypt-proxy client (classical + ephemeral keys)
 │   ├── relay-server.json                 # ZJDNS Anonymized DNSCrypt relay target (anonymized on)
 │   └── proxy-relay.toml                  # DNSCrypt-proxy routed via the ZJDNS relay → Quad9
@@ -100,7 +100,7 @@ go build -o /tmp/zjdns ./cmd/zjdns
 > [!IMPORTANT]
 > **Must be built from source.** Homebrew's `dnscrypt-proxy` (2.1.18) packages an
 > older Go compiler that lacks the X-Wing PQ KEM implementation. Only the
-> source build supports `pq_dnscrypt`.
+> source build supports `pqdnscrypt`.
 
 ```bash
 git clone https://github.com/dnscrypt/dnscrypt-proxy.git /tmp/dnscrypt-proxy
@@ -122,26 +122,30 @@ sleep 3
 dig @127.0.0.1 -p 2553 cloudflare.com A
 ```
 
-Gates (2026-12-06, dnscrypt-proxy 2.1.21):
+Gates (2026-12-06, dnscrypt-proxy 2.1.21; re-verified 2026-12-16 on a master
+build):
 
 - proxy log: `Anonymized DNS: routing [quad9-relayed] via [zjdns-relay]`
-- relay log (debug): `relay forwarded 3172B query, returned 317B certificate response`
-  and `576B -> 320-448B encrypted` lines; no `i/o timeout` beyond Quad9's own
-  UDP loss retries
+- relay log (debug): `relay forwarded … query, returned 317B certificate
+  response` and `… encrypted response` lines; no `i/o timeout` beyond
+  Quad9's own UDP loss retries
 - answers match a direct Quad9 query
 
 Notes:
 
-- The default relay gate requires a **globally routable** target (§10.3);
-  listing loopback under `relay.addresses.allow` opts in to loopback (and
-  any RFC 1918/ULA lab nets), which is what makes the single-host closed
-  loop possible: dnscrypt-proxy → ZJDNS relay (22444) → local ZJDNS
-  DNSCrypt target (12443).  A public-target variant (dnscrypt-proxy →
-  relay → Quad9) also passes when the network reaches Quad9 stably; from
-  networks where it does not, the local loop exercises the identical relay
-  path (`addresses.allow: ["127.0.0.0/8", "::1"]` + a target stamp for
-  `127.0.0.1:12443`).  Unit tests use the same allow entry — no gate
-  bypass seam.
+- Each target needs its own explicit `relay.addresses.allow` entry.  The
+  default gate requires a **globally routable** target (§10.3), and a
+  non-empty allow list default-denies everything it did not list.
+  `relay-server.json` lists two: loopback (`127.0.0.0/8`, `::1`) opts in to
+  the single-host closed loop, and `149.112.112.0/24` admits the Quad9
+  target `proxy-relay.toml` names — a loopback-only list denied it with
+  `target denied by the destination policy`.  Unit tests use the same allow
+  entries — no gate bypass seam.
+- The relay's hop to the target is a direct UDP dial.  From a network without
+  a stable path to Quad9, run the single-host loop instead: route a stamp for
+  the local target (`127.0.0.1:12443` — `loopback/server.json` or
+  `dnscrypt/zjdns-server.json`) through the same relay; it exercises the
+  identical relay path (dnscrypt-proxy → relay 22444 → local target).
 - dnscrypt-proxy fetches certs through the relay padded to ~3172B; smaller
   unpadded probes are correctly dropped by the anti-amplification bound
   (response must not exceed the encapsulated query).
@@ -176,8 +180,10 @@ go build -o dnsproxy .
 
 ### TLS / TLCP Certificates
 
-ZJDNS loopback and upstream tests use `self_signed: true` and
-`skip_tls_verify: true` — no external cert generation needed.
+ZJDNS loopback and upstream tests use `self_signed: true` on the server and
+`"privacy_profile": "opportunistic"` together with `skip_tls_verify: true` on
+the client's upstream — the only profile under which a skipped certificate
+check loads (RFC 8310 §5); no external cert generation is needed.
 
 ## Loopback Tests (ZJDNS ↔ ZJDNS)
 
@@ -1221,7 +1227,7 @@ dig @127.0.0.1 -p 12053 www.baidu.com A +short
 The server always serves both classical (XChacha20Poly1305) and post-quantum
 (X-Wing KEM) certificates simultaneously. The proxy chooses which to use.
 
-### Post-Quantum (pq_dnscrypt=true, default)
+### Post-Quantum (pqdnscrypt=true, default)
 
 ```bash
 /tmp/zjdns -config docs/debug/dnscrypt/zjdns-server.json &
@@ -1233,7 +1239,7 @@ dig @127.0.0.1 -p 13053 www.baidu.com A +short
 pkill -f "dnscrypt-proxy"
 ```
 
-### Classic (pq_dnscrypt=false)
+### Classic (pqdnscrypt=false)
 
 ```bash
 /tmp/dnscrypt-proxy/dnscrypt-proxy -config docs/debug/dnscrypt/proxy-classic.toml &
@@ -1615,17 +1621,17 @@ An EDE on the answer names the cause: EDE 10 (RRSIGs Missing) or EDE 12 (NSEC Mi
 
 ```bash
 # External upstream (DNSPod, requires skip_tls_verify)
-./zjdns -config <(echo '{"server":{"listeners":[{"proto":"udp","port":"53535"}]},"upstreams":[{"address":"https://sm2.doh.pub/dns-query","proto":"http-tlcp","server_name":"sm2.doh.pub","skip_tls_verify":true}]}') &
+./zjdns -config <(echo '{"server":{"listeners":[{"proto":"udp","port":"53535"}]},"upstreams":[{"address":"https://sm2.doh.pub/dns-query","proto":"http-tlcp","server_name":"sm2.doh.pub","privacy_profile":"opportunistic","skip_tls_verify":true}]}') &
 
 # Self-hosted TLCP server (self-signed SM2 certs)
 ./zjdns -config <(echo '{"server":{"listeners":[{"proto":"tlcp","port":"8530"},{"proto":"http-tlcp","port":"4430"}],"certificate":{"domain":"tlcp.local","tlcp":{"self_signed":true}}},"upstreams":[{"proto": "recursive"}]}') &
 
 # TLCP HTTPS loopback
-./zjdns -config <(echo '{"server":{"listeners":[{"proto":"udp","port":"55454"}]},"upstreams":[{"address":"https://127.0.0.1:4430/dns-query","proto":"http-tlcp","server_name":"ZJDNS TLCP","skip_tls_verify":true}]}') &
+./zjdns -config <(echo '{"server":{"listeners":[{"proto":"udp","port":"55454"}]},"upstreams":[{"address":"https://127.0.0.1:4430/dns-query","proto":"http-tlcp","server_name":"ZJDNS TLCP","privacy_profile":"opportunistic","skip_tls_verify":true}]}') &
 dig @127.0.0.1 -p 55454 www.baidu.com A +short
 
 # DTLCP loopback (use [::1] on Windows)
 ./zjdns -config <(echo '{"server":{"listeners":[{"proto":"dtlcp","port":"8542"}],"certificate":{"domain":"dtlcp.local","tlcp":{"self_signed":true}}},"upstreams":[{"proto": "recursive"}]}') &
-./zjdns -config <(echo '{"server":{"listeners":[{"proto":"udp","port":"55454"}]},"upstreams":[{"address":"127.0.0.1:8542","proto":"dtlcp","server_name":"dtlcp.local","skip_tls_verify":true}]}') &
+./zjdns -config <(echo '{"server":{"listeners":[{"proto":"udp","port":"55454"}]},"upstreams":[{"address":"127.0.0.1:8542","proto":"dtlcp","server_name":"dtlcp.local","privacy_profile":"opportunistic","skip_tls_verify":true}]}') &
 dig @127.0.0.1 -p 55454 www.baidu.com A +short
 ```

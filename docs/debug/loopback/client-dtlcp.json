@@ -17,6 +17,7 @@
       "address": "127.0.0.1:8542",
       "proto": "dtlcp",
       "server_name": "dtlcp.local",
+      "privacy_profile": "opportunistic",
       "skip_tls_verify": true
     }
   ]

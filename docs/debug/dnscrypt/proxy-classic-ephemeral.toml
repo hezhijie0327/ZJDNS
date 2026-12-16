@@ -18,7 +18,7 @@ server_names = ['zjdns-test']
 listen_addresses = ['127.0.0.1:13253']
 cache = false
 log_level = 1
-pq_dnscrypt = false
+pqdnscrypt = false
 dnscrypt_ephemeral_keys = true
 
 [static.'zjdns-test']

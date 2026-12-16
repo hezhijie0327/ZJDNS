@@ -77,7 +77,7 @@ write_client() { # <name> <port> <protocol>
   if [ "$proto" = dnscrypt ]; then
     upstream="{\"address\":\"127.0.0.1:$PORT\",\"proto\":\"dnscrypt\",\"server_name\":\"2.dnscrypt-cert.$DOMAIN\",\"public_key\":\"$DNSCRYPT_PUBLIC\"}"
   else
-    upstream="{\"address\":\"https://127.0.0.1:$PORT/dns-query\",\"proto\":\"$proto\",\"server_name\":\"$DOMAIN\",\"skip_tls_verify\":true}"
+    upstream="{\"address\":\"https://127.0.0.1:$PORT/dns-query\",\"proto\":\"$proto\",\"server_name\":\"$DOMAIN\",\"privacy_profile\":\"opportunistic\",\"skip_tls_verify\":true}"
   fi
   printf '{"server":{"log_level":"warn","listeners":[{"proto":"udp","port":"%s"},{"proto":"tcp","port":"%s"}]},"upstreams":[%s]}\n' \
     "$cport" "$cport" "$upstream" > "$WORK/c-$name.json"

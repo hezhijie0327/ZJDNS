@@ -17,6 +17,7 @@
       "address": "https://127.0.0.1:10440/dns-query",
       "proto": "http-tlcp",
       "server_name": "ZJDNS TLCP",
+      "privacy_profile": "opportunistic",
       "skip_tls_verify": true
     }
   ]

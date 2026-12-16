@@ -17,6 +17,7 @@
       "address": "https://127.0.0.1:10443/dns-query",
       "proto": "https",
       "server_name": "zjdns-test.local",
+      "privacy_profile": "opportunistic",
       "skip_tls_verify": true
     }
   ]

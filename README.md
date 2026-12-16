@@ -148,8 +148,8 @@ ODoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）�
 | `defense` | 有序防御管道，如 `["poisonguard", "spoofguard", "hopguard", "capsguard"]`（列表顺序即组合顺序） |
 | `mqtype` | RFC 10029 捆绑 QTYPE 列表（如 `[1, 28]`） |
 | `dnssec_enforce` | 每上游 fail-closed DNSSEC 强制验证 |
-| `privacy_profile` | `strict`（默认）/ `opportunistic` |
-| `skip_tls_verify` / `skip_cache` | 跳过证书验证 / 禁缓存 |
+| `privacy_profile` | `strict`（默认）/ `opportunistic`（RFC 8310 §5） |
+| `skip_tls_verify` / `skip_cache` | 跳过证书验证（仅 `privacy_profile: "opportunistic"` 下允许，否则配置加载失败）/ 禁缓存 |
 
 ### 完整示例
 
@@ -252,6 +252,8 @@ ODoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）�
 | `upstreams[].pqdnscrypt` | `upstreams[].pq_dnscrypt` | 缩写 `pq` 与协议名用下划线分隔 |
 
 `features.ecs.ipv4_prefix` / `ipv6_prefix` 为新增键：客户端 ECS 选项被截断到的最大源前缀，默认取 RFC 7871 §11 的 /24、/56，0 表示沿用该默认值。
+
+行为变更：`skip_tls_verify: true` 现在必须与 `privacy_profile: "opportunistic"` 同设（RFC 8310 §5），否则配置加载失败——只写了 `skip_tls_verify` 的旧配置需要补上这一键。
 
 ## 文档
 

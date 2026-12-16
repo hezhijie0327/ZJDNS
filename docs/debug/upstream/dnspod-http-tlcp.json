@@ -17,6 +17,7 @@
       "address": "https://106.55.91.174:443/dns-query",
       "proto": "http-tlcp",
       "server_name": "sm2.doh.pub",
+      "privacy_profile": "opportunistic",
       "skip_tls_verify": true
     }
   ]

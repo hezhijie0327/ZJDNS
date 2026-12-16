@@ -17,6 +17,7 @@
       "address": "127.0.0.1:10853",
       "proto": "tls",
       "server_name": "zjdns-test.local",
+      "privacy_profile": "opportunistic",
       "skip_tls_verify": true
     }
   ]
