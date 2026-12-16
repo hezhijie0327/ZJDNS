@@ -3,6 +3,7 @@ package dnscrypt
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -252,7 +253,14 @@ func certExchangeTCP(ctx context.Context, conn net.Conn, query []byte) (*dns.Msg
 		return nil, fmt.Errorf("read length: %w", err)
 	}
 	packetLen := int(respLen[0])<<8 | int(respLen[1])
-	if packetLen > dns.MaxMsgSize {
+	switch {
+	case packetLen == 0:
+		// §5.5: a resolver MUST serve certificates over both UDP and TCP.  A
+		// zero-length frame is how a non-compliant one refuses the plain-DNS
+		// certificate query on its TCP port (observed: Quad9 9.9.9.9:8443) —
+		// name the condition, the unpack error hid it behind a size complaint.
+		return nil, errors.New("zero-length response frame — the resolver does not serve certificates over TCP (draft-denis-dprive-dnscrypt §5.5)")
+	case packetLen > dns.MaxMsgSize:
 		return nil, fmt.Errorf("response too large: %d", packetLen)
 	}
 	// Keep prefix + body together — the fork-style frame is what Unpack wants.

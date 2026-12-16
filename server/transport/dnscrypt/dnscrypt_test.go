@@ -188,6 +188,40 @@ func TestFetchCertOverTCP_NoCtxDeadline_TimesOut(t *testing.T) {
 	}
 }
 
+// TestFetchCertOverTCP_ZeroLengthFrame: a resolver that answers the plain-DNS
+// certificate query on its TCP port with an empty frame (observed: Quad9
+// 9.9.9.9:8443) must be reported as not serving certificates over TCP
+// (draft-denis-dprive-dnscrypt §5.5), not as an unpack failure.
+func TestFetchCertOverTCP_ZeroLengthFrame(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen tcp: %v", err)
+	}
+	defer func() { _ = l.Close() }()
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		// Drain the query frame, then answer with an empty one.
+		head := make([]byte, 2)
+		if _, err := io.ReadFull(c, head); err != nil {
+			return
+		}
+		_, _ = io.CopyN(io.Discard, c, int64(int(head[0])<<8|int(head[1])))
+		_, _ = c.Write([]byte{0, 0})
+	}()
+
+	_, err = fetchCertOverTCP(t.Context(), l.Addr().String(), []byte{0x00, 0x02, 0x12, 0x34})
+	if err == nil {
+		t.Fatal("expected an error for a zero-length response frame")
+	}
+	if !strings.Contains(err.Error(), "does not serve certificates over TCP") {
+		t.Fatalf("want the §5.5 condition named, got: %v", err)
+	}
+}
+
 func TestDNSCryptClassical(t *testing.T) {
 	// Test classical XChacha20 mode by disabling PQ preference.
 	_, stamp := startTestDNSCryptServer(t)
