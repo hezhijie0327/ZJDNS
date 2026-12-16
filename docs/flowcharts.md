@@ -404,7 +404,7 @@ graph TD
     SUPP -->|No| VALID[AD=1 · NOERROR]
     SUPP -->|Yes| VALIDNS[Validated · AD withheld · NOERROR]
     RRSIG -->|No| BOGUS
-    BOGUS --> ENFORCE{dnssec_enforce?}
+    BOGUS --> ENFORCE{dnssec_enforce?<br/>recursive default: on}
     ENFORCE -->|Yes| SERVFAIL[SERVFAIL + EDE 6]
     ENFORCE -->|No| PASSIVE[Treat as insecure<br/>no AD]
     classDef start fill:#dbeafe,stroke:#3b82f6,color:#1e3a5f
@@ -421,7 +421,7 @@ graph TD
 
 > When a delegation has no DS, a **validated no-DS denial** (NSEC/NSEC3) marks it insecure rather than outright bogus;
 > CDS/CDNSKEY (RFC 7344) is tried only when the DS→DNSKEY match fails (offline KSK deployments).
-> Bogus → SERVFAIL only when `dnssec_enforce` is on.
+> Bogus → SERVFAIL when `dnssec_enforce` is on — the default for a recursive upstream (RFC 4035 §5.5); `"dnssec_enforce": false` serves the bogus data unvalidated (AD=0).
 > The forwarding path validates locally too: `checkForwardDNSSEC` fetches DS/DNSKEY with CD=1 and verifies against the embedded anchors (the upstream's AD is never trusted).  A signed zone whose answer arrives without RRSIGs carries an EDE with a "it likely strips DNSSEC records" hint — EDE 10 at a zone apex, EDE 12 for a host name under it — whether served unvalidated or failed closed, and a startup probe warns about such `dnssec_enforce` upstreams on every transport line.  Referral scope: an NS owner above the current zone is not a referral — the response falls through to the NODATA terminal.
 
 ## EDNS Processing Flow

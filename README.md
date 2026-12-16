@@ -147,7 +147,7 @@ ODoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）�
 | `match` | 规则集标签分流（`!tag` 取反） |
 | `defense` | 有序防御管道，如 `["poisonguard", "spoofguard", "hopguard", "capsguard"]`（列表顺序即组合顺序） |
 | `mqtype` | RFC 10029 捆绑 QTYPE 列表（如 `[1, 28]`） |
-| `dnssec_enforce` | 每上游 fail-closed DNSSEC 强制验证 |
+| `dnssec_enforce` | bogus 应答 fail-closed（SERVFAIL + EDE）：递归上游默认开启（RFC 4035 §5.5），转发上游默认关闭 |
 | `privacy_profile` | `strict`（默认）/ `opportunistic`（RFC 8310 §5） |
 | `skip_tls_verify` / `skip_cache` | 跳过证书验证（仅 `privacy_profile: "opportunistic"` 下允许，否则配置加载失败）/ 禁缓存 |
 
@@ -254,6 +254,8 @@ ODoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）�
 `features.ecs.ipv4_prefix` / `ipv6_prefix` 为新增键：客户端 ECS 选项被截断到的最大源前缀，默认取 RFC 7871 §11 的 /24、/56，0 表示沿用该默认值。
 
 行为变更：`skip_tls_verify: true` 现在必须与 `privacy_profile: "opportunistic"` 同设（RFC 8310 §5），否则配置加载失败——只写了 `skip_tls_verify` 的旧配置需要补上这一键。
+
+行为变更：递归上游（`"proto": "recursive"`）的 `dnssec_enforce` 默认开启——密码学验证失败的应答返回 SERVFAIL + EDE（RFC 4035 §5.5），不再当作未验证数据发出；需要旧行为时显式写 `"dnssec_enforce": false`。转发上游的默认值不变（关闭）。注意未签名区域的伪造应答在密码学上无法与真实应答区分，`dnssec_enforce` 对其无能为力——被投毒的网络下需要启用 `defense` 管道（`poisonguard` / `spoofguard` / `hopguard` 等），其中 hopguard 的 TTL 指纹依赖 Unix 的控制消息捕获，在 Windows 上不可用。
 
 ## 文档
 

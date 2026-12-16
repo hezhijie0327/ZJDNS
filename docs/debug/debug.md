@@ -10,7 +10,7 @@ docs/debug/
 ├── domains.txt             # 186 domains (sorted, deduped) for batch tests
 ├── loopback/               # ZJDNS ↔ ZJDNS protocol loopback tests
 │   ├── server.json         # server: all protocols + self-signed TLS + DNSCrypt + TLCP/DTLCP
-│   ├── server-dnssec.json  # server: dnssec_enforce=true, recursive mode
+│   ├── server-dnssec.json  # server: recursive mode, bogus answers fail closed (dnssec_enforce written explicitly)
 │   ├── server-shared.json  # server: shared ports (TCP 20443: HTTPS+HTTPoverTLCP+DNSCrypt, TCP 20853: DoT+TLCP-DoT, UDP 20443: HTTP3+DNSCrypt, UDP 20853: DoQ+DTLS+DTLCP)
 │   ├── server-odoh-relay.json  # server: ODoH relay-only instance (/proxy over TLS and TLCP, port 10446)
 │   ├── recursive-mqtype.json          # server: recursive mode + mqtype [1,28] (RFC 10029 merge)
@@ -1529,7 +1529,7 @@ dig @127.0.0.1 -p 15353 www.google.com www.youtube.com chatgpt.com A +short
 # Normal resolution (no fallback)
 dig @127.0.0.1 -p 15353 www.baidu.com dns.weixin.qq.com.cn updates.cdn-apple.com A +short
 
-# DNSSEC (requires dnssec_enforce: true)
+# DNSSEC (bogus → SERVFAIL is the recursive default; "dnssec_enforce": false opts out)
 dig @127.0.0.1 -p 15353 sigfail.ippacket.stream A +short   # bogus → SERVFAIL
 dig @127.0.0.1 -p 15353 sigok.ippacket.stream A +short     # valid → NOERROR
 
