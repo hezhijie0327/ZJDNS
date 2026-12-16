@@ -258,6 +258,16 @@ const (
 	DefaultQUICStreamOpenTimeout = 100 * time.Millisecond
 	DefaultQUICServerIdleTimeout = 30 * time.Second // server QUIC idle (RFC 9000 default)
 	DefaultTCPPoolIdleTimeout    = 60 * time.Second // TCP/DoT pool connection idle (handshake cost justifies a longer hold)
+	// DefaultTCPReuseProbeTimeout bounds the background probe that
+	// classifies a server's TCP connection reuse — a second query on the
+	// fresh connection that just answered one.  Generous on purpose: the
+	// probe delays no client query, it only decides whether later queries
+	// to the address may take the pooled (RFC 7766 pipelined) path.
+	DefaultTCPReuseProbeTimeout = 5 * time.Second
+	// DefaultTCPReuseStateCacheSize bounds the per-address reuse
+	// classifications.  In recursive mode the keys are every authority
+	// address the walk touches; an evicted address is simply probed again.
+	DefaultTCPReuseStateCacheSize = 4096
 	// DefaultUDPPoolIdleTimeout is the idle-reap window for pooled UDP
 	// sockets.  UDP dialing is a bare connect(2) — no handshake — so
 	// reconnecting is cheap and retaining idle sockets is pure cost: each

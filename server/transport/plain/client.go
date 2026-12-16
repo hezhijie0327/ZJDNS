@@ -2,6 +2,7 @@
 package plain
 
 import (
+	"sync/atomic"
 	"time"
 	"zjdns/config"
 	"zjdns/internal/lrumap"
@@ -24,6 +25,12 @@ type Client struct {
 	// degraded pairing that triggers the notice) grows that set without
 	// limit.
 	hopguardWarned *lrumap.Map[string, struct{}]
+
+	// tcpReuse classifies each pool key's TCP connection reuse (RFC 7766
+	// §6.1.1 leaves the policy to the server): reuseOK takes the pooled
+	// path, anything else a fresh connection per query.  Bounded LRU for
+	// the same reason as hopguardWarned.
+	tcpReuse *lrumap.Map[string, *atomic.Int32]
 }
 
 // New creates a Client for plain UDP and TCP DNS queries.
@@ -38,6 +45,7 @@ func New(tcpPool *pool.ConnPool, getProxy func(*config.UpstreamServer) proxy.Dia
 		hopGuard: defense.NewHopGuard(),
 	}
 	c.hopguardWarned = lrumap.New[string, struct{}](config.DefaultHopGuardWarnedMapCapacity)
+	c.tcpReuse = lrumap.New[string, *atomic.Int32](config.DefaultTCPReuseStateCacheSize)
 	return c
 }
 
