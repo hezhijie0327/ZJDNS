@@ -4,6 +4,7 @@
 package shared
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -100,8 +101,15 @@ func ServeDatagrams(conn net.Conn, handler edns.DNSHandler, cfg *DatagramConfig)
 				return
 			}
 			if !zdnsutil.IsTemporaryError(err) {
+				// A peer that goes away ends the connection quietly.
+				if log.IsDebug() {
+					log.Debugf("%s: %s read failed: %v — closing connection", prefix, name, err)
+				}
 				return
 			}
+			// Transient: a Debug line and a bounded pause, so an error that
+			// never clears cannot spin the connection loop.
+			zdnsutil.ReadRetry(context.Background(), prefix, name+" read", err)
 			continue
 		}
 

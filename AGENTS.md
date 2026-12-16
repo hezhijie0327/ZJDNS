@@ -463,8 +463,8 @@ All layers share a mutable `QueryContext`. Any layer may short-circuit by settin
 | `DTLSSessionStore` | `internal/lrumap` | DTLS session store backed by LRU map |
 | `Message` / `Buffer` | `internal/pool` | sync.Pool allocators for DNS messages (alias `msgpool` where it would collide with the transport pool) |
 | `DNSStamp` | `internal/stamp` | sdns:// stamp parser/encoder (8 protocol types); `ParseRelayTarget` decodes the relay form `sdns://<relay>/<target>`; `Hostname()` is the provider name minus its port — the only form a certificate verifies as; `UpstreamAddr()` derives the dial address / URL for every protocol (the one site the config loader and the CLI decoder share); `Addresses()` lists the IPs the provider name is pinned to |
-| `Cache` | `internal/hostresolve` | Upstream-dial resolution cache (TTL LRU + singleflight); `Pin(host, ips)` binds a name permanently — stamped upstreams' provider names never reach the system resolver |
-| `AcceptStreak` | `internal/dnsutil` | Every accept loop's log discipline: temporary error → Debug, other error → Warn once per failure streak (`Failure`), `Success` re-arms |
+| `Cache` | `internal/hostresolve` | Upstream-dial resolution cache (TTL LRU + singleflight); `Pin(host, ips)` binds a name permanently — stamped upstreams' provider names never reach the system resolver; stamps sharing a provider name pool their addresses (a later `Pin` merges, first-pinned order kept) |
+| `AcceptStreak` | `internal/dnsutil` | Every accept loop's log discipline: temporary error → Debug, other error → Warn once per failure streak (`Failure`), `Success` re-arms; the receive loops use the same package's `ReadRetry` (transient: Debug + bounded pause) and `ReadStop` (the error that ends a loop Warns, a closed socket stays Debug) |
 | `StoreIfCacheable` | `server/resolver` | THE cache-write funnel (`cache_store.go`): cacheability gates, RFC 7871 §7.3 echo MUST, RFC 4035 §5.3.3 TTL cap, RFC 8198 negative / wildcard indexes |
 | `SupportedAlgorithms` | `server/resolver/dnssec` | The validator's own RFC 6975 lists (DAU/DHU/N3U), derived from its verification predicates |
 | `VerifyCertPins` | `server/transport` | Stamp certificate-hash pin check shared by every TLS stack's `VerifyConnection` |
@@ -485,7 +485,7 @@ Prefix matches logical component, not Go package. `HIJACK:`/`DNSSEC:` → `SECUR
 
 **One line per record:** the sanitizer flattens embedded newlines, so no format promises a multi-line layout — a stack or a message dump travels `%q`-escaped on the same line.
 
-**Retrying loops:** a loop that keeps retrying must not print a Warn per retry.  Every accept / receive loop goes through `zdnsutil.AcceptStreak` (temporary error → Debug, any other → Warn once per failure streak, `Success` re-arms), and a per-item failure inside one batch aggregates into one line with a count.  A Warn that can recur per key is sampled (`n%DefaultECSMismatchWarnEvery`) or once-per-key (`sync.Map` LoadOrStore).
+**Retrying loops:** a loop that keeps retrying must not print a Warn per retry.  Every accept loop goes through `zdnsutil.AcceptStreak` (temporary error → Debug, any other → Warn once per failure streak, `Success` re-arms), and every datagram receive loop through `zdnsutil.ReadRetry` (a transient error is Debug plus a bounded pause — it can neither spin the shard silently nor end it) and `zdnsutil.ReadStop` (once, because the loop returns); a per-item failure inside one batch aggregates into one line with a count.  A Warn that can recur per key is sampled (`n%DefaultECSMismatchWarnEvery`) or once-per-key (`sync.Map` LoadOrStore).
 
 **Color:** ANSI colors are emitted only when the output is a character device and `NO_COLOR` is unset; a redirected stdout (service manager, log file) gets plain text.
 

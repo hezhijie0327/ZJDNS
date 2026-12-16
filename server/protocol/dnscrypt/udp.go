@@ -138,11 +138,12 @@ func (s *Server) serveUDP(ctx context.Context, udpConn *net.UDPConn) {
 				return
 			}
 			if zdnsutil.IsTemporaryError(err) {
+				// Transient: a Debug line and a short pause, so an error
+				// that never clears cannot spin the read loop.
+				zdnsutil.ReadRetry(ctx, "DNSCRYPT", "UDP read", err)
 				continue
 			}
-			if log.IsDebug() {
-				log.Debugf("DNSCRYPT: UDP read failed: %v", err)
-			}
+			zdnsutil.ReadStop("DNSCRYPT", "UDP read", err)
 			return
 		}
 		// Marshalled once per query; travels immutably to the reply write.

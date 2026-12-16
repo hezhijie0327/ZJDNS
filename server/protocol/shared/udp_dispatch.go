@@ -246,8 +246,12 @@ func (m *Mux) udpDispatchLoop(rt *udpRuntime) {
 			default:
 			}
 			if zdnsutil.IsTemporaryError(err) {
+				// Transient: a Debug line and a short pause, so an error
+				// that never clears cannot spin the shard.
+				zdnsutil.ReadRetry(m.groupCtx, "PLAIN", "shared-UDP read", err)
 				continue
 			}
+			zdnsutil.ReadStop("PLAIN", "shared-UDP read", err)
 			return
 		}
 		// The reply-source control message is marshalled once here and

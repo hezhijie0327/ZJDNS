@@ -165,11 +165,12 @@ func (l *udpListener) readLoop(conn *net.UDPConn) {
 			default:
 			}
 			if zdnsutil.IsTemporaryError(err) {
+				// Transient: a Debug line and a short pause, so an error
+				// that never clears cannot spin the shard.
+				zdnsutil.ReadRetry(l.ctx, "PLAIN", "UDP read", err)
 				continue
 			}
-			if log.IsDebug() {
-				log.Debugf("PLAIN: UDP read failed: %v", err)
-			}
+			zdnsutil.ReadStop("PLAIN", "UDP read", err)
 			return
 		}
 		select {

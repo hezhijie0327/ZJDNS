@@ -7,6 +7,7 @@ package shared
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"sync"
@@ -28,6 +29,16 @@ type datagramTestConn struct {
 	net.PacketConn
 	peer atomic.Pointer[net.UDPAddr]
 }
+
+// scriptedTransientConn fails its first read with a transient error that is
+// not a timeout, then behaves as the conn it wraps.
+type scriptedTransientConn struct {
+	net.Conn
+	failed atomic.Bool
+}
+
+// errScriptedTransient is transient by IsTemporaryError's message rule only.
+var errScriptedTransient = errors.New("temporary scripted read failure")
 
 func (c *datagramTestConn) Read(p []byte) (int, error) {
 	n, src, err := c.ReadFrom(p)
@@ -86,6 +97,14 @@ func writePlainFrame(conn net.Conn, resp *dns.Msg, framed bool) bool {
 // the loop starts with the same RemoteAddr.
 func startDatagramServer(tb testing.TB, handler edns.DNSHandler, cfg *DatagramConfig) (client net.Conn, done <-chan struct{}) {
 	tb.Helper()
+	return startDatagramServerWrapped(tb, handler, cfg, nil)
+}
+
+// startDatagramServerWrapped is startDatagramServer with the server side of
+// the pair passed through wrap (nil = as is) — a test injects read errors
+// there.
+func startDatagramServerWrapped(tb testing.TB, handler edns.DNSHandler, cfg *DatagramConfig, wrap func(net.Conn) net.Conn) (client net.Conn, done <-chan struct{}) {
+	tb.Helper()
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		tb.Fatalf("listen: %v", err)
@@ -106,11 +125,15 @@ func startDatagramServer(tb testing.TB, handler edns.DNSHandler, cfg *DatagramCo
 	} else {
 		srvConn.peer.Store(peer)
 	}
+	var servedConn net.Conn = srvConn
+	if wrap != nil {
+		servedConn = wrap(srvConn)
+	}
 
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		ServeDatagrams(srvConn, handler, cfg)
+		ServeDatagrams(servedConn, handler, cfg)
 	}()
 	tb.Cleanup(func() {
 		_ = pc.Close() // fails the server's read — the loop returns
@@ -432,5 +455,35 @@ func BenchmarkServeDatagrams(b *testing.B) {
 		if resp := readDatagram(b, client); resp.ID != 1 {
 			b.Fatalf("response ID = %d, want 1", resp.ID)
 		}
+	}
+}
+
+func (c *scriptedTransientConn) Read(p []byte) (int, error) {
+	if !c.failed.Swap(true) {
+		return 0, errScriptedTransient
+	}
+	return c.Conn.Read(p)
+}
+
+// TestServeDatagrams_TransientReadRetries: a transient read error that is
+// not a timeout neither ends the connection nor spins on it — the loop
+// pauses for the retry delay, then reads again and serves the query.
+func TestServeDatagrams_TransientReadRetries(t *testing.T) {
+	handler := streamHandlerFunc(func(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
+		return zdnsutil.SetReply(new(dns.Msg), req)
+	})
+	client, _ := startDatagramServerWrapped(t, handler, testDatagramConfig(), func(c net.Conn) net.Conn {
+		return &scriptedTransientConn{Conn: c}
+	})
+
+	start := time.Now()
+	writeDatagrams(t, client, 1)
+	if resp := readDatagram(t, client); resp.ID != 1 || !resp.Response {
+		t.Fatalf("unexpected response after the transient error: %s", resp)
+	}
+	// The first read failed at once; only the retry pause can account for
+	// the delay (tolerant of the scheduling before the first read).
+	if elapsed := time.Since(start); elapsed < zdnsutil.DefaultReadRetryDelay/2 {
+		t.Errorf("served after %v, want at least the %v retry pause", elapsed, zdnsutil.DefaultReadRetryDelay/2)
 	}
 }
