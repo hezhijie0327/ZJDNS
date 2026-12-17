@@ -40,6 +40,7 @@ run go get -u github.com/cloudflare/circl@main
 run go get -u github.com/klauspost/compress@master
 run go get -u github.com/pion/dtls/v4@main
 run go get -u github.com/quic-go/quic-go@master
+run go get -u github.com/smallstep/pkcs7@master
 
 # Patched modules track upstream HEAD: a patch that no longer applies there
 # fails the prepare step below loudly.

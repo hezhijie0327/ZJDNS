@@ -192,14 +192,15 @@ func (b *workBudget) spendLookup() error {
 }
 
 // LoadTrustAnchors loads the IANA root trust anchors from root-anchors.xml,
-// falling back to the embedded IANA KSKs if the file cannot be read or fetched.
+// accepting the file only when its detached CMS signature verifies (RFC 7958
+// §4) and falling back to the embedded IANA KSKs otherwise.
 func (c *CryptoValidator) LoadTrustAnchors() {
 	path := zdnsutil.ResolveDataFile(trustAnchorFileName, trustAnchorURL)
 	if path != "" {
-		keys, err := loadTrustAnchorsFromFile(path)
+		keys, err := loadVerifiedTrustAnchors(path)
 		if err == nil && len(keys) > 0 {
 			c.rootKeys = keys
-			log.Infof("SECURITY: loaded %d root trust anchor(s) from %s", len(keys), path)
+			log.Infof("SECURITY: loaded %d root trust anchor(s) from %s (CMS verified)", len(keys), path)
 			return
 		}
 		log.Warnf("SECURITY: loading root trust anchors from %s failed: %v — falling back to embedded anchors", path, err)

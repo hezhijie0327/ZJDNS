@@ -10,6 +10,7 @@ require (
 	github.com/klauspost/compress v1.21.1-0.20261215152336-d471b2694cc3
 	github.com/pion/dtls/v4 v4.0.4-0.20261211013042-105142842912
 	github.com/quic-go/quic-go v0.66.1-0.20261216012122-9e5983c62b13
+	github.com/smallstep/pkcs7 v0.3.0
 	gitlab.com/go-extension/tls v0.0.0-20261216012322-ffc65dfad94e
 	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
@@ -30,12 +31,10 @@ require (
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/rogpeppe/go-internal v1.15.0 // indirect
 	gitlab.com/CoiaPrant/lib v0.0.0-20261214211855-db6ef1bc11c8 // indirect
-	gitlab.com/go-extension/aes-ccm v0.0.0-20230221065045-e58665ef23c7 // indirect
 	gitlab.com/go-extension/ffdh v0.0.0-20251208192952-367b797915cb // indirect
 	gitlab.com/go-extension/hash v0.0.0-20250912170447-263d1d8375e4 // indirect
 	gitlab.com/go-extension/io v0.0.0-20260929105507-614496a44375 // indirect
 	gitlab.com/go-extension/rand v0.0.0-20261128182600-756dfcfec01a // indirect
-	gitlab.com/go-extension/utils v0.0.0-20251006173700-b62b19cda891 // indirect
 	go.uber.org/mock v0.6.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 )

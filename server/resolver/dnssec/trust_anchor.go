@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 
 	"codeberg.org/miekg/dns"
@@ -35,6 +36,12 @@ type ianaKeyDigest struct {
 const (
 	trustAnchorFileName = "root-anchors.xml"
 	trustAnchorURL      = "https://data.iana.org/root-anchors/root-anchors.xml"
+
+	// trustAnchorP7sFileName/URL is the detached CMS signature IANA publishes
+	// beside root-anchors.xml (RFC 7958 §4) — loadVerifiedTrustAnchors
+	// requires it before the XML is trusted.
+	trustAnchorP7sFileName = "root-anchors.p7s"
+	trustAnchorP7sURL      = "https://data.iana.org/root-anchors/root-anchors.p7s"
 
 	// dnsFlagRevoke is the DNSKEY REVOKE flag (RFC 5011 §2.1).
 	dnsFlagRevoke = 0x0080
@@ -183,4 +190,28 @@ func loadTrustAnchorsFromFile(path string) ([]*dns.DNSKEY, error) {
 		return nil, errNoValidAnchor
 	}
 	return keys, nil
+}
+
+// loadVerifiedTrustAnchors loads root-anchors.xml only after its detached
+// CMS signature (root-anchors.p7s, RFC 7958 §4) verifies against the
+// embedded ICANN Root CA.  Fail closed: an XML without a verifiable
+// signature is rejected — the embedded anchors are the fallback, so the
+// failure mode is known-good keys, never unverified ones.
+func loadVerifiedTrustAnchors(xmlPath string) ([]*dns.DNSKEY, error) {
+	p7sPath := zdnsutil.ResolveDataFile(trustAnchorP7sFileName, trustAnchorP7sURL)
+	if p7sPath == "" {
+		return nil, errors.New("root-anchors.p7s unavailable — trust anchor set unverifiable (RFC 7958 §4)")
+	}
+	xmlBytes, err := os.ReadFile(xmlPath) //nolint:gosec // paths come from ResolveDataFile — a fixed name beside the executable, not user input
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", xmlPath, err)
+	}
+	p7sBytes, err := os.ReadFile(p7sPath) //nolint:gosec // same provenance as xmlPath
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", p7sPath, err)
+	}
+	if err := verifyRootAnchorCMS(xmlBytes, p7sBytes); err != nil {
+		return nil, err
+	}
+	return loadTrustAnchorsFromFile(xmlPath)
 }
