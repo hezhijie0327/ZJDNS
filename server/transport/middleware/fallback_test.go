@@ -97,3 +97,42 @@ func TestFallback_KeepsRootCause(t *testing.T) {
 		t.Fatalf("error = %v, want the DTLS root cause preserved", err)
 	}
 }
+
+// The FreshCtx rescue detaches from the caller's DEADLINE (a blackholed
+// primary may consume it), never from caller CANCELLATION: when another
+// upstream wins the hedged fan-out or the server shuts down, the losing
+// upstream's in-flight fallback must stop instead of dialing for its full
+// budget.  WithoutCancel severed that chain for every FreshCtx spec.
+func TestFallback_FreshCtxHonorsCancellation(t *testing.T) {
+	primary := transport.TransportFunc(func(_ context.Context, _ *transport.Query) (*transport.Response, error) {
+		err := errors.New("udp timeout")
+		return &transport.Response{Protocol: config.ProtoUDP, Error: err}, err
+	})
+	fbStarted := make(chan struct{})
+	fbDone := make(chan error, 1)
+	fallback := transport.TransportFunc(func(ctx context.Context, _ *transport.Query) (*transport.Response, error) {
+		close(fbStarted)
+		<-ctx.Done()
+		fbDone <- ctx.Err()
+		return &transport.Response{Protocol: config.ProtoTCP, Error: ctx.Err()}, ctx.Err()
+	})
+	spec := FallbackSpec{To: config.ProtoTCP, When: FallbackWhenError, FreshCtx: true, Timeout: 400 * time.Millisecond}
+	m := Fallback(&spec, fallback)(primary)
+	queryCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-fbStarted
+		cancel()
+	}()
+	start := time.Now()
+	_, err := m.Exchange(queryCtx, &transport.Query{Msg: new(dns.Msg), Server: &config.UpstreamServer{Protocol: config.ProtoUDP}})
+	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
+		t.Fatalf("fallback ran %v after the caller cancelled (budget 400ms) — the FreshCtx context severed the cancel chain", elapsed)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("exchange error = %v, want the fallback aborted by the caller cancellation", err)
+	}
+	if fbErr := <-fbDone; !errors.Is(fbErr, context.Canceled) {
+		t.Fatalf("fallback ctx error = %v, want context.Canceled", fbErr)
+	}
+}

@@ -111,12 +111,26 @@ func (t *fallbackTransport) Exchange(ctx context.Context, q *transport.Query) (*
 	var execCtx context.Context
 	var cancel context.CancelFunc
 	if t.spec.FreshCtx {
-		// WithoutCancel+timeout, not ctx: the primary attempt consumed the
-		// caller's deadline, and WithTimeout(ctx, ...) inherits the
-		// already-expired parent deadline (min(parent, timeout) = past).
-		// The cross-line fallback gets its own full budget while the
-		// context values survive.
-		execCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), t.spec.Timeout)
+		// Detach from the caller's DEADLINE only: the primary attempt may
+		// have consumed it (a blackholed upstream waits out the whole
+		// budget), and WithTimeout(ctx, ...) would inherit the already-
+		// expired parent deadline.  Caller CANCELLATION (a first-win
+		// fan-out peer, shutdown) must still stop the fallback — the
+		// context values survive via WithoutCancel and Canceled propagates
+		// explicitly through the AfterFunc bridge.
+		base, baseCancel := context.WithCancel(context.WithoutCancel(ctx))
+		stop := context.AfterFunc(ctx, func() {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				baseCancel()
+			}
+		})
+		var timeoutCancel context.CancelFunc
+		execCtx, timeoutCancel = context.WithTimeout(base, t.spec.Timeout)
+		cancel = func() {
+			stop()
+			timeoutCancel()
+			baseCancel()
+		}
 	} else {
 		// A fresh deadline bounded by the caller's: WithTimeout takes the
 		// EARLIER of parent-deadline and timeout, so a caller-set budget
