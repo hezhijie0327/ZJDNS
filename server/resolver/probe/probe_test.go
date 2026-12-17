@@ -10,6 +10,7 @@ import (
 	"time"
 	"zjdns/config"
 	"zjdns/edns"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	"zjdns/internal/pending"
 
@@ -25,14 +26,37 @@ type stubCacheSetter struct {
 // mapCacheSetter is a per-IP LatencyLastProbe stub.
 type mapCacheSetter struct{ last map[string]int64 }
 
-// multiAAnswer builds n A records with distinct public IPs.
-func multiAAnswer(n int) []dns.RR {
+// recordingCacheSetter counts the latency writes a probe round produces.
+type recordingCacheSetter struct {
+	stubCacheSetter
+	batches atomic.Int32
+}
+
+// multiPublicAnswer builds n AAAA records with distinct addresses in the
+// discard-only block (RFC 6666 100::/64): public to probeableIP and never
+// routed to a host, so the tests that run a real probe round stay off the
+// network.
+func multiPublicAnswer(n int) []dns.RR {
 	out := make([]dns.RR, 0, n)
 	for i := range n {
-		out = append(out, &dns.A{
+		out = append(out, &dns.AAAA{
 			Hdr:  dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 300},
-			Addr: netip.MustParseAddr(fmt.Sprintf("203.0.113.%d", i+1)),
+			Addr: netip.MustParseAddr(fmt.Sprintf("100::%d", i+1)),
 		})
+	}
+	return out
+}
+
+// addrAnswer builds one A or AAAA record per address literal.
+func addrAnswer(qname string, addrs ...string) []dns.RR {
+	out := make([]dns.RR, 0, len(addrs))
+	for _, s := range addrs {
+		a := netip.MustParseAddr(s)
+		if a.Is4() {
+			out = append(out, &dns.A{Hdr: dns.Header{Name: qname, Class: dns.ClassINET, TTL: 300}, Addr: a})
+			continue
+		}
+		out = append(out, &dns.AAAA{Hdr: dns.Header{Name: qname, Class: dns.ClassINET, TTL: 300}, Addr: a})
 	}
 	return out
 }
@@ -301,7 +325,7 @@ func (s *stubCacheSetter) LatencyLastProbe(string) (int64, bool) {
 }
 
 // TestStart_RoundCapBoundedSpawn pins the round-cap admission gate: a flood
-// of distinct multi-A qnames must not queue unbounded probe rounds — bgGroup
+// of distinct multi-address qnames must not queue unbounded probe rounds — bgGroup
 // invocations are capped at DefaultLatencyProbeMaxRounds while rounds are
 // in flight (the goroutine/memory amplification vector).
 func TestStart_RoundCapBoundedSpawn(t *testing.T) {
@@ -321,7 +345,7 @@ func TestStart_RoundCapBoundedSpawn(t *testing.T) {
 
 	const flood = 50
 	for i := range flood {
-		p.Start(fmt.Sprintf("flood%d.example.com.", i), dns.TypeA, multiAAnswer(4), nil, nil, false, nil)
+		p.Start(fmt.Sprintf("flood%d.example.com.", i), dns.TypeAAAA, multiPublicAnswer(4), nil, nil, false, nil)
 	}
 
 	for range config.DefaultLatencyProbeMaxRounds {
@@ -349,19 +373,19 @@ func TestStart_PendingReleasedOnCapDrop(t *testing.T) {
 		}()
 	}, t.Context(), []config.LatencyProbeStep{{Protocol: config.ProtoDNS, Port: 53, Timeout: 10}})
 
-	p.Start("cap.example.com.", dns.TypeA, multiAAnswer(4), nil, nil, false, nil)
+	p.Start("cap.example.com.", dns.TypeAAAA, multiPublicAnswer(4), nil, nil, false, nil)
 	<-started
 
 	// Cap is full — this call must be dropped AND release the pending key.
 	for i := range 10 {
-		p.Start(fmt.Sprintf("drop%d.example.com.", i), dns.TypeA, multiAAnswer(4), nil, nil, false, nil)
+		p.Start(fmt.Sprintf("drop%d.example.com.", i), dns.TypeAAAA, multiPublicAnswer(4), nil, nil, false, nil)
 	}
 	close(block)
 	// All rounds exit; after drain the same qname must be startable again.
 	deadline := time.After(2 * time.Second)
 	for {
-		if p.pending.Start(probeKey{qname: "cap.example.com.", qtype: dns.TypeA}) {
-			p.pending.Done(probeKey{qname: "cap.example.com.", qtype: dns.TypeA})
+		if p.pending.Start(probeKey{qname: "cap.example.com.", qtype: dns.TypeAAAA}) {
+			p.pending.Done(probeKey{qname: "cap.example.com.", qtype: dns.TypeAAAA})
 			break // not stuck — pending was released on the cap drop
 		}
 		select {
@@ -381,20 +405,22 @@ func (m *mapCacheSetter) LatencyLastProbe(ip string) (int64, bool) {
 	return v, ok
 }
 
+func (r *recordingCacheSetter) UpdateLatencyBatch(map[string]int) { r.batches.Add(1) }
+
 func TestTryProbeNSAddrs_SingleNewIP(t *testing.T) {
 	now := log.NowUnix()
-	cache := &mapCacheSetter{last: map[string]int64{"203.0.113.1": now}}
+	cache := &mapCacheSetter{last: map[string]int64{"100::1": now}}
 
-	if !TryProbeNSAddrs(cache, []string{"203.0.113.1:53", "203.0.113.2:53"}) {
+	if !TryProbeNSAddrs(cache, []string{"[100::1]:53", "[100::2]:53"}) {
 		t.Fatal("a single unprobed address among probed siblings must be worth probing")
 	}
 }
 
 func TestTryProbeNSAddrs_AllRecent(t *testing.T) {
 	now := log.NowUnix()
-	cache := &mapCacheSetter{last: map[string]int64{"203.0.113.1": now, "203.0.113.2": now}}
+	cache := &mapCacheSetter{last: map[string]int64{"100::1": now, "100::2": now}}
 
-	if TryProbeNSAddrs(cache, []string{"203.0.113.1:53", "203.0.113.2:53"}) {
+	if TryProbeNSAddrs(cache, []string{"[100::1]:53", "[100::2]:53"}) {
 		t.Fatal("all addresses recently probed — no probe expected")
 	}
 }
@@ -404,6 +430,134 @@ func TestTryProbeNSAddrs_PrivateOnly(t *testing.T) {
 
 	if TryProbeNSAddrs(cache, []string{"10.0.0.1:53", "192.168.1.1:53"}) {
 		t.Fatal("private-only set must not probe")
+	}
+}
+
+// TestProbeableIP pins the probe eligibility rule: public unicast only.
+func TestProbeableIP(t *testing.T) {
+	cases := []struct {
+		ip   string
+		want bool
+	}{
+		{"8.8.8.8", true},
+		{"2606:4700::1111", true},
+		{"100::1", true}, // discard-only: not special-use, simply never answered
+		{"127.0.0.1", false},
+		{"::1", false},
+		{"10.0.0.1", false},
+		{"172.16.0.1", false},
+		{"192.168.1.1", false},
+		{"fd00::1", false},
+		{"169.254.1.1", false},
+		{"fe80::1", false},
+		{"100.64.0.1", false}, // shared address space (RFC 6598)
+		{"0.0.0.0", false},
+		{"224.0.0.1", false},
+		{"192.0.2.1", false}, // documentation
+		{"203.0.113.1", false},
+		{"2001:db8::1", false},
+		{"240.0.0.1", false}, // reserved
+	}
+	for _, c := range cases {
+		if got := probeableIP(net.ParseIP(c.ip)); got != c.want {
+			t.Errorf("probeableIP(%s) = %v, want %v", c.ip, got, c.want)
+		}
+	}
+	if probeableIP(nil) {
+		t.Error("probeableIP(nil) = true, want false")
+	}
+}
+
+// TestProbeableRecords pins the answer filter: only the public A/AAAA
+// records survive, in answer order, and nothing else does.
+func TestProbeableRecords(t *testing.T) {
+	answer := addrAnswer("name.example.com.", "10.0.0.1", "100::1", "192.168.1.1", "127.0.0.1", "100::2", "203.0.113.1")
+	answer = append(answer, &dns.CNAME{Hdr: dns.Header{Name: "name.example.com.", Class: dns.ClassINET, TTL: 300}, Target: "target.example.com."})
+
+	got := probeableRecords(answer)
+	if len(got) != 2 {
+		t.Fatalf("probeable records = %d, want 2 (the two public addresses)", len(got))
+	}
+	for i, want := range []string{"100::1", "100::2"} {
+		if ip, ok := zdnsutil.ExtractIPString(got[i]); !ok || ip != want {
+			t.Errorf("probeable record %d = %v, want %s", i, got[i], want)
+		}
+	}
+}
+
+// TestStart_ProbesPublicAddressesOnly pins the answer-path gate: an answer
+// starts a probe round only when two of its addresses can be ranked.  A LAN,
+// loopback, link-local, CGN or documentation name starts none — its records
+// were never worth a measurement, and the probe steps must not be aimed at
+// them — and one public address beside them is not enough to rank.
+func TestStart_ProbesPublicAddressesOnly(t *testing.T) {
+	cases := []struct {
+		desc  string
+		addrs []string
+		probe bool
+	}{
+		{"public pair", []string{"100::1", "100::2"}, true},
+		{"public pair beside private", []string{"100::1", "10.0.0.1", "100::2", "192.168.1.1"}, true},
+		{"LAN only", []string{"10.0.0.1", "10.0.0.2", "192.168.1.1"}, false},
+		{"ULA only", []string{"fd00::1", "fd00::2"}, false},
+		{"loopback pair", []string{"127.0.0.1", "127.0.0.2"}, false},
+		{"link-local pair", []string{"169.254.1.1", "fe80::1"}, false},
+		{"CGN pair", []string{"100.64.0.1", "100.64.0.2"}, false},
+		{"documentation pair", []string{"203.0.113.1", "2001:db8::1"}, false},
+		{"one public beside private", []string{"100::1", "10.0.0.1"}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.desc, func(t *testing.T) {
+			started := make(chan struct{}, 1)
+			release := make(chan struct{})
+			p := New(&stubCacheSetter{}, func(fn func() error) {
+				go func() {
+					started <- struct{}{}
+					<-release
+					_ = fn() // _ = error: stub round, result intentionally discarded
+				}()
+			}, t.Context(), []config.LatencyProbeStep{{Protocol: config.ProtoDNS, Port: 53, Timeout: 10}})
+
+			p.Start("name.example.com.", dns.TypeAAAA, addrAnswer("name.example.com.", c.addrs...), nil, nil, false, nil)
+			got := false
+			select {
+			case <-started:
+				got = true
+			case <-time.After(50 * time.Millisecond):
+			}
+			close(release)
+			if got != c.probe {
+				t.Fatalf("probe round started = %v, want %v", got, c.probe)
+			}
+		})
+	}
+}
+
+// TestTryProbeNSAddrs_SkipsSpecialUse pins the NS-side rule: what the public
+// Internet cannot route is never probed, whatever else is in the set.
+func TestTryProbeNSAddrs_SkipsSpecialUse(t *testing.T) {
+	cache := &mapCacheSetter{last: map[string]int64{}}
+	for _, addrs := range [][]string{
+		{"100.64.0.1:53", "100.64.0.2:53"},          // shared address space
+		{"169.254.1.1:53", "[fe80::1]:53"},          // link-local
+		{"203.0.113.1:53", "[2001:db8::1]:53"},      // documentation
+		{"127.0.0.1:53", "10.0.0.1:53", "[::1]:53"}, // loopback and private
+	} {
+		if TryProbeNSAddrs(cache, addrs) {
+			t.Errorf("TryProbeNSAddrs(%v) = true, want false — non-public NS addresses must not probe", addrs)
+		}
+	}
+}
+
+// TestProbeNSAddrs_SkipsNonPublic pins that a non-public NS set records no
+// latency at all: the addresses are dropped before any probe is attempted.
+func TestProbeNSAddrs_SkipsNonPublic(t *testing.T) {
+	cache := &recordingCacheSetter{}
+
+	ProbeNSAddrs(t.Context(), cache, []string{"10.0.0.1:53", "192.168.1.1:53", "100.64.0.1:53", "[fd00::1]:53"})
+
+	if n := cache.batches.Load(); n != 0 {
+		t.Fatalf("latency batch writes = %d, want 0 for an all-non-public NS set", n)
 	}
 }
 

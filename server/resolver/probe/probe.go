@@ -5,6 +5,7 @@ package probe
 import (
 	"context"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -118,18 +119,11 @@ func (p *Prober) Start(qname string, qtype uint16, answer, authority, additional
 		return
 	}
 
-	var ipRRCount int
-	for _, rr := range answer {
-		if t := dns.RRToType(rr); t == dns.TypeA || t == dns.TypeAAAA {
-			ipRRCount++
-			if ipRRCount > 1 {
-				break
-			}
-		}
-	}
-	if ipRRCount <= 1 {
+	// Only public addresses are measured — ranking needs two of them.
+	probeable := probeableRecords(answer)
+	if len(probeable) <= 1 {
 		if log.IsDebug() {
-			log.Debugf("LATENCY: probe skipped for %s because only one A/AAAA record present", qname)
+			log.Debugf("LATENCY: probe skipped for %s: %d public A/AAAA record(s), ranking needs two", qname, len(probeable))
 		}
 		return
 	}
@@ -138,7 +132,7 @@ func (p *Prober) Start(qname string, qtype uint16, answer, authority, additional
 	// individually — CDN IPs shared across domains are deduped globally.
 	now := log.NowUnix()
 	allRecent := true
-	for _, rr := range answer {
+	for _, rr := range probeable {
 		ip, ok := zdnsutil.ExtractIPString(rr)
 		if !ok {
 			continue
@@ -183,7 +177,7 @@ func (p *Prober) Start(qname string, qtype uint16, answer, authority, additional
 		defer func() { <-p.rounds }()
 		defer p.pending.Done(key)
 		defer zdnsutil.HandlePanic("latency probe")
-		if err := p.probeAndReorder(p.bgCtx, qname, answer); err != nil {
+		if err := p.probeAndReorder(p.bgCtx, qname, probeable); err != nil {
 			if log.IsDebug() {
 				log.Debugf("LATENCY: background probe failed for %s: %v", qname, err)
 			}
@@ -193,6 +187,41 @@ func (p *Prober) Start(qname string, qtype uint16, answer, authority, additional
 }
 
 // --- Prober unexported methods ---
+
+// probeableIP reports whether a latency measurement to ip ranks anything
+// for a client: only public unicast addresses are probed, on both probe
+// paths (answer records and NS addresses).  Loopback, RFC 1918 / ULA,
+// link-local, multicast, unspecified and the special-use ranges
+// (documentation, benchmarking, shared address space, reserved) are
+// skipped — the resolver's vantage of a private address says nothing about
+// the client's, and an answer or delegation naming such an address must
+// never aim the probe steps (ICMP, TCP connects, HTTP) at the resolver's
+// own network.  The special-use table is the relay gate's
+// (config.IsSpecialUseRelayTarget), so the two cannot drift.
+func probeableIP(ip net.IP) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap()
+	if !addr.IsValid() || addr.IsUnspecified() || addr.IsMulticast() || addr.IsLinkLocalUnicast() ||
+		addr.IsLoopback() || addr.IsPrivate() {
+		return false
+	}
+	return !config.IsSpecialUseRelayTarget(addr)
+}
+
+// probeableRecords returns the A/AAAA records of answer whose address
+// probeableIP admits, in answer order.
+func probeableRecords(answer []dns.RR) []dns.RR {
+	probeable := make([]dns.RR, 0, len(answer))
+	for _, rr := range answer {
+		if ip := zdnsutil.ExtractIP(rr); ip != nil && probeableIP(ip) {
+			probeable = append(probeable, rr)
+		}
+	}
+	return probeable
+}
 
 func (p *Prober) probeAndReorder(ctx context.Context, qname string, answer []dns.RR) error {
 	if ctx == nil {
@@ -238,7 +267,7 @@ func (p *Prober) probeAndReorder(ctx context.Context, qname string, answer []dns
 
 // TryProbeNSAddrs performs lightweight synchronous pre-checks to decide
 // whether a background latency probe is worth spawning.  It filters out
-// single-address sets, all-private IPs, and IPs that were all recently
+// single-address sets, all-non-public IPs, and IPs that were all recently
 // probed — the most common reasons a ProbeNSAddrs goroutine would exit
 // immediately.  Callers should only spawn a goroutine when this returns true.
 //
@@ -259,7 +288,7 @@ func TryProbeNSAddrs(cache CacheSetter, addrs []string) bool {
 			continue
 		}
 		ip := net.ParseIP(strings.Trim(host, "[]"))
-		if ip == nil || ip.IsLoopback() || ip.IsPrivate() {
+		if ip == nil || !probeableIP(ip) {
 			continue
 		}
 		lastProbe, ok := cache.LatencyLastProbe(ip.String())
@@ -290,7 +319,7 @@ func ProbeNSAddrs(ctx context.Context, cache CacheSetter, addrs []string) {
 			continue
 		}
 		ip := net.ParseIP(strings.Trim(host, "[]"))
-		if ip == nil || ip.IsLoopback() || ip.IsPrivate() {
+		if ip == nil || !probeableIP(ip) {
 			continue
 		}
 		ips = append(ips, ip)
