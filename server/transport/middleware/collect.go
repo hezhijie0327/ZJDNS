@@ -227,12 +227,15 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						msgpool.DefaultMessage.Put(previous)
 					}
 					drainPrevRounds()
-					if sg.last != nil && (!sg.divergentEDNS || sg.confirmed) {
-						// Only a corroborated (or single-window) candidate may
-						// be served when the conn dies — a divergent-round
-						// candidate was never confirmed across rounds, and
-						// serving it here bypasses the cross-round check the
-						// live path enforces (fail-closed: TCP fallback).
+					if sg.last != nil && (!sg.divergentEDNS || sg.confirmed) &&
+						time.Since(sg.lastRecv) > sg.collectWindow() {
+						// Only a corroborated (or window-elapsed) candidate may
+						// be served when the conn dies — the same silence rule
+						// the live path enforces at the window poll.  A
+						// candidate that arrived inside the window has seen no
+						// corroboration, and an injector that can kill the
+						// socket (forged ICMP) would otherwise turn conn death
+						// into an instant serve; fail closed (TCP fallback).
 						sg.last.ID = originalID // tracking ID must not escape
 						return sg.last, nil
 					}
