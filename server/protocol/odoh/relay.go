@@ -92,8 +92,12 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 	if err != nil {
 		status, msg := http.StatusBadRequest, "invalid targethost or targetpath"
 		if errors.Is(err, errHopLoop) {
-			// 508 Loop Detected — the request names this relay as its own
-			// target, which an ODoH chain must never do.
+			// 508 Loop Detected — the request names THIS relay (by the Host
+			// it was addressed with) as its own target.  Both strings are
+			// client-controlled, so an alias-name or IP-literal self-target
+			// passes the gate; the loop still cannot close — the forwarded
+			// request carries no routing parameters (TestRelayForwardCannotCloseALoop),
+			// so hop 2 dies on the parse, never on another relay hop.
 			status, msg = http.StatusLoopDetected, "routing loop detected"
 		}
 		s.rejectRelay(w, status, proxyStatusRequestError, msg)

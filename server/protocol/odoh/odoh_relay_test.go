@@ -629,3 +629,37 @@ func TestRouteODoHCustomRelayPath(t *testing.T) {
 		t.Fatal("the default root path must not route when relay_path is /relay")
 	}
 }
+
+// A relay-to-self chain cannot close: the 508 gate compares the client-named
+// targethost against the request's Host (both attacker-controlled, so an
+// alias-name or IP-literal self-target passes hop 1), but the forwarded
+// request never carries routing parameters — the URL is rebuilt with
+// Path only, and a `?` inside targetpath re-escapes on the wire (%3F), so
+// hop 2's parse finds no targethost and rejects with errHopInvalid.  One
+// relay-to-own-target hop can complete; no loop amplifies behind it.
+func TestRelayForwardCannotCloseALoop(t *testing.T) {
+	// The alias form passes hop 1's authority gate (name ≠ Host).
+	const self = "self.example.net"
+	raw := "targethost=" + self + "&targetpath=" + url.QueryEscape("/proxy?targethost="+self)
+	target, err := parseRelayTarget(raw, "attacker.invalid")
+	if err != nil {
+		t.Fatalf("hop-1 gate rejected the alias form: %v", err)
+	}
+	if target.name != self || target.path != "/proxy?targethost="+self {
+		t.Fatalf("unexpected target: %+v", target)
+	}
+
+	// The forward rebuilds the URL from the validated path — the wire form
+	// is what hop 2 receives.
+	next := &url.URL{Scheme: "https", Host: net.JoinHostPort("203.0.113.7", "443"), Path: target.path}
+	wire, err := url.ParseRequestURI(next.String())
+	if err != nil {
+		t.Fatalf("forward URL unparsable: %v", err)
+	}
+	if wire.RawQuery != "" {
+		t.Fatalf("hop 2 received routing parameters (%q) — the loop would close", wire.RawQuery)
+	}
+	if _, err := parseRelayTarget(wire.RawQuery, wire.Host); !errors.Is(err, errHopInvalid) {
+		t.Fatalf("hop 2 accepted a routing request without parameters: %v", err)
+	}
+}

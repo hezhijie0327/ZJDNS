@@ -1,4 +1,6 @@
-// Per-server consecutive-failure latch: a dead forwarding upstream must not
+// Per-server consecutive-failure latch (forwarding upstreams — a recursive
+// walk's failure is per-name evidence the failure cache already softens, so
+// handleRecursiveQuery records no strikes): a dead upstream must not
 // cost every query a goroutine and a socket dial held to the full query
 // timeout.  After DefaultUpstreamFailureThreshold consecutive failures the
 // server enters a bounded cooldown and the fan-out skips it when at least

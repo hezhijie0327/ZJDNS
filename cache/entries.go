@@ -38,7 +38,11 @@ type cacheEntry struct {
 // (same SOURCE PREFIX-LENGTH after the §7.1.1 cap) may always serve: §7.3.1
 // cases 1/2 mark the entry valid across the bucket, case 3 (SCOPE longer
 // than SOURCE) restricts the entry to queries with exactly the same source
-// prefix — which an exact hit is.  A coarser fallback hit serves only when
+// prefix — which an exact hit is: the §7.1.1 cap masks both the stored and
+// the queried address to the same cacheable prefix, so same-key clients are
+// the RFC's "same source prefix" queries (sub-cap distinctions are erased
+// by the operator's cap choice, not by this gate).  A coarser fallback hit
+// serves only when
 // the stored scope is not finer than the bucket: the scope block then
 // contains the whole matched bucket, so the answer is valid for any client
 // address inside it.  A scope of 0 (authoritative silent, §7.3.1) never

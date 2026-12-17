@@ -464,8 +464,10 @@ func answerSignature(m *dns.Msg) string {
 // only after the collect window so a second (EDNS) candidate gets a chance to
 // outrank it.
 func (s *spoofguardState) pickBest() (best *dns.Msg, ttl uint8) {
-	// No EDNS candidate — fall back to non-EDNS (already validated as
-	// CNAME-bearing or multi-answer in processPacket).
+	// No EDNS candidate — fall back to the non-EDNS slot (processPacket
+	// routes fast-accept multi-answer shapes out earlier; what lands here
+	// is CNAME-bearing, or a bare single answer held for the
+	// re-query confirm).
 	if s.last == nil {
 		if s.nonEDNS == nil {
 			return nil, 0
