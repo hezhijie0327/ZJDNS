@@ -2,6 +2,7 @@ package odoh
 
 import (
 	"bytes"
+	"context"
 	stdtls "crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
@@ -661,5 +662,42 @@ func TestRelayForwardCannotCloseALoop(t *testing.T) {
 	}
 	if _, err := parseRelayTarget(wire.RawQuery, wire.Host); !errors.Is(err, errHopInvalid) {
 		t.Fatalf("hop 2 accepted a routing request without parameters: %v", err)
+	}
+}
+
+// An alias / IP-literal self-target passes the string authority gate (the
+// Host header is client-controlled), so the relay dials its own listener —
+// the chain cannot loop (the forwarded request carries no routing
+// parameters), but the 508 contract should hold for the resolved address
+// too: compare the validated dial IP+port with the local address the
+// request arrived on (set by every HTTP stack as LocalAddrContextKey).
+func TestServeODoHRelayRejectsSelfIP(t *testing.T) {
+	_, kp := newODoHTestServer(t)
+	var hits atomic.Int32
+	stub := odohTargetStub(t, http.StatusOK, config.MimeTypeODoH, "ciphertext", &hits)
+	roots := odohTestRoots(stub)
+	relay := newODoHRelayTestServer(t, roots, true, false)
+	host := relayHopHost(stub)
+	odohTestAllowTargetPort(t, relay, true, host)
+	_, portStr, err := net.SplitHostPort(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r, _ := odohSealedRequest(t, nil, kp, relayPath(host))
+	r.Host = "alias.invalid" // the authority gate compares two client strings — passes
+	r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey,
+		&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: port}))
+	w := httptest.NewRecorder()
+	relay.serveRelay(w, r, relay.dohFamily)
+	if w.Code != http.StatusLoopDetected {
+		t.Fatalf("self-target by resolved address: status = %d, want 508 (body %q)", w.Code, w.Body.String())
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("self-target reached the target %d times, want 0", hits.Load())
 	}
 }

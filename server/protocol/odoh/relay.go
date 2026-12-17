@@ -95,9 +95,10 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 			// 508 Loop Detected — the request names THIS relay (by the Host
 			// it was addressed with) as its own target.  Both strings are
 			// client-controlled, so an alias-name or IP-literal self-target
-			// passes the gate; the loop still cannot close — the forwarded
-			// request carries no routing parameters (TestRelayForwardCannotCloseALoop),
-			// so hop 2 dies on the parse, never on another relay hop.
+			// passes this gate and is caught after resolution instead
+			// (isRelaySelfTarget: the dial address vs the request's local
+			// address); the forwarded request also carries no routing
+			// parameters, so no chain can close (TestRelayForwardCannotCloseALoop).
 			status, msg = http.StatusLoopDetected, "routing loop detected"
 		}
 		s.rejectRelay(w, status, proxyStatusRequestError, msg)
@@ -138,6 +139,16 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 		} else {
 			s.rejectRelay(w, http.StatusBadGateway, proxyStatusConnFailed, "failed to resolve target")
 		}
+		return
+	}
+	// Self-target by RESOLVED address: the string authority gate compares
+	// two client-controlled values (targethost vs Host), so an alias-name
+	// or IP-literal spelling of this relay passes it.  The dial address
+	// cannot be renamed — compare it with the local address this request
+	// arrived on (the HTTP stacks publish it as LocalAddrContextKey), the
+	// connection-level analogue of the DNSCrypt relay's isSelf gate.
+	if isRelaySelfTarget(r.Context(), dialIP, target.port) {
+		s.rejectRelay(w, http.StatusLoopDetected, proxyStatusRequestError, "routing loop detected")
 		return
 	}
 	next := &url.URL{Scheme: "https", Host: net.JoinHostPort(dialIP.String(), strconv.Itoa(target.port)), Path: target.path}
@@ -194,6 +205,26 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 
 // rejectRelay answers a relay rejection with its Proxy-Status error
 // parameter (RFC 9230 §4.1 requires one on every 4xx).
+// isRelaySelfTarget reports whether the validated dial address IS the
+// local address the relay request arrived on.  The HTTP stacks set
+// LocalAddrContextKey on every request; an absent value (an unreachable
+// stack) skips the check — the string authority gate still applies.
+func isRelaySelfTarget(ctx context.Context, dialIP netip.Addr, port int) bool {
+	local, ok := ctx.Value(http.LocalAddrContextKey).(net.Addr)
+	if !ok || local == nil {
+		return false
+	}
+	host, localPort, err := net.SplitHostPort(local.String())
+	if err != nil || localPort != strconv.Itoa(port) {
+		return false
+	}
+	lip, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	return lip.Unmap() == dialIP.Unmap()
+}
+
 func (s *Service) rejectRelay(w http.ResponseWriter, status int, proxyStatus, msg string) {
 	w.Header().Set("Proxy-Status", proxyStatus)
 	http.Error(w, msg, status)
