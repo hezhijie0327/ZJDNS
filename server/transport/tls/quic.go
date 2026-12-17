@@ -306,6 +306,7 @@ func (c *Client) doQUICQuery(ctx context.Context, conn *quic.Conn, msg *dns.Msg,
 	response.Data = frame
 	if err := response.Unpack(); err != nil {
 		msg.ID = originalID
+		msg.Data = nil
 		response.Data = nil
 		pool.DefaultMessage.Put(response)
 		return nil, fmt.Errorf("unpack: %w", err)

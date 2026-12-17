@@ -18,9 +18,10 @@ import (
 )
 
 type fakeCollectSocket struct {
-	id   uint16
-	ch   chan connpool.CollectPacket
-	feed connpool.CollectPacket // sent once, then the channel closes (conn death)
+	id         uint16
+	ch         chan connpool.CollectPacket
+	feed       connpool.CollectPacket // sent once, then the channel closes (conn death)
+	closeDelay time.Duration          // silence between the candidate and the close
 }
 
 // A scripted DatagramCollect line: AcquireCollect hands back the fake
@@ -35,9 +36,12 @@ func (s *fakeCollectSocket) NextID() uint16 { s.id++; return s.id }
 
 func (s *fakeCollectSocket) ExchangeCollect(ctx context.Context, payload []byte, matchKey connpool.MatchKey) (<-chan connpool.CollectPacket, error) {
 	s.ch = make(chan connpool.CollectPacket, 8)
-	feed := s.feed
+	feed, delay := s.feed, s.closeDelay
 	go func() { // launched after the assignment — the closure never races s.ch
 		s.ch <- feed
+		if delay > 0 {
+			time.Sleep(delay) // the candidate outlives the window before the conn dies
+		}
 		close(s.ch)
 	}()
 	return s.ch, nil
@@ -115,7 +119,8 @@ func TestCollectConnDeathInsideWindowFailsClosed(t *testing.T) {
 }
 
 // A candidate that has already outlived the silence window is serveable on
-// conn death — the live path would have served it at the window poll.
+// conn death — the live path would have served it at the window poll, and
+// the gate must not turn a fully-windowed candidate into a TCP fallback.
 func TestCollectConnDeathAfterWindowServes(t *testing.T) {
 	sock := &fakeCollectSocket{}
 	line := &fakeCollectLine{sock: sock}
@@ -125,8 +130,13 @@ func TestCollectConnDeathAfterWindowServes(t *testing.T) {
 
 	query, candidate := collectTestQuery(t, 1)
 	sock.feed = candidate
+	sock.closeDelay = config.DefaultSpoofguardSingleWindow + 100*time.Millisecond
 
-	_, _ = m.executeCollect(context.Background(), query, server)
-	// Behaviour asserted by the sibling test; this call only exercises the
-	// same exit for pool-hygiene (no double-Put panic under -race).
+	resp, err := m.executeCollect(context.Background(), query, server)
+	if err != nil {
+		t.Fatalf("a windowed candidate must serve on conn death, got: %v", err)
+	}
+	if resp == nil {
+		t.Fatal("windowed conn-death serve returned no message")
+	}
 }

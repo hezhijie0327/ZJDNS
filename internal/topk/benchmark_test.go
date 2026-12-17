@@ -30,9 +30,9 @@ func BenchmarkTopkHotKeyIncParallel(b *testing.B) {
 // spread across all shards.
 func BenchmarkTopkDiverseIncParallel(b *testing.B) {
 	m := New[string](10000)
-	var i uint64
 	b.ReportAllocs()
 	b.RunParallel(func(pb *testing.PB) {
+		i := uint64(0) // per-worker: the key index is a spread mechanism, not shared state
 		for pb.Next() {
 			i++
 			m.Inc(keys[i&1023])
