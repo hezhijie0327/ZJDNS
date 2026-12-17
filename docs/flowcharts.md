@@ -424,6 +424,47 @@ graph TD
 > Bogus → SERVFAIL when `dnssec_enforce` is on — the default for a recursive upstream (RFC 4035 §5.5); `"dnssec_enforce": false` serves the bogus data unvalidated (AD=0).
 > The forwarding path validates locally too: `checkForwardDNSSEC` fetches DS/DNSKEY with CD=1 and verifies against the embedded anchors (the upstream's AD is never trusted).  A signed zone whose answer arrives without RRSIGs carries an EDE with a "it likely strips DNSSEC records" hint — EDE 10 at a zone apex, EDE 12 for a host name under it — whether served unvalidated or failed closed, and a startup probe warns about such `dnssec_enforce` upstreams on every transport line.  Referral scope: an NS owner above the current zone is not a referral — the response falls through to the NODATA terminal.
 
+## RFC 5011 Managed Trust Anchors
+
+```mermaid
+graph TD
+    subgraph Feed["ObserveRootDNSKEY — the three validated root-DNSKEY sites"]
+        WALK[Walk root branch] --> OBS
+        CHAIN[Chain-of-trust build] --> OBS
+        FWD[Forward rootZoneKeys] --> OBS
+    end
+    OBS["AnchorTracker.Observe<br/>§4 state table (RRset validated against the trusted set)"]
+    OBS -->|"new SEP+ZONE key,<br/>no REVOKE bit"| AP["AddPend<br/>hold-down = max(30d, RRset TTL) §2.4.1"]
+    OBS -->|"re-sighted while Start"| AP
+    OBS -->|"present, hold-down expired,<br/>validator alive"| V["Valid §2.2"]
+    OBS -->|"absent"| M["Missing (stays trusted §4.2)"]
+    OBS -->|"REVOKE bit + self-signature<br/>§2.1"| R["Revoked (immediate)"]
+    AP -->|"left the RRset /<br/>validators gone"| S["Start (reset)"]
+    R -->|"absent 30d §2.4.2"| RM["Removed"]
+    M -->|"present"| V
+    V --> TRUSTED["Trusted() → validation, AD, trustanchor.zjdns"]
+    M --> TRUSTED
+    V -.->|"all revoked/removed"| DEL["§5 deleted trust point:<br/>zone reads INSECURE (Seeded guard — never the configured set)"]
+    M -.->|"all revoked/removed"| DEL
+    TRUSTED --> PERSIST["trustanchor namespace<br/>(unified state file, keep-all under compaction)"]
+    TASK["Hourly task: RefreshRootAnchors<br/>§2.3 query interval = max(1h, min(15d, ½TTL, ½exp))<br/>failure retry = max(1h, min(1d, 10%TTL, 10%exp))"] -->|"rides the normal pipeline"| OBS
+    classDef feed fill:#dbeafe,stroke:#3b82f6,color:#1e3a5f
+    classDef state fill:#fef3c7,stroke:#f59e0b,color:#78350f
+    classDef ok fill:#d1fae5,stroke:#10b981,color:#064e3b
+    classDef fail fill:#fee2e2,stroke:#ef4444,color:#991b1b
+    class WALK,CHAIN,FWD,TASK feed
+    class OBS,AP,S,M,R,RM feed
+    class V,TRUSTED ok
+    class DEL fail
+```
+
+> The tracker is fed ONLY by validated root-DNSKEY observations (`validators` names the trusted keys whose
+> signatures verified), so the tracked key set is attacker-bounded — no LRU is needed.  State persists through
+> the unified state file (`Restore` before `Bootstrap`, so a persisted revocation survives a restart); a revoked
+> key never resurrects, and the RFC 7958 §4 CMS pinning guards the configured `root-anchors.xml` itself.
+> A REVOKE-bit presentation never enters the store as a candidate (§2.1), and a candidate reset to Start
+> restarts acceptance on its next validated sighting (§4.2/§2.2).
+
 ## EDNS Processing Flow
 
 ```mermaid
