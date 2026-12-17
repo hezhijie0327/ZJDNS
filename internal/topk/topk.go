@@ -8,9 +8,12 @@
 // dashboards), where lrumap's access-time eviction would drop long-lived
 // high-count keys in favour of one-off newcomers.
 //
-// The map is internally sharded (16 shards for string keys) so Inc from
-// concurrent queries does not serialise on a single mutex — the counter path
-// is the per-query stats hot path.
+// The map is internally sharded (16 shards for string keys) and each entry
+// carries its own atomic counter, so Inc from concurrent queries neither
+// serialises on a shard mutex nor collapses onto one shard when a single
+// hot key dominates (a popular domain flood shares one key and therefore
+// one shard — only the counter's cache line is shared, never a critical
+// section).  Inc is the per-query stats hot path.
 //
 // Inc is O(1).  On overflow one O(N) scan evicts a batch (1/16 of the
 // shard) of the lowest-count entries, so a flood of one-off keys costs one
@@ -34,11 +37,17 @@ type Entry[K comparable] struct {
 	Count uint64
 }
 
+// counter is one key's atomic count — the only state concurrent Inc calls
+// share for a hot key.
+type counter struct {
+	n atomic.Uint64
+}
+
 // shard is one lock-slice of the counter map. n mirrors len(m) atomically
 // so Len and empty-map fast paths need no locks.
 type shard[K comparable] struct {
-	mu       sync.Mutex
-	m        map[K]uint64
+	mu       sync.RWMutex
+	m        map[K]*counter
 	n        atomic.Int64
 	capacity int
 }
@@ -86,7 +95,7 @@ func New[K comparable](capacity int) *Map[K] {
 	}
 	for i := range m.shards {
 		if sharded || i == 0 {
-			m.shards[i].m = make(map[K]uint64, perShard)
+			m.shards[i].m = make(map[K]*counter, perShard)
 			m.shards[i].capacity = perShard
 		}
 	}
@@ -95,17 +104,27 @@ func New[K comparable](capacity int) *Map[K] {
 
 // Inc increments the counter for key by 1, creating the entry if absent.
 // When the shard is at capacity, its entry with the lowest count is evicted
-// (ties break arbitrarily).
+// (ties break arbitrarily).  An existing key increments its own atomic —
+// no critical section, so a hot key never serialises its concurrent
+// increments; counts read during eviction/TopN are advisory (a count can
+// lag by in-flight increments at the moment of the read).
 func (m *Map[K]) Inc(key K) {
 	h := uint64(0)
 	if m.hashKey != nil {
 		h = m.hashKey(key)
 	}
 	s := &m.shards[h%shardCount]
+	s.mu.RLock()
+	e, ok := s.m[key]
+	s.mu.RUnlock()
+	if ok {
+		e.n.Add(1)
+		return
+	}
 	s.mu.Lock()
-	if _, ok := s.m[key]; ok {
-		s.m[key]++
+	if e, ok = s.m[key]; ok {
 		s.mu.Unlock()
+		e.n.Add(1)
 		return
 	}
 	if s.capacity <= 0 {
@@ -115,7 +134,9 @@ func (m *Map[K]) Inc(key K) {
 	if len(s.m) >= s.capacity {
 		m.evictMinLocked(s)
 	}
-	s.m[key] = 1
+	e = &counter{}
+	e.n.Store(1)
+	s.m[key] = e
 	s.n.Add(1)
 	s.mu.Unlock()
 }
@@ -124,15 +145,15 @@ func (m *Map[K]) Inc(key K) {
 // shard's lowest count (capacity/evictBatchDivisor, at least one).  One pass
 // serves the next batch of newcomers: under a flood of one-off keys — every
 // entry at the same count — a full shard spends one O(N) scan per batch
-// instead of one per key.  Caller holds s.mu.
+// instead of one per key.  Caller holds s.mu (write).
 func (m *Map[K]) evictMinLocked(s *shard[K]) {
 	minCount := ^uint64(0)
-	for _, c := range s.m {
-		minCount = min(minCount, c)
+	for _, e := range s.m {
+		minCount = min(minCount, e.n.Load())
 	}
 	batch := max(s.capacity/evictBatchDivisor, 1)
-	for k, c := range s.m {
-		if c != minCount {
+	for k, e := range s.m {
+		if e.n.Load() != minCount {
 			continue
 		}
 		delete(s.m, k)
@@ -154,11 +175,11 @@ func (m *Map[K]) TopN(n int) []Entry[K] {
 	entries := make([]Entry[K], 0, n)
 	for i := range m.shards {
 		s := &m.shards[i]
-		s.mu.Lock()
-		for k, c := range s.m {
-			entries = append(entries, Entry[K]{Key: k, Count: c})
+		s.mu.RLock()
+		for k, e := range s.m {
+			entries = append(entries, Entry[K]{Key: k, Count: e.n.Load()})
 		}
-		s.mu.Unlock()
+		s.mu.RUnlock()
 	}
 	slices.SortFunc(entries, func(a, b Entry[K]) int {
 		if a.Count != b.Count {
