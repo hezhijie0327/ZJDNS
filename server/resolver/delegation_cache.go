@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"zjdns/config"
@@ -264,7 +265,14 @@ func (r *Recursive) resolveDelegationAddrs(record *delegationEntry) []string {
 		cached := r.lookupNSAddrsFromCache(nsName, nil)
 		if len(cached) > 0 {
 			covered++
-			addrs = append(addrs, cached...)
+			// The stored NS list can repeat a name — appending per
+			// occurrence double-counts its addresses and the delegation
+			// start fans out duplicate workers to the same authority.
+			for _, addr := range cached {
+				if !slices.Contains(addrs, addr) {
+					addrs = append(addrs, addr)
+				}
+			}
 		}
 	}
 	// A partial cache hit must not shadow the stored snapshot: the walk
