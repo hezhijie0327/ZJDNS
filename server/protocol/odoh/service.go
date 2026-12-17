@@ -119,9 +119,13 @@ func New(handler edns.DNSHandler, trustedProxies []*net.IPNet, cfg *Config) (*Se
 			}
 			s.rotator = odohcrypto.NewRotator(kp, overlap)
 			s.rotatePeriod = cfg.RotatePeriod
-			log.Infof("TLS: ODoH key rotation every %s (overlap %s)", cfg.RotatePeriod, overlap)
+			if log.IsDebug() {
+				log.Debugf("TLS: ODoH key rotation every %s (overlap %s)", cfg.RotatePeriod, overlap)
+			}
 		}
-		log.Infof("TLS: ODoH target key ready (key_id %x)", kp.KeyID())
+		if log.IsDebug() {
+			log.Debugf("TLS: ODoH target key ready (key_id %x)", kp.KeyID())
+		}
 		break // the identity is shared — build it once
 	}
 	// Per-family relay forwarding clients (the destination-policy startup
