@@ -897,3 +897,45 @@ func TestEnsureZoneDNSKEYs_Singleflight(t *testing.T) {
 		}
 	}
 }
+
+// RFC 5011 §5: a deleted root trust point (every tracked anchor revoked or
+// removed) reads the root zone as INSECURE — "treated as if the trust point
+// was never configured".  The recursive walk treated the empty trusted set
+// as a bogus level (levelValidationFailed) and carried dsPresentButUnverified
+// into the delegation path, so under enforce every signed zone SERVFAILed.
+// Both walk entry points must clear the chain instead.
+func TestWalkDeletedTrustPointInsecure(t *testing.T) {
+	rr := newTestRecursive()
+	crypto := rr.resolver.validator.Crypto
+	ksk, priv := genTestKey(".", dns.FlagSEP|dns.FlagZONE)
+	crypto.SetRootKeys([]*dns.DNSKEY{ksk})
+
+	revoked := *ksk
+	revoked.Flags |= 0x0080 // REVOKE (RFC 5011 §2.1)
+	revSig := signRRset([]dns.RR{&revoked}, ".", priv, revoked.KeyTag())
+	crypto.ObserveRootDNSKEY([]*dns.DNSKEY{&revoked}, []*dns.RRSIG{revSig}, []*dns.DNSKEY{ksk})
+	if !crypto.TrustPointDeleted() {
+		t.Fatal("setup: trust point must be deleted after revoking the only anchor")
+	}
+
+	// Root answer: the walk must not mark the level bogus and must not set an EDE.
+	chain := &dnssecChain{}
+	rootSig := signRRset([]dns.RR{ksk}, ".", priv, ksk.KeyTag())
+	msg := &dns.Msg{Answer: []dns.RR{ksk, rootSig}}
+	if rr.isValidWithDNSSEC(msg, ".", chain) {
+		t.Fatal("deleted trust point must not validate a chain")
+	}
+	if chain.levelValidationFailed || chain.lastEDECode != 0 {
+		t.Fatalf("deleted trust point must read insecure: levelValidationFailed=%t lastEDECode=%d", chain.levelValidationFailed, chain.lastEDECode)
+	}
+
+	// Referral carrying DS: no bogus delegation mark either.
+	ds := ksk.ToDS(dns.SHA256)
+	dsSig := signRRset([]dns.RR{ds}, ".", priv, ksk.KeyTag())
+	ref := &dns.Msg{Ns: []dns.RR{ds, dsSig}}
+	chain2 := &dnssecChain{}
+	rr.updateDNSSECChain(context.Background(), ref, ".", "child.", nil, chain2)
+	if len(chain2.childDS) > 0 || chain2.dsPresentButUnverified {
+		t.Fatalf("deleted trust point marked the delegation unverifiable: childDS=%d dsPresentButUnverified=%t", len(chain2.childDS), chain2.dsPresentButUnverified)
+	}
+}

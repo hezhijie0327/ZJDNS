@@ -98,6 +98,19 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 	if crypto == nil {
 		return false // validation disabled — not a failure
 	}
+	if crypto.TrustPointDeleted() {
+		// RFC 5011 §5: the root trust point is deleted (every tracked
+		// anchor revoked or removed) — data at and below it reads
+		// INSECURE, "as if the trust point was never configured".  Clear
+		// the chain's verification state so no level classifies a
+		// delegation bogus off a deleted anchor set.
+		chain.zoneDNSKEYs = nil
+		chain.childDS = nil
+		chain.dsPresentButUnverified = false
+		chain.lastEDECode = 0
+		chain.lastSigner, chain.lastKeyTag = "", 0
+		return false
+	}
 	// Extract DNSKEY records from the response
 	dnskeyRecords := dnssec.FindDNSKEYs(response.Answer)
 	dnskeyRecords = append(dnskeyRecords, dnssec.FindDNSKEYs(response.Extra)...)

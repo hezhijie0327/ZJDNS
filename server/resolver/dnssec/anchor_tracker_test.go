@@ -256,12 +256,13 @@ func TestAnchorTrackerPersistenceRoundTrip(t *testing.T) {
 	// A restart with the STALE release bootstrap (only the revoked KSK):
 	// persisted state must win — the learned key stays trusted, the revoked
 	// key stays revoked.
+	// Same order as the production trackerStart: Restore BEFORE Bootstrap.
 	clock2 := &fakeClock{t: clock.t}
 	tr2 := NewAnchorTracker(clock2.Now)
-	tr2.Bootstrap([]*dns.DNSKEY{ksk})
 	if err := tr2.Restore(wire); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
+	tr2.Bootstrap([]*dns.DNSKEY{ksk})
 	got := trustedTags(tr2)
 	if !hasTag(got, newKey.KeyTag()) {
 		t.Fatal("learned anchor lost across restart")

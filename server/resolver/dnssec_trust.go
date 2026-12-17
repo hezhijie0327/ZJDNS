@@ -41,6 +41,14 @@ func verifyDNSKEYWithDS(crypto *dnssec.CryptoValidator, childDS []*dns.DS, dnske
 
 func (r *Recursive) updateDNSSECChain(ctx context.Context, response *dns.Msg, currentDomain, childZone string, nameservers []string, chain *dnssecChain) {
 	crypto := r.resolver.validator.Crypto
+	if crypto != nil && crypto.TrustPointDeleted() {
+		// RFC 5011 §5 deleted trust point: no delegation can be proven
+		// signed or unsigned against a deleted anchor set — clear the
+		// marks so the walk serves the zone insecure instead of bogus.
+		chain.childDS = nil
+		chain.dsPresentButUnverified = false
+		return
+	}
 
 	// Extract DS records from the Authority section. The DS RRset MUST be
 	// cryptographically signed by the parent zone's DNSKEY. Without this
@@ -218,6 +226,9 @@ func (r *Recursive) ensureZoneDNSKEYs(ctx context.Context, nameservers []string,
 	crypto := r.resolver.validator.Crypto
 	if crypto == nil {
 		return
+	}
+	if crypto.TrustPointDeleted() {
+		return // RFC 5011 §5: no anchor to verify against — skip the DNSKEY RTT
 	}
 
 	// Check cache first
