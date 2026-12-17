@@ -51,7 +51,7 @@ Invoke-Step go get -u github.com/cloudflare/circl@main
 Invoke-Step go get -u github.com/klauspost/compress@master
 Invoke-Step go get -u github.com/pion/dtls/v4@main
 Invoke-Step go get -u github.com/quic-go/quic-go@master
-Invoke-Step go get -u github.com/smallstep/pkcs7@master
+Invoke-Step go get -u github.com/smallstep/pkcs7@main
 
 # Patched modules track upstream HEAD: a patch that no longer applies there
 # fails the prepare step below loudly; on failure re-add the replaces so go.mod

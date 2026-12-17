@@ -854,7 +854,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 ### 我们的实现
 
 - 标准查询: `pool.UDPBufferSize = 1232`
-- 递归查询: `pool.RecursiveUDPBufferSize = 4096`（DNSSEC 链需要更大空间）
+- 递归查询: `pool.RecursiveUDPBufferSize = 1400`（RFC 9715 §3.2 R5；更大的签名答案经 TC→TCP 由 transport Fallback 中间件升级）
 - `edns/edns.go:ApplyToMessage()` 在响应中设置 UDPSize
 
 ---
@@ -1097,8 +1097,8 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 
 - 根信任锚静态加载（`named.root`/`root-anchors.xml`）✓；RFC 5011 自动化未实现（见 5011/9077 条目）
 - §2.1 锚条目校验（`dnssec/trust_anchor.go`）：每条锚必须同时带非零 KeyTag 与摘要——缺任一项即跳过并 Warn；XML KeyTag 须与重建的 DNSKEY 算得的 key tag 一致，摘要须与重建公钥的摘要一致，不支持的摘要类型跳过
+- §4 detached CMS 验签（`dnssec/cms_verify.go`，2026-12）：加载 root-anchors.xml 前必须先验随附的 root-anchors.p7s——`internal/`外引 `smallstep/pkcs7` 解析 SignedData、以导出 `Content` 字段供给 detached 内容、`VerifyWithChain` 对内嵌 ICANN Root CA（`icannRootCAPEM`，SHA-256 指纹 aee89906…d603d）做链验证；验签失败/p7s 不可得均 fail-closed 回退内嵌 KSK（不会服务未验证的锚）；真实 IANA 文件以 testdata 固定回归（`TestVerifyRootAnchorCMS*`，signer 证书 2029-03-13 到期需换 fixture）
 - 加载失败后重试（每个失败 streak 一次 Warn），不烧掉唯一一次机会
-- §5 detached 签名（CMS/PGP）未验证——见"已知偏离"表
 
 ---
 
@@ -1603,7 +1603,7 @@ Body: [DNS 线格式消息]
 
 ### 关键常量
 
-- 配置版本: **0x0001**（§5；odoh-go 草案时代的 0xff06 是更早草案值）
+- 配置版本: **0x0001**（§5；odoh-go 草案时代的 0xff06 是更早草案值——客户端按 §5 MUST 忽略，不作为别名接受）
 - 强制 HPKE 套件: **X25519 (0x0020) / HKDF-SHA256 (0x0001) / AES-128-GCM (0x0001)**（§9 MUST）
 - `key_id` = `Expand(Extract("", config), "odoh key id", Nh)`，不截断（§6.1）
 - 响应 nonce = `random(max(Nn, Nk))`——AES-128-GCM 下 16 字节纯随机（§8）
@@ -1631,7 +1631,7 @@ Target --OpenQuery→ServeDNS→SealResponse(aad=0x02||len||resp_nonce)--> Relay
 - **模板校验**（§4.1 MUST）: relay URI template 结构校验——targethost/targetpath 各恰好一次、无其他变量、仅限 path/query 分量 ✓
 - **密钥轮换**（§5 RECOMMENDED 每日）: `key_rotation_period` 默认 24h（`"off"` 显式关闭），overlap 默认 24h ✓
 - 中继连接池（§11.2 RECOMMENDED）✓
-- 刻意偏离见"已知偏离"表（0xff06 别名、非 443 targethost、relay IP host、错误 body 丢弃、502、24h TTL）
+- 刻意偏离见"已知偏离"表（非 443 targethost、relay IP host、错误 body 丢弃、502、24h TTL）
 
 ---
 
@@ -1886,7 +1886,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- 请求端（上游）: `pool.UDPBufferSize = 1232` ✓（≤1400，符合 R5）；递归路径 `RecursiveUDPBufferSize = 4096`（DNSSEC 链需要，偏离 R5——有意的权衡，见"已知偏离"）
+- 请求端（上游）: `pool.UDPBufferSize = 1232` ✓（≤1400，符合 R5）；递归路径 `RecursiveUDPBufferSize = 1400` ✓（2026-12 起同样符合 R5——更大的签名答案经 TC→TCP 由 transport Fallback 中间件升级，R7）
 - 响应端 ✓: `handler_bridge.go` 按 `min(客户端 EDNS, DefaultMaxUDPResponseSize=1400)` 截断（R3）——超限设 TC 位 + TCP 重试，避免 IP 分片
 - 待评估: R6 分片丢弃（防火墙/系统层，非应用可做）
 
@@ -2267,17 +2267,11 @@ Client ⇄ 数据透传 ⇄ Target
 
 | 偏离                                 | RFC           | 影响              | 原因                                          |
 | ------------------------------------ | ------------- | ----------------- | --------------------------------------------- |
-| DNSCrypt 查询缺少 ResolverMagic 前缀 | DNSCrypt §5.2 | 低 — 服务端用 ClientMagic 识别，查询中冗余 | 与 dnscrypt-proxy 一致；响应仍包含 ResolverMagic |
 | DNSCrypt PQ 种子派生有意偏离参考 encrypted-dns-server：`pq_seed = SHA-256("DNSCrypt-PQ-seed-v2" ‖ provider_signing_seed ‖ ts_start)`，而非其 `SHA-256(... ‖ resolver_sk)` 便捷派生 | draft-denis-dprive-dnscrypt §11.4（仅规定 shared-key 派生；附录 `resolver-seed` 为不透明输入，未强制种子来源） | 无 — wire format 字节不变，仅密钥输入源改变 | GHSA-9fq2-m73w-c83w 发现 2：原派生使经典 X25519 失效即 PQ 全失，违背混合体初衷；改绑定签名钥+窗口起点，独立性、重启一致性兼得 |
 | DNSCrypt 服务端 replay cache（同一 (magic,nonce,client-pk[:8]) 10s 窗口内第 4 次起丢弃，allow=3） | DNSCrypt（草案无此要求；§5.4.6 要求接受任意 client nonce） | 低 — 长超时多重传的客户端在 10s 内重传 >3 次会被吞 | 草案外的本地反重放策略（对齐参考实现的披露性立场）；UDPRE 重传场景由 allow=3 覆盖 |
 | `relay.addresses.allow` 条目按 ACL allow-wins 直接放行其地址——含私网/环回段，也含 CGN（RFC 6598，100.64.0.0/10，WARP 段）与其它 §10.3 special-use 段 | DNSCrypt §10.3 MUST（special-use 段 MUST-reject） | 高（仅当启用）— 生产部署把此类段放进 allow 列表即违反 MUST | 与 ACL 语义同步的刻意偏离（allow-wins；两表未命中的默认姿态仍完整执行 §10.3 拒绝 + 私网拒绝 + 仅 443，未配置即合规）；deny 不能否决 allow 条目——例外须在 allow 内切分；宽 allow 条目（`"0.0.0.0/0"` + `::/0`、`"1-65535"`）即整体解除的实验姿态，在列表中可见而非藏在布尔开关后；默认关闭，生产禁开 |
-| ODoH 客户端接受草案版 0xff06 配置版本字节为别名 | RFC 9230 §5（客户端 MUST 忽略不支持版本） | 低 — 对 RFC 合规目标无互通影响 | odoh-go 生态兼容（服务器侧恒发布 0x0001）；2026-12 审计记录 |
 | ODoH 非 443 端口时 targethost 携带 host:port | RFC 9230 §4.1（"hostname"，未定义非默认端口传递方式） | 低 — 仅影响非 443 目标 + 第三方中继组合 | routedns 只发主机名、无法表达非 443 目标；ZJDNS 自家中继可解析该形式 |
 | ODoH 中继转发 URL 的 host 使用解析后 IP 而非 targethost 字面量 | RFC 9230 §4.1（描述性句子，非 2119 关键字） | 低 — 依赖 Host 头虚拟主机路由的目标可见差异 | DNS-rebinding/SSRF 钉扎加固；SNI 与证书验证仍绑定 targethost |
 | ODoH 中继丢弃目标错误响应（非 2xx 且无 ODoH Content-Type）的 body | RFC 9230 §4.3 "without modifications"（非 2119 关键字） | 低 — 合规客户端不读取该 body | 防目标错误页/内部信息泄露；带 ODoH Content-Type 的错误响应原样转发 |
 | ODoH 中继对 2xx 但缺 ODoH Content-Type 的目标响应回 502 | RFC 9230（spec-silent，未定义代理此时行为） | 无 — 合规路径不受影响 | 将 §4.3 违规目标视为网关故障（`Proxy-Status: http_response_error`） |
-| 递归上游查询 EDNS 载荷 4096 超 R5 推荐 1400 | RFC 9715 | 中 — 可能招致分片 | DNSSEC 签名引用/证明常超 1232，4096 是递归解析的实际需要；客户端侧仍用 1232 |
-| ~~无 EDNS 客户端在加密传输上默认填充~~ **已解决（2026-12）** | RFC 7830 §4 / RFC 6891 §6.1.3 | — | 2026-09 曾刻意为 legacy 客户端附加 OPT+PADDING；2026-12 严格合规批次移除该行为（OPT 需请求携带 EDNS，`shouldAddEDNS = req.UDPSize != 0`），偏离不复存在 |
-| RFC 7958 §5 未验证 IANA 随附 CMS/PGP detached 签名 | RFC 7958 §5 | 低 — 仅 HTTPS + 内部一致性（KeyTag/摘要比对）兜底 | RFC 仅 SHOULD HTTPS（已做）；签名校验需 CMS 解析栈，2026-12 审计记录 |
 | DTLS 会话空闲超时发送 close_notify 而非 fatal alert | RFC 8094 §3（"after idle timeout, the server MUST send a DTLS fatal alert and then destroy its DTLS state"） | 低 — 两种 alert 都终结客户端会话，wire 上仅 alert 类型不同 | pion/dtls 固定版本只提供 `Close()`（发 close_notify），没有发送 fatal alert 的 API；2026-12 审计记录 |
-| ~~递归上游未启用 `dnssec_enforce`（显式配置 `{"proto": "recursive"}` 时默认关闭）时，验证失败的 bogus 数据仍透传~~ **已解决（2026-12）** | RFC 4035 §5.5（验证型解析器对 bogus 应答 MUST 返回 RCODE 2） | — | 默认值从 `NewDefaultServerConfig` 的配置字面量移到类型上：`UpstreamServer.EnforcesDNSSEC`——未写 `dnssec_enforce` 的递归上游默认 fail-closed，`false` 是显式 opt-out；转发上游默认不变 |
