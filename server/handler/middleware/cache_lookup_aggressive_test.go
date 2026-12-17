@@ -150,12 +150,15 @@ func indexWildcardFixture(t *testing.T, store cache.Store) {
 	proof := []dns.RR{cover}
 	authority := []dns.RR{
 		soa, cover,
-		&dns.RRSIG{Hdr: dns.Header{Name: cover.Hdr.Name, Class: dns.ClassINET, TTL: 86400}, TypeCovered: dns.TypeNSEC},
+		// OrigTTL mirrors the header TTL (RFC 4034 §3.1.4.1, mandatory):
+		// the validated-TTL cap (RFC 4035 §5.3.3) keys on it, and a zero
+		// OrigTTL would cap the proof to TTL 0.
+		&dns.RRSIG{Hdr: dns.Header{Name: cover.Hdr.Name, Class: dns.ClassINET, TTL: 86400}, TypeCovered: dns.TypeNSEC, OrigTTL: 86400},
 	}
 	store.IndexNegative("cat.example.org.", dns.ClassINET, proof, authority)
 	// ...and a prior wildcard expansion for leek feeds the wildcard cache.
 	aRec := &dns.A{Hdr: dns.Header{Name: "leek.example.org.", Class: dns.ClassINET, TTL: 300}, Addr: netipMustParse("192.0.2.7")}
-	aSig := &dns.RRSIG{Hdr: dns.Header{Name: "leek.example.org.", Class: dns.ClassINET, TTL: 300}, TypeCovered: dns.TypeA, Labels: 2}
+	aSig := &dns.RRSIG{Hdr: dns.Header{Name: "leek.example.org.", Class: dns.ClassINET, TTL: 300}, TypeCovered: dns.TypeA, Labels: 2, OrigTTL: 300}
 	store.IndexWildcard("leek.example.org.", dns.ClassINET, []dns.RR{aRec}, []dns.RR{soa, aSig})
 }
 

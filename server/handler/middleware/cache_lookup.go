@@ -8,6 +8,7 @@ import (
 	"zjdns/internal/pool"
 	"zjdns/internal/stats"
 	"zjdns/server/handler"
+	"zjdns/server/resolver/dnssec"
 
 	"codeberg.org/miekg/dns"
 )
@@ -164,6 +165,15 @@ func (m *CacheLookup) synthesizeNegative(ctx context.Context, qctx *handler.Quer
 // eligibility: true only where the synthesis is cryptographically backed
 // (RFC 8198) or rides a validated ancestor denial (RFC 8020 §2).
 func (m *CacheLookup) serveSynthesized(ctx context.Context, qctx *handler.QueryContext, answer, authority []dns.RR, rcode uint16, validated bool, next handler.QueryHandler) error {
+	// RFC 4035 §5.3.3: a validated entry lives no longer than its proof's
+	// remaining signature validity — the same cap the StoreIfCacheable
+	// funnel applies to every upstream-sourced validated write (this writer
+	// synthesizes from cached proofs, so the funnel's other gates — ECS
+	// echo, upstream EDE — have no upstream exchange to check; the layering
+	// keeps the TTL rule out of the cache package).
+	if validated {
+		dnssec.CapValidatedTTL(answer, authority, nil)
+	}
 	m.store.Set(qctx.Qname, qctx.Qtype, qctx.Qclass, qctx.ECSOpt,
 		answer, authority, nil, validated, rcode)
 	if entry, found, expired := m.store.Get(qctx.Qname, qctx.Qtype, qctx.Qclass, qctx.ECSOpt); found && !expired {
