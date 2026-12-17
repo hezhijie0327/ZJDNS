@@ -463,7 +463,10 @@ graph TD
 > the unified state file (`Restore` before `Bootstrap`, so a persisted revocation survives a restart); a revoked
 > key never resurrects, and the RFC 7958 §4 CMS pinning guards the configured `root-anchors.xml` itself.
 > A REVOKE-bit presentation never enters the store as a candidate (§2.1), and a candidate reset to Start
-> restarts acceptance on its next validated sighting (§4.2/§2.2).
+> restarts acceptance on its next validated sighting (§4.2/§2.2).  Both verdict paths consult the same
+> `TrustPointDeleted` predicate: the forward `ValidateResponse` returns `ChainInsecure`, and the recursive
+> walk clears its chain (`isValidWithDNSSEC`/`updateDNSSECChain`) — a deleted trust point reads insecure
+> everywhere, never bogus.
 
 ## EDNS Processing Flow
 
