@@ -10,7 +10,7 @@ import (
 
 // icannRootCAPEM is the ICANN Root CA certificate (serial 1, valid
 // 2009-12-23 → 2029-12-18, SHA-256 fingerprint
-// aee89906d7cc60c5e151f3bb923abf8a1b28dc855de2127cb524ead4ad603d): the
+// aee89906d7cc60c5e151f3bb923abf8a1b28dc855d5e2127cb524ead4aad603d): the
 // issuer of the detached CMS signature IANA publishes beside
 // root-anchors.xml (RFC 7958 §4).  Embedding it pins the CMS verification
 // against a compromised data.iana.org TLS CA — HTTPS alone (the RFC's
