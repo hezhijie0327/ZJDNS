@@ -254,11 +254,13 @@ func (c *Client) doQUICQuery(ctx context.Context, conn *quic.Conn, msg *dns.Msg,
 	msgData := msg.Data
 	if err != nil {
 		msg.ID = originalID
+		msg.Data = nil // drop the ID-0 wire: a stale packed buffer must never be resent (pool.Conn contract)
 		return nil, fmt.Errorf("pack: %w", err)
 	}
 
 	if _, err := stream.Write(msgData); err != nil {
 		msg.ID = originalID
+		msg.Data = nil
 		return nil, fmt.Errorf("write: %w", err)
 	}
 	// RFC 9250 §4.1: the client MUST indicate through the STREAM FIN
@@ -274,11 +276,13 @@ func (c *Client) doQUICQuery(ctx context.Context, conn *quic.Conn, msg *dns.Msg,
 
 	if _, err := io.ReadFull(stream, respBuf[:zdnsutil.DNSFramePrefixLen]); err != nil {
 		msg.ID = originalID
+		msg.Data = nil
 		return nil, fmt.Errorf("read length prefix: %w", err)
 	}
 	msgLen := binary.BigEndian.Uint16(respBuf[:zdnsutil.DNSFramePrefixLen])
 	if msgLen == 0 {
 		msg.ID = originalID
+		msg.Data = nil
 		return nil, errors.New("invalid response length: 0")
 	}
 
@@ -294,6 +298,7 @@ func (c *Client) doQUICQuery(ctx context.Context, conn *quic.Conn, msg *dns.Msg,
 
 	if _, err := io.ReadFull(stream, frame[zdnsutil.DNSFramePrefixLen:]); err != nil {
 		msg.ID = originalID
+		msg.Data = nil
 		return nil, fmt.Errorf("read message body: %w", err)
 	}
 
@@ -313,6 +318,7 @@ func (c *Client) doQUICQuery(ctx context.Context, conn *quic.Conn, msg *dns.Msg,
 	// query is unambiguous, but the violation must not be papered over).
 	if response.ID != 0 {
 		msg.ID = originalID
+		msg.Data = nil
 		pool.DefaultMessage.Put(response)
 		return nil, errors.New("response message ID is non-zero (RFC 9250 §4.2.1 violation)")
 	}
