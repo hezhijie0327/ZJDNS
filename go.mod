@@ -5,13 +5,13 @@ go 1.27.5
 require (
 	codeberg.org/miekg/dns v0.6.158
 	gitee.com/Trisia/gotlcp v1.6.3
-	github.com/cloudflare/circl v1.6.6-0.20261116231535-31be93db4772
+	github.com/cloudflare/circl v1.6.6-0.20261216164134-db2e483979aa
 	github.com/emmansun/gmsm v0.45.5
-	github.com/klauspost/compress v1.21.1-0.20261215152336-d471b2694cc3
+	github.com/klauspost/compress v1.21.1-0.20261216164753-fb451bf902c4
 	github.com/pion/dtls/v4 v4.0.4-0.20261211013042-105142842912
 	github.com/quic-go/quic-go v0.66.1-0.20261216012122-9e5983c62b13
 	github.com/smallstep/pkcs7 v0.3.0
-	gitlab.com/go-extension/tls v0.0.0-20261216012322-ffc65dfad94e
+	gitlab.com/go-extension/tls v0.0.0-20261217073909-3351e4319240
 	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sync v0.25.0
