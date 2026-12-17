@@ -145,6 +145,13 @@ const (
 	// case it exists for — and a first-batch win still cancels it.
 	DefaultInfraFanoutWidenDelay = 500 * time.Millisecond
 
+	// DefaultFanoutDrainWait bounds how long a canceled NS fan-out waits
+	// for its canceled workers before the final result drain.  Workers
+	// unwind under the canceled queryCtx; waiting for the errgroup (or this
+	// bound) lets a response already in hand land in the buffer before the
+	// drain instead of racing it.
+	DefaultFanoutDrainWait = 100 * time.Millisecond
+
 	// RFC 9520 negative caching of resolution failures.  §3.2: failures MUST
 	// be cached at least 1s and MUST NOT be cached longer than 5 minutes;
 	// SHOULD grow the TTL with persistent failures (exponential backoff) and

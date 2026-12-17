@@ -457,3 +457,52 @@ func TestQueryNameserversConcurrent_WidenBeyondFirstBatch(t *testing.T) {
 		t.Fatalf("answered in %v — before the widen could fire (batch was all-fail)", elapsed)
 	}
 }
+
+// A worker that already holds a NOERROR response must not have it stranded
+// in the result channel when the caller's context is canceled: the wait
+// loop breaks on ctx.Done, and without waiting for the errgroup a send
+// landing right after its single drain is orphaned (the pooled message
+// never returns, the level reads as a failure).  The worker prefers
+// delivering a response in hand, and the wait loop waits (bounded) for the
+// remaining workers before the final drain.
+func TestQueryNameservers_CancelDrainsLateWinner(t *testing.T) {
+	started := make(chan struct{}, 1)
+	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
+			started <- struct{}{}
+			<-ctx.Done()
+			// The authority answered just as the caller canceled: the
+			// response is in hand after cancellation.
+			time.Sleep(20 * time.Millisecond)
+			return nsReply(msg, dns.RcodeSuccess)
+		},
+	}}
+	r := newTestRecursiveNS(client)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	type outcome struct {
+		resp *dns.Msg
+		err  error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		resp, _, err := r.queryNameserversConcurrent(ctx, []string{"10.0.0.1:53"},
+			Question{Name: "late.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET},
+			nil, false, "example.com.", &defense.Detector{}, false)
+		done <- outcome{resp: resp, err: err}
+	}()
+	<-started
+	cancel()
+	select {
+	case o := <-done:
+		if o.err != nil || o.resp == nil {
+			t.Fatalf("late NOERROR winner dropped: resp=%v err=%v", o.resp != nil, o.err)
+		}
+		if o.resp.Rcode != dns.RcodeSuccess {
+			t.Fatalf("resp rcode = %d, want NOERROR", o.resp.Rcode)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("queryNameserversConcurrent did not return")
+	}
+}

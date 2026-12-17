@@ -293,6 +293,18 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 						}
 					}
 
+					// A response already in hand is delivered first: on a
+					// canceled queryCtx both cases are ready and Go picks
+					// uniformly — the priority send makes the late-winner
+					// drain deterministic (the buffer is empty unless a
+					// winner is already pending, in which case the second
+					// select parks on queryCtx.Done).
+					select {
+					case resultChan <- nsResponse{msg: result.Response}:
+						cancel()
+						return nil
+					default:
+					}
 					select {
 					case resultChan <- nsResponse{msg: result.Response}:
 						cancel()
@@ -476,6 +488,9 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 	// waitErr carries a ctx cancellation that broke the wait loop — it must
 	// surface as the caller's cancellation, not as an authority failure.
 	var waitErr error
+	// groupDone marks the errgroupDone exit (no worker remains); the
+	// ctx.Done exit still has live workers unwinding.
+	groupDone := false
 waitLoop:
 	for {
 		select {
@@ -527,10 +542,23 @@ waitLoop:
 			}
 			return nx.msg, verdict, nil
 		case <-errgroupDone:
+			groupDone = true
 			break waitLoop
 		case <-ctx.Done():
 			waitErr = ctx.Err()
 			break waitLoop
+		}
+	}
+
+	// On a caller cancellation the workers unwind under the canceled
+	// queryCtx; wait (bounded) for the errgroup before the final drain so
+	// no in-hand response's send lands after the drain and gets stranded
+	// with the NXDOMAIN fallback reading a wrong answer.  The errgroupDone
+	// exit already guarantees no worker remains.
+	if !groupDone {
+		select {
+		case <-errgroupDone:
+		case <-time.After(config.DefaultFanoutDrainWait):
 		}
 	}
 
