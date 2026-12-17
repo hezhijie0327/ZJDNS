@@ -58,6 +58,11 @@ func (m *DNS64) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		// untouched: the gate applies to synthesis only.  Failed upstream
 		// exchanges are likewise served as received for such clients.
 		if qctx.Req.CheckingDisabled && qctx.ClientRequestedDNSSEC {
+			// The raw NODATA must not enter the cache either: the key carries
+			// no CD dimension and CacheLookup sits before this middleware, so
+			// a stored NODATA would suppress synthesis for every non-CD
+			// client for the entry's full TTL.
+			qr.Cacheable = false
 			if log.IsDebug() {
 				log.Debugf("DNS64: skipping synthesis for %s — CD+DO query (RFC 6147 §5.5)", qctx.Qname)
 			}
@@ -100,6 +105,12 @@ func (m *DNS64) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			// original rcode (§5.1.2 treats non-NXDOMAIN rcodes as empty
 			// answers) — the served response is a positive NOERROR.
 			qr.Rcode = dns.RcodeSuccess
+			// The synthesized answer is keyed (qname, AAAA, class, ECS) with
+			// no CD dimension, and CacheLookup sits before this middleware —
+			// a CD+DO hit would serve stored synthesis the §5.5 gate never
+			// saw.  Re-synthesize per miss instead: the A answer is cached
+			// anyway, synthesis is CPU-only.
+			qr.Cacheable = false
 			// The served content now derives from the A lookup — the AAAA
 			// response's AD assertion must not carry over to synthesized
 			// records (RFC 6147: synthesized data is not validated as-is).
