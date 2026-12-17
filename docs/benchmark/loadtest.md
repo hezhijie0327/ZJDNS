@@ -207,15 +207,22 @@ done
 > pipeline regression. To attribute a latency outlier, cross the server and
 > client binaries (four combinations) before reading the diff.
 >
-> Second known exception: **dnscrypt-tcp** reports a small client-side fail
-> count on a fast host. Its single-transaction shape dials one TCP connect
-> per query — at 20K+ qps the churn outruns the 16K-port ephemeral range
-> inside a single TIME_WAIT lifetime, and the kernel's TIME_WAIT reuse races
-> surface as `can't assign requested address` (EADDRNOTAVAIL) from the client
-> dial. Reproduced at 8/16/32 workers and after a full 60s+ cooldown; the
-> server log stays error-free and the goroutine profile flat. Read the row by
-> QPS and by the absence of 9s timeouts — a server-side regression shows
-> timeouts or resets in the server log, never EADDRNOTAVAIL.
+> Second known exception: **dnscrypt-tcp** overruns the client's ephemeral
+> port range when its window runs long enough. Its single-transaction shape
+> dials one TCP connection per query, and about 5% of them close
+> simultaneously — the client is done with the response before the server's
+> FIN lands — which leaves the 30s TIME_WAIT on the **client** side (~1.5K
+> ports per second at ~30K connects/s on the M4 Max). The 16K-port range is
+> exhausted after ~10-11s of sustained load; past that point dials fail with
+> `can't assign requested address` (EADDRNOTAVAIL) and the surviving connects
+> slow down, so a 15s run reports a QPS that measures time-to-exhaustion, not
+> throughput (21-24K with a few thousand fails, against ~30K at fail=0 inside
+> an 8s window). Run this row with an **8s window at 16 workers** and read it
+> as valid only at fail=0: a non-zero fail count or a `max` in the seconds
+> means the window overran the port range on that host — shorten it (or widen
+> `net.inet.ip.portrange`) instead of reading the QPS. The server log stays
+> error-free throughout; a server-side regression shows timeouts or resets
+> there, never EADDRNOTAVAIL.
 ### ODoH over TLCP / HTTP/3 and the shared web port
 
 `odoh-tlcp` and `odoh3` carry every client hop over TLCP (HTTP/1.1) and
