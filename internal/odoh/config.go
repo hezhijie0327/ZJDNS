@@ -62,11 +62,6 @@ type KeyRing struct {
 	byID map[string]*KeyPair
 }
 
-// legacyConfigVersion is odoh-go's pre-RFC configs version byte (0xff06):
-// the contents layout is identical to ConfigVersion's, so targets still
-// serving it parse unchanged.
-const legacyConfigVersion uint16 = 0xff06
-
 // Marshal encodes the ObliviousDoHConfigContents TLS-style:
 // u16 kem || u16 kdf || u16 aead || u16 pk_len || pk.
 func (c Config) Marshal() []byte {
@@ -156,10 +151,10 @@ func ParseConfigs(b []byte) (Configs, error) {
 		// entry[6:8] is the contents public_key length — the entry length
 		// must be exactly the 8 header bytes plus it (cheap structural
 		// pre-filter; parseConfigContents re-validates in full).
-		// 0xff06 is odoh-go's draft-era version byte — same contents
-		// layout, still served by older deployments; accept it as an alias
-		// (routedns's client reads such targets verbatim).
-		if version != ConfigVersion && version != legacyConfigVersion {
+		// RFC 9230 §5: entries with an unsupported version are skipped —
+		// the only defined version is ConfigVersion (0x0001); the
+		// draft-era odoh-go 0xff06 byte is an unsupported version here.
+		if version != ConfigVersion {
 			continue
 		}
 		if length < 8 || length != 8+int(binary.BigEndian.Uint16(entry[6:8])) {
