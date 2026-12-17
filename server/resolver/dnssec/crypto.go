@@ -152,6 +152,10 @@ var (
 	ErrValidationDeadline         = errors.New("DNSSEC validation deadline exceeded")
 	ErrUnsupportedNSEC3Iterations = errors.New("NSEC3 iteration count above the validator cap (RFC 9276 §3.2)")
 	ErrNoTrustAnchor              = errors.New("no DNSSEC trust anchor configured")
+	// ErrTrustPointDeleted is the RFC 5011 §5 deleted-trust-point state:
+	// the managed store was seeded and holds no trusted anchor.  An insecure
+	// verdict, not a data verdict.
+	ErrTrustPointDeleted = errors.New("trust point deleted (RFC 5011 §5)")
 )
 
 // sigBufPool is the shared buffer pool for RRSIG signature verification.
@@ -278,6 +282,16 @@ func (c *CryptoValidator) AnchorRefreshFailed() {
 // anchor loaded.
 func (c *CryptoValidator) HasTrustAnchors() bool {
 	return c != nil && c.trustedRootKeys() != nil
+}
+
+// TrustPointDeleted reports the RFC 5011 §5 deleted state: the store was
+// seeded (bootstrap or restore) and holds no trusted anchor — every one of
+// them revoked or removed.  The root zone has no superior trust point, so
+// data at and below it is considered INSECURE (§5), never bogus: no
+// cryptography ran in this state, and an EDE verdict here would dilute the
+// validation-verdict set the stats journal keys on.
+func (c *CryptoValidator) TrustPointDeleted() bool {
+	return c != nil && c.anchors != nil && c.anchors.Seeded() && len(c.anchors.Trusted()) == 0
 }
 
 // SetRootKeys replaces the loaded root trust anchors and resets the RFC 5011

@@ -152,6 +152,13 @@ func ValidationEDE(code uint16) bool {
 // returned in DenialProof for RFC 8198 aggressive negative caching.
 func (c *CryptoValidator) ValidateResponse(ctx context.Context, resp *dns.Msg, scope string, lookup LookupFunc) ChainResult {
 	if c == nil || !c.HasTrustAnchors() {
+		if c.TrustPointDeleted() {
+			// RFC 5011 §5: every tracked root anchor revoked or removed —
+			// the trust point is deleted and, having no superior, the zone
+			// reads insecure (fail-open by RFC, and honest: no cryptography
+			// was attempted, so this must not carry a validation-verdict EDE).
+			return ChainResult{Status: ChainInsecure, Err: ErrTrustPointDeleted}
+		}
 		return ChainResult{
 			Status:  ChainBogus,
 			EDECode: dns.ExtendedErrorDNSKEYMissing,
@@ -280,6 +287,11 @@ func (c *CryptoValidator) ValidateResponse(ctx context.Context, resp *dns.Msg, s
 }
 
 func (v *chainValidation) bogusResult(err error, fallbackSigner string) ChainResult {
+	if errors.Is(err, ErrTrustPointDeleted) {
+		// RFC 5011 §5 — a chain failure caused by the deleted root trust
+		// point is an insecure verdict, not a data verdict.
+		return ChainResult{Status: ChainInsecure, Err: err}
+	}
 	signer := v.lastSigner
 	if signer == "" {
 		signer = dnsutil.Canonical(dnsutil.Fqdn(fallbackSigner))
@@ -463,6 +475,9 @@ func (v *chainValidation) rootZoneKeys() ([]*dns.DNSKEY, error) {
 		return keys, nil
 	}
 	if !v.cv.HasTrustAnchors() {
+		if v.cv.TrustPointDeleted() {
+			return nil, ErrTrustPointDeleted
+		}
 		return nil, ErrNoTrustAnchor
 	}
 	if err := v.budget.spendLookup(); err != nil {
