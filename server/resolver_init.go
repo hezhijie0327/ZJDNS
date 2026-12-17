@@ -6,6 +6,9 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
+	"strconv"
+	"strings"
 	"zjdns/cache"
 	"zjdns/config"
 	"zjdns/edns"
@@ -71,7 +74,7 @@ func makeFlushFunc(op func() (int64, error), verb string) func(net.IP) []string 
 // keys canonicalize the FULL rule name (brand fragment + endpoint) — a
 // double dot from concatenating a canonicalized fragment with a dotted
 // suffix would silently never match.
-func zoneDynamicContent(store cache.Store, resetDNSCrypt func() error) map[string]func(net.IP) []string {
+func zoneDynamicContent(store cache.Store, resetDNSCrypt func() error, anchorTags func() []uint16) map[string]func(net.IP) []string {
 	key := func(endpoint string) string {
 		return dnsutil.Canonical(config.DefaultProjectName + "." + endpoint)
 	}
@@ -79,6 +82,7 @@ func zoneDynamicContent(store cache.Store, resetDNSCrypt func() error) map[strin
 		key("stats"):          func(net.IP) []string { return store.Stats() },
 		key("stats.rcode"):    func(net.IP) []string { return store.StatsRcode() },
 		key("whoami"):         whoamiContent,
+		key("trustanchor"):    trustAnchorContent(anchorTags),
 		key("cache.clear"):    makeFlushFunc(func() (int64, error) { return store.FlushDB("cache") }, "cleared"),
 		key("stats.clear"):    makeFlushFunc(func() (int64, error) { return store.FlushDB("stats") }, "cleared"),
 		key("latency.clear"):  makeFlushFunc(func() (int64, error) { return store.FlushDB("latency") }, "cleared"),
@@ -86,6 +90,31 @@ func zoneDynamicContent(store cache.Store, resetDNSCrypt func() error) map[strin
 		key("dnscrypt.clear"): resetDNSCryptContent(resetDNSCrypt),
 		// No delegation flush endpoint: the cache store does not own the
 		// delegation cache.
+	}
+}
+
+// trustAnchorContent answers the trustanchor endpoint with the managed root
+// trust anchors, unbound-compatible (daemon/worker.c chaos_trustanchor):
+// one TXT per trust point, "<zone> <keytag>…" — our only trust point is the
+// root, so the answer is one record like ". 20326 38696" (ascending tags).
+// The provider is resolved lazily because the resolver is constructed after
+// the zone rules are wired (nil = no resolver, no trust anchors).
+func trustAnchorContent(tags func() []uint16) func(net.IP) []string {
+	return func(net.IP) []string {
+		if tags == nil {
+			return []string{"error=trust anchors not loaded"}
+		}
+		keyTags := tags()
+		if len(keyTags) == 0 {
+			return []string{"error=trust anchors not loaded"}
+		}
+		slices.Sort(keyTags)
+		parts := make([]string, 0, len(keyTags)+1)
+		parts = append(parts, ".")
+		for _, tag := range keyTags {
+			parts = append(parts, strconv.FormatUint(uint64(tag), 10))
+		}
+		return []string{strings.Join(parts, " ")}
 	}
 }
 
@@ -114,8 +143,8 @@ func resetDNSCryptContent(reset func() error) func(net.IP) []string {
 
 // wireZoneDynamicContent assigns dynamic content functions to zone rules
 // that reference the registry names.
-func wireZoneDynamicContent(store cache.Store, rules []config.ZoneRule, resetDNSCrypt func() error) {
-	registry := zoneDynamicContent(store, resetDNSCrypt)
+func wireZoneDynamicContent(store cache.Store, rules []config.ZoneRule, resetDNSCrypt func() error, anchorTags func() []uint16) {
+	registry := zoneDynamicContent(store, resetDNSCrypt, anchorTags)
 	for i := range rules {
 		// Canonicalize the rule name: zone.LoadRules stores canonical names,
 		// but the raw config rule may carry case variants or omit the

@@ -67,6 +67,7 @@ func addChaosRecord(cfg *ServerConfig) {
 		DefaultProjectName + ".whoami",
 		DefaultProjectName + ".stats",
 		DefaultProjectName + ".stats.rcode",
+		DefaultProjectName + ".trustanchor",
 	}
 	for _, ep := range DestructiveCHAOSEndpoints {
 		names = append(names, DefaultProjectName+"."+ep)

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"time"
 	"zjdns/cache"
 	"zjdns/config"
@@ -299,6 +300,22 @@ func (c *CryptoValidator) trustedRootKeys() []*dns.DNSKEY {
 		return trusted
 	}
 	return c.rootKeys
+}
+
+// TrustedRootKeyTags returns the key tags of the currently trusted root
+// anchors (RFC 5011 §4.2 valid+missing states), ascending — the CHAOS
+// trustanchor endpoint's content.
+func (c *CryptoValidator) TrustedRootKeyTags() []uint16 {
+	if c == nil {
+		return nil
+	}
+	keys := c.trustedRootKeys()
+	tags := make([]uint16, 0, len(keys))
+	for _, k := range keys {
+		tags = append(tags, k.KeyTag())
+	}
+	slices.Sort(tags)
+	return tags
 }
 
 // MatchingRootKeys returns the subset of usable zone keys in dnskeys that

@@ -24,17 +24,37 @@ func TestWireZoneDynamicContent(t *testing.T) {
 		{Name: "ZJDNS.stats"},
 		{Name: "zjdns.stats.rcode."},
 		{Name: "ZJDNS.WHOAMI"},
+		{Name: "zjdns.trustanchor."},
 		{Name: "zjdns.cache.clear."},
 		{Name: "ZJDNS.STATS.CLEAR"},
 		{Name: "zjdns.Latency.clear."},
 		{Name: "ZJDNS.querylog.clear"},
 		{Name: "zjdns.dnscrypt.clear."},
 	}
-	wireZoneDynamicContent(nil, rules, nil)
+	wireZoneDynamicContent(nil, rules, nil, func() []uint16 { return []uint16{38696, 20326} })
 	for _, r := range rules {
 		if r.DynamicContent == nil {
 			t.Errorf("%s: dynamic content not wired — the endpoint answers as a static rule", r.Name)
 		}
+	}
+}
+
+// TestTrustAnchorContent pins the trustanchor endpoint's unbound-compatible
+// answer (daemon/worker.c chaos_trustanchor): one TXT per trust point,
+// "<zone> <keytag>…" with ascending tags; no anchors answers the error
+// string rather than falling through to the CHAOS refusal.
+func TestTrustAnchorContent(t *testing.T) {
+	content := trustAnchorContent(func() []uint16 { return []uint16{38696, 20326} })
+	if got := content(nil); len(got) != 1 || got[0] != ". 20326 38696" {
+		t.Errorf("trustanchor answered %q, want %q", got, []string{". 20326 38696"})
+	}
+	empty := trustAnchorContent(func() []uint16 { return nil })
+	if got := empty(nil); len(got) != 1 || got[0] != "error=trust anchors not loaded" {
+		t.Errorf("empty trustanchor answered %q, want the error string", got)
+	}
+	noProvider := trustAnchorContent(nil)
+	if got := noProvider(nil); len(got) != 1 || got[0] != "error=trust anchors not loaded" {
+		t.Errorf("nil provider answered %q, want the error string", got)
 	}
 }
 
@@ -53,7 +73,7 @@ func TestClearEndpointsReportDroppedCount(t *testing.T) {
 	rules := []config.ZoneRule{
 		{Name: "ZJDNS.cache.clear."}, {Name: "zjdns.stats.clear"}, {Name: "ZJDNS.Latency.clear."}, {Name: "zjdns.querylog.clear"},
 	}
-	wireZoneDynamicContent(store, rules, nil)
+	wireZoneDynamicContent(store, rules, nil, nil)
 	answer := func(endpoint string) string {
 		t.Helper()
 		for _, r := range rules {
@@ -92,7 +112,7 @@ func TestWireZoneDynamicContentDestructiveGate(t *testing.T) {
 	for _, ep := range config.DestructiveCHAOSEndpoints {
 		rules = append(rules, config.ZoneRule{Name: config.DefaultProjectName + "." + ep})
 	}
-	wireZoneDynamicContent(nil, rules, nil)
+	wireZoneDynamicContent(nil, rules, nil, nil)
 	for _, r := range rules {
 		if r.DynamicContent == nil {
 			t.Errorf("%s: destructive endpoint has no registry entry — the loopback gate cannot cover it", r.Name)

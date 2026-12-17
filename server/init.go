@@ -46,6 +46,12 @@ func (s *Server) initZoneAndRulesets(cfg *config.ServerConfig, cacheStore cache.
 			return errors.New("dnscrypt server not enabled")
 		}
 		return s.dnscryptServer.ResetKeys()
+	}, func() []uint16 {
+		// Resolved lazily: the resolver is constructed after zone wiring.
+		if s.dnsResolver == nil {
+			return nil
+		}
+		return s.dnsResolver.TrustedAnchorKeyTags()
 	})
 
 	if len(cfg.Zone) > 0 {

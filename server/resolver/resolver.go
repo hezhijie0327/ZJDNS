@@ -311,6 +311,16 @@ func (r *Resolver) UpstreamServers() []*config.UpstreamServer {
 	return r.upstream.list()
 }
 
+// TrustedAnchorKeyTags returns the key tags of the currently trusted root
+// trust anchors (RFC 5011 managed store; nil when no validator is wired —
+// no upstreams configured).  The CHAOS trustanchor endpoint's content.
+func (r *Resolver) TrustedAnchorKeyTags() []uint16 {
+	if r == nil || r.validator == nil || r.validator.Crypto == nil {
+		return nil
+	}
+	return r.validator.Crypto.TrustedRootKeyTags()
+}
+
 // Query resolves a DNS question by querying upstream servers.  Recursive
 // resolution is never implicit: it only runs when a `protocol: recursive`
 // upstream is explicitly configured — an empty upstream list resolves to
