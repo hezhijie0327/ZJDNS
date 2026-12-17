@@ -150,6 +150,16 @@ func (t *AnchorTracker) Trusted() []*dns.DNSKEY {
 	return out
 }
 
+// Seeded reports whether the store has ever held a tracked key (bootstrap
+// or restore).  A seeded store with zero trusted keys is the RFC 5011 §5
+// deleted-trust-point state — distinct from a validator whose
+// LoadTrustAnchors never ran, whose fallback remains the configured set.
+func (t *AnchorTracker) Seeded() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.byKey) > 0
+}
+
 // Observe feeds one validated root DNSKEY RRset: the caller has already
 // verified the RRset against the current trusted set (validators = the
 // trusted keys whose signatures verified).  Runs the §4 state table, the
@@ -238,13 +248,34 @@ func (t *AnchorTracker) Observe(rrset []*dns.DNSKEY, rrsigs []*dns.RRSIG, valida
 		}
 	}
 
-	// NewKey — a fresh SEP key in a validated RRset enters AddPend.
+	// NewKey — a fresh SEP key in a validated RRset enters AddPend.  A
+	// REVOKE-bit presentation is never a candidate (§2.1: such a key MUST
+	// NOT be used as a trust anchor "or for any other purpose" — IANA keeps
+	// revoked keys in the RRset while the revocation propagates).
 	for _, k := range rrset {
-		if k.Flags&dns.FlagSEP == 0 || k.Flags&dns.FlagZONE == 0 {
+		if k.Flags&dns.FlagSEP == 0 || k.Flags&dns.FlagZONE == 0 || k.Flags&dnsFlagRevoke != 0 {
 			continue
 		}
 		id := anchorID(k)
-		if _, tracked := t.byKey[id]; tracked {
+		if ta, tracked := t.byKey[id]; tracked {
+			if ta.State == anchorStart {
+				// §4.2 Start + NewKey: the Start state explicitly covers a key
+				// "seen but absent from the last DNSKEY RRset", so a reset
+				// candidate re-sighted in a validated RRset restarts the §2.2
+				// acceptance process — fresh hold-down, fresh validators.
+				holdDown := config.DefaultAnchorAddHoldDown
+				if ttl := time.Duration(rrset[0].Header().TTL) * time.Second; ttl > holdDown {
+					holdDown = ttl // §2.4.1: greater of 30 days and the first RRset's TTL
+				}
+				ta.State = anchorAddPend
+				ta.FirstSeen = now.Unix()
+				ta.HoldDown = now.Add(holdDown).Unix()
+				ta.LastSeen = now.Unix()
+				ta.Validators = validatorIDs
+				if log.IsDebug() {
+					log.Debugf("SECURITY: trust anchor candidate re-sighted — acceptance restarted (key_tag=%d, RFC 5011 §4.2)", k.KeyTag())
+				}
+			}
 			continue
 		}
 		holdDown := config.DefaultAnchorAddHoldDown

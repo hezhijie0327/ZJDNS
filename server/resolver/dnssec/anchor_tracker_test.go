@@ -305,3 +305,56 @@ func trustedTags(tr *AnchorTracker) []uint16 {
 func hasTag(tags []uint16, tag uint16) bool {
 	return slices.Contains(tags, tag)
 }
+
+// A REVOKE-bit presentation of a tracked key (RFC 5011 §2.1) is never a
+// trust anchor candidate: IANA keeps revoked keys in the RRset while the
+// revocation propagates, and §2.1 forbids using such a key as a trust
+// anchor "or for any other purpose".  Before the admission gate existed the
+// revoked presentation entered AddPend and became a valid anchor after the
+// hold-down.
+func TestAnchorTrackerRevokedPresentationNeverTracked(t *testing.T) {
+	ksk, kskSigner := makeRootKey(t)
+	clock := &fakeClock{t: time.Now()}
+	tr := NewAnchorTracker(clock.Now)
+	tr.Bootstrap([]*dns.DNSKEY{ksk})
+
+	revoked := *ksk
+	revoked.Flags |= dnsFlagRevoke
+	rrset := []*dns.DNSKEY{ksk, &revoked}
+	sigs := []*dns.RRSIG{signRootRRset(t, kskSigner, ksk, rrset)}
+	tr.Observe(rrset, sigs, []*dns.DNSKEY{ksk})
+	clock.Advance(config.DefaultAnchorAddHoldDown + 24*time.Hour)
+	tr.Observe(rrset, sigs, []*dns.DNSKEY{ksk})
+
+	if hasTag(trustedTags(tr), revoked.KeyTag()) {
+		t.Fatal("revoked presentation accepted as a trust anchor (RFC 5011 §2.1)")
+	}
+}
+
+// A candidate reset to Start (KeyRem before acceptance) restarts the §2.2
+// acceptance process when re-sighted in a validated RRset: the RFC 5011
+// §4.2 Start definition explicitly covers "was seen but was absent from the
+// last DNSKEY RRset", and Start + NewKey transitions to AddPend with a
+// fresh hold-down.  Tracked-but-Start keys used to be invisible to the
+// new-key loop, so a candidate that blinked out once could never be
+// accepted.
+func TestAnchorTrackerStartReentersAddPend(t *testing.T) {
+	ksk, kskSigner := makeRootKey(t)
+	newKey, _ := makeRootKey(t)
+	clock := &fakeClock{t: time.Now()}
+	tr := NewAnchorTracker(clock.Now)
+	tr.Bootstrap([]*dns.DNSKEY{ksk})
+
+	full := []*dns.DNSKEY{ksk, newKey}
+	sigs := []*dns.RRSIG{signRootRRset(t, kskSigner, ksk, full)}
+	tr.Observe(full, sigs, []*dns.DNSKEY{ksk}) // newKey → AddPend
+	short := []*dns.DNSKEY{ksk}
+	tr.Observe(short, []*dns.RRSIG{signRootRRset(t, kskSigner, ksk, short)}, []*dns.DNSKEY{ksk}) // KeyRem → Start
+	tr.Observe(full, sigs, []*dns.DNSKEY{ksk})                                                   // re-sighting restarts acceptance
+
+	clock.Advance(config.DefaultAnchorAddHoldDown + 24*time.Hour)
+	tr.Observe(full, sigs, []*dns.DNSKEY{ksk})
+	if !hasTag(trustedTags(tr), newKey.KeyTag()) {
+		t.Fatal("re-sighted candidate never accepted — Start state must re-enter AddPend (RFC 5011 §4.2/§2.2)")
+	}
+}

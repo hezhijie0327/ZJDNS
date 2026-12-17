@@ -290,14 +290,20 @@ func (c *CryptoValidator) SetRootKeys(keys []*dns.DNSKEY) {
 }
 
 // trustedRootKeys returns the currently trusted root anchors — the RFC 5011
-// store when it holds entries, else the configured set (a validator whose
-// LoadTrustAnchors never ran, e.g. no upstreams configured).
+// store when it holds trusted entries, else the configured set for a
+// validator whose LoadTrustAnchors never ran (e.g. no upstreams configured).
+// A seeded store with zero trusted keys is the §5 deleted-trust-point state:
+// it yields nil, never the configured set (which the store may hold as
+// revoked).
 func (c *CryptoValidator) trustedRootKeys() []*dns.DNSKEY {
 	if c == nil {
 		return nil
 	}
 	if trusted := c.anchors.Trusted(); len(trusted) > 0 {
 		return trusted
+	}
+	if c.anchors.Seeded() {
+		return nil // RFC 5011 §5 — every tracked anchor revoked or removed
 	}
 	return c.rootKeys
 }
