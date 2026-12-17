@@ -18,11 +18,25 @@ func (s *Server) startBackgroundTasks() {
 	s.startCookieRotation()
 	s.startODoHKeyRotation()
 	s.startECSRefresh()
+	s.startTrustAnchorRefresh()
 	s.startPrefetchCooldownCleanup()
 	s.startDNSSECUpstreamProbe()
 	s.startPoolReap()
 	s.startStateMaintenance()
 	s.setupSignalHandling()
+}
+
+// startTrustAnchorRefresh keeps the RFC 5011 §2.3 active refresh moving even
+// on an idle resolver: when the tracker's queryInterval deadline passes, a
+// root DNSKEY query goes through the normal pipeline whose validation hooks
+// feed the managed anchor store (Resolver.RefreshRootAnchors).
+func (s *Server) startTrustAnchorRefresh() {
+	if s.dnsResolver == nil {
+		return
+	}
+	s.runBackgroundTicker("trust anchor refresh", config.DefaultAnchorRefreshTick, func() {
+		s.dnsResolver.RefreshRootAnchors(s.backgroundCtx)
+	})
 }
 
 // startStateMaintenance periodically compacts the unified state file

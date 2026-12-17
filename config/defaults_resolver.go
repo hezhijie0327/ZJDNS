@@ -27,4 +27,23 @@ const (
 	// remains.  After it elapses the server is retried, so it heals without
 	// a restart.
 	DefaultUpstreamFailureCooldown = 10 * time.Second
+
+	// RFC 5011 trust anchor rollover timers (dnssec.AnchorTracker).
+	// DefaultAnchorAddHoldDown is the §2.4.1 add hold-down: 30 days or the
+	// expiration of the first RRset's TTL, whichever is greater.
+	DefaultAnchorAddHoldDown = 30 * 24 * time.Hour
+	// DefaultAnchorRemoveHoldDown is the §2.4.2 bookkeeping purge window for
+	// revoked keys (removal never affects security).
+	DefaultAnchorRemoveHoldDown = 30 * 24 * time.Hour
+	// §2.3 active refresh bounds:
+	// queryInterval = MAX(1h, MIN(15d, ½ OrigTTL, ½ RRSIG expiration)).
+	DefaultAnchorRefreshMin = time.Hour
+	DefaultAnchorRefreshMax = 15 * 24 * time.Hour
+	// retryTime = MAX(1h, MIN(1d, 10% OrigTTL, 10% expiration interval)).
+	DefaultAnchorRefreshRetryMax = 24 * time.Hour
+	// DefaultAnchorRefreshTick is the server task cadence that checks the
+	// §2.3 deadline and triggers a root DNSKEY query when it is overdue.
+	DefaultAnchorRefreshTick = time.Hour
+	// DefaultAnchorQueryTimeout bounds one refresh task's root DNSKEY query.
+	DefaultAnchorQueryTimeout = 30 * time.Second
 )

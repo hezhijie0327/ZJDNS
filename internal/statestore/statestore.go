@@ -58,6 +58,8 @@ const (
 	NamespaceDelegation = "delegation"
 	// NamespaceDNSCrypt holds the DNSCrypt identity + cert windows blob.
 	NamespaceDNSCrypt = "dnscrypt"
+	// NamespaceTrustAnchor holds the RFC 5011 managed trust anchor store.
+	NamespaceTrustAnchor = "trustanchor"
 )
 
 // DNSCryptStateKey is the single record key under NamespaceDNSCrypt.

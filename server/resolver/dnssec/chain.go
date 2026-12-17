@@ -491,6 +491,7 @@ func (v *chainValidation) rootZoneKeys() ([]*dns.DNSKEY, error) {
 		if err := v.cv.verifyDNSKEYSetWithBudget(allKeys, trusted, sigs, v.budget); err != nil {
 			return nil, err
 		}
+		v.cv.ObserveRootDNSKEY(allKeys, sigs, trusted)
 		v.cv.CacheZoneKeys(".", allKeys, sigs)
 		return allKeys, nil
 	})

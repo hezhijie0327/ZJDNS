@@ -105,6 +105,7 @@ func isRecursiveMode(cfg *config.ServerConfig) bool {
 // validators, and CIDR matcher.
 func (s *Server) initDNSResolver(cfg *config.ServerConfig, queryClient *transport.Stack, ednsH *edns.Handler, cacheStore cache.Store, rulesetEngine *ruleset.Engine) (*resolver.Resolver, error) {
 	cryptoValidator := dnssec.NewCryptoValidator(cacheStore)
+	cryptoValidator.SetAnchorState(s.stateNS.anchor)
 
 	// Load root trust anchors whenever any upstream is configured (both
 	// forward and recursive upstreams run cryptographic DNSSEC validation);

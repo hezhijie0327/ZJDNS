@@ -41,8 +41,8 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 | 合规 | 数量 |
 |------|------|
-| ✅ 合规 | 95 |
-| ⚠️ 部分合规 | 4 (RFC 5011, 8998, 9567, ML-DSA 草案) |
+| ✅ 合规 | 96 |
+| ⚠️ 部分合规 | 3 (RFC 8998, 9567, ML-DSA 草案) |
 | ⚪ 参考 | 24 |
 
 合规标记逐条目计（合并段每个 RFC 号各一枚）；DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / SOCKS5 / TLCP / RFC 1918 七个章节不带标记——前六个是非 RFC 或仅作参照，RFC 1918 不含协议要求。
@@ -407,7 +407,7 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 - **算法信号**：出站查询携带客户端 DAU/DHU/N3U 与验证器自身列表的并集（RFC 6975 §4.2.1 MUST，见该条目）
 - `server/resolver/dnssec/` 完整实现：签名验证、信任链、NSEC/NSEC3 否定回答
 - `dnssec_chain.go`：逐级 DS/DNSKEY/RRSIG 验证
-- `trust_anchor.go`：lazy-loaded 根信任锚（静态，未实现 RFC 5011 自动化）
+- `trust_anchor.go`：lazy-loaded 根信任锚（RFC 7958 §4 CMS 验签后加载）；RFC 5011 自动化见该条目（`dnssec/anchor_tracker.go`）
 
 ---
 
@@ -508,11 +508,19 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ---
 
-## RFC 5011 — Trust Anchor 自动化  `[RFC 5011: Proposed Standard]`  ⚠️
+## RFC 5011 — Trust Anchor 自动化  `[RFC 5011: Proposed Standard]`  ✅
 
 **DNSSEC 信任锚的自动化管理（Add Hold-Down、定时重查、REVOKE 状态机）。**
 
-- ⚠ **已知差距**：§4 状态机（Add Hold-Down 30 天 + 事件驱动 + 持久化）是实现大功能。当前 `named.root` 静态加载已满足基本需求，REVOKE 位检查已实现（`dnssec/trust_anchor.go`）
+### 我们的实现
+
+- `dnssec/anchor_tracker.go` `AnchorTracker`（2026-12）：§4 状态机逐态实现（Start/AddPend/Valid/Missing/Revoked/Removed）——配置锚（内嵌 + root-anchors.xml）以 Valid 入店，之后每个锚（配置或学习所得）走同一状态表；回归 `TestAnchorTracker*` + `TestCryptoValidatorAnchorTrackerIntegration`（注入时钟 + 真实 ECDSA 自签吊销）
+- **§2.2 Add Hold-Down**（30 天或首见 RRset TTL 的过期时间取大者，§2.4.1）：新 SEP 键入 AddPend；有效 RRset 不含它（KeyRem）或原验证者全部失效 → 重置；hold-down 过期后**下一次**含它的已验证 RRset 到达才转 Valid（§2.2 原文语义）
+- **§2.1 REVOKE 即时且永久**：REVOKE 位变体以不同 key tag 出现（§3），必须有该变体自身的 RRSIG 验证通过（私钥持有是唯一吊销权限）——无自签的 REVOKE 变体不吊销（测试钉住）；重启不复活已吊销键（持久化状态优先于 stale bootstrap）
+- **§2.3 活跃刷新**：queryInterval = MAX(1h, MIN(15d, ½OrigTTL, ½RRSIG 过期间隔))，失败重试 retryTime = MAX(1h, MIN(1d, 10%TTL, 10%间隔))——服务端每小时 tick 检查到期，经常规解析管道发 `. DNSKEY`（`Resolver.RefreshRootAnchors`），递归 walk 与转发验证的根钩子（`ObserveRootDNSKEY`）喂状态机；管道未喂到则按重试节奏调度
+- **§4.2 Missing 仍受信**（异常态 ≠ 失信）；**§2.4.2** revoked 键 30 天未见后清除；**§5** 全部锚吊销/移除 → 信任点删除、根区按 insecure 处理（Warn 一次）
+- **持久化**：`internal/statestore` 新 namespace `trustanchor`（单记录 JSON，版本字段拒绝外来格式），压缩 keep-all——吊销状态必须在重写中存活；观察即写（异步 writer）
+- 观察入口三处（递归 walk 根分支 `dnssec_trust.go` / 链构建 `dnssec_chain.go` / 转发验证 `dnssec/chain.go` `rootZoneKeys`），都以"该 RRset 已对当前受信集验证成功"为前提传入验证者键集
 
 ---
 
@@ -1095,7 +1103,7 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 
 ### 我们的实现
 
-- 根信任锚静态加载（`named.root`/`root-anchors.xml`）✓；RFC 5011 自动化未实现（见 5011/9077 条目）
+- 根信任锚静态加载（`named.root`/`root-anchors.xml`）✓；RFC 5011 自动化见 5011 条目（`dnssec/anchor_tracker.go`，2026-12 实现）
 - §2.1 锚条目校验（`dnssec/trust_anchor.go`）：每条锚必须同时带非零 KeyTag 与摘要——缺任一项即跳过并 Warn；XML KeyTag 须与重建的 DNSKEY 算得的 key tag 一致，摘要须与重建公钥的摘要一致，不支持的摘要类型跳过
 - §4 detached CMS 验签（`dnssec/cms_verify.go`，2026-12）：加载 root-anchors.xml 前必须先验随附的 root-anchors.p7s——`internal/`外引 `smallstep/pkcs7` 解析 SignedData、以导出 `Content` 字段供给 detached 内容、`VerifyWithChain` 对内嵌 ICANN Root CA（`icannRootCAPEM`，SHA-256 指纹 aee89906…d603d）做链验证；验签失败/p7s 不可得均 fail-closed 回退内嵌 KSK（不会服务未验证的锚）；真实 IANA 文件以 testdata 固定回归（`TestVerifyRootAnchorCMS*`，signer 证书 2029-03-13 到期需换 fixture）
 - 加载失败后重试（每个失败 streak 一次 Warn），不烧掉唯一一次机会

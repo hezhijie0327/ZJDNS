@@ -358,6 +358,7 @@ func (r *Recursive) fetchZoneDNSKEYs(ctx context.Context, nameservers []string, 
 			}
 			return
 		}
+		crypto.ObserveRootDNSKEY(dnskeyRecords, dnskeyRRSIGs, trustedRoot)
 		chain.zoneDNSKEYs = dnskeyRecords
 		crypto.CacheZoneKeys(zone, dnskeyRecords, dnskeyRRSIGs)
 		if log.IsDebug() {

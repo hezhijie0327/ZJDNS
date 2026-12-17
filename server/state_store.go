@@ -23,6 +23,7 @@ type unifiedNS struct {
 	latency    *statestore.Namespace
 	delegation *statestore.Namespace
 	dnscrypt   *statestore.Namespace
+	anchor     *statestore.Namespace
 }
 
 // initUnifiedState opens the unified multi-namespace state file and wires
@@ -44,7 +45,8 @@ func (s *Server) initUnifiedState(cfg *config.ServerConfig) {
 	latencyNS, err2 := store.Namespace(statestore.NamespaceLatency)
 	delegationNS, err3 := store.Namespace(statestore.NamespaceDelegation)
 	dnscryptNS, err4 := store.Namespace(statestore.NamespaceDNSCrypt)
-	if err := errors.Join(err1, err2, err3, err4); err != nil {
+	anchorNS, err5 := store.Namespace(statestore.NamespaceTrustAnchor)
+	if err := errors.Join(err1, err2, err3, err4, err5); err != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), config.DefaultShutdownTimeout)
 		defer cancel()
 		if cerr := store.Close(ctx); cerr != nil {
@@ -59,6 +61,7 @@ func (s *Server) initUnifiedState(cfg *config.ServerConfig) {
 		latency:    latencyNS,
 		delegation: delegationNS,
 		dnscrypt:   dnscryptNS,
+		anchor:     anchorNS,
 	}
 	log.Infof("SERVER: unified state file ready: %s", path)
 }
@@ -135,6 +138,12 @@ func compactUnifiedState(store *statestore.Store, ns unifiedNS, cacheCap, latenc
 	// on the next restart and break certificate stability.
 	if ns.dnscrypt != nil {
 		keep[statestore.NamespaceDNSCrypt] = nil
+	}
+	// Same for the trust anchor namespace: the RFC 5011 store records are
+	// permanent state (revocations must survive a rewrite — resurrecting a
+	// revoked anchor would undo a security decision).
+	if ns.anchor != nil {
+		keep[statestore.NamespaceTrustAnchor] = nil
 	}
 	if !triggered {
 		return

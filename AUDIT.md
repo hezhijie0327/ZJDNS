@@ -67,6 +67,8 @@ The highest-yield entry points among the 20 audit dimensions (the grep command i
 | Resource caps | every listener literal: stream cap, header-byte cap, header/body timeout, goroutine semaphore, per-source state; caps must compose (a keepalive must not defeat the idle timeout) |
 | Default-config liveness | a gate keyed on an input shape (e.g. "no ECS option") is dead under the default configuration — exercise each feature through the default configuration, not only through hand-built inputs |
 | Binary parsers | a fuzz target per parser with a consumer-visible round-trip property (§4.6) |
+| Trust anchor machinery (`dnssec/anchor_tracker.go`) | three observation sites feed `ObserveRootDNSKEY` (walk root branch, chain build, forward `rootZoneKeys`) — a NEW validated-root-DNSKEY site must call it (parsed-then-dropped HIGH); persisted state precedence: `Restore` runs BEFORE `Bootstrap` so a persisted revocation survives restart (the unit test pins the order — reorder it and the test must fail); the tracker's key set is attacker-bounded by anchor-key signatures (new keys enter AddPend only from RRsets signed by currently-trusted anchors), so no LRU/cap is needed — re-check that claim if Observe ever gains an unvalidated feed |
+| IANA CMS pinning (`dnssec/cms_verify.go`) | verify-before-parse ordering is the fail-closed spine: a `root-anchors.xml` whose `.p7s` is missing/unverifiable must never reach `loadTrustAnchorsFromFile` (embedded-KSK fallback); `icannRootCAPEM` freshness is documented in AGENTS.md with explicit expiry dates — the real-IANA fixture test doubles as the expiry alarm (signer 2029-03-13) |
 
 ## 3. Fix process
 
@@ -198,6 +200,7 @@ Every binary parser has a `Fuzz*` target (the list lives in AGENTS.md "Key Docs"
 | **Ownerless goroutines** | fire-and-forget orphans | Pick one of errgroup/WaitGroup/done + `defer HandlePanic` |
 | **Lagging Go features** | Hand-written patterns already replaced in the stdlib | `go fix`; `errors.AsType`, `slices.Backward`, `new(expr)` |
 | **Re-Pack of pre-packed responses** | Frame writer Packs unconditionally — pre-packed hits become 12-byte header frames | Guard `len(Data)==0` before Pack; E2E must include EDNS-free TCP cache hit |
+| **Observation hook behind a memo cache** | A feed point placed after a cache/memo check (e.g. `rootZoneKeys`' early `ZoneKeys(".")` return) silently starves on hits — "it ran once" is not "it runs" | Place feed hooks after the verify step inside the miss path AND re-check every new consumer of the same cache for a parallel feed; live-verify with a state-file record, not by log absence |
 | **Pool slot ownership aliasing** | Getter returns a pointer into the slot, dangling after a later Put | Clear the slot on return (ownership transfer) or document the contract |
 | **Error variable shadowing** | Inner `resp, err :=` shadows the outer → returns (nil, nil) | Different variable names for inner/outer scopes (acqErr/exErr) |
 | **Read after pool return** | ReleaseWire executes before field evaluation within the same statement | Read derived values into locals before returning |
@@ -320,6 +323,8 @@ Every binary parser has a `Fuzz*` target (the list lives in AGENTS.md "Key Docs"
 - **Guard mechanisms prove nothing on a Windows host**: hopguard's IP-TTL capture is built only on Unix (`internal/ipttl/capture_unix.go`); on Windows the socket reports no control message and the TTL filter never arms — verify the `defense` pipeline on Linux (cross-compile, run in WSL).
 - **`wsl.exe` re-parses an inline command**: a multi-line `bash -c` string arrives split into separate top-level lines and `$(...)` / `$var` inside it are evaluated by the intermediate shell — variables come back empty and redirects fail ("ambiguous redirect"). Stage a script file, strip ``, run `bash <file>`.
 - **EDE 23 is the middleware's default, not a verdict**: a recursive SERVFAIL carrying EDE 23 (Network Error) means the walk ended with no validation verdict ("all N nameservers failed", a deadline) — the handler's cache-store middleware fills that code in for any DNSSEC-EDE-free failure. Read it as "look in the walk log", never as a classification of the answer.
+- **benchclient's default qname never reaches the resolver**: `www.bench.test.` is RFC 6761 special-use — the Special middleware serves NXDOMAIN locally, so forward/recursive DNSSEC validation, the resolver and every downstream hook are silently skipped while the client reports tens of thousands of "ok" queries. A live DNSSEC validation test MUST pass a real signed domain (`-qname cloudflare.com.`); "ok" from benchclient proves transport, not resolution.
+- **The unified state file is inspectable without a CLI**: records are namespace-prefixed JSON blobs — byte-search the raw file (`re.finditer(rb'\"next_refresh\":...')`); a spillfile holds MULTIPLE record versions (append semantics), so read the LAST match, and a zero `next_refresh`/`orig_ttl` means only bootstrap ever wrote — an observation hook silently starved.
 
 ## 7. Closing loop
 

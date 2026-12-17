@@ -180,6 +180,7 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 				chain.levelValidationFailed = true
 				return false
 			}
+			crypto.ObserveRootDNSKEY(dnskeyRecords, dnskeyRRSIGs, trustedRoot)
 			chain.zoneDNSKEYs = dnskeyRecords
 			crypto.CacheZoneKeys(currentDomain, dnskeyRecords, dnskeyRRSIGs)
 
