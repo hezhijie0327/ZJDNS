@@ -56,6 +56,10 @@ type DemuxPacketConn struct {
 type addrKey struct {
 	ip   [16]byte
 	port uint16
+	// zone is the IPv6 zone index — link-local peers on different
+	// interfaces (fe80::1%eth0 vs fe80::1%eth1) are distinct demux
+	// identities; one key for both would cross-deliver datagrams.
+	zone string
 }
 
 type packetBuf struct {
@@ -284,6 +288,7 @@ func makeAddrKey(a *net.UDPAddr) addrKey {
 	} else {
 		copy(k.ip[:], a.IP)
 	}
+	k.zone = a.Zone
 	return k
 }
 
