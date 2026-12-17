@@ -20,12 +20,13 @@ type Buffer struct {
 
 // UDPBufferSize is the EDNS0 UDP payload size for standard upstream queries per
 // DNS Flag Day 2020: 1232 bytes avoids IP fragmentation on any path.
-// RecursiveUDPBufferSize is used for recursive (root/TLD) queries where
-// DNSSEC-signed referrals commonly exceed 1232 bytes.
+// RecursiveUDPBufferSize is the EDNS0 UDP payload size for recursive
+// (root/TLD) queries per RFC 9715 §3.2 R5: min(MTU, 1400). Larger signed
+// answers arrive TC'd and escalate to TCP (the transport Fallback middleware).
 // SecureBufferSize is the default buffer pool size for TCP/DoT query framing.
 const (
 	UDPBufferSize          = 1232
-	RecursiveUDPBufferSize = 4096
+	RecursiveUDPBufferSize = 1400
 	SecureBufferSize       = 8192
 	defaultBufferSize      = 256
 
