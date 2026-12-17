@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -198,5 +199,86 @@ func TestReuseState_PoolKeyIsolation(t *testing.T) {
 	}
 	if a := c.reuseState("10.0.0.1:53"); a != c.reuseState("10.0.0.1:53") {
 		t.Fatal("one pool key must map to one reuse state")
+	}
+}
+
+// startStallingReuseServer simulates the server that changes behaviour after
+// classification: the first connection answers two queries (the fresh query
+// plus its reuse probe — classifying the key reuseOK), every later connection
+// answers its FIRST query only and then holds silently on a second one — so
+// the pooled path's second exchange stalls.
+func startStallingReuseServer(t *testing.T) *reuseServer {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	s := &reuseServer{addr: ln.Addr().String()}
+	go func() {
+		first := true
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			s.accepts.Add(1)
+			answerLimit := 1
+			if first {
+				answerLimit = 2 // fresh query + probe
+				first = false
+			}
+			go func(conn net.Conn, answerLimit int) {
+				defer func() { _ = conn.Close() }()
+				r := bufio.NewReader(conn)
+				for i := 0; ; i++ {
+					if i >= answerLimit {
+						_, _ = io.Copy(io.Discard, r) // hold silently
+						return
+					}
+					req, ok := readFrame(r)
+					if !ok {
+						return
+					}
+					if _, err := conn.Write(replyFrame(req)); err != nil {
+						return
+					}
+				}
+			}(conn, answerLimit)
+		}
+	}()
+	return s
+}
+
+// TestExecuteTCP_PooledStallDowngrades pins the re-classification: reuseOK
+// was one-shot, so a server that stopped answering reused connections left
+// every query parked on the stalled pooled conn until its deadline.  Each
+// pooled failure now strikes the key; reaching the threshold downgrades
+// reuseOK → reuseUnknown so the next fresh answer re-probes the server.
+func TestExecuteTCP_PooledStallDowngrades(t *testing.T) {
+	s := startStallingReuseServer(t)
+	c := newReuseClient(t)
+
+	// Query 1: fresh connection + answered probe → reuseOK.
+	tcpQuery(t, c, s.addr, "www.example.com.")
+	waitReuseState(t, c, s.addr, reuseOK)
+
+	// Query 2: pooled connection's first exchange is answered.
+	tcpQuery(t, c, s.addr, "api.example.com.")
+
+	// Queries 3..: the pooled reuse stalls (server holds on the second
+	// query); each failure is a strike.  Once the threshold is reached the
+	// classification drops back to unknown.
+	for i := range config.DefaultTCPReuseDowngradeAfter {
+		msg := dnsutil.SetQuestion(new(dns.Msg), "stall"+strconv.Itoa(i)+".example.com.", dns.TypeA)
+		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+		_, err := c.ExecuteTCP(ctx, msg, &config.UpstreamServer{Address: s.addr, Protocol: config.ProtoTCP})
+		cancel()
+		if err == nil {
+			t.Fatalf("strike %d: expected the pooled stall to fail the query", i+1)
+		}
+	}
+	if st := c.reuseState(s.addr).Load(); st != reuseUnknown {
+		t.Fatalf("reuse state after %d pooled failures = %d, want reuseUnknown (downgrade)", config.DefaultTCPReuseDowngradeAfter, st)
 	}
 }

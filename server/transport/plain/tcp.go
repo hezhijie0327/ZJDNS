@@ -165,6 +165,35 @@ func (c *Client) reuseState(poolKey string) *atomic.Int32 {
 	return st
 }
 
+// noteReuseSuccess clears the consecutive-failure strike count after a
+// pooled exchange answered.
+func (c *Client) noteReuseSuccess(poolKey string) {
+	if c.tcpReuseStrikes == nil {
+		return
+	}
+	if n, ok := c.tcpReuseStrikes.Get(poolKey); ok {
+		n.Store(0)
+	}
+}
+
+// noteReuseFailure counts one pooled-exchange failure and downgrades the
+// key's reuseOK classification back to reuseUnknown once
+// DefaultTCPReuseDowngradeAfter consecutive failures accumulate: the next
+// fresh answer re-probes (probeReuse) and re-classifies the server, while a
+// server that changed behaviour stops costing every query a pooled stall
+// (the classification was one-shot — reuseOK was never revisited).
+func (c *Client) noteReuseFailure(poolKey string) {
+	if c.tcpReuseStrikes == nil {
+		return
+	}
+	n, _ := c.tcpReuseStrikes.LoadOrStore(poolKey, new(atomic.Int32))
+	if n.Add(1) < config.DefaultTCPReuseDowngradeAfter {
+		return
+	}
+	n.Store(0)
+	c.reuseState(poolKey).CompareAndSwap(reuseOK, reuseUnknown)
+}
+
 // exchangePooled serves msg over the RFC 7766 pipelined connection pool,
 // falling back to a fresh single-shot connection when the pooled exchange
 // fails.
@@ -182,7 +211,15 @@ func (c *Client) exchangePooled(ctx context.Context, msg *dns.Msg, server *confi
 		pc.SetSegmentation(segSize)
 		response, exErr := pc.Exchange(ctx, msg)
 		if exErr == nil {
+			c.noteReuseSuccess(poolKey)
 			return response, nil
+		}
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			// A failed pooled exchange is a strike: an expired deadline
+			// (the stalled-reuse shape) or a broken connection.  Caller
+			// cancellation (first-win fan-out, shutdown) is not the
+			// server's fault and must not downgrade the key.
+			c.noteReuseFailure(poolKey)
 		}
 		if pc.IsDead() {
 			c.tcpPool.Remove(pc)

@@ -31,6 +31,12 @@ type Client struct {
 	// path, anything else a fresh connection per query.  Bounded LRU for
 	// the same reason as hopguardWarned.
 	tcpReuse *lrumap.Map[string, *atomic.Int32]
+
+	// tcpReuseStrikes counts consecutive pooled-exchange failures per pool
+	// key; reaching config.DefaultTCPReuseDowngradeAfter downgrades the
+	// key's reuseOK classification back to reuseUnknown (fresh connection +
+	// re-probe).  Bounded alongside tcpReuse.
+	tcpReuseStrikes *lrumap.Map[string, *atomic.Int32]
 }
 
 // New creates a Client for plain UDP and TCP DNS queries.
@@ -46,6 +52,7 @@ func New(tcpPool *pool.ConnPool, getProxy func(*config.UpstreamServer) proxy.Dia
 	}
 	c.hopguardWarned = lrumap.New[string, struct{}](config.DefaultHopGuardWarnedMapCapacity)
 	c.tcpReuse = lrumap.New[string, *atomic.Int32](config.DefaultTCPReuseStateCacheSize)
+	c.tcpReuseStrikes = lrumap.New[string, *atomic.Int32](config.DefaultTCPReuseStateCacheSize)
 	return c
 }
 

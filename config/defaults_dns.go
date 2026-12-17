@@ -275,6 +275,13 @@ const (
 	// classifications.  In recursive mode the keys are every authority
 	// address the walk touches; an evicted address is simply probed again.
 	DefaultTCPReuseStateCacheSize = 4096
+	// DefaultTCPReuseDowngradeAfter is the number of consecutive pooled
+	// exchange failures before a reuseOK classification is downgraded back
+	// to reuseUnknown (fresh connection per query + re-probe).  The
+	// classification is learned from one probe; a server whose behaviour
+	// changes later would otherwise keep every query parked on the stalled
+	// pooled connection until its deadline.
+	DefaultTCPReuseDowngradeAfter = 3
 	// DefaultUDPPoolIdleTimeout is the idle-reap window for pooled UDP
 	// sockets.  UDP dialing is a bare connect(2) — no handshake — so
 	// reconnecting is cheap and retaining idle sockets is pure cost: each
