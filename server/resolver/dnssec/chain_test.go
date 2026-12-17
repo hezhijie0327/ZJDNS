@@ -702,3 +702,30 @@ func TestValidateResponse_CompactNXNAME_NXDOMAIN(t *testing.T) {
 		t.Fatal("the compact NXDOMAIN proof must feed the RFC 8198 aggressive-negative index")
 	}
 }
+
+// RFC 9824 §5.1 (compact denial): a CO-signaled answer's restored NXDOMAIN
+// carries ONE NSEC3 matching H(qname) whose bitmap sets the NXNAME
+// pseudo-type — the NSEC3 counterpart of the NSEC shape nsecProvesNXDOMAIN
+// already accepts.  The chain validator returned not-proven for it, so a
+// validating ZJDNS forwarding to an RFC 9824 §5.1 authority (a ZJDNS
+// cascade included — restoreCompactNXNAME emits exactly this shape)
+// classified every compact NXDOMAIN in an NSEC3 zone bogus.
+func TestValidateResponse_NSEC3CompactNXNAME(t *testing.T) {
+	env := newChainTestEnv(t)
+	next := strings.ToLower(dnsutil.NSEC3Name(dnsutil.Canonical(dnsutil.Fqdn("zzz.child.")), "", 0))
+	nsec3 := env.child.signedNSEC3(t, "nx.child.", next, 0, dns.TypeRRSIG, dns.TypeNSEC3, dns.TypeNXNAME)
+	res := env.cv.ValidateResponse(context.Background(),
+		makeResponse("nx.child.", dns.TypeA, dns.RcodeNameError, nil, nsec3), "u1", env.lookup)
+	if res.Status != ChainSecure {
+		t.Fatalf("NSEC3 compact NXNAME NXDOMAIN: status=%d err=%v, want ChainSecure (RFC 9824 §5.1)", res.Status, res.Err)
+	}
+
+	// A matching NSEC3 WITHOUT the NXNAME bit stays unproven (it cannot
+	// prove its own nonexistence).
+	plain := env.child.signedNSEC3(t, "nx2.child.", next, 0, dns.TypeRRSIG, dns.TypeNSEC3)
+	resPlain := env.cv.ValidateResponse(context.Background(),
+		makeResponse("nx2.child.", dns.TypeA, dns.RcodeNameError, nil, plain), "u1", env.lookup)
+	if resPlain.Status != ChainBogus {
+		t.Fatalf("NSEC3 match without NXNAME: status=%d, want ChainBogus", resPlain.Status)
+	}
+}
