@@ -37,13 +37,13 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 | Historic | 7 |
 | Internet-Draft | 5 (DNS Stamp, DNSCrypt, DELEG, DNS 0x20, ML-DSA) |
 | 国密标准 | 1 (TLCP/DTLCP) |
-| **总计** | **128 条目 / 113 章节**（含 2065/2537、4033/4034/4035 等合并段；条目按 RFC 号出现次数计（合并段展开；RFC 6840、8499 兼有独立章节与合并段，双列计入）；113 章节 = 105 个 RFC 编号章节 + 8 个其它：DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / ML-DSA 草案 / SOCKS5 / TLCP / 已知偏离；其中 SOCKS5 与已知偏离不计条目） |
+| **总计** | **130 条目 / 115 章节**（含 2065/2537、4033/4034/4035 等合并段；条目按 RFC 号出现次数计（合并段展开；RFC 6840、8499 兼有独立章节与合并段，双列计入）；115 章节 = 107 个 RFC 编号章节（含 PQC 策略与 ML-DSA-MTL 两个 I-D）+ 8 个其它：DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / ML-DSA 草案 / SOCKS5 / TLCP / 已知偏离；其中 SOCKS5 与已知偏离不计条目） |
 
 | 合规 | 数量 |
 |------|------|
 | ✅ 合规 | 96 |
 | ⚠️ 部分合规 | 3 (RFC 8998, 9567, ML-DSA 草案) |
-| ⚪ 参考 | 24 |
+| ⚪ 参考 | 26 |
 
 合规标记逐条目计（合并段每个 RFC 号各一枚）；DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / SOCKS5 / TLCP / RFC 1918 七个章节不带标记——前六个是非 RFC 或仅作参照，RFC 1918 不含协议要求。
 
@@ -2269,7 +2269,23 @@ Client ⇄ 数据透传 ⇄ Target
 
 **关键常量**：DNSKEY alg=18；DS 摘要类型 SHA-384；公钥/签名长度按 ML-DSA-44 参数（FIPS 204）。
 
-**我们的实现**：`server/resolver/dnssec` 的 `nativelyVerified` 接受 `dns.MLDSA44`（crypto.go:310），`TestVerifyRRset_MLDSA44` 覆盖链路。⚠️ 仍是 I-D 非 RFC：出版正式 RFC 后需替换本存档并复核算法号/编码是否变动。
+**我们的实现**：`server/resolver/dnssec` 的 `nativelyVerified` 接受 `dns.MLDSA44`（crypto_ds.go），`TestVerifyRRset_MLDSA44` 覆盖链路；RFC 6975 DAU 列表由谓词派生自动包含 18。⚠️ 仍是 I-D 非 RFC：出版正式 RFC 后需替换本存档并复核算法号/编码是否变动。
+
+## draft-sheth-pqc-dnssec-strategy-02 — DNSSEC 后量子密码策略 [Internet-Draft, rev 02, expires 2027-04-19, Informational] ⚪
+
+**概述**：PQC 迁移的**策略建议**（非规范）：双算法组合——保守兜底类（MTL 模式的 ML-DSA、Falcon、XMSS、LMS，大签名经模式化解）+ 低冲击直插类（ML-DSA、MAYO、SNOVA 等 NIST onramp 候选），兼顾日常性能与迁移期韧性。无 MUST 级验证器要求。
+
+**我们的对照**（验证器视角）：
+- 直插类：ML-DSA-44（alg 18）✅ 已支持（见 westerbaan 条目）；MAYO/SNOVA 未定算法号，尚无可互操作对象
+- 运维建议 §6"大签名 → 截断/TCP 回退"：ZJDNS 的递归出站 EDNS 已按 RFC 9715 R5 收敛到 1400，超限签名答案经 TC→TCP 由 transport Fallback 升级——正确的姿态已就位
+- §6 "KeyTrap 式 DoS 对策"：验证工作预算（`workBudget`：lookup/crypto 开销配额，超限报验证器上限而非 Bogus）正是该类对策
+- 保守类：MTL 见下条；Falcon/XMSS/LMS 未实现（无 IANA 号或无部署区，无可互操作对象）
+
+## draft-kaizer-dnsop-ml-dsa-mtl-dnssec-03 — ML-DSA-MTL 用于 DNSSEC [Internet-Draft, rev 03, expires 2027-04-22] ⚪
+
+**概述**：ML-DSA-44 + SHAKE-128 以 **Merkle Tree Ladder（MTL）** 模式用于 DNSSEC：一个全签名覆盖一条梯（一簇 RRset 的 Merkle 树），其余 RRSIG 用浓缩签名（Merkle 包含证明）——把 ML-DSA 的 2420B 签名摊薄到多 RRset，缓解 PQC 签名对 UDP 的冲击。DNSKEY/DS/RRSIG 用新算法号 **MLDSA44MTLSHAKE128（TBD，未分配）**；建议验证器可选缓存已验证的梯（§7.3）。
+
+**我们的实现**：未实现——算法号 TBD、无部署区，尚无可互操作对象；待号码分配且有真实测试区后，作为验证器侧新 RRSIG 格式实现（梯解析 + ML-DSA 全签名验证 + 包含证明 + 可选梯缓存）。策略定位见 sheth 条目（保守兜底类）。
 
 ## 已知偏离与设计权衡
 
