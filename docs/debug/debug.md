@@ -1590,7 +1590,7 @@ Query statistics and the per-RCODE domain journal are pure in-memory implementat
 # Real-time stats (aggregate counters)
 dig @127.0.0.1 -p 15353 zjdns.stats CH TXT +short
 # Example output:
-# "entries=4 total=6 avg=12.7ms p50<=1ms p99<=100ms uptime=132s"
+# "entries=4 total=6 avg=12.7ms p50<=1ms p99<=100ms uptime=2m12s"
 # "hit=2(33.3%) miss=4(66.7%)"
 # "noerror=5(83.3%) nxdomain=1(16.7%)"
 # "udp=6(100.0%)"
@@ -1617,7 +1617,7 @@ Line semantics of `zjdns.stats` (zero-count entries are omitted):
 | `entries=` | Cache entries in the memory tier |
 | `total=` | Journaled queries; every partition below sums to it |
 | `avg=`, `p50<=`, `p99<=` | Mean elapsed time; the upper bound of the histogram bucket holding the rank (no interpolation; `>5s` when it lands in the overflow bucket) |
-| `uptime=` | Seconds since start |
+| `uptime=` | Time since start with adaptive units — compound `d`/`h`/`m`/`s` with carries, zero components omitted (`132s` → `2m12s`, `1d2h3m4s`) |
 | Results | `hit` / `miss` / `stale` / `zone` / `any` / `acl` / `special` / `rejected` / `blocked` / `badcookie` / `error` / `other` — the outcome the deciding middleware set |
 | RCODEs | RFC 1035 mnemonics `noerror` … `refused`; extended RCODEs fold into `other` |
 | Protocols | The listener protocol (`udp` … `odoh-tlcp`); an unrecognised label folds into `other` |

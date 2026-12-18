@@ -74,10 +74,10 @@ func (m *Journal) FormatLines(entryCount int64) []string {
 	}
 
 	out := make([]string, 0, 7)
-	out = append(out, fmt.Sprintf("entries=%d total=%d avg=%s p50<=%s p99<=%s uptime=%ds",
+	out = append(out, fmt.Sprintf("entries=%d total=%d avg=%s p50<=%s p99<=%s uptime=%s",
 		snap.Entries, total, formatUS(avgUS),
 		percentileLabel(p50US, p50Overflow), percentileLabel(p99US, p99Overflow),
-		int64(snap.Uptime/time.Second)))
+		formatUptime(int64(snap.Uptime/time.Second))))
 
 	// Results — omit zero-count entries.  Every class plus "other" renders,
 	// so the line always sums to total.
@@ -181,6 +181,33 @@ func formatUS(us int64) string {
 	default:
 		return trimFractionZeros(strconv.FormatFloat(float64(us)/1_000_000, 'f', 3, 64)) + "s"
 	}
+}
+
+// formatUptime renders a second count with day/hour/minute/second carries:
+// zero components are omitted ("132s", "2m12s", "1h1m1s", "1d2h3m4s").
+func formatUptime(secs int64) string {
+	if secs <= 0 {
+		return "0s"
+	}
+	days := secs / 86400
+	secs %= 86400
+	hours := secs / 3600
+	secs %= 3600
+	mins := secs / 60
+	secs %= 60
+	var b strings.Builder
+	for _, unit := range [...]struct {
+		suffix string
+		value  int64
+	}{
+		{"d", days}, {"h", hours}, {"m", mins}, {"s", secs},
+	} {
+		if unit.value != 0 {
+			b.WriteString(strconv.FormatInt(unit.value, 10))
+			b.WriteString(unit.suffix)
+		}
+	}
+	return b.String()
 }
 
 // trimFractionZeros strips trailing zeros (and a dangling decimal point)

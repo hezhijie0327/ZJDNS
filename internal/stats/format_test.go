@@ -32,6 +32,31 @@ func TestFormatUS(t *testing.T) {
 	}
 }
 
+// TestFormatUptime pins the adaptive uptime unit carry: day/hour/minute/second
+// components, zero components omitted.
+func TestFormatUptime(t *testing.T) {
+	cases := []struct {
+		secs int64
+		want string
+	}{
+		{0, "0s"},
+		{-5, "0s"},
+		{59, "59s"},
+		{60, "1m"},
+		{132, "2m12s"},
+		{3600, "1h"},
+		{3661, "1h1m1s"},
+		{86400, "1d"},
+		{90061, "1d1h1m1s"},
+		{2 * 86400, "2d"},
+	}
+	for _, c := range cases {
+		if got := formatUptime(c.secs); got != c.want {
+			t.Errorf("formatUptime(%d) = %q, want %q", c.secs, got, c.want)
+		}
+	}
+}
+
 // TestPercentileBound pins the honest-resolution percentile: the upper
 // bound of the bucket whose cumulative count first reaches the rank, ">5s"
 // in the overflow bucket.
