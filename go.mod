@@ -11,7 +11,7 @@ require (
 	github.com/pion/dtls/v4 v4.0.4-0.20261211013042-105142842912
 	github.com/quic-go/quic-go v0.66.1-0.20261216012122-9e5983c62b13
 	github.com/smallstep/pkcs7 v0.3.0
-	gitlab.com/go-extension/tls v0.0.0-20261217073909-3351e4319240
+	gitlab.com/go-extension/tls v0.0.0-20261217194938-f4b313dc0b8f
 	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sync v0.25.0
@@ -30,7 +30,7 @@ require (
 	github.com/puzpuzpuz/xsync/v4 v4.5.2 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/rogpeppe/go-internal v1.15.0 // indirect
-	gitlab.com/go-extension/aes-ccm v0.0.0-20230221065045-e58665ef23c7 // indirect
+	gitlab.com/go-extension/aes-ccm v0.0.0-20261214163923-87d88c8ae07d // indirect
 	gitlab.com/go-extension/ffdh v0.0.0-20251208192952-367b797915cb // indirect
 	gitlab.com/go-extension/hash v0.0.0-20250912170447-263d1d8375e4 // indirect
 	gitlab.com/go-extension/io v0.0.0-20260929105507-614496a44375 // indirect

@@ -40,8 +40,8 @@ github.com/smallstep/pkcs7 v0.3.0 h1:sTawZnX47pMJkdpOjMXAqCwhNnGVJCwBqHAReAhQwo4
 github.com/smallstep/pkcs7 v0.3.0/go.mod h1:7STkdKhZaZe4xNEXTtY4j1NGeST1gYM4GA40kC5iqr8=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
-gitlab.com/go-extension/aes-ccm v0.0.0-20230221065045-e58665ef23c7 h1:UNrDfkQqiEYzdMlNsVvBYOAJWZjdktqFE9tQh5BT2+4=
-gitlab.com/go-extension/aes-ccm v0.0.0-20230221065045-e58665ef23c7/go.mod h1:E+rxHvJG9H6PUdzq9NRG6csuLN3XUx98BfGOVWNYnXs=
+gitlab.com/go-extension/aes-ccm v0.0.0-20261214163923-87d88c8ae07d h1:nJMW6xSj5TM6d8u6kV5Zfxvfih0RunqqHgn6MIiB1rw=
+gitlab.com/go-extension/aes-ccm v0.0.0-20261214163923-87d88c8ae07d/go.mod h1:E+rxHvJG9H6PUdzq9NRG6csuLN3XUx98BfGOVWNYnXs=
 gitlab.com/go-extension/ffdh v0.0.0-20251208192952-367b797915cb h1:ASbVB14sRJ47XaoalmSxNUyvLky065IOKiDNyrTL8DU=
 gitlab.com/go-extension/ffdh v0.0.0-20251208192952-367b797915cb/go.mod h1:FIPqR8oVxs5FdpfbELmomLlweLihoAJ9P/+EMTsindY=
 gitlab.com/go-extension/hash v0.0.0-20250912170447-263d1d8375e4 h1:SMsGMMkGS9WBYrlbVsGyvky2InkWVhyPLRBwynzmxvI=
