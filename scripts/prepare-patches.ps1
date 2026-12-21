@@ -60,7 +60,7 @@ function Prepare {
         # Wipe any previous generation.  An aborted run leaves read-only files
         # behind (the module cache is read-only), so unlock before removing.
         if (Test-Path $Dest) {
-            Get-ChildItem $Dest -Recurse -Force | ForEach-Object { $_.IsReadOnly = $false }
+            Get-ChildItem $Dest -Recurse -Force -File | ForEach-Object { $_.IsReadOnly = $false }
             Remove-Item $Dest -Recurse -Force
         }
         New-Item -ItemType Directory $Dest -Force | Out-Null
