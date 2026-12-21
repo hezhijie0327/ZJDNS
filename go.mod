@@ -30,6 +30,7 @@ require (
 	github.com/puzpuzpuz/xsync/v4 v4.5.2 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/rogpeppe/go-internal v1.15.0 // indirect
+	gitlab.com/CoiaPrant/lib v0.0.0-20261214211855-db6ef1bc11c8 // indirect
 	gitlab.com/go-extension/aes-ccm v0.0.0-20261214163923-87d88c8ae07d // indirect
 	gitlab.com/go-extension/ffdh v0.0.0-20251208192952-367b797915cb // indirect
 	gitlab.com/go-extension/hash v0.0.0-20250912170447-263d1d8375e4 // indirect
