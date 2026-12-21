@@ -40,8 +40,11 @@ func RandomizeCase(name string) string {
 	b := []byte(name)
 	for i, c := range b {
 		if isASCIILetter(c) {
-			//nolint:gosec // G404: per-letter case bit — the pattern is
-			// observable on the wire by design; math/rand/v2 suffices.
+			//nolint:gosec // G404: the case bits need unpredictability to an
+			// off-path attacker before the query is sent (draft §7.5), not
+			// cryptographic commitment — math/rand/v2's global source is the
+			// runtime ChaCha8 generator, OS-entropy seeded, and its state is
+			// not recoverable from observed outputs.
 			if rand.IntN(2) == 1 {
 				b[i] = c ^ 0x20
 			}

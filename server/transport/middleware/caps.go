@@ -128,7 +128,11 @@ func (m *CapsGuard) Exchange(ctx context.Context, q *transport.Query) (*transpor
 	// callers (forward.go / nameserver.go) append the SAME RR interface to
 	// every worker's message, so all upstreams share one *Header — mutating
 	// it in place would let concurrent queries overwrite each other's
-	// randomized (or original) name.
+	// randomized (or original) name.  The copy is an RFC3597 — the question
+	// section is name+type+class on the wire, so no type-specific
+	// constructor exists for every qtype and the TypeToRR lookup this
+	// replaces silently skipped randomization for client-issued private-use
+	// qtypes (same construction SetQuestionAny falls back to).
 	randomized := false
 	var randName string
 	qtype := uint16(0)
@@ -137,13 +141,11 @@ func (m *CapsGuard) Exchange(ctx context.Context, q *transport.Query) (*transpor
 		randName = defense.RandomizeCase(original)
 		if randName != original {
 			qd := msg.Question[0]
-			if newFn, ok := dns.TypeToRR[qtype]; ok {
-				rr := newFn()
-				rr.Header().Name = randName
-				rr.Header().Class = qd.Header().Class
-				msg.Question[0] = rr
-				randomized = true
+			msg.Question[0] = &dns.RFC3597{
+				Hdr:    dns.Header{Name: randName, Class: qd.Header().Class},
+				RRType: qtype,
 			}
+			randomized = true
 		}
 	}
 
