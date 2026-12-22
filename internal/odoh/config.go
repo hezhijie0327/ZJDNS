@@ -135,7 +135,7 @@ func ParseConfigs(b []byte) (Configs, error) {
 	if len(b) > total+2 {
 		return nil, errors.New("trailing bytes after config list")
 	}
-	s := b[2 : total+2]
+	s := b[2:]
 	var out Configs
 	for len(s) > 0 {
 		if len(s) < 4 {
