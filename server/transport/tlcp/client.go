@@ -107,6 +107,7 @@ func (c *Client) tlcpClientConfig(server *config.UpstreamServer) *tlcp.Config {
 		rootCAs = pool
 	}
 	return &tlcp.Config{
+		CipherSuites:       []uint16{tlcp.ECC_SM4_GCM_SM3, tlcp.ECC_SM4_CBC_SM3},
 		CurvePreferences:   []tlcp.CurveID{tlcp.CurveSM2},
 		InsecureSkipVerify: server.SkipTLSVerify,
 		ServerName:         server.ServerName,
@@ -156,6 +157,7 @@ func (c *Client) dtlcpClientConfig(server *config.UpstreamServer) *dtlcp.Config 
 	return &dtlcp.Config{
 		InsecureSkipVerify: server.SkipTLSVerify,
 		ServerName:         server.ServerName,
+		CipherSuites:       []uint16{dtlcp.ECC_SM4_GCM_SM3, dtlcp.ECC_SM4_CBC_SM3},
 		CurvePreferences:   []dtlcp.CurveID{dtlcp.CurveSM2},
 		RootCAs:            rootCAs,
 		SessionCache:       c.dtlcpSession,

@@ -31,6 +31,10 @@ type TCPGroup struct {
 	Port       string
 	TLSCfg     *eTLS.Config
 	NextProtos []string // TLS NextProtos (e.g. config.NextProtoDOH or config.NextProtoDOT)
+	// TLCPNextProtos is the ALPN offered on the TLCP side of the same port
+	// (empty = reuse NextProtos).  The HTTPS-anchored group needs http/1.1
+	// only on TLCP while TLS still offers h2.
+	TLCPNextProtos []string
 
 	// TLS side: either DOHHandler (HTTP-level) or DOTHandler (raw listener).
 	DOHHandler http.Handler

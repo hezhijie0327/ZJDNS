@@ -4,6 +4,7 @@ package tlcp
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -129,8 +130,13 @@ func New(opts *Options) (*Server, error) {
 		log.Debugf("TLCP: using SM2 certificates from files")
 	}
 
+	// ECC only: the ECDHE suites require a client certificate (GB/T 38636
+	// §6.4.5.8) and gotlcp demands both sign and enc client certs, but ZJDNS
+	// has no client-CA configuration to verify them — ECC uses the server
+	// encryption certificate and needs none.
 	tlcpConfig := &tlcp.Config{
 		Certificates:     []tlcp.Certificate{signCert, encCert},
+		CipherSuites:     []uint16{tlcp.ECC_SM4_GCM_SM3, tlcp.ECC_SM4_CBC_SM3},
 		CurvePreferences: []tlcp.CurveID{tlcp.CurveSM2},
 		SessionCache:     tlcp.NewLRUSessionCache(config.DefaultTLCPSessionCacheSize),
 		VerifyConnection: func(cs tlcp.ConnectionState) error {
@@ -150,9 +156,18 @@ func New(opts *Options) (*Server, error) {
 		},
 	}
 
+	// The DTLCP cookie is HMAC-SM3 over the client address and ClientHello
+	// parameters (GM/T 0128-2023 §6.4.4): one server-wide secret keeps its
+	// verification stateless across connections instead of per-conn random.
+	cookieSecret := make([]byte, 32)
+	if _, err := rand.Read(cookieSecret); err != nil {
+		return nil, fmt.Errorf("generate DTLCP cookie secret: %w", err)
+	}
 	dtlcpConfig := &dtlcp.Config{
 		Certificates:     []dtlcp.Certificate{dtlcpSignCert, dtlcpEncCert},
+		CipherSuites:     []uint16{dtlcp.ECC_SM4_GCM_SM3, dtlcp.ECC_SM4_CBC_SM3},
 		CurvePreferences: []dtlcp.CurveID{dtlcp.CurveSM2},
+		CookieSecret:     cookieSecret,
 		SessionCache:     dtlcp.NewLRUSessionCache(config.DefaultDTLCPSessionCacheSize),
 		VerifyConnection: func(cs dtlcp.ConnectionState) error {
 			if log.IsDebug() {

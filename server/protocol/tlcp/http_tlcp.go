@@ -52,7 +52,7 @@ func (s *Server) startDOHServer() error {
 		keepAliveListener := &zdnsutil.TCPKeepAliveListener{Listener: rawListener, KeepAlivePeriod: config.DefaultTCPKeepAlivePeriod}
 
 		tlcpCfg := s.tlcpConfig.Clone()
-		tlcpCfg.NextProtos = config.NextProtoDOH
+		tlcpCfg.NextProtos = config.NextProtoHTTPTLCP
 		tlcpListener := tlcp.NewListener(keepAliveListener, tlcpCfg)
 
 		dohSrv := &http.Server{

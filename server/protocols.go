@@ -232,11 +232,12 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 				// The HTTPS-anchored group: DoH + (HTTPoverTLCP |
 				// DNSCrypt) record/length-prefix demux.
 				group := shared.TCPGroup{
-					Port:       g.port,
-					TLSCfg:     s.tls.ETLSConfigForDOH(),
-					NextProtos: config.NextProtoDOH,
-					DOHHandler: s.tls.DOHHandler(),
-					WrapConn:   wrapConn,
+					Port:           g.port,
+					TLSCfg:         s.tls.ETLSConfigForDOH(),
+					NextProtos:     config.NextProtoDOH,
+					TLCPNextProtos: config.NextProtoHTTPTLCP,
+					DOHHandler:     s.tls.DOHHandler(),
+					WrapConn:       wrapConn,
 				}
 				if slices.Contains(g.protos, config.ProtoHTTPTLCP) {
 					// The mux serves HTTPoverTLCP on this port — the

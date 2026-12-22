@@ -104,7 +104,7 @@ func (c *Client) dohClientFor(key, name string, server *config.UpstreamServer) *
 	}
 	if !ok {
 		tlcpCfg := c.tlcpClientConfig(server).Clone()
-		tlcpCfg.NextProtos = config.NextProtoDOH
+		tlcpCfg.NextProtos = config.NextProtoHTTPTLCP
 		tlcpCfg.ServerName = name
 		proxyDialer := c.getProxy(server)
 

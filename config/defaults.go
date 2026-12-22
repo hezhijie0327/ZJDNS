@@ -311,10 +311,14 @@ const (
 // =============================================================================
 
 var (
-	NextProtoDOT  = []string{"dot"}            // RFC 7858: DNS-over-TLS
-	NextProtoDOH  = []string{"h2", "http/1.1"} // RFC 8484: DNS-over-HTTPS (h2 preferred, HTTP/1.1 fallback — matching the shared-port listener)
-	NextProtoDOQ  = []string{"doq"}            // RFC 9250: DNS-over-QUIC
-	NextProtoDOH3 = []string{"h3"}             // DNS-over-HTTP/3
+	NextProtoDOT = []string{"dot"}            // RFC 7858: DNS-over-TLS
+	NextProtoDOH = []string{"h2", "http/1.1"} // RFC 8484: DNS-over-HTTPS (h2 preferred, HTTP/1.1 fallback — matching the shared-port listener)
+	// NextProtoHTTPTLCP is the ALPN of DoH over TLCP: the TLCP HTTP stack
+	// serves HTTP/1.1 only (net/http does not see a tlcp.Conn as TLS, and
+	// HTTP/2 over TLCP is not implemented), so it must not offer h2.
+	NextProtoHTTPTLCP = []string{"http/1.1"}
+	NextProtoDOQ      = []string{"doq"} // RFC 9250: DNS-over-QUIC
+	NextProtoDOH3     = []string{"h3"}  // DNS-over-HTTP/3
 )
 
 // =============================================================================

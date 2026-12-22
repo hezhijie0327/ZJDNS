@@ -54,8 +54,12 @@ func (m *Mux) startTCPGroup(g *TCPGroup) error {
 		},
 	}
 	if g.DOHTLCP != nil || g.DOTTLCP != nil {
+		tlcpProtos := g.TLCPNextProtos
+		if len(tlcpProtos) == 0 {
+			tlcpProtos = g.NextProtos
+		}
 		routes[demux.ProtoTLCP] = func(c net.Conn) net.Conn {
-			return g.WrapConn(c, g.NextProtos)
+			return g.WrapConn(c, tlcpProtos)
 		}
 	}
 	if g.ServeDNSCryptTCP != nil {

@@ -147,7 +147,7 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 	ProtoHTTPTLCP: {
 		Name: ProtoHTTPTLCP, Sockets: []string{SocketTCP}, Secure: true, CertID: "tlcp",
 		IsListener: true, IsTransport: true, DefaultPort: DefaultHTTPTLCPPort,
-		NextProtos:    NextProtoDOH,
+		NextProtos:    NextProtoHTTPTLCP,
 		Shares:        map[string][]string{SocketTCP: {ProtoHTTPS}},
 		AcceptsRiders: []string{"odoh"},
 		Owner:         "tlcp",

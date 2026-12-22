@@ -103,8 +103,10 @@ func (d *dtlcpListener) Addr() net.Addr {
 }
 
 // startDTLCPServer binds UDP sockets and starts DTLCP listeners for
-// DNS-over-DTLCP (GM/T 0128-2023).  The wire format is identical to
-// RFC 8094: a 2-byte big-endian length prefix followed by the DNS payload.
+// DNS-over-DTLCP (GM/T 0128-2023).  The DNS payload uses the DTLS-DNS framing
+// rule (RFC 8094 §3.3): the query may be a bare DNS message or carry the
+// RFC 1035 §4.2.2 2-byte big-endian length prefix, and the reply mirrors the
+// form the query used.
 //
 // dtlcp.Listen is not used because it calls net.Listen which does not support
 // "udp" in Go.  Instead we create a UDP socket directly and implement a

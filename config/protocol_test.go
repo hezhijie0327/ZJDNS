@@ -122,3 +122,20 @@ func TestRiderMountLegality(t *testing.T) {
 		}
 	}
 }
+
+// TestHTTPTLCPALPN pins HTTP/1.1-only ALPN for DoH over TLCP: net/http sees
+// the TLCP conn as a plain conn, so the stack speaks HTTP/1.1 and must not
+// offer h2 (gotlcp would negotiate it and the client would then send
+// HTTP/2 frames the server does not speak).
+func TestHTTPTLCPALPN(t *testing.T) {
+	p, ok := Protocol(ProtoHTTPTLCP)
+	if !ok {
+		t.Fatal("HTTPTLCP descriptor missing")
+	}
+	if !slices.Equal(p.NextProtos, []string{"http/1.1"}) {
+		t.Fatalf("HTTPTLCP NextProtos = %v, want [http/1.1]", p.NextProtos)
+	}
+	if !slices.Equal(NextProtoHTTPTLCP, []string{"http/1.1"}) {
+		t.Fatalf("NextProtoHTTPTLCP = %v, want [http/1.1]", NextProtoHTTPTLCP)
+	}
+}
