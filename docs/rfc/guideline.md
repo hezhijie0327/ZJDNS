@@ -1,6 +1,6 @@
 # RFC 精华指南
 
-每个 RFC 的核心协议要点提炼，供开发者快速理解规范要求而无需阅读 RFC 全文。
+每个 RFC 与国密标准的核心协议要点提炼，供开发者快速理解规范要求而无需阅读标准全文。
 
 格式：**概述 → 常量 → 关键要求 → 协议流程 → 我们的实现**
 
@@ -17,6 +17,7 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 | `[Informational]` | Informational | 信息性文档 |
 | `[Experimental]` | Experimental | 实验性协议 |
 | `[Historic]` | Historic | 已废弃/被取代 |
+| `[现行]` | 国密标准 | GB/T、GM/T 现行国家标准/行业标准（非 RFC） |
 
 | 标记 | 合规状态 | 说明 |
 |------|----------|------|
@@ -42,10 +43,10 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 | 合规 | 数量 |
 |------|------|
 | ✅ 合规 | 96 |
-| ⚠️ 部分合规 | 4 (RFC 8998, 9567, 5652, ML-DSA 草案) |
+| ⚠️ 部分合规 | 6 (RFC 8998, 9567, 5652, ML-DSA 草案, TLCP/DTLCP, SM2 加密签名消息格式) |
 | ⚪ 参考 | 26 |
 
-合规标记逐条目计（合并段每个 RFC 号各一枚）；DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / SOCKS5 / TLCP / SM2 加密签名消息格式 / RFC 1918 八个章节不带标记——前七个是非 RFC 或仅作参照，RFC 1918 不含协议要求。
+合规标记逐条目计（合并段每个 RFC 号各一枚，国密标准章节各一枚）；DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / SOCKS5 / RFC 1918 六个章节不带标记——前五个是非 RFC 或仅作参照，RFC 1918 不含协议要求。
 
 ---
 
@@ -633,7 +634,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 - 算法（`algorithms.go`）：RSA PKCS #1 v1.5（`rsaEncryption` 与 RFC 5754 的 `shaNNNWithRSAEncryption`）、RSASSA-PSS（RFC 4056：hashAlgorithm 即 digestAlgorithm、MGF1 同摘要、trailerField 1；saltLength 按声明精确校验，0 即空盐；id-RSASSA-PSS 主题公钥做 §3 四项核对——同摘要、同 MGF1、签名盐长不短于密钥的、同 trailerField）、ECDSA（RFC 5753）、Ed25519 / Ed448（RFC 8419，纯模式无 context）、ML-DSA-44/65/87（RFC 9882 表 1 的摘要强度）、SLH-DSA 十二个参数集（RFC 9814 各配其摘要）——纯模式算法无属性时直接签内容本身，ML-DSA / SLH-DSA 此时按各自 RFC 忽略 digestAlgorithm；SHA-1、DSA、SHA-3 摘要按名拒绝
 - 只收 DER：不定长/非最短编码由解码器直接拒绝；解析按固定 Go 类型递归，嵌套深度由类型决定（`TestVerifyDetachedDeepNesting`）
 - 未实现（故标 ⚠️）：签名生成、enveloped / signed-and-enveloped / digested / encrypted 内容类型、带内 eContent（非 detached）、unsignedAttrs 语义（counterSignature 等）、CRL 吊销检查、属性证书作为链的一环
-- 国密侧：同一结构叠加 SM2 profile（GB/T 35275-2026 §8），SM2-1 与 SM3 作为普通算法标识符加入算法表——详见下文「SM2 加密签名消息格式 — 国密标准」
+- 国密侧：同一结构叠加 SM2 profile（GB/T 35275-2026 §8），SM2-1 与 SM3 作为普通算法标识符加入算法表——详见下文「GB/T 35275-2026 — SM2 加密签名消息格式」
 
 ---
 
@@ -2229,81 +2230,114 @@ Client ⇄ 数据透传 ⇄ Target
 
 ---
 
-## TLCP/DTLCP — 国密标准
+## GB/T 38636-2020 / GM/T 0024-2023 / GM/T 0128-2023 — TLCP / DTLCP  `[GB/T 38636-2020: 现行 | GM/T 0024-2023: 现行 | GM/T 0128-2023: 现行]`  ⚠️
 
-**中国国家标准：基于 SM2/SM3/SM4 的 TLS/DTLS 等价协议。**
-
-### 标准引用
-
-| 标准            | 内容                            |
-| --------------- | ------------------------------- |
-| [GB/T 38636-2020](gb-t-38636-2020.md) | TLCP 协议规范                   |
-| [GM/T 0024-2023](gm-t-0024-2023.md) | SSL VPN 技术规范（SM 密码套件；代替 GM/T 0024-2014） |
-| [GM/T 0128-2023](gm-t-0128-2023.md) | DTLCP（DTLS over SM）           |
+**概述**：基于 SM2/SM3/SM4 的传输层密码协议。TLCP（[GB/T 38636-2020](gb-t-38636-2020.md)）是“传输层密码协议”，DTLCP（[GM/T 0128-2023](gm-t-0128-2023.md)）是其数据报版本；SSL VPN 技术规范见 [GM/T 0024-2023](gm-t-0024-2023.md)（代替 GM/T 0024-2014）。
 
 ### 关键常量
 
-| 端口     | 值   | 说明                                   |
-| -------- | ---- | -------------------------------------- |
+| 常量 | 值 | 说明 |
+|------|-----|------|
+| 协议版本 | **1.1 (`0x0101`)** | TLCP / DTLCP 的 ProtocolVersion（GB/T 38636 §6.3.3.2） |
 | TLCP DoT | 853 | 自定义（与 DoT 共享 TCP 853） |
 | TLCP DoH | 443 | 自定义（与 DoH 共享 TCP 443） |
-| DTLCP    | 853 | 自定义（与 DoQ 共享 UDP 853） |
+| DTLCP | 853 | 自定义（与 DoQ 共享 UDP 853） |
+| 主密钥 / 随机数 | 48 / 32 / 32 字节 | `master_secret`、`client_random`、`server_random` |
+| 记录层分片 | ≤ 2^14 字节 | §6.3.3.2 |
+| 密码套件 | 0xE053 `ECC_SM4_GCM_SM3`、0xE013 `ECC_SM4_CBC_SM3`、0xE051 `ECDHE_SM4_GCM_SM3`、0xE011 `ECDHE_SM4_CBC_SM3` | 表 2 的 ECC/ECDHE 组；完整表还含 IBC/IBSDH（SM9）与 RSA 组 |
+| DTLCP 记录头 | Type(1) + Version(2) + Epoch(2) + Sequence(6) + Length(2) = 13 字节 | GM/T 0128-2023 §6.3.3.2；序列号为 epoch(u16) + sequence_number(u48) |
+| DTLCP 重放窗口 | 最小 32，默认 64 | §6.3.3.5（滑动位图窗口） |
+| DTLCP Cookie | `HMAC_SM3(secret, clientIP ‖ ClientHello 版本/随机数/session_id/cipher_suites/compression_methods)` | §6.4.4 无状态 cookie |
 
-### 帧格式
+### 关键要求
 
-- DoT/DTLCP 均使用 2 字节长度前缀（继承自 RFC 8094/1035 模式）
+- 协议版本 1.1；`CipherSuite` 协商按表 2，无匹配套件回 `handshake_failure`（GB/T 38636 §6.4.5.1/§6.4.5.2）
+- 服务端证书消息（§6.4.5.3）：签名证书在前、加密证书在后；GM/T 0024-2023 进一步规定顺序为“签名证书、加密证书、签名证书链、加密证书链”；证书为 X.509v3 且符合 GB/T 20518，密钥用途区分签名证书（`digitalSignature`）与加密证书（`keyEncipherment`/`dataEncipherment`）
+- 密钥交换（§6.4.5.4/§6.4.5.8）：`ECC` 用服务端加密证书加密预主密钥（SM2Cipher 见 GB/T 35276 §7.2），`ECDHE` 用 SM2 密钥交换；使用 ECDHE 时要求客户端发送证书
+- 客户端证书（§6.4.5.7/§6.4.5.9）：只有服务端请求时发送；`CertificateVerify` 用客户端签名密钥签 `sm3_hash`（自 ClientHello 起至本消息前的握手消息摘要）
+- 会话：只支持 session_id 重用模式，无 ticket（§6.4.4）；Finished 用 `PRF(master_secret, "client finished"/"server finished", SM3(handshake_messages))[0..11]`（§6.4.5.10）；工作密钥由主密钥 + 双方 random 经 PRF 派生（§6.5）
+- DTLCP：显式 epoch/sequence_number、MAC/AEAD 的附加数据含记录头；重放窗口 ≥ 32、推荐 64，且仅在 MAC 验证成功后更新窗口（GM/T 0128-2023 §6.3.3.2/§6.3.3.4.4/§6.3.3.5）
+- DTLCP：记录长度不超过 PMTU 且一条记录不跨 UDP 报文；无状态 cookie 的 HelloVerifyRequest；握手消息带 message_seq 用于排序/重传（§6.3.3.2/§6.4.4/§6.4.5.1）
+- DTLCP 旧 epoch 记录在握手完成前可接收，之后丢弃；epoch/sequence 回绕前终止并重新握手（§6.3.3.2）
 
-### 已知限制
+### 协议流程
 
-- gotlcp 库不支持 `net.Listen("udp")`：使用 `net.ListenUDP` + 自定义 listener
-- DTLCP 同样受 PMTU 限制（UDP），失败时自动 fallback 到 TLCP
-- 共享 UDP socket 同一时间仅一个连接（gotlcp 限制）
-- 证书：SM2 密钥对（签名+加密）与 TLCP 共用
-- **SOCKS5 代理兼容性**：gotlcp 客户端校验数据报源地址（必须等于服务器
-  地址）并用 `err.(net.Error)` 类型断言驱动重传 —— 代理 wrapper 曾破坏
-  这两者（源地址清零、超时错误被包装），已修复并验证代理下握手完整
-  工作（cookie 交换 + 握手）
+```text
+TLCP 握手：
+ClientHello(version=1.1, random, session_id, cipher_suites, compression=null)
+  → ServerHello(version=1.1, random, session_id, cipher_suite, compression=null)
+  → Certificate(签名证书, 加密证书)
+  → [CertificateRequest →] ServerKeyExchange(SM2 签名参数) → ServerHelloDone
+  → [Certificate] → ClientKeyExchange (ECC: SM2Cipher 预主密钥 | ECDHE: SM2 密钥交换)
+  → [CertificateVerify] → ChangeCipherSpec → Finished
+  → ChangeCipherSpec → Finished
+  ⇄ 加密记录：Type(1) + Version(2) + Length(2) + MAC/密文
+
+DTLCP 记录：
+Type(1) + Version(2) + Epoch(2) + Sequence(6) + Length(2) + fragment
+握手前：ClientHello → HelloVerifyRequest(cookie) → ClientHello(cookie) → ServerHello …
+```
 
 ### 我们的实现
 
-- `server/protocol/tlcp/`：DoT + DoH + DTLCP 服务端
-- `server/transport/tlcp/`：DoT + DoH + DTLCP 客户端
-- `gotlcp` 库提供 SM2/SM3/SM4 密码学基础
+- `server/protocol/tlcp/`：DoT + DoH + DTLCP 服务端；`server/transport/tlcp/`：DoT + DoH + DTLCP 客户端（连接池）；`gotlcp` 提供握手/记录层与 SM2/SM3/SM4 密码学基础
+- 证书与密钥：SM2 双证书（签名 + 加密），自签模式生成 CA 下两张证书并按 GB/T 38636 顺序发送；`smx509` 校验链；默认用户 ID `1234567812345678`
+- 密码套件：TLCP/DTLCP 只启用 `ECC_SM4_GCM_SM3` / `ECC_SM4_CBC_SM3`（0xE053/0xE013）；⚠️ `ECDHE_*` 按 §6.4.5.8 需要客户端证书（gotlcp 要求签名+加密双证），ZJDNS 没有 TLCP 客户端 CA 配置来验证客户端链，故不提供；`RSA_*` gotlcp 未实现，`IBC_*`/`IBSDH_*` 需显式 IBC 身份，未启用
+- DoH over TLCP 仅 HTTP/1.1（ALPN `http/1.1`，`config.NextProtoHTTPTLCP`；`net/http` 不把 `*tlcp.Conn` 当 TLS，不实现 HTTP/2 over TLCP）；DoT ALPN `dot`；TLS/TLCP 共享端口按记录头 demux
+- DTLCP 服务端：`net.ListenUDP` + 自定义 per-source demux listener（gotlcp 的 `Listen("udp")` 不可用）；服务端启动时生成 32 字节 `CookieSecret`（HMAC-SM3 无状态 cookie）；重放窗口默认 64；admission gate 限制并发连接（按源地址状态仍先于 cookie 建立，非完全无状态）
+- 帧格式：DoT 用 RFC 1035 §4.2.2 的 2 字节长度前缀；DTLCP 同时接受裸 DNS 报文（RFC 8094 §3.3）与 2 字节前缀，响应镜像请求形态；DTLCP 受 PMTU 限制，失败回退 TLCP
+- 已知限制：gotlcp 不支持 `net.Listen("udp")`；DTLCP SOCKS5 代理兼容性已修复（源地址/`net.Error` 身份保留）；`TestTLCPHandshakePolicy` 固定套件与 cookie 策略
 
 ---
 
-## SM2 加密签名消息格式 — 国密标准
+## GB/T 35275-2026 — SM2 加密签名消息格式  `[GB/T 35275-2026: 现行]`  ⚠️
 
-**中国国家标准：SM2 密码算法加密签名消息格式——CMS signedData 的国密对应物。本项目只实现其中 signedData 的 detached 验签（`internal/cms`），与 RFC 5652 共用同一套结构。**
+**概述**：SM2 密码算法加密签名消息格式（GB/T 35275-2026，代替 GB/T 35275-2017）——CMS signedData 的国密对应物。配套标准：[GB/T 35276-2017](gb-t-35276-2017.md)（SM2 使用规范）、[GB/T 20518-2018](gb-t-20518-2018.md)（数字证书格式）、[GB/T 33560-2026](gb-t-33560-2026.md)（密码应用标识）、[GB/T 32905-2016](gb-t-32905-2016.md)（SM3）、[GB/T 32918.2-2016](gb-t-32918-2-2016.md) / [GB/T 32918.5-2017](gb-t-32918-5-2017.md)（SM2 数字签名/参数）、[GM/T 0003.2-2012](gm-t-0003-2-2012.md)（SM2 数字签名）。本项目只实现其中 signedData 的 detached 验签（`internal/cms`），与 RFC 5652 共用同一套结构。
 
-### 标准引用
+### 关键常量
 
-| 标准              | 内容                                                                                                          |
-| ----------------- | ------------------------------------------------------------------------------------------------------------- |
-| [GB/T 35275-2026](gb-t-35275-2026.md)   | 网络安全技术 SM2密码算法加密签名消息格式（2026-04-30 发布，2026-11-01 实施，全部代替 GB/T 35275-2017）       |
-| [GB/T 35276-2017](gb-t-35276-2017.md)   | 信息安全技术 SM2密码算法使用规范（`SM2Signature`、签名过程、默认用户标识 ID）                                 |
-| [GB/T 20518-2018](gb-t-20518-2018.md)   | 信息安全技术 公钥基础设施 数字证书格式（`AlgorithmIdentifier`、SM2 证书）                                     |
-| [GB/T 33560-2026](gb-t-33560-2026.md)   | 网络安全技术 密码应用标识（SM3 `1.2.156.10197.1.401`、SM2-1 `…1.301.1`；2026-12-01 实施，代替 2017 版）      |
-| [GB/T 32905-2016](gb-t-32905-2016.md)   | 信息安全技术 SM3 密码杂凑算法                                                                                 |
-| [GB/T 32918.2-2016](gb-t-32918-2-2016.md) | 信息安全技术 SM2 椭圆曲线公钥密码算法 第 2 部分：数字签名算法                                                 |
+| 常量 | 值 | 说明 |
+|------|-----|------|
+| ContentType Data | `1.2.156.10197.6.1.4.2.1` | 表 1；A.1 示例的 eContentType |
+| ContentType SignedData | `1.2.156.10197.6.1.4.2.2` | 表 1；选择国密方言 |
+| SM3 摘要 | `1.2.156.10197.1.401` / `…1.401.1` | `…1.401.1` = 256-bit 输出标识（附录 A.1 示例用后者） |
+| SM2-1 签名算法 | `1.2.156.10197.1.301.1` | 表 3；不使用 `…1.501`（组合签名，证书签名用） |
+| signedData version | `1` | 表 2 |
+| SignerInfo version | `2`（2017 版为 `1`） | 表 3；2026 附录 A.1 示例仍写 1 |
+| 签名值 | `SM2Signature ::= SEQUENCE { R INTEGER, S INTEGER }` | GB/T 35276 §7.3，DER 编码 |
+| 默认用户 ID | 16 字节 `31…38 31…38`（"1234567812345678"） | GB/T 35276 §10 |
+| 签名算法参数 | 缺省或 `NULL` | GB/T 20518 §5.2.3.3 交给算法；gmsm 与 A.1 示例写 NULL |
 
-### 关键要求（signedData，§8）
+### 关键要求
 
-- 表 1 对象标识符：Data `1.2.156.10197.6.1.4.2.1`、SignedData `…4.2.2`（与 2017 版相同；2026 版新增 DigestedData `…4.2.10`、AuthEnvelopedData `…4.2.11`）
-- 表 2：signedData 的 version 取值为 1；`digestAlgorithms`、`encapContentInfo`、`certificates [0] IMPLICIT`、`crls [1] IMPLICIT`、`signerInfos` 与 RFC 5652 §5.1 同形，但 `Certificates ::= SET OF Certificate`、`CertificateRevocationLists ::= SET OF CertificateRevocationList`——没有 "other" 选择
-- 表 3：SignerInfo 的 version 取值为 2（2017 版为 1；附录 A.1 示例仍写 1）；`issuerAndSerialNumber` 一种 SignerIdentifier；`digestAlgorithm` 采用 SM3；`signatureAlgorithm` 为 SM2-1；`signature` 值是 `SM2Signature`（定义应符合 GB/T 35276）；`signedAttrs` / `unsignedAttrs` 可选
-- 签名计算：有 signedAttrs 时待签名数据是其 DER 编码结果，且 signedAttrs 应包括 messageDigest 属性（`MessageDigest ::= OCTET STRING`，内容为 eContent 的 SM3 杂凑值）；无 signedAttrs 时待签名数据为 eContent 的内容（不含 DER 标签和长度）
-- GB/T 35276-2017 §7.3：`SM2Signature ::= SEQUENCE { R INTEGER, S INTEGER }`；§9.4/§9.5：签名与验签按 GB/T 32918.2（预处理 2，Z_A‖M）；§10：无特殊约定时 ID 为 16 字节默认值 `31 32 33 34 35 36 37 38 31 32 33 34 35 36 37 38`
-- GB/T 20518-2018 §5.2.3.3：算法标识符的可选参数"完全依赖所标识的具体算法"
+- §8 SignedData：`version=1`；`digestAlgorithms`、`encapContentInfo{eContentType, eContent[0] EXPLICIT OCTET STRING OPTIONAL}`、`certificates [0] IMPLICIT SET OF Certificate`、`crls [1] IMPLICIT SET OF CertificateRevocationList`（无 "other" 选择）、`signerInfos SET OF SignerInfo`
+- §8 SignerInfo：`version=2`（2017 版 1）；**只有** `issuerAndSerialNumber` 一种 SignerIdentifier；`digestAlgorithm=SM3`；`signatureAlgorithm=SM2-1`；`signature=SM2Signature`；`signedAttrs`/`unsignedAttrs` 可选
+- 签名计算：有 `signedAttrs` 时待签名数据是 `signedAttrs` 的 DER 编码（SET OF），其中应包括 `messageDigest` 属性（值 = eContent 的 SM3 杂凑）；无 `signedAttrs` 时待签名数据是 eContent 内容（不含 DER 标签/长度）；content-type 属性不是国密必需（出现时应等于 eContentType）
+- 算法：`SM3`（GB/T 32905）作摘要；`SM2-1` 按 GB/T 32918.2 / GB/T 35276（预处理 2，`Z_A‖M`，默认 ID）签名，签名值为 DER `SEQUENCE{R,S}`；参数按 GB/T 33560 / GB/T 20518
+- 证书：`Certificate` 符合 GB/T 20518；证书集合足以构建从根到所有签名者的链
+- §6/§7 还定义了 EnvelopedData、DigestedData、EncryptedData、AuthEnvelopedData、KeyAgreementInfo、SignedAndEnvelopedData 等类型（表 1 OID），本项目未实现
+
+### 协议流程
+
+```text
+ContentInfo { contentType=SignedData(…4.2.2), content=[0] SignedData }
+SignedData { version=1, digestAlgorithms, encapContentInfo(eContentType, eContent=缺席), certificates, crls?, signerInfos }
+SignerInfo { version=2|1, issuerAndSerialNumber, digestAlgorithm=SM3, signedAttrs?, signatureAlgorithm=SM2-1, signature=SM2Signature }
+Verify: 按 issuer+serial 在证书集合找 signer
+  → 有 signedAttrs：先验 SM2 签名覆盖 DER SET OF 属性 → 再校验 messageDigest/content-type/signingTime
+  → 无 signedAttrs：直接验 SM2 签名覆盖 content
+  → smx509 验证证书链到 SM2Roots（signingTime 或当前时刻）
+```
 
 ### 我们的实现
 
-- 只验不签（`internal/cms`，2026-12）：内容类型为 `…4.2.2` 时启用国密规则——signedData version 1、SignerInfo version 2（2017 版的 1 仍可读，"新写旧读"）、证书集合与 crls 只允许证书与证书撤销列表、signedAttrs 只强制 message-digest（content-type 出现时仍须等于 eContentType）
-- 算法：SM3 摘要（`digestKind` 的 `sm3`，gmsm `sm3.Sum`；`…1.401` 与 256-bit 输出标识 `…1.401.1` 均识别——附录 A.1 示例用后者）+ SM2-1 签名（gmsm `sm2.VerifyASN1WithSM2`，默认用户 ID）；两者参数缺省或 NULL 均可（gmsm 与附录 A.1 示例都写 NULL），其他值拒绝；裸 R‖S 签名值拒绝
-- 证书链：SM2 证书的曲线标准库读不了，每张证书解析两遍——标准库视图验所有非 SM2 家族，gmsm `smx509` 视图验 SM2 链（`Options.SM2Roots`；规则与标准库路径一致：消息内其余证书作中间证书、按已认证的 signing-time、`ExtKeyUsageAny`、nil 信任池拒绝）
-- SM2-1 与 SM3 也是普通算法标识符：内容类型为 `id-signedData` 时按 RFC 5652 规则（version 1/3、signedAttrs 必须含 content-type），仅链验证走 SM2 路径
-- 互操作：gmsm v0.45.6（最新发布版）只实现 2017 版（SignerInfo version 1）；`TestVerifyDetachedSM2AgreesWithGMSM` 双向对照——它写的报文我们验、我们手工构造的报文它验、坏签名两边都拒
-- 未实现：DigestedData、AuthEnvelopedData、EnvelopedData 等其余数据类型（只读 signedData），签名生成
+- 只验不签（`internal/cms`，2026-12）：`VerifyDetached(der, content, Options{Roots, SM2Roots})` 验 detached 的签名消息——eContent 必须缺席，所有签名者都必须验过并链到给定信任池（nil 拒绝——`x509.VerifyOptions`/smx509 否则可能回退系统根）；消息内其余证书作中间证书
+- 方言选择：content type `…4.2.2` 启用国密规则——signedData version 1、SignerInfo version 2（2017 版 1 仍读）、仅 issuerAndSerialNumber、证书集合/crls 只允许证书与 CRL、signedAttrs 仅强制 message-digest（content-type 出现时仍须等于 eContentType）
+- 算法：SM3（`digestKind` 的 `sm3`，gmsm `sm3.Sum`；`…1.401` 与 `…1.401.1` 都识别）+ SM2-1（`sm2.VerifyASN1WithSM2`，默认 ID）；参数缺省或 NULL 均可（gmsm 与 A.1 示例都写 NULL），其他值拒绝；裸 R‖S 拒绝
+- 证书链：每张证书解析两遍——标准库视图验非 SM2 家族，gmsm `smx509` 视图验 SM2 链（`Options.SM2Roots`；消息内其余证书作中间证书、按已认证的 signing-time、`ExtKeyUsageAny`、nil 信任池拒绝）
+- SM2-1/SM3 也是普通算法标识符：`id-signedData` 下按 RFC 5652 规则（version 1/3、signedAttrs 必须含 content-type），仅链验证走 SM2 路径
+- 互操作：gmsm v0.45.6 只实现 2017 版（SignerInfo version 1）；`TestVerifyDetachedSM2AgreesWithGMSM` 双向对照
+- ⚠️ 未实现：签名生成、DigestedData/AuthEnvelopedData/EnvelopedData 等其余数据类型（只读 signedData）、带内 eContent（非 detached）、CRL 吊销检查、属性证书链
 
 ---
 
