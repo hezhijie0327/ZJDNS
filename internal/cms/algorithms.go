@@ -22,7 +22,7 @@ import (
 // #1 v1.5 (RFC 3370 §3.2, RFC 5754 §3.2), RSASSA-PSS (RFC 4056), ECDSA
 // (RFC 5753 §2.1.1), Ed25519 (RFC 8419) and ML-DSA (RFC 9882) on the
 // standard library; Ed448 (RFC 8419) and SLH-DSA (RFC 9814) on circl; SM2-1
-// with SM3 on gmsm (GB/T 35275-2026 表 3).
+// with SM3 on gmsm (GB/T 35275-2026 Table 3).
 // Anything else — SHA-1, DSA, the SHA-3 digests — is refused by name: RFC
 // 5652 §5.1 asks for graceful handling of unimplemented algorithms, and a
 // guess is not that.
@@ -89,7 +89,7 @@ const (
 	// (RFC 8419 §2.3, RFC 9814 §4.1).
 	shake128 digestKind = 0x80
 	shake256 digestKind = 0x81
-	// SM3 (GB/T 32905) has no crypto.Hash either; GB/T 35275-2026 表 3
+	// SM3 (GB/T 32905) has no crypto.Hash either; GB/T 35275-2026 Table 3
 	// pairs it with SM2-1.
 	sm3 digestKind = 0x82
 )
@@ -106,7 +106,7 @@ const (
 	rsaPKCS1v15 signatureKind = iota + 1 // rsaEncryption, shaNNNWithRSAEncryption
 	rsaPSS                               // id-RSASSA-PSS
 	ecdsaSig                             // ecdsa-with-SHANNN
-	sm2Sig                               // SM2-1 (GB/T 35275-2026 表 3)
+	sm2Sig                               // SM2-1 (GB/T 35275-2026 Table 3)
 	ed25519Sig                           // id-Ed25519
 	ed448Sig                             // id-Ed448
 	mlDSASig                             // id-ml-dsa-44, id-ml-dsa-65, id-ml-dsa-87
@@ -384,7 +384,7 @@ func signatureSchemeFor(id *pkix.AlgorithmIdentifier) (*signatureScheme, error) 
 // SLH-DSA then say the identifier has no meaning, so it is not read
 // (RFC 9882 §3.3, RFC 9814 §4.1), while EdDSA keeps a MUST on it (RFC 8419
 // §3.2).  SM2-1 goes with SM3 whether or not there are signed attributes
-// (GB/T 35275-2026 表 3).
+// (GB/T 35275-2026 Table 3).
 func (s *signatureScheme) bind(digestAlgorithm *pkix.AlgorithmIdentifier, signedAttrs bool) error {
 	if !signedAttrs && s.kind >= mlDSASig {
 		return nil
@@ -406,7 +406,7 @@ func (s *signatureScheme) bind(digestAlgorithm *pkix.AlgorithmIdentifier, signed
 		s.salt = salt
 	case sm2Sig:
 		if d != sm3 {
-			return fmt.Errorf("SM2-1 goes with %s, not %s (GB/T 35275-2026 表 3)", sm3, d)
+			return fmt.Errorf("SM2-1 goes with %s, not %s (GB/T 35275-2026 Table 3)", sm3, d)
 		}
 	case ed25519Sig:
 		if d != sha512 {

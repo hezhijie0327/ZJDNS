@@ -220,6 +220,10 @@ go test -bench=. -short -benchmem -benchtime=500ms ./... \
 # Pre-commit hook
 sh scripts/install-hook.sh                     # Linux / macOS
 pwsh scripts/install-hook.ps1                  # Windows
+
+# CJK audit: source code, scripts, configs and workflows are English-only
+# (Markdown docs, docs/rfc/ and third_party/ patches are exempt)
+go run scripts/audit-cjk.go
 ```
 
 Module path: `zjdns` (Go 1.27.5, pure Go — `CGO_ENABLED=0` compatible).

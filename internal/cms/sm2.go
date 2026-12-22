@@ -14,7 +14,7 @@ import (
 )
 
 // The SM2 side of a message: the SM3 digest and the SM2-1 signature that
-// GB/T 35275-2026 表 3 name, and the chain an SM2 certificate is validated
+// GB/T 35275-2026 Table 3 name, and the chain an SM2 certificate is validated
 // through.  The signature value is an SM2Signature — the DER SEQUENCE of R
 // and S (GB/T 35276-2017 §7.3) — over Z_A ‖ M under the default user ID
 // (§9.4, §10): the form gmsm computes and verifies.

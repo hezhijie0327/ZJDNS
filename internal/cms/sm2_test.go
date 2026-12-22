@@ -76,7 +76,7 @@ func newSM2PKI() (*sm2PKI, error) {
 	chain := [2]time.Time{chainValid, leafExpires}
 	leaf := [2]time.Time{leafValid, leafExpires}
 	p := &sm2PKI{
-		content: []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?><TrustAnchor/>国密"),
+		content: []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?><TrustAnchor/>SM2"),
 	}
 	p.root, p.rootKey = sm2Cert(nil, nil, 1, "ZJDNS CMS Test SM2 Root", chain, true)
 	p.inter, p.interKey = sm2Cert(p.root, p.rootKey, 2, "ZJDNS CMS Test SM2 Intermediate", chain, true)
@@ -202,13 +202,13 @@ func TestVerifyDetachedGB35275(t *testing.T) {
 		{"the 2017 edition with signed attributes", func(p *sm2PKI) *message { return p.gb(p.leaf, p.leafKey, gbV1, p.gbAttrs()) }, ""},
 		{"the 2017 edition without signed attributes", func(p *sm2PKI) *message { return p.gb(p.leaf, p.leafKey, gbV1, nil) }, ""},
 
-		// The version rules: signedData is 1 (表 2), a SignerInfo 2, or the
+		// The version rules: signedData is 1 (Table 2), a SignerInfo 2, or the
 		// 2017 edition's 1.
 		{"signedData version 2", func(p *sm2PKI) *message {
 			m := p.gb(p.leaf, p.leafKey, gbV2, p.gbAttrs())
 			m.version = gbV2
 			return m
-		}, "GB/T 35275-2026 表 2"},
+		}, "GB/T 35275-2026 Table 2"},
 		{"SignerInfo version 3", func(p *sm2PKI) *message { return p.gb(p.leaf, p.leafKey, cmsV3, p.gbAttrs()) }, "GB/T 35275-2026 §8"},
 		{"the key identifier as SignerIdentifier", func(p *sm2PKI) *message {
 			m := p.gb(p.leaf, p.leafKey, gbV2, p.gbAttrs())
@@ -234,7 +234,7 @@ func TestVerifyDetachedGB35275(t *testing.T) {
 			return m
 		}, "does not define"},
 
-		// 表 3: SM3 for the digest, SM2-1 for the signature.
+		// Table 3: SM3 for the digest, SM2-1 for the signature.
 		{"a SHA-256 digestAlgorithm", func(p *sm2PKI) *message {
 			m := p.gb(p.leaf, p.leafKey, gbV2, nil)
 			m.sis[0].digestAlg = digSHA256

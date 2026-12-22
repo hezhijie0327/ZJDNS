@@ -1,26 +1,29 @@
 #!/usr/bin/env bash
-# 双端压测 & pprof 采集（ZJDNS ↔ ZJDNS）
+# Dual-end load test & pprof capture (ZJDNS <-> ZJDNS)
 #
-# 与 loadtest.md 的区别：LOADTEST 用 benchclient 直连单端，本脚本走
-# docs/debug/loopback 的完整协议链路 —— ZJDNS 转发客户端（12 种协议 +
-# DNSCrypt 4 变体）→ ZJDNS 全协议服务端，两端都开 pprof。用于验证
-# 协议栈 E2E 正确性、连接池复用和内存/goroutine 泄漏。
+# Difference from loadtest.md: LOADTEST points benchclient directly at a single
+# end, while this script walks the full protocol chain in docs/debug/loopback -
+# ZJDNS forwarding client (12 protocols + 4 DNSCrypt variants) -> ZJDNS
+# all-protocol server, with pprof enabled on both ends. Used to verify protocol
+# stack E2E correctness, connection-pool reuse, and memory/goroutine leaks.
 #
-# 判定标准（每次审计修复后按此复核）：
-#   1. 每协议 dig 冒烟 = 0 失败
-#   2. 压测 ok 数 > 0 且 fail = 0
-#   3. goroutine 数压测后稳定（对比同协议前后两次采样）
-#   4. server 端压测全程 heap inuse 收敛（第二轮与第一轮精确一致）
-#   5. 日志 0 PANIC；连接池 "dialed" 每协议 = 1、"falling back" = 0
-#   6. goroutineleak 采样为空（Go 1.27 泄漏检测 GA）
+# Acceptance criteria (re-check after every audit fix):
+#   1. per-protocol dig smoke = 0 failures
+#   2. load test ok count > 0 and fail = 0
+#   3. goroutine count is stable after the load test (compare two samples for
+#      the same protocol before and after)
+#   4. server heap inuse converges across the whole load test (round two
+#      matches round one exactly)
+#   5. 0 PANIC in logs; pool "dialed" = 1 per protocol, "falling back" = 0
+#   6. goroutineleak sample is empty (Go 1.27 leak detection GA)
 #
-# 用法: bash docs/debug/pprof-dual.sh [协议...]   # 默认全部 14 个
-# 依赖: dig, curl, go tool pprof, /tmp/zjdns, /tmp/benchclient
+# Usage: bash docs/debug/pprof-dual.sh [protocol...]   # default: all 14
+# Dependencies: dig, curl, go tool pprof, /tmp/zjdns, /tmp/benchclient
 
 set -u
 cd "$(dirname "$0")/../.."
 
-# ── 端口表（client 监听端口 = debug.md 端口表）──
+# -- Port table (client listen ports = debug.md port table) --
 declare -A PORTS=(
   [udp]=10553 [tcp]=10653 [tls]=10753 [https]=11853 [http3]=13953
   [quic]=10953 [dtls]=14953 [tlcp]=14553 [http-tlcp]=13553 [dtlcp]=14653
@@ -36,16 +39,16 @@ declare -A PPROF=(
 )
 
 WORK=/tmp/zjdns-pprof
-DUR=8              # 每协议压测秒数
+DUR=8              # seconds of load per protocol
 WORKERS=8
 
 if [ $# -gt 0 ]; then CLIENTS=("$@"); else CLIENTS=("${!PORTS[@]}"); fi
 
-# ── 构建 ──
+# -- Build --
 [ -x /tmp/zjdns ]       || go build -o /tmp/zjdns ./cmd/zjdns
 [ -x /tmp/benchclient ] || go build -o /tmp/benchclient ./docs/benchmark/loadtest
 
-# ── 生成双端配置（注入 pprof，server 附加快照持久化）──
+# -- Generate dual-end configs (inject pprof; server also gets state persistence) --
 mkdir -p "$WORK"
 python3 - "$WORK" <<'PYEOF'
 import json, sys
@@ -74,13 +77,13 @@ for name, p in pprof.items():
     json.dump(cfg, open(f'{work}/client-{name}.json', 'w'), indent=1)
 PYEOF
 
-# ── 清理上一轮残留（陈旧 log 会污染汇总的 falling back / dialed 统计）──
+# -- Clear leftovers from the previous run (stale logs pollute the summary's falling back / dialed counts) --
 rm -f "$WORK"/*.log "$WORK"/*.prof
 
 stop_all() { pkill -f "$WORK/server.json" 2>/dev/null; pkill -f "$WORK/server-odoh-relay.json" 2>/dev/null; pkill -f "$WORK/client-" 2>/dev/null; }
 trap stop_all EXIT
 
-# ── 启动 server + ODoH relay 实例（relay 不可自转发，须独立进程监听 10446）──
+# -- Start server + ODoH relay instance (the relay cannot forward to itself; it must listen on 10446 in its own process) --
 /tmp/zjdns -config "$WORK/server.json" > "$WORK/server.log" 2>&1 &
 /tmp/zjdns -config "$WORK/server-odoh-relay.json" > "$WORK/server-odoh-relay.log" 2>&1 &
 sleep 4
@@ -89,20 +92,21 @@ if ! dig @127.0.0.1 -p 10533 www.baidu.com A +short +time=3 +tries=1 >/dev/null 
 fi
 echo "== server up (pprof :16060) =="
 
-# ── 逐协议：client 冒烟 + 压测 + 双端采样 ──
+# -- Per protocol: client smoke + load test + dual-end sampling --
 for c in "${CLIENTS[@]}"; do
   port=${PORTS[$c]}
   /tmp/zjdns -config "$WORK/client-$c.json" > "$WORK/client-$c.log" 2>&1 &
   CPID=$!
   sleep 2.5
 
-  # 冒烟
+  # smoke
   SMOKE=$(dig @127.0.0.1 -p "$port" www.baidu.com A +short +time=3 +tries=1 2>&1 | head -1)
-  # 压测 — qname 与冒烟同名：benchclient 默认的 www.bench.test. 落在 .test
-  # 特殊域名下，转发客户端的 Special 中间件本地回 NXDOMAIN（RFC 6761 §6.1），
-  # 负载根本到不了 server。
+  # load test — qname matches the smoke name: benchclient's default
+  # www.bench.test. falls under the .test special-use domain, where the
+  # forwarding client's Special middleware answers NXDOMAIN locally (RFC 6761
+  # §6.1), so the load never reaches the server.
   LOAD=$(/tmp/benchclient -proto udp -addr "127.0.0.1:$port" -qname www.baidu.com. -workers "$WORKERS" -seconds "$DUR" 2>&1 | tail -1)
-  # 采样（client goroutine + heap, server heap）
+  # sampling (client goroutine + heap, server heap)
   curl -s "http://127.0.0.1:${PPROF[$c]}/debug/pprof/goroutine" -o "$WORK/g-$c.prof"
   curl -s "http://127.0.0.1:${PPROF[$c]}/debug/pprof/goroutineleak" -o "$WORK/gl-$c.prof"
   curl -s "http://127.0.0.1:${PPROF[$c]}/debug/pprof/heap"      -o "$WORK/h-$c.prof"
@@ -118,7 +122,7 @@ for c in "${CLIENTS[@]}"; do
     "$c" "$port" "${SMOKE:-TIMEOUT}" "${OK:-0}" "${FAIL:-?}" "${G:-?}"
 done
 
-# ── 汇总检查 ──
+# -- Summary checks --
 echo "== summary =="
 echo -n "server heap inuse (after all load): "
 go tool pprof -top -inuse_space "$WORK/hs-${CLIENTS[-1]}.prof" 2>/dev/null | grep "Showing"

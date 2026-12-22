@@ -31,4 +31,7 @@ fi
 echo "==> golangci-lint run..."
 golangci-lint run ./...
 
+echo "==> CJK audit..."
+go run scripts/audit-cjk.go
+
 echo "==> All checks passed."

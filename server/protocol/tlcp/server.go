@@ -1,4 +1,4 @@
-// Package tlcp provides a TLCP (国密 SSL, GB/T 38636-2020) server listener
+// Package tlcp provides a TLCP (Chinese national cryptography SSL, GB/T 38636-2020) server listener
 // supporting DoT and DoH over TLCP.
 package tlcp
 

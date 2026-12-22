@@ -119,8 +119,8 @@ const (
 	cmsV5 = 5
 )
 
-// GB/T 35275-2026 版本号: signedData is 1 (表 2) and a SignerInfo is 2
-// (表 3); the 2017 edition wrote 1 there, and its messages are still read.
+// GB/T 35275-2026 versions: signedData is 1 (Table 2) and a SignerInfo is 2
+// (Table 3); the 2017 edition wrote 1 there, and its messages are still read.
 const (
 	gbV1 = 1
 	gbV2 = 2
@@ -142,7 +142,7 @@ const sidKeyIdentifierTag = 0
 var (
 	oidData         = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 1}
 	oidSignedData   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 2}
-	oidGBSignedData = asn1.ObjectIdentifier{1, 2, 156, 10197, 6, 1, 4, 2, 2} // GB/T 35275-2026 表 1
+	oidGBSignedData = asn1.ObjectIdentifier{1, 2, 156, 10197, 6, 1, 4, 2, 2} // GB/T 35275-2026 Table 1
 )
 
 // VerifyDetached verifies der — a DER-encoded ContentInfo holding
@@ -234,13 +234,13 @@ func (sd *signedData) checkVersion(d dialect, set *certificateSet, otherCRL bool
 }
 
 // checkGBVersion enforces GB/T 35275-2026 §8: signedData's version is 1
-// (表 2) whatever the signers carry, and the certificate set and the crls
+// (Table 2) whatever the signers carry, and the certificate set and the crls
 // hold nothing but certificates and certificate revocation lists — the
 // types have no "other" choices.  A SignerInfo's version is checked with
 // its SignerIdentifier (findSigner).
 func (sd *signedData) checkGBVersion(set *certificateSet, otherCRL bool) error {
 	if sd.Version != gbV1 {
-		return fmt.Errorf("signedData version %d where GB/T 35275-2026 表 2 gives 1", sd.Version)
+		return fmt.Errorf("signedData version %d where GB/T 35275-2026 Table 2 gives 1", sd.Version)
 	}
 	if set.extended || set.v1Attr || set.v2Attr || set.other || otherCRL {
 		return errors.New("the certificate set or the crls hold a value GB/T 35275-2026 §8 does not define")

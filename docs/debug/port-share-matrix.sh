@@ -1,33 +1,42 @@
 #!/usr/bin/env bash
-# 端口复用矩阵（443 家族监听的全部子集组合）
+# Port-sharing matrix (every subset of the 443-family listeners)
 #
-# 在一个端口上取 HTTPS(H) / HTTPoverTLCP(T) / DNSCrypt(D) / ODoH(O) 的每一种
-# 子集，各带 / 不带 DoH3，逐个真实启动 ZJDNS 并按协议探测：
-#   - 校验应通过的组合：启动成功，且 7 个协议探针的结果全部与预期一致
-#     （已启用的必须通，未启用的必须不通 —— 反向断言）
-#   - 校验应拒绝的组合：进程启动即报 port conflict
-#   - 服务端日志不得出现 ERROR / PANIC
-#   - 服务端必须在 SIGTERM 后 KILL_AFTER 秒内退出（超时则 SIGKILL 并记为失败）
+# On one port, take every subset of HTTPS (H) / HTTPoverTLCP (T) / DNSCrypt (D) /
+# ODoH (O), each with and without DoH3, start a real ZJDNS instance for each,
+# and probe every protocol:
+#   - combinations that must pass validation: the server starts and all 7
+#     protocol probes match the expectation (enabled answers, disabled does not
+#     - a reverse assertion)
+#   - combinations that must be rejected: the process reports port conflict at
+#     startup
+#   - the server log must contain no ERROR / PANIC
+#   - the server must exit within KILL_AFTER seconds after SIGTERM (on timeout
+#     it is SIGKILLed and the row fails)
 #
-# 预期规则（ODoH 三族站点独立启用：O=1 时 odoh 站点总是声明 —— 有 H 时作 https
-# 监听的 rider，无 H 时作独立 odoh 条目；QUIC / TLCP 族的 odoh rider 只在对应的
-# http3 / http-tlcp 监听存在时挂载 —— riding 是显式的）：
-#   DoH/TLS    通 ⇔ H        DoH/TLCP   通 ⇔ T        DoH3      通 ⇔ h3
-#   ODoH/TLS   通 ⇔ O ∧ (H ∨ ¬T)        ODoH/TLCP  通 ⇔ T ∧ O
-#   ODoH/HTTP3 通 ⇔ h3 ∧ O
-#     （无 DoH 监听可骑时 odoh 绑独立 TLS 监听；odoh 不自动挂 DoH-TLCP，
-#      ODoH-over-TLCP 由 http-tlcp 监听上的 odoh rider 单独控制）
-#   DNSCrypt   通 ⇔ D
-#   校验拒绝 ⇔ ¬H ∧ (T + D + O ≥ 2)
-#     （无 HTTPS 锚定共享组时，443 TCP 侧任意两个监听者冲突：
-#      D+T / D+O / T+O —— 最后一种是三家族拆分后的新冲突）
+# Expected rules (ODoH's three families are enabled independently: with O=1 the
+# odoh site is always declared - riding on the https listener when H is set,
+# otherwise as a standalone odoh entry; the QUIC / TLCP family odoh riders mount
+# only when the matching http3 / http-tlcp listener exists - riding is explicit):
+#   DoH/TLS    ok <=> H              DoH/TLCP   ok <=> T        DoH3       ok <=> h3
+#   ODoH/TLS   ok <=> O && (H || !T)          ODoH/TLCP  ok <=> T && O
+#   ODoH/HTTP3 ok <=> h3 && O
+#     (without a DoH listener to ride, odoh binds a standalone TLS listener;
+#      odoh does not mount on DoH-TLCP automatically - ODoH-over-TLCP is
+#      controlled solely by the odoh rider on the http-tlcp listener)
+#   DNSCrypt   ok <=> D
+#   validation rejects <=> !H && (T + D + O >= 2)
+#     (without an HTTPS anchor for the shared group, any two listeners on the
+#      443 TCP side conflict: D+T / D+O / T+O - the last one is the new conflict
+#      after splitting the three families)
 #
-# 用法: bash docs/debug/port-share-matrix.sh
-#   PORT=11443            被测端口（默认 11443；443 需要 root，逻辑与端口号无关）
-#   BIN=/tmp/zjdns        被测二进制（默认临时构建 ./cmd/zjdns）
-#   UPSTREAM=223.5.5.5:53 探测用上游（需可解析 example.com）
-#   ONLY=15,6        只跑这些掩码（bit0=H bit1=T bit2=D bit3=O），默认全部
-# 依赖: dig, go
+# Usage: bash docs/debug/port-share-matrix.sh
+#   PORT=11443            port under test (default 11443; 443 needs root, the
+#                         logic is independent of the port number)
+#   BIN=/tmp/zjdns        binary under test (default: build ./cmd/zjdns to a temp path)
+#   UPSTREAM=223.5.5.5:53 upstream for probes (must resolve example.com)
+#   ONLY=15,6             run only these masks (bit0=H bit1=T bit2=D bit3=O),
+#                         default all
+# Dependencies: dig, go
 
 set -u
 cd "$(dirname "$0")/../.."
@@ -38,20 +47,24 @@ DOMAIN="zjdns-test.local"
 SEED="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 DNSCRYPT_PRIVATE="1A58FB447665ABF7FEA009B2750A9AB8528B2269CCB443192E82F4029C79592354FFA8CCFC7CA6AC94EB30FE97AE1A647FFF14E7ECD360CA5AE65C111F2C237B"
 DNSCRYPT_PUBLIC="54FFA8CCFC7CA6AC94EB30FE97AE1A647FFF14E7ECD360CA5AE65C111F2C237B"
-BASE="${BASE:-12970}"   # 探测客户端端口基址（+1 … +7）
+BASE="${BASE:-12970}"   # probe client port base (+1 ... +7)
 ONLY="${ONLY:-}"
-KILL_AFTER="${KILL_AFTER:-8}"   # SIGTERM 后等待退出的秒数
-# 预期失败登记处（mask:h3 逗号分隔；修复后旧登记会以 UNEXPECTED PASS 提示移除）。
-# Windows loopback 登记 5:0,7:0,13:0,15:0——dnscrypt 与 DoH 共享 TCP 且无 UDP 家族
-# 同伴（H3=0）时，dnscrypt UDP 刻意不绑定（descriptor Shares 只认 UDP 族同伴），
-# 探针依赖客户端 UDP→TCP 兜底；loopback 对未绑定端口的 UDP 投递是静默黑洞
-# （无 ICMP 不可达），并行负载下兜底触发不稳定。串行复现（单客户端）同组合
-# 全速通过——部署环境（Linux）ICMP 即时到达，不受影响。
+KILL_AFTER="${KILL_AFTER:-8}"   # seconds to wait for exit after SIGTERM
+# Known-failure registry (comma-separated mask:h3 entries; once fixed, a stale
+# entry is reported as UNEXPECTED PASS so you remove it).
+# Windows loopback registers 5:0,7:0,13:0,15:0 - dnscrypt shares TCP with DoH
+# and has no UDP family companion (H3=0), so the dnscrypt UDP listener is
+# deliberately not bound (the descriptor Shares only recognizes UDP-family
+# companions); probes rely on the client's UDP->TCP fallback, while loopback
+# silently blackholes UDP to an unbound port (no ICMP unreachable), so the
+# fallback trigger is unstable under parallel load. Serial reproduction (single
+# client) passes the same combinations at full speed - the deployment
+# environment (Linux) delivers ICMP immediately and is unaffected.
 KNOWN_FAIL="${KNOWN_FAIL-5:0,7:0,13:0,15:0}"
 QNAME="${QNAME:-example.com}"
 
 WORK="$(mktemp -d)"
-PIDS=""   # 本脚本启动的进程 —— 只按 PID 清理，不用 pkill -f（避免误杀同机其它 ZJDNS）
+PIDS=""   # processes started by this script - clean up by PID only, never pkill -f (avoids killing other ZJDNS instances on the host)
 cleanup() { for pid in $PIDS; do kill -9 "$pid" 2>/dev/null; done; rm -rf "$WORK"; }
 trap cleanup EXIT
 if [ -z "${BIN:-}" ]; then
@@ -61,7 +74,7 @@ fi
 
 command -v dig >/dev/null || { echo "dig not found" >&2; exit 1; }
 
-# 探针：名称 | 客户端端口 | 上游协议
+# Probes: name | client port | upstream protocol
 PROBES=(
   "doh-tls|$((BASE+1))|https"
   "doh-tlcp|$((BASE+2))|http-tlcp"
@@ -86,9 +99,11 @@ write_client() { # <name> <port> <protocol>
 
 write_server() { # <H> <T> <D> <O> <h3>
   local H=$1 T=$2 D=$3 O=$4 H3=$5 cert listeners=""
-  # ODoH 搭车在新 schema 里显式化为 rider：H/T/H3 任一监听存在时 odoh 以
-  # rider 挂载（各族一份），全都不存在时 odoh 绑独立 TLS 监听 —— 与旧
-  # 端口相等语义一一对应。每个监听只构造一次（rider 是监听条目的字段）。
+  # ODoH riding is explicit in the new schema: when any of the H/T/H3 listeners
+  # exists, odoh mounts as a rider (one per family); when none exists, odoh
+  # binds a standalone TLS listener - a one-to-one match with the old
+  # port-equality semantics. Each listener is constructed once (a rider is a
+  # field of the listener entry).
   if [ "$O" = 1 ]; then
     [ "$H" = 1 ]  && listeners="$listeners{\"proto\":\"https\",\"port\":\"$PORT\",\"riders\":[{\"name\":\"odoh\",\"mode\":\"dual\"}]},"
     [ "$H" = 0 ]  && listeners="$listeners{\"proto\":\"odoh\",\"port\":\"$PORT\",\"mode\":\"dual\"},"
@@ -110,7 +125,7 @@ write_server() { # <H> <T> <D> <O> <h3>
   chmod 600 "$WORK/server.json"
 }
 
-# 启动服务端：0 = 已就绪，1 = 被校验拒绝 / 启动失败，2 = 超时
+# Start the server: 0 = ready, 1 = rejected by validation / startup failure, 2 = timeout
 SERVER_PID=""
 start_server() {
   SERVER_PID=""
@@ -128,7 +143,7 @@ start_server() {
   return 2
 }
 
-# 停止一个进程：SIGTERM → 等待退出 → 超时 SIGKILL。输出 exited / killed
+# Stop a process: SIGTERM -> wait for exit -> SIGKILL on timeout. Prints exited / killed
 stop_pid() { # <pid>
   local pid=$1 i
   kill -0 "$pid" 2>/dev/null || { echo exited; return; }
@@ -141,7 +156,7 @@ stop_pid() { # <pid>
   echo killed
 }
 
-# 探测一次：输出 ok / no
+# Run one probe: prints ok / no
 query() { # <client-port>
   if dig @127.0.0.1 -p "$1" "$QNAME" A +tries=1 +time=8 2>/dev/null | grep -q 'status: NOERROR'; then
     echo ok
@@ -158,7 +173,7 @@ mark() { # <expected 0|1> <got ok|no>
 for p in "${PROBES[@]}"; do IFS='|' read -r name cport proto <<< "$p"; write_client "$name" "$cport" "$proto"; done
 
 echo "port=$PORT upstream=$UPSTREAM binary=$BIN"
-echo "每个探针列：✓ = 与预期一致（已启用则通、未启用则不通）；✗ = 不一致，后跟实际结果"
+echo "probe columns: ✓ = matches expectation (enabled answers, disabled does not); ✗ = mismatch, followed by the actual result"
 printf '%s\n' " H T D O h3 | server    | doh/tls doh/tlcp odoh/tls odoh/tlcp odoh/h3 doh3 dnscrypt | result"
 printf '%s\n' "-------------+-----------+--------------------------------------------------------+-------"
 
@@ -178,7 +193,7 @@ for mask in $(seq 1 15); do
       if [ "$START" = 1 ] && grep -qE 'port conflict|cannot share' "$WORK/server.log"; then
         printf ' \033[33mrejected\033[0m  |%42s| PASS\n' ''
       else
-        printf ' %-9s |%42s| \033[31mFAIL\033[0m（预期校验报 port conflict）\n' "start=$START" ''
+        printf ' %-9s |%42s| \033[31mFAIL\033[0m (expected port conflict at validation)\n' "start=$START" ''
         FAILED=$((FAILED+1))
       fi
       sed 's/\x1b\[[0-9;]*m//g' "$WORK/server.log" | grep -E 'port conflict|cannot share|Config load failed|startup failed' | sed 's/^\[[^]]*\] *//' | sed 's/^/      /' | cut -c1-170
@@ -186,7 +201,7 @@ for mask in $(seq 1 15); do
     fi
 
     if [ "$START" != 0 ]; then
-      printf ' %-9s |%42s| \033[31mFAIL\033[0m（预期启动成功）\n' "start=$START" ''
+      printf ' %-9s |%42s| \033[31mFAIL\033[0m (expected startup to succeed)\n' "start=$START" ''
       FAILED=$((FAILED+1))
       sed 's/\x1b\[[0-9;]*m//g' "$WORK/server.log" | grep -E 'ERROR|failed' | sed 's/^\[[^]]*\] *//' | sed 's/^/      /' | cut -c1-170
       continue
@@ -202,7 +217,7 @@ for mask in $(seq 1 15); do
       disown "$!" 2>/dev/null
     done
     sleep 2
-    # 只等 dig 探针 —— 裸 wait 会连常驻的客户端进程一起等。
+    # Wait only for the dig probes - a bare wait would also wait for the long-lived client processes.
     DIG_PIDS=""
     for p in "${PROBES[@]}"; do
       IFS='|' read -r name cport _ <<< "$p"
@@ -228,17 +243,17 @@ for mask in $(seq 1 15); do
     ERRORS=$(sed 's/\x1b\[[0-9;]*m//g' "$WORK/server.log" | grep -cE ' (ERROR|PANIC) ')
 
     NOTE=""
-    [ "$ROW_MISMATCH" != 0 ] && NOTE="$NOTE 探针不符合预期×${ROW_MISMATCH}"
-    [ "$HUNG" = 1 ] && NOTE="$NOTE 服务端 SIGTERM 后 ${KILL_AFTER}s 未退出"
-    [ "$ERRORS" != 0 ] && NOTE="$NOTE 服务端日志 ERROR/PANIC ×${ERRORS}"
+    [ "$ROW_MISMATCH" != 0 ] && NOTE="$NOTE probe mismatch x${ROW_MISMATCH}"
+    [ "$HUNG" = 1 ] && NOTE="$NOTE server did not exit within ${KILL_AFTER}s after SIGTERM"
+    [ "$ERRORS" != 0 ] && NOTE="$NOTE server log ERROR/PANIC x${ERRORS}"
 
     KEY="$mask:$H3"
     if printf ',%s,' "$KNOWN_FAIL" | grep -q ",$KEY,"; then
       if [ -z "$NOTE" ]; then
-        printf ' | \033[35mUNEXPECTED PASS\033[0m（%s 登记在 KNOWN_FAIL，请移除）\n' "$KEY"
+        printf ' | \033[35mUNEXPECTED PASS\033[0m (%s is registered in KNOWN_FAIL; remove it)\n' "$KEY"
         FAILED=$((FAILED+1))
       else
-        printf ' | \033[33mKNOWN-FAIL\033[0m（%s）%s\n' "$KEY" "$NOTE"
+        printf ' | \033[33mKNOWN-FAIL\033[0m (%s)%s\n' "$KEY" "$NOTE"
         KNOWN=$((KNOWN+1))
       fi
       continue
@@ -254,5 +269,5 @@ for mask in $(seq 1 15); do
 done
 
 printf '%s\n' "-------------+-----------+--------------------------------------------------------+-------"
-echo "组合总数 $TOTAL：通过 $((TOTAL-FAILED-KNOWN))，已知既有缺陷 $KNOWN，不符合预期 $FAILED"
+echo "total combinations $TOTAL: passed $((TOTAL-FAILED-KNOWN)), known existing failures $KNOWN, unexpected $FAILED"
 [ "$FAILED" = 0 ] || exit 1
