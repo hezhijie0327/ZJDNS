@@ -20,7 +20,7 @@ the table below as needed.
 | [benchmark/loadtest-baseline.txt](benchmark/loadtest-baseline.txt) | benchclient all-protocol QPS/latency baseline (12 protocols) | Refreshing/comparing baselines |
 | [benchmark/loadtest/](benchmark/loadtest/) | benchclient load-test tool source (reuses production `transport.Stack`) | Load testing |
 | [poc/](poc/README.md) | Defense mechanism proof-of-concept programs (hopguard/spoofguard/splitguard/poisonguard/capsguard) | Demo/teaching |
-| [rfc/](rfc/guideline.md) | Mirrored RFC/draft archive + digest guide | Looking up protocol specs |
+| [rfc/](rfc/guideline.md) | Mirrored RFC/draft/national/industry-standard archive + digest guide | Looking up protocol specs |
 
 ## Load-test doc boundaries (three docs, no overlap)
 
@@ -36,6 +36,7 @@ the table below as needed.
 ## Conventions
 
 - **New RFCs**: `cp rfc{number}.txt docs/rfc/` first, then implement (see rfc/guideline.md)
+- **New national/industry standards**: archive the PDF as Markdown under `docs/rfc/` (`gb-t-{number}.md` / `gm-t-{number}.md`) and index it in `rfc/README.md`
 - **Dependency inspection**: weekly, check all direct dependencies per the deps-sync.md steps; conclusions are recorded in commits, not filed as documents
 - **Audit**: the playbook lives at the repo root, [AUDIT.md](../AUDIT.md) (lessons consolidated in place, no per-round archives)
 - **Baseline updates**: both the benchmark and loadtest baselines are refreshed after every performance-related change

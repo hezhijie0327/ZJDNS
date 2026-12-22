@@ -1511,7 +1511,7 @@ Body: [DNS 线格式消息]
 |------|-----|------|
 | TLS_SM4_GCM_SM3 | 0x00C6 | SM4-GCM 128 AEAD + SM3 |
 | TLS_SM4_CCM_SM3 | 0x00C7 | SM4-CCM 128 AEAD + SM3 |
-| curveSM2 | 41 (0x0029) | GB/T 32918.5-2017 曲线（密钥交换 + 签名共用，MUST NOT 换曲线） |
+| curveSM2 | 41 (0x0029) | [GB/T 32918.5-2017](gb-t-32918-5-2017.md) 曲线（密钥交换 + 签名共用，MUST NOT 换曲线） |
 | sm2sig_sm3 | 0x0708 | SM2/SM3 签名方案（SM2 用户 ID = "1234567812345678"） |
 
 ### 关键要求
@@ -1826,7 +1826,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 ### 我们的实现
 
 - `dnssec/crypto.go` `VerifyDelegationDS` + `crypto_ds.go` `sm3DS`：`ToDS` 不能计算 SM3（库无 gmsm 依赖），DigestType=6 时经 gmsm 本地计算摘要比对；构造正确性经 `TestSM3DSDigestConstruction` 与 ToDS(SHA-256) 交叉验证 + 冻结回归向量
-- `VerifyRRset` → `SignOption.VerifyFunc` → `verifySM2SM3`：算法 17 的 RRSIG 经 gmsm 按标准 SM2（GM/T 0003.2 §6，默认 UID）验签——DNSKEY 公钥 64 字节 "x|y"（补 SEC 1 0x04 前缀构造点）、RRSIG 签名 64 字节 "r|s"（转 ASN.1 DER）；`nativelyVerified` 保持库原生算法外的 GOST/未知算法仍报 EDE 1（Unsupported DNSKEY Algorithm）
+- `VerifyRRset` → `SignOption.VerifyFunc` → `verifySM2SM3`：算法 17 的 RRSIG 经 gmsm 按标准 SM2（[GM/T 0003.2](gm-t-0003-2-2012.md) §6，默认 UID）验签——DNSKEY 公钥 64 字节 "x|y"（补 SEC 1 0x04 前缀构造点）、RRSIG 签名 64 字节 "r|s"（转 ASN.1 DER）；`nativelyVerified` 保持库原生算法外的 GOST/未知算法仍报 EDE 1（Unsupported DNSKEY Algorithm）
 - RFC §6 示例 zone 自身不一致（私钥与 DNSKEY 公钥不配对、DS key tag 27215≠65042、NSEC3PARAM 的 RRSIG 截断），无法作冻结向量；回归改用"捕获签名数据 + 签名 + 验签"往返（`TestVerifyRRsetSM2SM3`、`TestVerifyRRsetSM2SM3DNSKEYSelfSignature`）
 
 ---
@@ -2237,9 +2237,9 @@ Client ⇄ 数据透传 ⇄ Target
 
 | 标准            | 内容                            |
 | --------------- | ------------------------------- |
-| GB/T 38636-2020 | TLCP 协议规范                   |
-| GM/T 0024-2014  | SSL VPN 技术规范（SM 密码套件） |
-| GM/T 0128-2023  | DTLCP（DTLS over SM）           |
+| [GB/T 38636-2020](gb-t-38636-2020.md) | TLCP 协议规范                   |
+| [GM/T 0024-2023](gm-t-0024-2023.md) | SSL VPN 技术规范（SM 密码套件；代替 GM/T 0024-2014） |
+| [GM/T 0128-2023](gm-t-0128-2023.md) | DTLCP（DTLS over SM）           |
 
 ### 关键常量
 
@@ -2280,18 +2280,18 @@ Client ⇄ 数据透传 ⇄ Target
 
 | 标准              | 内容                                                                                                          |
 | ----------------- | ------------------------------------------------------------------------------------------------------------- |
-| GB/T 35275-2026   | 网络安全技术 SM2密码算法加密签名消息格式（2026-04-30 发布，2026-11-01 实施，全部代替 GB/T 35275-2017）       |
-| GB/T 35276-2017   | 信息安全技术 SM2密码算法使用规范（`SM2Signature`、签名过程、默认用户标识 ID）                                 |
-| GB/T 20518-2018   | 信息安全技术 公钥基础设施 数字证书格式（`AlgorithmIdentifier`、SM2 证书）                                     |
-| GB/T 33560-2026   | 网络安全技术 密码应用标识（SM3 `1.2.156.10197.1.401`、SM2-1 `…1.301.1`；2026-12-01 实施，代替 2017 版）      |
-| GB/T 32905-2016   | 信息安全技术 SM3 密码杂凑算法                                                                                 |
-| GB/T 32918.2-2016 | 信息安全技术 SM2 椭圆曲线公钥密码算法 第 2 部分：数字签名算法                                                 |
+| [GB/T 35275-2026](gb-t-35275-2026.md)   | 网络安全技术 SM2密码算法加密签名消息格式（2026-04-30 发布，2026-11-01 实施，全部代替 GB/T 35275-2017）       |
+| [GB/T 35276-2017](gb-t-35276-2017.md)   | 信息安全技术 SM2密码算法使用规范（`SM2Signature`、签名过程、默认用户标识 ID）                                 |
+| [GB/T 20518-2018](gb-t-20518-2018.md)   | 信息安全技术 公钥基础设施 数字证书格式（`AlgorithmIdentifier`、SM2 证书）                                     |
+| [GB/T 33560-2026](gb-t-33560-2026.md)   | 网络安全技术 密码应用标识（SM3 `1.2.156.10197.1.401`、SM2-1 `…1.301.1`；2026-12-01 实施，代替 2017 版）      |
+| [GB/T 32905-2016](gb-t-32905-2016.md)   | 信息安全技术 SM3 密码杂凑算法                                                                                 |
+| [GB/T 32918.2-2016](gb-t-32918-2-2016.md) | 信息安全技术 SM2 椭圆曲线公钥密码算法 第 2 部分：数字签名算法                                                 |
 
 ### 关键要求（signedData，§8）
 
 - 表 1 对象标识符：Data `1.2.156.10197.6.1.4.2.1`、SignedData `…4.2.2`（与 2017 版相同；2026 版新增 DigestedData `…4.2.10`、AuthEnvelopedData `…4.2.11`）
 - 表 2：signedData 的 version 取值为 1；`digestAlgorithms`、`encapContentInfo`、`certificates [0] IMPLICIT`、`crls [1] IMPLICIT`、`signerInfos` 与 RFC 5652 §5.1 同形，但 `Certificates ::= SET OF Certificate`、`CertificateRevocationLists ::= SET OF CertificateRevocationList`——没有 "other" 选择
-- 表 3：SignerInfo 的 version 取值为 2（2017 版为 1）；`issuerAndSerialNumber` 一种 SignerIdentifier；`digestAlgorithm` 采用 SM3；`signatureAlgorithm` 为 SM2-1；`signature` 值是 `SM2Signature`（定义应符合 GB/T 35276）；`signedAttrs` / `unsignedAttrs` 可选
+- 表 3：SignerInfo 的 version 取值为 2（2017 版为 1；附录 A.1 示例仍写 1）；`issuerAndSerialNumber` 一种 SignerIdentifier；`digestAlgorithm` 采用 SM3；`signatureAlgorithm` 为 SM2-1；`signature` 值是 `SM2Signature`（定义应符合 GB/T 35276）；`signedAttrs` / `unsignedAttrs` 可选
 - 签名计算：有 signedAttrs 时待签名数据是其 DER 编码结果，且 signedAttrs 应包括 messageDigest 属性（`MessageDigest ::= OCTET STRING`，内容为 eContent 的 SM3 杂凑值）；无 signedAttrs 时待签名数据为 eContent 的内容（不含 DER 标签和长度）
 - GB/T 35276-2017 §7.3：`SM2Signature ::= SEQUENCE { R INTEGER, S INTEGER }`；§9.4/§9.5：签名与验签按 GB/T 32918.2（预处理 2，Z_A‖M）；§10：无特殊约定时 ID 为 16 字节默认值 `31 32 33 34 35 36 37 38 31 32 33 34 35 36 37 38`
 - GB/T 20518-2018 §5.2.3.3：算法标识符的可选参数"完全依赖所标识的具体算法"
@@ -2299,7 +2299,7 @@ Client ⇄ 数据透传 ⇄ Target
 ### 我们的实现
 
 - 只验不签（`internal/cms`，2026-12）：内容类型为 `…4.2.2` 时启用国密规则——signedData version 1、SignerInfo version 2（2017 版的 1 仍可读，"新写旧读"）、证书集合与 crls 只允许证书与证书撤销列表、signedAttrs 只强制 message-digest（content-type 出现时仍须等于 eContentType）
-- 算法：SM3 摘要（`digestKind` 的 `sm3`，gmsm `sm3.Sum`）+ SM2-1 签名（gmsm `sm2.VerifyASN1WithSM2`，默认用户 ID）；两者参数缺省或 NULL 均可（gmsm 写 NULL），其他值拒绝；裸 R‖S 签名值拒绝
+- 算法：SM3 摘要（`digestKind` 的 `sm3`，gmsm `sm3.Sum`；`…1.401` 与 256-bit 输出标识 `…1.401.1` 均识别——附录 A.1 示例用后者）+ SM2-1 签名（gmsm `sm2.VerifyASN1WithSM2`，默认用户 ID）；两者参数缺省或 NULL 均可（gmsm 与附录 A.1 示例都写 NULL），其他值拒绝；裸 R‖S 签名值拒绝
 - 证书链：SM2 证书的曲线标准库读不了，每张证书解析两遍——标准库视图验所有非 SM2 家族，gmsm `smx509` 视图验 SM2 链（`Options.SM2Roots`；规则与标准库路径一致：消息内其余证书作中间证书、按已认证的 signing-time、`ExtKeyUsageAny`、nil 信任池拒绝）
 - SM2-1 与 SM3 也是普通算法标识符：内容类型为 `id-signedData` 时按 RFC 5652 规则（version 1/3、signedAttrs 必须含 content-type），仅链验证走 SM2 路径
 - 互操作：gmsm v0.45.6（最新发布版）只实现 2017 版（SignerInfo version 1）；`TestVerifyDetachedSM2AgreesWithGMSM` 双向对照——它写的报文我们验、我们手工构造的报文它验、坏签名两边都拒

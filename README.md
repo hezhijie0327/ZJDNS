@@ -1,13 +1,12 @@
 # ZJDNS
 
-[![Version](https://img.shields.io/badge/Version-8.2.3-informational)](https://github.com/hezhijie0327/ZJDNS/releases)
+[![Version](https://img.shields.io/badge/Version-8.2.4-informational)](https://github.com/hezhijie0327/ZJDNS/releases)
 [![License](https://img.shields.io/badge/License-Apache%202.0--Commons%20Clause-blue)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go)](https://go.dev/)
 
 高性能递归 DNS 服务器：完整 DNSSEC 信任链、五层防污染、全协议加密传输（DoT / DoQ / DoH / DoH3 / DTLS / DNSCrypt / TLCP / DTLCP）、ODoH 匿名查询与匿名 DNSCrypt 中继。Go 1.27 实现，纯 Go 交叉编译（`CGO_ENABLED=0`），KTLS 内核卸载。
 
 - 协议栈：Plain DNS / DoT / DoQ / DoH / DoH3 / ODoH / DTLS / DNSCrypt（含 PQ）/ TLCP / DTLCP，支持同一端口多协议共享
-- 关键链接：工程契约与架构见 [AGENTS.md](AGENTS.md)，文档导航见 [docs/README.md](docs/README.md)，完整配置示例见 [config.example.json](config.example.json)，RFC 合规逐条清单见 [docs/rfc/guideline.md](docs/rfc/guideline.md)（128 条目 / 95 条完整合规）
 
 ## 特性
 
@@ -35,10 +34,10 @@
 | DoH3 | 443 | HTTP/3 | [RFC 9114](docs/rfc/rfc9114.txt) |
 | ODoH | 443 | HTTP/2 / HTTP/3 / TLCP + HPKE | [RFC 9230](docs/rfc/rfc9230.txt) |
 | DNSCrypt | 443 | UDP / TCP + PQ KEM（X-Wing） | [draft-denis-dprive-dnscrypt](docs/rfc/draft-denis-dprive-dnscrypt.txt) |
-| TLCP DoT | 853 | TCP + SM2/SM3/SM4 | GB/T 38636-2020 |
-| TLCP DoH | 443 | HTTP + SM2/SM3/SM4 | GB/T 38636-2020 |
+| TLCP DoT | 853 | TCP + SM2/SM3/SM4 | [GB/T 38636-2020](docs/rfc/gb-t-38636-2020.md) |
+| TLCP DoH | 443 | HTTP + SM2/SM3/SM4 | [GB/T 38636-2020](docs/rfc/gb-t-38636-2020.md) |
 | DTLS | 853 | UDP + DTLS 1.2+，失败回退 DoT | [RFC 8094](docs/rfc/rfc8094.txt) |
-| DTLCP | 853 | UDP + SM2/SM3/SM4 | GM/T 0128-2023 |
+| DTLCP | 853 | UDP + SM2/SM3/SM4 | [GM/T 0128-2023](docs/rfc/gm-t-0128-2023.md) |
 
 - **端口共享**：同一端口多协议复用（如 TCP 443 = DoH + DoH-TLCP + DNSCrypt，UDP 853 = DoQ + DTLS + DTLCP），全部端口可配；合法共享组合静态判定，非法组合在配置校验时拒绝
 - **rider 挂载**：ODoH 与匿名 DNSCrypt relay 以 `riders[]` 显式挂载到宿主监听（`https` / `http3` / `http-tlcp` / `dnscrypt`），各站点独立控制启停与策略
@@ -252,7 +251,7 @@ ODoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）�
 | [docs/benchmark/benchmark.md](docs/benchmark/benchmark.md) | Benchmark 指南 |
 | [docs/benchmark/loadtest.md](docs/benchmark/loadtest.md) | 全协议压测方法与基线（benchclient、pprof、瓶颈分析） |
 | [docs/poc/README.md](docs/poc/README.md) | 防污染机制 PoC 程序（hopguard / spoofguard / splitguard / poisonguard / capsguard） |
-| [docs/rfc/](docs/rfc/) | 引用 RFC 与草案本地镜像（144 篇） |
+| [docs/rfc/README.md](docs/rfc/README.md) | RFC / 草案 / 国密标准本地镜像索引（158 篇 RFC 与草案 + 11 篇 GB/T、GM/T） |
 
 ## License
 

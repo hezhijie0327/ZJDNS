@@ -1,13 +1,16 @@
-# RFC Reference Files
+# RFC and National Standard Reference Files
 
-These files are the complete text of the RFC standards and drafts that ZJDNS
-implements or references.  They are used for compliance auditing and as
-authoritative reference material.
+These files are the complete text of the RFC standards, drafts and national/
+industry standards that ZJDNS implements or references.  They are used for compliance
+auditing and as authoritative reference material.
 
 ## Source
 
 All RFCs were downloaded from `https://www.rfc-editor.org/rfc/rfc{N}.txt`.
 The DNSCrypt and DNS Stamps drafts were downloaded from the IETF archive.
+The national standards (GB/T) were converted to Markdown from the PDFs published
+on the national standard full-text public system (`openstd.samr.gov.cn`); the
+source PDF's `hcno` is recorded in each file's header.
 
 ## File Index
 
@@ -147,9 +150,77 @@ The DNSCrypt and DNS Stamps drafts were downloaded from the IETF archive.
 | rfc5280.txt | Internet X.509 Public Key Infrastructure Certificate and CRL Profile |
 | rfc10029.txt | Multiple QTYPEs in a Single DNS Query (MQTYPE-Query/Response) |
 
+## National standards
+
+| File | Title | hcno |
+|------|-------|------|
+| gb-t-20518-2018.md | GB/T 20518-2018 信息安全技术 公钥基础设施 数字证书格式 | F7B410A1B0C06206E5FFB0FBFEE82C75 |
+| gb-t-32905-2016.md | GB/T 32905-2016 信息安全技术 SM3 密码杂凑算法 | 45B1A67F20F3BF339211C391E9278F5E |
+| gb-t-32918-2-2016.md | GB/T 32918.2-2016 信息安全技术 SM2 椭圆曲线公钥密码算法 第 2 部分：数字签名算法 | 6F1FAEB62F9668F25F38E0BF0291D4AC |
+| gb-t-32918-5-2017.md | GB/T 32918.5-2017 信息安全技术 SM2 椭圆曲线公钥密码算法 第 5 部分：参数定义 | 728DEA8B8BB32ACFB6EF4BF449BC3077 |
+| gb-t-33560-2026.md | GB/T 33560-2026 网络安全技术 密码应用标识 | 9BF813CEEAFB58A19534FF861465D8FD |
+| gb-t-35275-2026.md | GB/T 35275-2026 网络安全技术 SM2 密码算法加密签名消息格式 | 28A18B702BDC318803E598F5E502E2CC |
+| gb-t-35276-2017.md | GB/T 35276-2017 信息安全技术 SM2 密码算法使用规范 | 2127A9F19CB5D7F20D17D334ECA63EE5 |
+| gb-t-38636-2020.md | GB/T 38636-2020 信息安全技术 传输层密码协议（TLCP） | 778097598DA2761E94A5FF3F77BD66DA |
+
+The figures are omitted from the Markdown transcripts; their captions are kept.
+
+### Password industry standards (GM/T)
+
+| File | Title | PUB_ID |
+|------|-------|--------|
+| gm-t-0003-2-2012.md | GM/T 0003.2-2012 SM2 椭圆曲线公钥密码算法 第 2 部分：数字签名算法 | 20180108023346264349 |
+| gm-t-0024-2023.md | GM/T 0024-2023 SSL VPN 技术规范（代替 GM/T 0024-2014） | 20240628175132070409 |
+| gm-t-0128-2023.md | GM/T 0128-2023 数据报传输层密码协议规范 | 20240628184406406228 |
+
+### Download and conversion recipe
+
+1. Search the national standard full-text public system for the standard number:
+   `https://openstd.samr.gov.cn/bzgk/std/std_list_type?p.p1=2&p.p2=<number>`.
+   Each hit carries an `hcno`; its detail page is
+   `https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=<hcno>`.
+2. Download the PDF with one session cookie jar and a browser User-Agent:
+   - `GET newGbInfo?hcno=<hcno>` (obtains the `JSESSIONID` cookie), then
+   - `GET showGb?type=download&hcno=<hcno>&request_locale=zh_CN` with that page
+     as `Referer`.  Some standards show the site's image verification step on
+     this page; complete it in the same session, then reload the page until
+     `isValid == 'true'`, then
+   - `GET viewGb?hcno=<hcno>` with the same cookie jar and the download page as
+     `Referer`.  The response is the PDF (`Content-Disposition: attachment;
+     filename=GBT+...pdf`).
+3. Convert the PDF to Markdown with MinerU (API docs:
+   `https://mineru.net/apiManage/docs`, personal token required — never commit
+   it):
+   - `POST https://mineru.net/api/v4/file-urls/batch` with
+     `Authorization: Bearer <token>`, body
+     `{"files":[{"name":"<slug>.pdf","data_id":"<slug>"}],"model_version":"vlm","language":"ch","enable_formula":true,"enable_table":true}`;
+     the response gives `batch_id` and `file_urls`;
+   - `PUT` each PDF to its `file_urls` entry (no `Content-Type` header);
+     upload triggers the task;
+   - poll `GET https://mineru.net/api/v4/extract-results/batch/{batch_id}` until
+     every entry has `state == "done"`, download its `full_zip_url`, and take
+     `full.md` from the zip.
+   - The `vlm` model reads page images, so it handles the Founder-typeset PDFs
+     whose text layer comes out garbled under poppler/pdfminer (`markitdown`)
+     — GB/T 35276-2017, 20518-2018 and 38636-2020 — and the scanned GM/T PDFs.
+     For PDFs with a clean text layer, `markitdown <file>.pdf -o <file>.md`
+     also works.
+4. GM/T standards come from the password industry standardisation committee:
+   the site is `http://www.gmbz.org.cn/` (HTTP only) and the list lives at
+   `/main/bzlb.html`; its table is fed by `POST /main/normsearch.json`
+   (DataTables parameters, see the page).  Each record carries `NORM_ISO_ID`,
+   `PUB_ID` and `NORM_APP_ADDR`; the PDF is
+   `http://www.gmbz.org.cn/file/<NORM_APP_ADDR>`.  If the server resets the
+   connection, slow down and retry.  Superseded editions (e.g. GM/T 0024-2014)
+   are no longer listed; the current replacement is archived.
+5. Prepend the provenance block recording the `hcno` (GB/T) or `PUB_ID` (GM/T)
+   in each file's header, drop `images/` references while keeping the figure
+   captions (and any stray MinerU VLM commentary paragraphs), and add the file
+   to the table above.
+
 ## Update
 
-To refresh all files:
+To refresh the RFC and draft mirrors:
 ```bash
 cd rfc
 for f in rfc*.txt; do
@@ -167,3 +238,6 @@ curl -sL -o draft-vixie-dnsext-dns0x20.txt \
 curl -sL -o draft-westerbaan-dnssec-mldsa.txt \
   "https://www.ietf.org/archive/id/draft-westerbaan-dnssec-mldsa-04.txt"  # re-check latest rev; replace with the RFC once published
 ```
+
+The national standards are re-downloaded from `openstd.samr.gov.cn` (the PDF's
+`hcno` is in each Markdown header) and re-converted to Markdown.
