@@ -21,6 +21,7 @@ import (
 
 	"github.com/cloudflare/circl/sign/ed448"
 	"github.com/cloudflare/circl/sign/slhdsa"
+	"github.com/emmansun/gmsm/smx509"
 )
 
 type testSigner struct {
@@ -84,6 +85,7 @@ type message struct {
 	sis          []spec
 	content      []byte
 	roots        *x509.CertPool
+	sm2Roots     *smx509.CertPool
 	trailing     []byte
 }
 
@@ -514,7 +516,9 @@ func (m *message) der() []byte {
 	return append(der, m.trailing...)
 }
 
-func (m *message) verify() error { return VerifyDetached(m.der(), m.content, m.roots) }
+func (m *message) verify() error {
+	return VerifyDetached(m.der(), m.content, Options{Roots: m.roots, SM2Roots: m.sm2Roots})
+}
 
 func runCases(t *testing.T, cases []verifyCase) {
 	t.Helper()
@@ -906,7 +910,7 @@ func TestVerifyDetachedDeepNesting(t *testing.T) {
 	for range depth {
 		indefinite = append(indefinite, 0x00, 0x00)
 	}
-	if err := VerifyDetached(indefinite, p.content, p.roots); err == nil {
+	if err := VerifyDetached(indefinite, p.content, Options{Roots: p.roots}); err == nil {
 		t.Fatal("a BER-encoded message was accepted")
 	}
 
@@ -920,7 +924,7 @@ func TestVerifyDetachedDeepNesting(t *testing.T) {
 	}
 	nested = append(nested, der...)
 	wrapped := derTLV(0x30, derOf(oidSignedData), derTLV(0xA0, nested))
-	if err := VerifyDetached(wrapped, p.content, p.roots); err == nil {
+	if err := VerifyDetached(wrapped, p.content, Options{Roots: p.roots}); err == nil {
 		t.Fatal("a million nested SEQUENCEs were accepted")
 	}
 }

@@ -2,7 +2,6 @@ package cms
 
 import (
 	"crypto/rsa"
-	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"errors"
@@ -34,9 +33,9 @@ type rsaPublicKey struct {
 }
 
 // rawKey is a certificate's public key algorithm and key octets.
-func rawKey(cert *x509.Certificate) (*pkix.AlgorithmIdentifier, []byte, error) {
+func rawKey(cert *certificate) (*pkix.AlgorithmIdentifier, []byte, error) {
 	var info subjectPublicKeyInfo
-	if _, err := asn1.Unmarshal(cert.RawSubjectPublicKeyInfo, &info); err != nil {
+	if _, err := asn1.Unmarshal(cert.gm.RawSubjectPublicKeyInfo, &info); err != nil {
 		return nil, nil, fmt.Errorf("parsing the subjectPublicKeyInfo: %w", err)
 	}
 	return &info.Algorithm, info.PublicKey.RightAlign(), nil
@@ -47,11 +46,11 @@ func rawKey(cert *x509.Certificate) (*pkix.AlgorithmIdentifier, []byte, error) {
 // RSASSA-PSS-params value (RFC 4056 §2.1), so nil means absent.  The key
 // behind that identifier is the same RSAPublicKey; the standard library
 // loads only the rsaEncryption form.
-func rsaKey(cert *x509.Certificate) (*rsa.PublicKey, *pssParams, error) {
-	if pub, ok := cert.PublicKey.(*rsa.PublicKey); ok {
+func rsaKey(cert *certificate) (*rsa.PublicKey, *pssParams, error) {
+	if pub, ok := cert.std.PublicKey.(*rsa.PublicKey); ok {
 		return pub, nil, nil
 	}
-	if cert.PublicKey != nil {
+	if cert.std.PublicKey != nil {
 		return nil, nil, errWrongKeyType
 	}
 	alg, key, err := rawKey(cert)
@@ -82,7 +81,7 @@ func rsaKey(cert *x509.Certificate) (*rsa.PublicKey, *pssParams, error) {
 
 // ed448Key is the signer's Ed448 key: id-Ed448, no parameters, 57 octets
 // (RFC 8410 §3).
-func ed448Key(cert *x509.Certificate) (ed448.PublicKey, error) {
+func ed448Key(cert *certificate) (ed448.PublicKey, error) {
 	alg, key, err := rawKey(cert)
 	if err != nil {
 		return nil, err
@@ -95,7 +94,7 @@ func ed448Key(cert *x509.Certificate) (ed448.PublicKey, error) {
 
 // slhdsaKey is the signer's SLH-DSA key for the set the signature names —
 // the same set in the key's identifier, no parameters (RFC 9814 §3).
-func slhdsaKey(cert *x509.Certificate, set *slhDSA) (*slhdsa.PublicKey, error) {
+func slhdsaKey(cert *certificate, set *slhDSA) (*slhdsa.PublicKey, error) {
 	alg, key, err := rawKey(cert)
 	if err != nil {
 		return nil, err

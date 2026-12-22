@@ -51,7 +51,7 @@ func verifyRootAnchorCMS(xml, p7s []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := cms.VerifyDetached(p7s, xml, roots); err != nil {
+	if err := cms.VerifyDetached(p7s, xml, cms.Options{Roots: roots}); err != nil {
 		return fmt.Errorf("root-anchors CMS verification failed: %w", err)
 	}
 	return nil

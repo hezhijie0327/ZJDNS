@@ -1,5 +1,7 @@
-// Package cms verifies CMS signed-data (RFC 5652 §5) — verify-only,
-// detached signatures over externally supplied content, DER only.
+// Package cms verifies CMS signed-data (RFC 5652 §5) and the signedData of
+// the SM2 encryption-and-signature message format (GB/T 35275-2026 §8) —
+// verify-only, detached signatures over externally supplied content, DER
+// only.
 //
 // CMS is PKCS #7's (RFC 2315) successor on the same object identifiers, and
 // the one caller's file is an OpenSSL CMS product.  Nothing here signs,
@@ -19,6 +21,8 @@ import (
 	"fmt"
 	"math/big"
 	"time"
+
+	"github.com/emmansun/gmsm/smx509"
 )
 
 // contentInfo is RFC 5652 §5.2: contentType names what the content holds,
@@ -67,15 +71,45 @@ type issuerAndSerialNumber struct {
 	SerialNumber *big.Int
 }
 
+// Options are the trust anchors a signer's certificate chains to: Roots,
+// the certificates the standard library parses, and SM2Roots, the GB/T 20518
+// certificates whose key the standard library cannot read — those chain
+// through gmsm's smx509 instead.
+type Options struct {
+	Roots    *x509.CertPool
+	SM2Roots *smx509.CertPool
+}
+
+// dialect is the signed-data a content type names; the two share every
+// field of the structure and differ in their version rules and in what the
+// certificate set may hold.
+type dialect uint8
+
 // certificateSet is the certificates field, read once: the X.509
 // certificates, and which of the other CertificateChoices (RFC 5652
 // §10.2.2) the set carries — the version rule of §5.1 turns on them.
 type certificateSet struct {
-	certs  []*x509.Certificate
-	v1Attr bool
-	v2Attr bool
-	other  bool
+	certs    []*certificate
+	extended bool
+	v1Attr   bool
+	v2Attr   bool
+	other    bool
 }
+
+// certificate is one X.509 certificate of the set in two parsers' views.  gm
+// is always there; std is nil when the standard library cannot read the
+// certificate — an SM2 key sits on a curve it does not know — in which case
+// only an SM2 signature has a chain to validate under it (verifySM2Chain).
+type certificate struct {
+	std    *x509.Certificate
+	stdErr error
+	gm     *smx509.Certificate
+}
+
+const (
+	dialectCMS     dialect = iota + 1 // id-signedData (RFC 5652 §5.1)
+	dialectGB35275                    // the SM2 signedData (GB/T 35275-2026 §8)
+)
 
 // CMSVersion values signed-data and its SignerInfos carry (RFC 5652 §10.2.5).
 const (
@@ -83,6 +117,13 @@ const (
 	cmsV3 = 3
 	cmsV4 = 4
 	cmsV5 = 5
+)
+
+// GB/T 35275-2026 版本号: signedData is 1 (表 2) and a SignerInfo is 2
+// (表 3); the 2017 edition wrote 1 there, and its messages are still read.
+const (
+	gbV1 = 1
+	gbV2 = 2
 )
 
 // CertificateChoices tags (RFC 5652 §10.2.2) and the one RevocationInfoChoice
@@ -99,21 +140,23 @@ const (
 const sidKeyIdentifierTag = 0
 
 var (
-	oidData       = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 1}
-	oidSignedData = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 2}
+	oidData         = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 1}
+	oidSignedData   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 2}
+	oidGBSignedData = asn1.ObjectIdentifier{1, 2, 156, 10197, 6, 1, 4, 2, 2} // GB/T 35275-2026 表 1
 )
 
 // VerifyDetached verifies der — a DER-encoded ContentInfo holding
-// signed-data (RFC 5652 §5.1) — as a detached signature over content: every
-// SignerInfo must carry a signature that verifies under a certificate of
-// the message chaining to roots at its authenticated signing time, the
-// message's other certificates serving as intermediates.  The eContent
-// must be absent: the signed content is the caller's, and a structure
-// carrying its own would verify against that instead.  A nil roots pool is
-// refused — x509 would otherwise fall back to the system roots, and a
-// caller that passed none meant to trust nobody.
-func VerifyDetached(der, content []byte, roots *x509.CertPool) error {
-	if roots == nil {
+// signed-data (RFC 5652 §5.1, or GB/T 35275-2026 §8 under the SM2 content
+// type) — as a detached signature over content: every SignerInfo must carry
+// a signature that verifies under a certificate of the message chaining to
+// a trust anchor of opts at its authenticated signing time, the message's
+// other certificates serving as intermediates.  The eContent must be
+// absent: the signed content is the caller's, and a structure carrying its
+// own would verify against that instead.  With no pool at all the message
+// is refused — a nil pool would otherwise fall back to the system roots,
+// and a caller that passed none meant to trust nobody.
+func VerifyDetached(der, content []byte, opts Options) error {
+	if opts.Roots == nil && opts.SM2Roots == nil {
 		return errors.New("a nil roots pool trusts nobody")
 	}
 	var info contentInfo
@@ -124,7 +167,12 @@ func VerifyDetached(der, content []byte, roots *x509.CertPool) error {
 	if len(rest) != 0 {
 		return errors.New("trailing bytes after the ContentInfo")
 	}
-	if !info.ContentType.Equal(oidSignedData) {
+	d := dialectCMS
+	switch {
+	case info.ContentType.Equal(oidSignedData):
+	case info.ContentType.Equal(oidGBSignedData):
+		d = dialectGB35275
+	default:
 		return fmt.Errorf("content type %v is not signed-data", info.ContentType)
 	}
 	var sd signedData
@@ -147,24 +195,23 @@ func VerifyDetached(der, content []byte, roots *x509.CertPool) error {
 	if err != nil {
 		return err
 	}
-	if err := sd.checkVersion(set, otherCRL); err != nil {
+	if err := sd.checkVersion(d, set, otherCRL); err != nil {
 		return err
 	}
 	now := time.Now()
 	for i := range sd.SignerInfos {
-		if err = sd.SignerInfos[i].verify(roots, set, sd.EncapContentInfo.EContentType, content, now); err != nil {
+		if err = sd.SignerInfos[i].verify(opts, d, set, sd.EncapContentInfo.EContentType, content, now); err != nil {
 			return fmt.Errorf("signer %d of %d: %w", i+1, len(sd.SignerInfos), err)
 		}
 	}
 	return nil
 }
 
-// checkVersion enforces the version rule of RFC 5652 §5.1: 5 once the
-// certificate set or the CRLs carry an "other" value, else 4 with a
-// version-2 attribute certificate, else 3 with a version-1 attribute
-// certificate, a version-3 SignerInfo or a content type other than id-data,
-// else 1.
-func (sd *signedData) checkVersion(set *certificateSet, otherCRL bool) error {
+// checkVersion enforces the version rule of the message's dialect.
+func (sd *signedData) checkVersion(d dialect, set *certificateSet, otherCRL bool) error {
+	if d == dialectGB35275 {
+		return sd.checkGBVersion(set, otherCRL)
+	}
 	want := cmsV1
 	for i := range sd.SignerInfos {
 		if sd.SignerInfos[i].Version == cmsV3 {
@@ -186,20 +233,38 @@ func (sd *signedData) checkVersion(set *certificateSet, otherCRL bool) error {
 	return nil
 }
 
+// checkGBVersion enforces GB/T 35275-2026 §8: signedData's version is 1
+// (表 2) whatever the signers carry, and the certificate set and the crls
+// hold nothing but certificates and certificate revocation lists — the
+// types have no "other" choices.  A SignerInfo's version is checked with
+// its SignerIdentifier (findSigner).
+func (sd *signedData) checkGBVersion(set *certificateSet, otherCRL bool) error {
+	if sd.Version != gbV1 {
+		return fmt.Errorf("signedData version %d where GB/T 35275-2026 表 2 gives 1", sd.Version)
+	}
+	if set.extended || set.v1Attr || set.v2Attr || set.other || otherCRL {
+		return errors.New("the certificate set or the crls hold a value GB/T 35275-2026 §8 does not define")
+	}
+	return nil
+}
+
 // parseCertificates reads the certificate set (RFC 5652 §10.2.2).  The
 // alternatives that are no X.509 certificate are skipped — none is a chain
-// link — but noted, because the version rule counts them.
+// link — but noted, because the version rules count them.
 func parseCertificates(raws []asn1.RawValue) (*certificateSet, error) {
 	set := &certificateSet{}
 	for i, raw := range raws {
 		switch {
 		case raw.Class == asn1.ClassUniversal && raw.Tag == asn1.TagSequence:
-			cert, err := x509.ParseCertificate(raw.FullBytes)
+			gm, err := smx509.ParseCertificate(raw.FullBytes)
 			if err != nil {
 				return nil, fmt.Errorf("parsing certificate %d of the certificate set: %w", i+1, err)
 			}
+			cert := &certificate{gm: gm}
+			cert.std, cert.stdErr = x509.ParseCertificate(raw.FullBytes)
 			set.certs = append(set.certs, cert)
 		case raw.Class == asn1.ClassContextSpecific && raw.Tag == certChoiceExtended:
+			set.extended = true
 		case raw.Class == asn1.ClassContextSpecific && raw.Tag == certChoiceV1Attr:
 			set.v1Attr = true
 		case raw.Class == asn1.ClassContextSpecific && raw.Tag == certChoiceV2Attr:
@@ -237,7 +302,7 @@ func parseCRLs(raws []asn1.RawValue) (bool, error) {
 // signature over it holds — then the attributes, then the signer's
 // certificate, validated at the signing time the authenticated attributes
 // name, or now when the signer left it out.
-func (si *signerInfo) verify(roots *x509.CertPool, set *certificateSet, eContentType asn1.ObjectIdentifier, content []byte, now time.Time) error {
+func (si *signerInfo) verify(opts Options, d dialect, set *certificateSet, eContentType asn1.ObjectIdentifier, content []byte, now time.Time) error {
 	scheme, err := signatureSchemeFor(&si.SignatureAlgorithm)
 	if err != nil {
 		return err
@@ -263,15 +328,19 @@ func (si *signerInfo) verify(roots *x509.CertPool, set *certificateSet, eContent
 			return err
 		}
 	}
-	signer, err := si.findSigner(set.certs)
+	signer, err := si.findSigner(d, set.certs)
 	if err != nil {
 		return err
+	}
+	if scheme.kind != sm2Sig && signer.std == nil {
+		return fmt.Errorf("parsing the signer's certificate: %w", signer.stdErr)
 	}
 	if err = scheme.verify(signer, message, si.Signature); err != nil {
 		return fmt.Errorf("verifying the signature: %w", err)
 	}
 	if hasAttrs {
-		if err := attrs.checkDigest(scheme.digest, content, eContentType); err != nil {
+		// GB/T 35275-2026 §8 asks for the message-digest attribute alone.
+		if err := attrs.checkDigest(scheme.digest, content, eContentType, d == dialectGB35275); err != nil {
 			return err
 		}
 		if stamp, ok, err := attrs.signingTime(); err != nil {
@@ -280,17 +349,23 @@ func (si *signerInfo) verify(roots *x509.CertPool, set *certificateSet, eContent
 			now = stamp
 		}
 	}
+	if scheme.kind == sm2Sig {
+		return signer.verifySM2Chain(opts.SM2Roots, set, now)
+	}
 	// The signer's chain may travel in the message: every other certificate
 	// of the set is a candidate intermediate; only the trust anchor is
 	// the caller's (RFC 5652 §5.6).
+	if opts.Roots == nil {
+		return errors.New("a nil roots pool trusts nobody")
+	}
 	intermediates := x509.NewCertPool()
 	for _, cert := range set.certs {
-		if cert != signer {
-			intermediates.AddCert(cert)
+		if cert != signer && cert.std != nil {
+			intermediates.AddCert(cert.std)
 		}
 	}
-	_, err = signer.Verify(x509.VerifyOptions{
-		Roots:         roots,
+	_, err = signer.std.Verify(x509.VerifyOptions{
+		Roots:         opts.Roots,
 		Intermediates: intermediates,
 		CurrentTime:   now,
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
@@ -301,38 +376,52 @@ func (si *signerInfo) verify(roots *x509.CertPool, set *certificateSet, eContent
 	return nil
 }
 
+// sidVersionOK reports whether the SignerIdentifier form goes with the
+// SignerInfo version: RFC 5652 §5.3 pairs issuerAndSerialNumber with 1 and
+// the X.509 subjectKeyIdentifier with 3; GB/T 35275-2026 §8 has
+// issuerAndSerialNumber alone, at version 2 — 1 in the 2017 edition, still
+// read.
+func sidVersionOK(d dialect, byKeyID bool, version int) bool {
+	if byKeyID {
+		return d == dialectCMS && version == cmsV3
+	}
+	if d == dialectGB35275 {
+		return version == gbV1 || version == gbV2
+	}
+	return version == cmsV1
+}
+
 // findSigner locates the certificate the SignerIdentifier names —
 // issuerAndSerialNumber or the X.509 subjectKeyIdentifier, the two forms a
-// recipient MUST support — with the version each implies (RFC 5652 §5.3).
-// A name two certificates answer to is refused: which one signed must not
-// be the message's choice.
-func (si *signerInfo) findSigner(certs []*x509.Certificate) (*x509.Certificate, error) {
+// recipient MUST support — with the version each implies.  A name two
+// certificates answer to is refused: which one signed must not be the
+// message's choice.
+func (si *signerInfo) findSigner(d dialect, certs []*certificate) (*certificate, error) {
 	if len(certs) == 0 {
 		return nil, errors.New("the certificate set is empty")
 	}
 	byKeyID := si.SID.Class == asn1.ClassContextSpecific && si.SID.Tag == sidKeyIdentifierTag && !si.SID.IsCompound
+	if !sidVersionOK(d, byKeyID, si.Version) {
+		return nil, fmt.Errorf("SignerInfo version %d does not go with its SignerIdentifier (%s)", si.Version, d)
+	}
 	var issuer *issuerAndSerialNumber
-	switch {
-	case byKeyID && si.Version == cmsV3:
-	case !byKeyID && si.Version == cmsV1:
+	if !byKeyID {
 		var id issuerAndSerialNumber
 		if _, err := asn1.Unmarshal(si.SID.FullBytes, &id); err != nil {
 			return nil, fmt.Errorf("parsing the issuerAndSerialNumber: %w", err)
 		}
 		issuer = &id
-	default:
-		return nil, fmt.Errorf("SignerInfo version %d does not go with its SignerIdentifier (RFC 5652 §5.3)", si.Version)
 	}
-	var found *x509.Certificate
+	var found *certificate
 	for _, cert := range certs {
-		matches := bytes.Equal(cert.SubjectKeyId, si.SID.Bytes)
+		matches := bytes.Equal(cert.gm.SubjectKeyId, si.SID.Bytes)
 		if issuer != nil {
-			matches = cert.SerialNumber.Cmp(issuer.SerialNumber) == 0 && bytes.Equal(cert.RawIssuer, issuer.Issuer.FullBytes)
+			matches = cert.gm.SerialNumber.Cmp(issuer.SerialNumber) == 0 && bytes.Equal(cert.gm.RawIssuer, issuer.Issuer.FullBytes)
 		}
 		if !matches {
 			continue
 		}
-		if found != nil && !bytes.Equal(found.Raw, cert.Raw) {
+		if found != nil && !bytes.Equal(found.gm.Raw, cert.gm.Raw) {
 			return nil, errors.New("the SignerIdentifier names two certificates")
 		}
 		found = cert
@@ -341,4 +430,12 @@ func (si *signerInfo) findSigner(certs []*x509.Certificate) (*x509.Certificate, 
 		return nil, errors.New("the SignerIdentifier names no certificate of the certificate set")
 	}
 	return found, nil
+}
+
+// String names the document a dialect's rules come from.
+func (d dialect) String() string {
+	if d == dialectGB35275 {
+		return "GB/T 35275-2026 §8"
+	}
+	return "RFC 5652 §5.3"
 }

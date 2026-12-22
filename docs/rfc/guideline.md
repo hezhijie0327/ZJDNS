@@ -36,8 +36,8 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 | Experimental | 8 |
 | Historic | 7 |
 | Internet-Draft | 5 (DNS Stamp, DNSCrypt, DELEG, DNS 0x20, ML-DSA) |
-| 国密标准 | 1 (TLCP/DTLCP) |
-| **总计** | **131 条目 / 116 章节**（含 2065/2537、4033/4034/4035 等合并段；条目按 RFC 号出现次数计（合并段展开；RFC 6840、8499 兼有独立章节与合并段，双列计入）；116 章节 = 108 个 RFC 编号章节（含 PQC 策略与 ML-DSA-MTL 两个 I-D）+ 8 个其它：DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / ML-DSA 草案 / SOCKS5 / TLCP / 已知偏离；其中 SOCKS5 与已知偏离不计条目） |
+| 国密标准 | 2 (TLCP/DTLCP、SM2 加密签名消息格式) |
+| **总计** | **132 条目 / 117 章节**（含 2065/2537、4033/4034/4035 等合并段；条目按 RFC 号出现次数计（合并段展开；RFC 6840、8499 兼有独立章节与合并段，双列计入）；117 章节 = 108 个 RFC 编号章节（含 PQC 策略与 ML-DSA-MTL 两个 I-D）+ 9 个其它：DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / ML-DSA 草案 / SOCKS5 / TLCP / SM2 加密签名消息格式 / 已知偏离；其中 SOCKS5 与已知偏离不计条目） |
 
 | 合规 | 数量 |
 |------|------|
@@ -45,7 +45,7 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 | ⚠️ 部分合规 | 4 (RFC 8998, 9567, 5652, ML-DSA 草案) |
 | ⚪ 参考 | 26 |
 
-合规标记逐条目计（合并段每个 RFC 号各一枚）；DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / SOCKS5 / TLCP / RFC 1918 七个章节不带标记——前六个是非 RFC 或仅作参照，RFC 1918 不含协议要求。
+合规标记逐条目计（合并段每个 RFC 号各一枚）；DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / SOCKS5 / TLCP / SM2 加密签名消息格式 / RFC 1918 八个章节不带标记——前七个是非 RFC 或仅作参照，RFC 1918 不含协议要求。
 
 ---
 
@@ -627,12 +627,13 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ### 我们的实现
 
-- 只验不签（`internal/cms`，2026-12）：`VerifyDetached(der, content, roots)` 验 detached 的 signed-data——eContent 必须缺席，所有签名者都必须验过并链到给定信任池（nil 信任池拒绝——`x509.VerifyOptions` 否则会退回系统根）；消息里的其余证书作为中间证书
+- 只验不签（`internal/cms`，2026-12）：`VerifyDetached(der, content, Options{Roots, SM2Roots})` 验 detached 的 signed-data——eContent 必须缺席，所有签名者都必须验过并链到给定信任池（nil 信任池拒绝——`x509.VerifyOptions` 否则会退回系统根）；消息里的其余证书作为中间证书
 - 结构：§5.1 version 规则、两种 `SignerIdentifier`（匹配到两张不同证书即拒绝）、`CertificateChoices` 中非 X.509 证书的项跳过但计入 version 规则、其余元素类型拒绝；digestAlgorithms 仅供参考，各 SignerInfo 以自身 digestAlgorithm 为准
 - 属性：§11.1–§11.3 逐条执行；签名覆盖属性集合的 DER 编码且先验签后信属性——传输字节必须等于规范编码，乱序或非 DER 直接拒绝；证书链按已认证的 signing-time 对应的时刻验证（签名比证书活得久），无该属性时按当前时钟；`ExtKeyUsageAny`
 - 算法（`algorithms.go`）：RSA PKCS #1 v1.5（`rsaEncryption` 与 RFC 5754 的 `shaNNNWithRSAEncryption`）、RSASSA-PSS（RFC 4056：hashAlgorithm 即 digestAlgorithm、MGF1 同摘要、trailerField 1；saltLength 按声明精确校验，0 即空盐；id-RSASSA-PSS 主题公钥做 §3 四项核对——同摘要、同 MGF1、签名盐长不短于密钥的、同 trailerField）、ECDSA（RFC 5753）、Ed25519 / Ed448（RFC 8419，纯模式无 context）、ML-DSA-44/65/87（RFC 9882 表 1 的摘要强度）、SLH-DSA 十二个参数集（RFC 9814 各配其摘要）——纯模式算法无属性时直接签内容本身，ML-DSA / SLH-DSA 此时按各自 RFC 忽略 digestAlgorithm；SHA-1、DSA、SHA-3 摘要按名拒绝
 - 只收 DER：不定长/非最短编码由解码器直接拒绝；解析按固定 Go 类型递归，嵌套深度由类型决定（`TestVerifyDetachedDeepNesting`）
 - 未实现（故标 ⚠️）：签名生成、enveloped / signed-and-enveloped / digested / encrypted 内容类型、带内 eContent（非 detached）、unsignedAttrs 语义（counterSignature 等）、CRL 吊销检查、属性证书作为链的一环
+- 国密侧：同一结构叠加 SM2 profile（GB/T 35275-2026 §8），SM2-1 与 SM3 作为普通算法标识符加入算法表——详见下文「SM2 加密签名消息格式 — 国密标准」
 
 ---
 
@@ -2268,6 +2269,41 @@ Client ⇄ 数据透传 ⇄ Target
 - `server/protocol/tlcp/`：DoT + DoH + DTLCP 服务端
 - `server/transport/tlcp/`：DoT + DoH + DTLCP 客户端
 - `gotlcp` 库提供 SM2/SM3/SM4 密码学基础
+
+---
+
+## SM2 加密签名消息格式 — 国密标准
+
+**中国国家标准：SM2 密码算法加密签名消息格式——CMS signedData 的国密对应物。本项目只实现其中 signedData 的 detached 验签（`internal/cms`），与 RFC 5652 共用同一套结构。**
+
+### 标准引用
+
+| 标准              | 内容                                                                                                          |
+| ----------------- | ------------------------------------------------------------------------------------------------------------- |
+| GB/T 35275-2026   | 网络安全技术 SM2密码算法加密签名消息格式（2026-04-30 发布，2026-11-01 实施，全部代替 GB/T 35275-2017）       |
+| GB/T 35276-2017   | 信息安全技术 SM2密码算法使用规范（`SM2Signature`、签名过程、默认用户标识 ID）                                 |
+| GB/T 20518-2018   | 信息安全技术 公钥基础设施 数字证书格式（`AlgorithmIdentifier`、SM2 证书）                                     |
+| GB/T 33560-2026   | 网络安全技术 密码应用标识（SM3 `1.2.156.10197.1.401`、SM2-1 `…1.301.1`；2026-12-01 实施，代替 2017 版）      |
+| GB/T 32905-2016   | 信息安全技术 SM3 密码杂凑算法                                                                                 |
+| GB/T 32918.2-2016 | 信息安全技术 SM2 椭圆曲线公钥密码算法 第 2 部分：数字签名算法                                                 |
+
+### 关键要求（signedData，§8）
+
+- 表 1 对象标识符：Data `1.2.156.10197.6.1.4.2.1`、SignedData `…4.2.2`（与 2017 版相同；2026 版新增 DigestedData `…4.2.10`、AuthEnvelopedData `…4.2.11`）
+- 表 2：signedData 的 version 取值为 1；`digestAlgorithms`、`encapContentInfo`、`certificates [0] IMPLICIT`、`crls [1] IMPLICIT`、`signerInfos` 与 RFC 5652 §5.1 同形，但 `Certificates ::= SET OF Certificate`、`CertificateRevocationLists ::= SET OF CertificateRevocationList`——没有 "other" 选择
+- 表 3：SignerInfo 的 version 取值为 2（2017 版为 1）；`issuerAndSerialNumber` 一种 SignerIdentifier；`digestAlgorithm` 采用 SM3；`signatureAlgorithm` 为 SM2-1；`signature` 值是 `SM2Signature`（定义应符合 GB/T 35276）；`signedAttrs` / `unsignedAttrs` 可选
+- 签名计算：有 signedAttrs 时待签名数据是其 DER 编码结果，且 signedAttrs 应包括 messageDigest 属性（`MessageDigest ::= OCTET STRING`，内容为 eContent 的 SM3 杂凑值）；无 signedAttrs 时待签名数据为 eContent 的内容（不含 DER 标签和长度）
+- GB/T 35276-2017 §7.3：`SM2Signature ::= SEQUENCE { R INTEGER, S INTEGER }`；§9.4/§9.5：签名与验签按 GB/T 32918.2（预处理 2，Z_A‖M）；§10：无特殊约定时 ID 为 16 字节默认值 `31 32 33 34 35 36 37 38 31 32 33 34 35 36 37 38`
+- GB/T 20518-2018 §5.2.3.3：算法标识符的可选参数"完全依赖所标识的具体算法"
+
+### 我们的实现
+
+- 只验不签（`internal/cms`，2026-12）：内容类型为 `…4.2.2` 时启用国密规则——signedData version 1、SignerInfo version 2（2017 版的 1 仍可读，"新写旧读"）、证书集合与 crls 只允许证书与证书撤销列表、signedAttrs 只强制 message-digest（content-type 出现时仍须等于 eContentType）
+- 算法：SM3 摘要（`digestKind` 的 `sm3`，gmsm `sm3.Sum`）+ SM2-1 签名（gmsm `sm2.VerifyASN1WithSM2`，默认用户 ID）；两者参数缺省或 NULL 均可（gmsm 写 NULL），其他值拒绝；裸 R‖S 签名值拒绝
+- 证书链：SM2 证书的曲线标准库读不了，每张证书解析两遍——标准库视图验所有非 SM2 家族，gmsm `smx509` 视图验 SM2 链（`Options.SM2Roots`；规则与标准库路径一致：消息内其余证书作中间证书、按已认证的 signing-time、`ExtKeyUsageAny`、nil 信任池拒绝）
+- SM2-1 与 SM3 也是普通算法标识符：内容类型为 `id-signedData` 时按 RFC 5652 规则（version 1/3、signedAttrs 必须含 content-type），仅链验证走 SM2 路径
+- 互操作：gmsm v0.45.6（最新发布版）只实现 2017 版（SignerInfo version 1）；`TestVerifyDetachedSM2AgreesWithGMSM` 双向对照——它写的报文我们验、我们手工构造的报文它验、坏签名两边都拒
+- 未实现：DigestedData、AuthEnvelopedData、EnvelopedData 等其余数据类型（只读 signedData），签名生成
 
 ---
 

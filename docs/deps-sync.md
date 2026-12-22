@@ -57,7 +57,7 @@ go build ./... && go test ./... -short && golangci-lint run
 | gitlab.com/go-extension/tls | **Build-time patch**: `scripts/prepare-patches.{sh,ps1}` → `.patched/etls` (go.mod replace; patches in `third_party/patches/etls/`, see `third_party/patches/README.md`; dependency refresh goes through `scripts/update-deps.{sh,ps1}`) | eTLS (crypto/tls fork + KTLS) |
 | gitlab.com/go-extension/tlsfinger | gitlab.com/go-extension/tlsfinger | Browser ClientHello presets (`upstreams[].tls_fingerprint`: firefox/chrome/edge/safari) |
 | github.com/cloudflare/circl | github.com/cloudflare/circl | X-Wing PQ/T KEM (DNSCrypt); Ed448 and SLH-DSA signatures (`internal/cms`, RFC 8419 / RFC 9814) |
-| github.com/emmansun/gmsm | github.com/emmansun/gmsm | SM2/SM3/SM4/XTS (TLCP side, RFC 8998 suites, DNSSEC SM3 DS); `pkcs7` is test-only — the byte-for-byte cross-check of `internal/cms` on the IANA root-anchors file (RFC 7958 §4) |
+| github.com/emmansun/gmsm | github.com/emmansun/gmsm | SM2/SM3/SM4/XTS (TLCP side, RFC 8998 suites, DNSSEC SM3 DS); `sm2` / `sm3` / `smx509` verify the GB/T 35275-2026 signed-data of `internal/cms` (the standard library cannot read an SM2 certificate); `pkcs7` is test-only — the byte-for-byte cross-checks of `internal/cms` on the IANA root-anchors file (RFC 7958 §4) and on GB/T 35275 messages (`TestVerifyDetachedSM2AgreesWithGMSM`) |
 | gitee.com/Trisia/gotlcp | **Build-time patch**: same flow → `.patched/gotlcp` (patches in `third_party/patches/gotlcp/`: DTLCP cookie ClientHello sent at once, close_notify before the socket close) | TLCP/DTLCP protocol stacks |
 | github.com/klauspost/compress | github.com/klauspost/compress | zstd (DNS wire compression) |
 

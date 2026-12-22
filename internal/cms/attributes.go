@@ -93,11 +93,13 @@ func (attrs signedAttributes) encoding() ([]byte, error) {
 	return set.Bytes, nil
 }
 
-// checkDigest enforces the two attributes every SignedAttributes value
-// carries (RFC 5652 §5.4, §5.6, §11.1, §11.2): one content-type, naming the
-// eContentType, and one single-valued message-digest equal to the digest
-// recomputed over the content.
-func (attrs signedAttributes) checkDigest(digest digestKind, content []byte, eContentType asn1.ObjectIdentifier) error {
+// checkDigest enforces the attributes every SignedAttributes value
+// carries: one single-valued message-digest equal to the digest recomputed
+// over the content (RFC 5652 §5.4, §5.6, §11.1, §11.2), and — unless
+// contentTypeOptional — one content-type naming the eContentType.  GB/T
+// 35275-2026 §8 asks for the message-digest alone; a content-type there is
+// verified when present.
+func (attrs signedAttributes) checkDigest(digest digestKind, content []byte, eContentType asn1.ObjectIdentifier, contentTypeOptional bool) error {
 	var contentTypes, messageDigests int
 	for i := range attrs {
 		attr := &attrs[i]
@@ -125,7 +127,7 @@ func (attrs signedAttributes) checkDigest(digest digestKind, content []byte, eCo
 			return errors.New("the message-digest attribute does not match the content (RFC 5652 §5.6)")
 		}
 	}
-	if contentTypes != 1 || messageDigests != 1 {
+	if messageDigests != 1 || contentTypes > 1 || (contentTypes == 0 && !contentTypeOptional) {
 		return fmt.Errorf("signed attributes carry %d content-type and %d message-digest attributes, one each (RFC 5652 §5.4)",
 			contentTypes, messageDigests)
 	}

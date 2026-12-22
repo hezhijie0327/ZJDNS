@@ -90,7 +90,7 @@ func TestVerifyRootAnchorCMSUntrustedSigner(t *testing.T) {
 	if !pool.AppendCertsFromPEM(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})) {
 		t.Fatal("test assumption broken: generated CA unparsable")
 	}
-	if err := cms.VerifyDetached(p7s, xml, pool); err == nil {
+	if err := cms.VerifyDetached(p7s, xml, cms.Options{Roots: pool}); err == nil {
 		t.Fatal("signature chaining to an unrelated CA must not verify against the fixture")
 	}
 }
@@ -148,7 +148,7 @@ func TestVerifyRootAnchorCMSAgreesWithGMSM(t *testing.T) {
 	for i := range p7s {
 		copy(mutated, p7s)
 		mutated[i] ^= 0xff
-		accepted := cms.VerifyDetached(mutated, xml, roots) == nil
+		accepted := cms.VerifyDetached(mutated, xml, cms.Options{Roots: roots}) == nil
 		switch {
 		case inSignerCopy(i):
 			if accepted {
@@ -159,7 +159,7 @@ func TestVerifyRootAnchorCMSAgreesWithGMSM(t *testing.T) {
 		}
 	}
 	for i := range p7s {
-		if err := cms.VerifyDetached(p7s[:i], xml, roots); err == nil {
+		if err := cms.VerifyDetached(p7s[:i], xml, cms.Options{Roots: roots}); err == nil {
 			t.Fatalf("blob cut to %d bytes: verifier accepted", i)
 		}
 	}

@@ -7,7 +7,6 @@ import (
 	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/sha3"
-	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"errors"
@@ -22,7 +21,8 @@ import (
 // the standard library or a direct dependency can verify is here: RSA PKCS
 // #1 v1.5 (RFC 3370 §3.2, RFC 5754 §3.2), RSASSA-PSS (RFC 4056), ECDSA
 // (RFC 5753 §2.1.1), Ed25519 (RFC 8419) and ML-DSA (RFC 9882) on the
-// standard library; Ed448 (RFC 8419) and SLH-DSA (RFC 9814) on circl.
+// standard library; Ed448 (RFC 8419) and SLH-DSA (RFC 9814) on circl; SM2-1
+// with SM3 on gmsm (GB/T 35275-2026 表 3).
 // Anything else — SHA-1, DSA, the SHA-3 digests — is refused by name: RFC
 // 5652 §5.1 asks for graceful handling of unimplemented algorithms, and a
 // guess is not that.
@@ -89,6 +89,9 @@ const (
 	// (RFC 8419 §2.3, RFC 9814 §4.1).
 	shake128 digestKind = 0x80
 	shake256 digestKind = 0x81
+	// SM3 (GB/T 32905) has no crypto.Hash either; GB/T 35275-2026 表 3
+	// pairs it with SM2-1.
+	sm3 digestKind = 0x82
 )
 
 // SHAKE output lengths, in bytes and in the bits id-shake256-len names.
@@ -103,6 +106,7 @@ const (
 	rsaPKCS1v15 signatureKind = iota + 1 // rsaEncryption, shaNNNWithRSAEncryption
 	rsaPSS                               // id-RSASSA-PSS
 	ecdsaSig                             // ecdsa-with-SHANNN
+	sm2Sig                               // SM2-1 (GB/T 35275-2026 表 3)
 	ed25519Sig                           // id-Ed25519
 	ed448Sig                             // id-Ed448
 	mlDSASig                             // id-ml-dsa-44, id-ml-dsa-65, id-ml-dsa-87
@@ -188,6 +192,8 @@ func (d digestKind) sum(data []byte) []byte {
 		return sha3.SumSHAKE128(data, shake128Bytes)
 	case shake256:
 		return sha3.SumSHAKE256(data, shake256Bytes)
+	case sm3:
+		return sm3Sum(data)
 	default:
 		h := crypto.Hash(d).New()
 		_, _ = h.Write(data) // hash.Hash never fails a write
@@ -221,6 +227,8 @@ func (d digestKind) String() string {
 		return "shake128"
 	case shake256:
 		return "shake256"
+	case sm3:
+		return "sm3"
 	}
 	return "digest " + strconv.Itoa(int(d))
 }
@@ -306,6 +314,15 @@ func digestOf(id *pkix.AlgorithmIdentifier) (digestKind, error) {
 		}
 		return shake256, nil
 	}
+	if id.Algorithm.Equal(oidSM3) {
+		// Neither SM3 nor SM2-1 defines parameters (GB/T 33560); GB/T 20518-2018
+		// §5.2.3.3 leaves them to the algorithm, and gmsm writes NULL, as
+		// rsaEncryption's generators do.
+		if err := checkParameters(id, paramsNullOrAbsent); err != nil {
+			return 0, fmt.Errorf("%s: %w", id.Algorithm, err)
+		}
+		return sm3, nil
+	}
 	return 0, fmt.Errorf("unsupported digest algorithm %v", id.Algorithm)
 }
 
@@ -328,6 +345,9 @@ func signatureSchemeFor(id *pkix.AlgorithmIdentifier) (*signatureScheme, error) 
 		scheme.kind, policy = rsaPKCS1v15, paramsNullOrAbsent
 	case id.Algorithm.Equal(oidEd25519):
 		scheme.kind = ed25519Sig
+	case id.Algorithm.Equal(oidSM2):
+		// NULL parameters are gmsm's form; see digestOf on SM3.
+		scheme.kind, policy = sm2Sig, paramsNullOrAbsent
 	case id.Algorithm.Equal(oidEd448):
 		scheme.kind = ed448Sig
 	case namedOK:
@@ -363,7 +383,8 @@ func signatureSchemeFor(id *pkix.AlgorithmIdentifier) (*signatureScheme, error) 
 // scheme signs the content itself and never sees a digest; ML-DSA and
 // SLH-DSA then say the identifier has no meaning, so it is not read
 // (RFC 9882 §3.3, RFC 9814 §4.1), while EdDSA keeps a MUST on it (RFC 8419
-// §3.2).
+// §3.2).  SM2-1 goes with SM3 whether or not there are signed attributes
+// (GB/T 35275-2026 表 3).
 func (s *signatureScheme) bind(digestAlgorithm *pkix.AlgorithmIdentifier, signedAttrs bool) error {
 	if !signedAttrs && s.kind >= mlDSASig {
 		return nil
@@ -383,6 +404,10 @@ func (s *signatureScheme) bind(digestAlgorithm *pkix.AlgorithmIdentifier, signed
 			return err
 		}
 		s.salt = salt
+	case sm2Sig:
+		if d != sm3 {
+			return fmt.Errorf("SM2-1 goes with %s, not %s (GB/T 35275-2026 表 3)", sm3, d)
+		}
 	case ed25519Sig:
 		if d != sha512 {
 			return fmt.Errorf("id-Ed25519 goes with %s, not %s (RFC 8419 §3.1)", sha512, d)
@@ -411,8 +436,9 @@ func (s *signatureScheme) bind(digestAlgorithm *pkix.AlgorithmIdentifier, signed
 	return nil
 }
 
-// verify checks signature over message under the signer's key.
-func (s *signatureScheme) verify(signer *x509.Certificate, message, signature []byte) error {
+// verify checks signature over message under the signer's key.  signer.std
+// is there for every family but SM2 (signerInfo.verify).
+func (s *signatureScheme) verify(signer *certificate, message, signature []byte) error {
 	switch s.kind {
 	case rsaPKCS1v15, rsaPSS:
 		pub, keyPSS, err := rsaKey(signer)
@@ -438,7 +464,7 @@ func (s *signatureScheme) verify(signer *x509.Certificate, message, signature []
 		}
 		return nil
 	case ecdsaSig:
-		pub, ok := signer.PublicKey.(*ecdsa.PublicKey)
+		pub, ok := signer.std.PublicKey.(*ecdsa.PublicKey)
 		if !ok {
 			return errWrongKeyType
 		}
@@ -446,8 +472,10 @@ func (s *signatureScheme) verify(signer *x509.Certificate, message, signature []
 		if !ecdsa.VerifyASN1(pub, s.digest.sum(message), signature) {
 			return errors.New("ecdsa verification failed")
 		}
+	case sm2Sig:
+		return verifySM2(signer.gm.PublicKey, message, signature)
 	case ed25519Sig:
-		pub, ok := signer.PublicKey.(ed25519.PublicKey)
+		pub, ok := signer.std.PublicKey.(ed25519.PublicKey)
 		if !ok {
 			return errWrongKeyType
 		}
@@ -464,7 +492,7 @@ func (s *signatureScheme) verify(signer *x509.Certificate, message, signature []
 			return errors.New("ed448 verification failed")
 		}
 	case mlDSASig:
-		pub, ok := signer.PublicKey.(*mldsa.PublicKey)
+		pub, ok := signer.std.PublicKey.(*mldsa.PublicKey)
 		if !ok || pub.Parameters() != s.mlDSA.params {
 			return errWrongKeyType
 		}
