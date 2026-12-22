@@ -314,10 +314,10 @@ func digestOf(id *pkix.AlgorithmIdentifier) (digestKind, error) {
 		}
 		return shake256, nil
 	}
-	if id.Algorithm.Equal(oidSM3) {
+	if id.Algorithm.Equal(oidSM3) || id.Algorithm.Equal(oidSM3Len) {
 		// Neither SM3 nor SM2-1 defines parameters (GB/T 33560); GB/T 20518-2018
-		// §5.2.3.3 leaves them to the algorithm, and gmsm writes NULL, as
-		// rsaEncryption's generators do.
+		// §5.2.3.3 leaves them to the algorithm, and gmsm writes NULL, as does
+		// the GB/T 35275-2026 Appendix A.1 example.
 		if err := checkParameters(id, paramsNullOrAbsent); err != nil {
 			return 0, fmt.Errorf("%s: %w", id.Algorithm, err)
 		}

@@ -20,8 +20,9 @@ import (
 // (§9.4, §10): the form gmsm computes and verifies.
 
 var (
-	oidSM3 = asn1.ObjectIdentifier{1, 2, 156, 10197, 1, 401}    // SM3 (GB/T 33560)
-	oidSM2 = asn1.ObjectIdentifier{1, 2, 156, 10197, 1, 301, 1} // SM2-1, the signature algorithm (GB/T 33560)
+	oidSM3    = asn1.ObjectIdentifier{1, 2, 156, 10197, 1, 401}    // SM3 (GB/T 33560)
+	oidSM3Len = asn1.ObjectIdentifier{1, 2, 156, 10197, 1, 401, 1} // SM3 with a 256-bit output, the identifier GB/T 35275-2026 Appendix A.1 uses
+	oidSM2    = asn1.ObjectIdentifier{1, 2, 156, 10197, 1, 301, 1} // SM2-1, the signature algorithm (GB/T 33560)
 )
 
 // sm3Sum is the SM3 digest of data (GB/T 32905).

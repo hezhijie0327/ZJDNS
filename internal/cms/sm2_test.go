@@ -245,6 +245,11 @@ func TestVerifyDetachedGB35275(t *testing.T) {
 			m.sis[0].digestAlg = testAlg{oidSM3, derOf(oidGBData)}
 			return m
 		}, "parameters must be absent or NULL"},
+		{"the output-length SM3 identifier of the standard's example", func(p *sm2PKI) *message {
+			m := p.gb(p.leaf, p.leafKey, gbV2, p.gbAttrs())
+			m.sis[0].digestAlg = testAlg{asn1.ObjectIdentifier{1, 2, 156, 10197, 1, 401, 1}, asn1.NullBytes}
+			return m
+		}, ""},
 		{"SM2-with-SM3 as the signature algorithm", func(p *sm2PKI) *message {
 			m := p.gb(p.leaf, p.leafKey, gbV2, nil)
 			m.sis[0].sigAlg = algSM2WithSM3
