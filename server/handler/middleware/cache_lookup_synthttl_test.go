@@ -6,10 +6,10 @@ import (
 	"encoding/base64"
 	"net"
 	"testing"
-	"time"
 	"zjdns/cache"
 	"zjdns/config"
 	"zjdns/internal/dnsutil"
+	"zjdns/internal/log"
 	"zjdns/server/handler"
 	"zjdns/server/resolver"
 
@@ -57,6 +57,11 @@ func TestServeSynthesizedCapsValidatedTTL(t *testing.T) {
 	}
 	signer := priv.(crypto.Signer)
 
+	// The cap measures "now" with log.NowUnix() — the cached, second-granular
+	// clock every TTL here lives on — so the validity window is laid out on
+	// that clock too: taken against time.Now(), which runs up to a second
+	// ahead of the cache, the cap came out 3601 now and then.
+	now := log.NowUnix()
 	sig := func(covered uint16, rr dns.RR) *dns.RRSIG {
 		s := &dns.RRSIG{
 			Hdr:         dns.Header{Name: zone, Class: dns.ClassINET, TTL: 86400},
@@ -64,8 +69,8 @@ func TestServeSynthesizedCapsValidatedTTL(t *testing.T) {
 			Algorithm:   dns.ECDSAP256SHA256,
 			Labels:      uint8(dnsforkutil.Labels(zone)), //nolint:gosec // G115: DNS label count — protocol-bounded byte
 			OrigTTL:     86400,
-			Inception:   uint32(time.Now().Add(-time.Hour).Unix()), //nolint:gosec // G115: DNSSEC timestamp — protocol-bounded uint32
-			Expiration:  uint32(time.Now().Add(time.Hour).Unix()),  //nolint:gosec // G115: DNSSEC timestamp — protocol-bounded uint32
+			Inception:   uint32(now - 3600), //nolint:gosec // G115: DNSSEC timestamp — protocol-bounded uint32
+			Expiration:  uint32(now + 3600), //nolint:gosec // G115: DNSSEC timestamp — protocol-bounded uint32
 			KeyTag:      key.KeyTag(),
 			SignerName:  zone,
 			Signature:   base64.StdEncoding.EncodeToString(make([]byte, 64)),
@@ -109,6 +114,6 @@ func TestServeSynthesizedCapsValidatedTTL(t *testing.T) {
 	}()
 
 	if entry.TTL > 3600 {
-		t.Fatalf("validated synthesized entry TTL %d exceeds the proof's remaining validity (~3600) — RFC 4035 §5.3.3 cap skipped", entry.TTL)
+		t.Fatalf("validated synthesized entry TTL %d exceeds the proof's remaining validity (3600) — RFC 4035 §5.3.3 cap skipped", entry.TTL)
 	}
 }
