@@ -201,7 +201,9 @@ func generateExampleConfig() (string, error) {
 		{Address: "203.0.113.2:53", Protocol: config.ProtoUDP},
 		{Address: "203.0.113.1:853", Protocol: config.ProtoTLS, ServerName: "dns.example.net"},
 		{Address: "203.0.113.2:853", Protocol: config.ProtoQUIC, ServerName: "dns.example.net"},
-		{Address: "https://203.0.113.1:443/dns-query", Protocol: config.ProtoHTTPS, ServerName: "dns.example.net", Match: []string{"corp-net"}},
+		// tls_fingerprint: read as a browser to this upstream instead of the
+		// full eTLS capability set (the default; the other entries).
+		{Address: "https://203.0.113.1:443/dns-query", Protocol: config.ProtoHTTPS, ServerName: "dns.example.net", Match: []string{"corp-net"}, TLSFingerprint: config.TLSFingerprintFirefox},
 		{Address: "https://203.0.113.2:443/dns-query", Protocol: config.ProtoHTTP3, ServerName: "dns.example.net", Match: []string{"!corp-net"}},
 		// DNS stamps — protocol auto-detected by normalizeStamps
 		{Address: "sdns://AQAAAAAAAAAAETIwMy4wLjExMy4xMDo4NDQzIBSYrMOavqmgEC-mVdpr50CEzvSvyZkuQ_2uNk7RVt5TGzIuZG5zY3J5cHQtY2VydC5leGFtcGxlLmNvbQ"},

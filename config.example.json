@@ -261,7 +261,8 @@
         "corp-net"
       ],
       "proto": "https",
-      "server_name": "dns.example.net"
+      "server_name": "dns.example.net",
+      "tls_fingerprint": "firefox"
     },
     {
       "address": "https://203.0.113.2:443/dns-query",

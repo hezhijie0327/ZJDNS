@@ -1394,7 +1394,7 @@ sleep 3
 # Verdict: negotiated ... cipher=TLS_SM4_GCM_SM3 group=CurveSM2 + a real A record
 /tmp/smpeer -mode doh -addr 127.0.0.1:10443 -name www.qq.com
 # Verdict: same as above + HTTP/1.1 200 OK
-# Server-side corroboration: server log "TLS: handshake from ... cipher=TLS_SM4_GCM_SM3 group=CurveSM2"
+# Server-side corroboration: server log "TLS: handshake from ... cipher=TLS_SM4_GCM_SM3 group=CurveSM2 ja3=772,..."
 ```
 
 ### B. ZJDNS upstream client → SM-only server
@@ -1408,7 +1408,7 @@ sed 's/10853/11853/; s/zjdns-test.local/smpeer.local/; s/10753/11053/g' \
 sleep 3
 dig @127.0.0.1 -p 11053 www.taobao.com A +short
 # Verdict: a real A record; client log "UPSTREAM: negotiated for 127.0.0.1:11853
-#       — cipher=TLS_SM4_GCM_SM3 group=CurveSM2"; smpeer side shows the same values
+#       — cipher=TLS_SM4_GCM_SM3 group=CurveSM2 profile=all"; smpeer side shows the same values
 pkill -f "client-sm-upstream"; pkill -f smpeer
 ```
 

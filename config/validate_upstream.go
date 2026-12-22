@@ -165,6 +165,10 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 		if err := validateMQType(server); err != nil {
 			return fmt.Errorf("upstream server %d: %w", i, err)
 		}
+
+		if err := validateTLSFingerprint(server); err != nil {
+			return fmt.Errorf("upstream server %d: %w", i, err)
+		}
 	}
 
 	// Fallback upstreams are only meaningful alongside at least one primary:
@@ -289,4 +293,15 @@ func validateMQType(server *UpstreamServer) error {
 		seen[qt] = struct{}{}
 	}
 	return nil
+}
+
+// validateTLSFingerprint checks an upstream's TLS ClientHello profile name
+// against the TLSFingerprint* constants (empty is the default, all).
+func validateTLSFingerprint(server *UpstreamServer) error {
+	switch server.TLSFingerprint {
+	case "", TLSFingerprintAll, TLSFingerprintFirefox, TLSFingerprintChrome,
+		TLSFingerprintEdge, TLSFingerprintSafari, TLSFingerprintGo:
+		return nil
+	}
+	return fmt.Errorf("tls_fingerprint: unknown profile %q", server.TLSFingerprint)
 }

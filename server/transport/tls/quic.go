@@ -75,7 +75,10 @@ func (c *Client) ExecuteQUIC(ctx context.Context, msg *dns.Msg, server *config.U
 				_ = pconn.Close()
 				return nil, fmt.Errorf("resolve %s: %w", key, err)
 			}
-			conn, err := quic.Dial(timeoutCtx, pconn, remoteAddr, dialTLS, c.getQUICConfig(configKey, server.SkipTLSVerify))
+			// DialEarly, like the direct path below: the connection is
+			// usable before the handshake completes, so a resumed session
+			// sends its first query as 0-RTT.
+			conn, err := quic.DialEarly(timeoutCtx, pconn, remoteAddr, dialTLS, c.getQUICConfig(configKey, server.SkipTLSVerify))
 			if err != nil {
 				// quic-go does not take ownership of a caller-provided
 				// PacketConn on a failed dial — do not leak the UDP socket.

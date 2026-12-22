@@ -8,6 +8,7 @@ package odoh
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"strconv"
@@ -190,7 +191,9 @@ func parseMaxAge(cacheControl string) time.Duration {
 			continue
 		}
 		seconds, err := strconv.Atoi(strings.TrimSpace(value))
-		if err != nil || seconds < 0 {
+		// Bound before the multiply: the product must fit a Duration, or it
+		// wraps into whatever the clamping downstream happens to catch.
+		if err != nil || seconds < 0 || seconds > math.MaxInt64/int(time.Second) {
 			return 0
 		}
 		return time.Duration(seconds) * time.Second

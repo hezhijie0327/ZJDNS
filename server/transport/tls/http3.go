@@ -175,7 +175,10 @@ func (c *Client) createDOH3Client(key, host, proxyURL string, tlsConfig *tls.Con
 						_ = pconn.Close()
 						return nil, fmt.Errorf("resolve %s: %w", host, err)
 					}
-					conn, err := quic.Dial(ctx, pconn, remoteAddr, tlsCfg, cpy)
+					// DialEarly, like the direct path below: the connection is
+					// usable before the handshake completes, so a resumed session
+					// sends its first query as 0-RTT.
+					conn, err := quic.DialEarly(ctx, pconn, remoteAddr, tlsCfg, cpy)
 					if err != nil {
 						// quic-go does not take over the PacketConn on a failed
 						// dial — close it or the UDP socket leaks per query

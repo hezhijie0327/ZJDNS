@@ -8,6 +8,10 @@
 # §Version tracking).  A patch that no longer applies to the fresh upstream
 # HEAD aborts the second prepare-patches loudly — regenerate it per README
 # §Re-sync.
+#
+# Local workarounds waiting on an upstream fix are tabled in
+# docs/deps-sync.md "Pending removals".  gmsm is tag-tracked and bumped by
+# hand, not by this script — check that table whenever its pin moves.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -40,7 +44,7 @@ run go get -u github.com/cloudflare/circl@main
 run go get -u github.com/klauspost/compress@master
 run go get -u github.com/pion/dtls/v4@main
 run go get -u github.com/quic-go/quic-go@master
-run go get -u github.com/smallstep/pkcs7@main
+run go get -u gitlab.com/go-extension/tlsfinger@master
 
 # Patched modules track upstream HEAD: a patch that no longer applies there
 # fails the prepare step below loudly.

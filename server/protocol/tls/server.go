@@ -188,6 +188,12 @@ func New(dnsHandler edns.DNSHandler, cfg *Config) (*Server, error) {
 		// Dual-stack [1.2,1.3] (MaxVersion unset = highest): TLS 1.2 clients
 		// stay interoperable. RFC 8998 SM suites are 1.3-only and unaffected.
 		MinVersion: eTLS.VersionTLS12,
+		// ServerHello extension order is shuffled per handshake (eTLS's
+		// server-side fingerprint knob): a fixed order is a stable JA3S a
+		// resolver can be counted and blocked by, and no client reads
+		// anything into the order (RFC 8446 §4.2 — ServerHello extensions
+		// may appear in any order).
+		ShuffleExtensions: true,
 	}
 
 	// QUIC-based TLS config (DoQ, DoH3) — KTLS does not apply.

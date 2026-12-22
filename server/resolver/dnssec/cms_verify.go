@@ -1,11 +1,11 @@
 package dnssec
 
 import (
-	"crypto/x509"
 	"errors"
 	"fmt"
 
-	"github.com/smallstep/pkcs7"
+	"github.com/emmansun/gmsm/pkcs7"
+	"github.com/emmansun/gmsm/smx509"
 )
 
 // icannRootCAPEM is the ICANN Root CA certificate (serial 1, valid
@@ -43,6 +43,12 @@ j/Br5BZw3X/zd325TvnswzMC1+ljLzHnQGGk
 // Root CA.  The CMS carries the signer certificate; only the root is pinned
 // here, so a signer rollover does not require a code change.
 func verifyRootAnchorCMS(xml, p7s []byte) error {
+	// The p7s is untrusted until the signature below verifies, and the
+	// parser recurses per BER nesting level (fatal on overflow, before any
+	// check runs) — bound the depth first.
+	if err := checkBERDepth(p7s); err != nil {
+		return fmt.Errorf("root-anchors CMS rejected: %w", err)
+	}
 	signed, err := pkcs7.Parse(p7s)
 	if err != nil {
 		return fmt.Errorf("parsing root-anchors CMS: %w", err)
@@ -50,7 +56,7 @@ func verifyRootAnchorCMS(xml, p7s []byte) error {
 	// Detached signature (RFC 7958 §4): the XML travels beside the .p7s,
 	// so the parsed SignedData has no embedded content — supply it.
 	signed.Content = xml
-	pool := x509.NewCertPool()
+	pool := smx509.NewCertPool()
 	if !pool.AppendCertsFromPEM([]byte(icannRootCAPEM)) {
 		return errors.New("embedded ICANN Root CA unparsable")
 	}

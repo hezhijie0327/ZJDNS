@@ -11,6 +11,10 @@
 #
 # The patch step calls the native PowerShell twin scripts/prepare-patches.ps1
 # (the Docker build uses the POSIX twin scripts/prepare-patches.sh instead).
+#
+# Local workarounds waiting on an upstream fix are tabled in
+# docs/deps-sync.md "Pending removals".  gmsm is tag-tracked and bumped by
+# hand, not by this script - check that table whenever its pin moves.
 
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
@@ -51,7 +55,7 @@ Invoke-Step go get -u github.com/cloudflare/circl@main
 Invoke-Step go get -u github.com/klauspost/compress@master
 Invoke-Step go get -u github.com/pion/dtls/v4@main
 Invoke-Step go get -u github.com/quic-go/quic-go@master
-Invoke-Step go get -u github.com/smallstep/pkcs7@main
+Invoke-Step go get -u gitlab.com/go-extension/tlsfinger@master
 
 # Patched modules track upstream HEAD: a patch that no longer applies there
 # fails the prepare step below loudly; on failure re-add the replaces so go.mod

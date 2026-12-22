@@ -157,49 +157,43 @@ func (c *Client) Close() {
 }
 
 // eTLSClientConfig builds a go-extension/tls Config with kernel TLS offload
-// (KTLS) for TCP-based upstream protocols (DoT, DoH).
+// (KTLS) for TCP-based upstream protocols (DoT, DoH): the upstream's
+// ClientHello profile (fingerprintConfig) under this upstream's identity,
+// certificate pins and session cache.
 func (c *Client) eTLSClientConfig(server *config.UpstreamServer) *eTLS.Config {
 	certPins, pinName := server.CertHashes, ztransport.StampPinnedName(server)
-	return &eTLS.Config{
-		KernelOptions: ktls.Options(c.ktlsTX, c.ktlsRX),
-		// RFC 8998: offer SM cipher suites (TLS_SM4_GCM_SM3/CCM_SM3) and
-		// CurveSM2 by default — eTLS keeps them off unless asked. Non-SM
-		// upstreams are unaffected (SM ranks last in eTLS preference order).
-		// AllSupportedExtensions puts every extended TLS extension on the wire:
-		// ECH/ALPS/delegated credentials stay dormant until their feature
-		// config is set, while compress_certificate is default-on — the
-		// ClientHello advertises zlib/brotli/zstd (RFC 8879), letting capable
-		// upstreams shrink their certificate flights (TestUpstreamClientOffersCertCompression).
-		Defaults:           eTLS.Defaults{AllSecureCipherSuites: true, AllSecureCurves: true, AllSupportedExtensions: true},
-		CurvePreferences:   []eTLS.CurveID{},
-		InsecureSkipVerify: server.SkipTLSVerify,
-		MinVersion:         eTLS.VersionTLS12,
-		ServerName:         server.ServerName,
-		ClientSessionCache: c.sessionCache,
-		VerifyConnection: func(cs eTLS.ConnectionState) error {
-			// Stamp certificate pins (draft-denis-dns-stamps §6.2.1) after the
-			// normal chain validation, also with skip_tls_verify.  Gated on the
-			// pinned name: the pins belong to the target, so an ODoH relay hop
-			// (verified as its own hostname) never inherits them.
-			if len(certPins) > 0 && cs.ServerName == pinName {
-				if err := ztransport.VerifyCertPins(cs.PeerCertificates, func(cert *x509.Certificate) []byte { return cert.Raw }, certPins); err != nil {
-					log.Warnf("TLS: certificate pin verification failed for %s: %v", server.Address, err)
-					return err
-				}
+	profile := server.TLSFingerprintPolicy()
+	cfg := fingerprintConfig(profile)
+	cfg.KernelOptions = ktls.Options(c.ktlsTX, c.ktlsRX)
+	cfg.InsecureSkipVerify = server.SkipTLSVerify
+	cfg.MinVersion = eTLS.VersionTLS12
+	cfg.ServerName = server.ServerName
+	cfg.ClientSessionCache = c.sessionCache
+	cfg.VerifyConnection = func(cs eTLS.ConnectionState) error {
+		// Stamp certificate pins (draft-denis-dns-stamps §6.2.1) after the
+		// normal chain validation, also with skip_tls_verify.  Gated on the
+		// pinned name: the pins belong to the target, so an ODoH relay hop
+		// (verified as its own hostname) never inherits them.
+		if len(certPins) > 0 && cs.ServerName == pinName {
+			if err := ztransport.VerifyCertPins(cs.PeerCertificates, func(cert *x509.Certificate) []byte { return cert.Raw }, certPins); err != nil {
+				log.Warnf("TLS: certificate pin verification failed for %s: %v", server.Address, err)
+				return err
 			}
-			if log.IsDebug() {
-				zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
-					Role:       "UPSTREAM",
-					Direction:  "negotiated for",
-					RemoteAddr: server.Address,
-					Version:    cs.Version,
-					Cipher:     eTLS.CipherSuiteName(cs.CipherSuite),
-					Group:      cs.CurveID.String(),
-				})
-			}
-			return nil
-		},
+		}
+		if log.IsDebug() {
+			zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
+				Role:       "UPSTREAM",
+				Direction:  "negotiated for",
+				RemoteAddr: server.Address,
+				Version:    cs.Version,
+				Cipher:     eTLS.CipherSuiteName(cs.CipherSuite),
+				Group:      cs.CurveID.String(),
+				Profile:    profile,
+			})
+		}
+		return nil
 	}
+	return cfg
 }
 
 // stdTLSConfig builds a standard crypto/tls Config for QUIC-based upstream

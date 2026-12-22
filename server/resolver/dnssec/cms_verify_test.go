@@ -13,7 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/smallstep/pkcs7"
+	"github.com/emmansun/gmsm/pkcs7"
+	"github.com/emmansun/gmsm/smx509"
 )
 
 // The fixtures are the live IANA publication fetched 2026-12-17
@@ -84,7 +85,7 @@ func TestVerifyRootAnchorCMSUntrustedSigner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("creating CA cert: %v", err)
 	}
-	pool := x509.NewCertPool()
+	pool := smx509.NewCertPool()
 	if !pool.AppendCertsFromPEM(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})) {
 		t.Fatal("test assumption broken: generated CA unparsable")
 	}

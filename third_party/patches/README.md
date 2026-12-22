@@ -44,23 +44,31 @@ refresh).
 
 ## eTLS
 
-### 0001 — kernel_linux.go: semver.Parse rejects 4-part vendor kernel releases
+### 0001 — internal/uname/uname.go: ParseRelease rejects every Linux kernel release
 
-`init()` parsed `uname.Release` with strict semver. Vendor releases with a
-4-part version core (WSL `6.18.33.2-microsoft-standard-WSL2`, BSP kernels)
-are invalid semver, so the parse failed and `init()` returned before setting
-any capability — silently disabling KTLS process-wide. Fix: on parse
-failure, coerce the pre-release base's first three dot segments to
-MAJOR.MINOR.PATCH and retry; any other malformed release keeps the upstream
-behaviour. Every capability threshold is a minor-version boundary, so the
-dropped suffix can never cross one.
+Upstream `5f6e3aa` "refactor: kernel tls" (`v0.0.0-20261222012155-5f6e3aa643a9`)
+moved the Linux capability `init()` from `semver.Parse` to the new shared
+`internal/uname.ParseRelease` — a parser written for FreeBSD's `uname -r`
+form `<major>.<minor>[-suffix][+build]`, which ends the minor at `-` or `+`
+only. Linux releases carry a patch level after the minor (`6.18.33`,
+`6.8.0-51-generic`) and vendor kernels a 4-part core (WSL
+`6.18.33.2-microsoft-standard-WSL2`), so the digits-only minor check rejected
+every real Linux release, `init()` returned before setting any capability and
+kTLS was disabled process-wide — on every Linux host, not only the vendor
+releases the previous patch covered. Fix: the minor also ends at the first
+`.`. One cut covers both the 3-part and the 4-part form; FreeBSD's minor is
+never followed by `.`, so its semantics are unchanged.
 
-Verified on WSL (real `6.18.33.2-microsoft-standard-WSL2`): upstream code
-makes zero `TCP_ULP` attempts; with the coercion the shared-port DoT/DoH
-install sequence succeeds and `TlsTxSw` increments.
+Verified on WSL (real `6.18.33.2-microsoft-standard-WSL2`): the pristine
+parser fails with `Invalid character(s) found in minor number "18.33.2"`,
+the patched one yields 6.18. The full `TCP_ULP` install path was not re-run
+on this bump — the host had no `tls` module loaded, and an absent
+`/sys/module/tls` makes `init()` return before the version parse.
 
-(Previously this directory also carried a patch for a missing `fallthrough` in
-the `>=6.19` capability case; fixed upstream in `v0.0.0-20261130204206-281d4dfba43b`.)
+(Previously this directory carried a patch for a missing `fallthrough` in
+the `>=6.19` capability case, fixed upstream in
+`v0.0.0-20261130204206-281d4dfba43b`, and a `kernel_linux.go` semver
+fallback for the 4-part vendor releases, superseded by this patch.)
 
 ## gotlcp
 

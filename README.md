@@ -1,6 +1,6 @@
 # ZJDNS
 
-[![Version](https://img.shields.io/badge/Version-8.1.1-informational)](https://github.com/hezhijie0327/ZJDNS/releases)
+[![Version](https://img.shields.io/badge/Version-8.2.0-informational)](https://github.com/hezhijie0327/ZJDNS/releases)
 [![License](https://img.shields.io/badge/License-Apache%202.0--Commons%20Clause-blue)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go)](https://go.dev/)
 
@@ -42,7 +42,7 @@
 
 - **端口共享**：同一端口多协议复用（如 TCP 443 = DoH + DoH-TLCP + DNSCrypt，UDP 853 = DoQ + DTLS + DTLCP），全部端口可配；合法共享组合静态判定，非法组合在配置校验时拒绝
 - **rider 挂载**：ODoH 与匿名 DNSCrypt relay 以 `riders[]` 显式挂载到宿主监听（`https` / `http3` / `http-tlcp` / `dnscrypt`），各站点独立控制启停与策略
-- **TLS 特性**：TLS 1.3（[RFC 8446](docs/rfc/rfc8446.txt)）+ 国密 SM 套件（[RFC 8998](docs/rfc/rfc8998.txt)，标准客户端不受影响）；证书压缩 zlib/brotli/zstd（[RFC 8879](docs/rfc/rfc8879.txt)）；会话复用 / Ticket（[RFC 5077](docs/rfc/rfc5077.txt)）；KTLS 内核卸载（非 Linux 静默回退）
+- **TLS 特性**：TLS 1.3（[RFC 8446](docs/rfc/rfc8446.txt)）+ 国密 SM 套件（[RFC 8998](docs/rfc/rfc8998.txt)，标准客户端不受影响）；证书压缩 zlib/brotli/zstd（[RFC 8879](docs/rfc/rfc8879.txt)）；会话复用 / Ticket（[RFC 5077](docs/rfc/rfc5077.txt)）；KTLS 内核卸载（非 Linux 静默回退）；上游 ClientHello 指纹（`upstreams[].tls_fingerprint`，默认全能力集，可按上游选 Firefox / Chrome / Edge / Safari 浏览器指纹或 Go 标准库指纹）；服务端 ServerHello 扩展顺序逐握手随机，握手日志记录对端 JA3
 - **TCP 管线化**（[RFC 7766](docs/rfc/rfc7766.txt)）：连接复用 + 管线化连接池；**TCP Keepalive**（[RFC 7828](docs/rfc/rfc7828.txt)）服务端协商 + 客户端空闲管理
 
 ### DNSSEC

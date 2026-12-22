@@ -53,6 +53,23 @@ type UpstreamServer struct {
 	// A (1) query also asks for AAAA (28).  The primary QTYPE is excluded
 	// automatically; empty (default) disables the option.
 	MQType []uint16 `json:"mqtype,omitzero"`
+	// TLSFingerprint selects the ClientHello profile the eTLS upstream
+	// client sends (DoT, DoH and ODoH; the QUIC lines ride stdlib
+	// crypto/tls and have no such knob).  The default, TLSFingerprintAll,
+	// offers every secure suite, curve and extension eTLS implements, RFC
+	// 8998 SM suites included — whatever the upstream speaks, the handshake
+	// can reach it.  That breadth is itself a fingerprint: nothing else on
+	// the wire sends a ClientHello carrying SM4 and AEGIS.  An operator who
+	// would rather read as a browser picks TLSFingerprintFirefox,
+	// TLSFingerprintChrome, TLSFingerprintEdge or TLSFingerprintSafari —
+	// the current ClientHello of that browser as tlsfinger records it:
+	// cipher list, extension order and GREASE, plus the handshake behaviour
+	// behind them (Chrome and Edge pick their AES or ChaCha20 variant by
+	// the CPU's AES support, as the browsers do) — at the price of the
+	// suites no browser offers.  TLSFingerprintGo is eTLS's default, the
+	// standard library's ClientHello shared with every Go DNS client in the
+	// wild.
+	TLSFingerprint string `json:"tls_fingerprint,omitzero"`
 	// Relay is the optional relay hop for upstreams that route through
 	// one, keyed by protocol: the Oblivious DoH relay URI template
 	// (RFC 9230 §4.1) for protocol "odoh" —
@@ -78,6 +95,25 @@ const (
 	DefenseHopguard    = "hopguard"
 	DefenseCapsguard   = "capsguard"
 )
+
+// TLS ClientHello profiles for UpstreamServer.TLSFingerprint.
+const (
+	TLSFingerprintAll     = "all"
+	TLSFingerprintFirefox = "firefox"
+	TLSFingerprintChrome  = "chrome"
+	TLSFingerprintEdge    = "edge"
+	TLSFingerprintSafari  = "safari"
+	TLSFingerprintGo      = "go"
+)
+
+// TLSFingerprintPolicy is the ClientHello profile in force for this
+// upstream: the configured value, else the full capability set.
+func (s *UpstreamServer) TLSFingerprintPolicy() string {
+	if s.TLSFingerprint != "" {
+		return s.TLSFingerprint
+	}
+	return TLSFingerprintAll
+}
 
 // HasDefense reports whether the named defense middleware is configured on
 // this upstream (Defense pipeline membership).

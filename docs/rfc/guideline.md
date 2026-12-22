@@ -1105,7 +1105,7 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 
 - 根信任锚静态加载（`named.root`/`root-anchors.xml`）✓；RFC 5011 自动化见 5011 条目（`dnssec/anchor_tracker.go`，2026-12 实现）
 - §2.1 锚条目校验（`dnssec/trust_anchor.go`）：每条锚必须同时带非零 KeyTag 与摘要——缺任一项即跳过并 Warn；XML KeyTag 须与重建的 DNSKEY 算得的 key tag 一致，摘要须与重建公钥的摘要一致，不支持的摘要类型跳过
-- §4 detached CMS 验签（`dnssec/cms_verify.go`，2026-12）：加载 root-anchors.xml 前必须先验随附的 root-anchors.p7s——`internal/`外引 `smallstep/pkcs7` 解析 SignedData、以导出 `Content` 字段供给 detached 内容、`VerifyWithChain` 对内嵌 ICANN Root CA（`icannRootCAPEM`，SHA-256 指纹 aee89906…d603d）做链验证；验签失败/p7s 不可得均 fail-closed 回退内嵌 KSK（不会服务未验证的锚）；真实 IANA 文件以 testdata 固定回归（`TestVerifyRootAnchorCMS*`，signer 证书 2029-03-13 到期需换 fixture）
+- §4 detached CMS 验签（`dnssec/cms_verify.go`，2026-12）：加载 root-anchors.xml 前必须先验随附的 root-anchors.p7s——`gmsm/pkcs7` 解析 SignedData、以导出 `Content` 字段供给 detached 内容、`VerifyWithChain` 对内嵌 ICANN Root CA（`icannRootCAPEM`，SHA-256 指纹 aee89906…d603d）做链验证；验签失败/p7s 不可得均 fail-closed 回退内嵌 KSK（不会服务未验证的锚）；真实 IANA 文件以 testdata 固定回归（`TestVerifyRootAnchorCMS*`，signer 证书 2029-03-13 到期需换 fixture）。p7s 在验签前仍是未认证输入，而 CMS 解析器的 BER→DER 按嵌套层级递归——深层嵌套是 fatal 栈溢出而非返回错误，pin 管不到——`cms_ber.go` 先迭代式扫描结构，嵌套超过 64 层（gmsm 自身的上限）即拒绝；gmsm pin 带上 `af57142`（v0.45.7+）后可删
 - 加载失败后重试（每个失败 streak 一次 Warn），不烧掉唯一一次机会
 
 ---
@@ -1499,6 +1499,7 @@ Body: [DNS 线格式消息]
 - eTLS（go-extension/tls）已实现 SM4 套件 + CurveSM2（含 CurveSM2MLKEM768 混合），但按其"扩展算法"策略默认关闭
 - 默认开启：所有 `eTLS.Config` 构造点设置 `Defaults{AllSecureCipherSuites, AllSecureCurves, AllSupportedExtensions}`——服务端 DoT/DoH（`server/protocol/tls` baseConfig，含共享端口 demux 克隆）、上游 DoT/DoH 客户端（`server/transport/tls` eTLSClientConfig）、`--probe` 探测。`AllSupportedExtensions` 与本 RFC 无关，是为 ECH/证书压缩/委托凭证等扩展特性预解锁（eTLS 仅在对应功能配置后才真正发送）
 - 非 SM 对端不受影响：eTLS 偏好序中 SM 套件/曲线排最后，标准客户端照常协商 AES/ChaCha（`TestServerStandardClientUnchangedByRFC8998`）
+- 上游侧可选浏览器指纹：`upstreams[].tls_fingerprint` 设为 `firefox` / `chrome` / `edge` / `safari` / `go` 时，该上游的 ClientHello 不再携带 SM 套件——浏览器预设的 cipher 列表是固定的，没有浏览器提供 RFC 8998 套件；默认值 `all` 保持本节所述的全部能力。SM-only 上游不要设置浏览器指纹（`TestFingerprintBrowserMatchesPreset`）
 - ⚠️ 已知差距：eTLS 未实现 sm2sig_sm3（0x0708）签名方案 —— SM 套件可与 ECDSA/RSA 证书协商（记录层全 SM4/SM3），但不能以 SM2 签名完成证书认证；QUIC 路径（DoQ/DoH3 走 stdlib crypto/tls）不适用本 RFC
 - 握手回归：`rfc8998_test.go` 双向（服务端/上游客户端对 SM-only 对端各验 GCM/CCM 两套件 + CurveSM2）
 

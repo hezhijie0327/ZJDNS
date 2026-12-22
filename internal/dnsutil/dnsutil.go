@@ -36,6 +36,12 @@ type HandshakeInfo struct {
 	Group      string // key exchange group (e.g. "X25519", "SM2"; empty if N/A)
 	Resumed    bool   // session resumption
 	ALPN       string // negotiated ALPN protocol (empty if none)
+	// JA3 is the peer's ClientHello in JA3 string form (dnsutil.JA3) —
+	// server side only, where the hello's lists are in hand.
+	JA3 string
+	// Profile is the ClientHello profile this side sent under
+	// (UpstreamServer.TLSFingerprint) — client side only.
+	Profile string
 }
 
 // DNSFramePrefixLen is the number of bytes used for the 2-byte DNS message
@@ -204,6 +210,14 @@ func LogHandshake(info *HandshakeInfo) {
 	if info.ALPN != "" {
 		buf.WriteString(" alpn=")
 		buf.WriteString(info.ALPN)
+	}
+	if info.Profile != "" {
+		buf.WriteString(" profile=")
+		buf.WriteString(info.Profile)
+	}
+	if info.JA3 != "" {
+		buf.WriteString(" ja3=")
+		buf.WriteString(info.JA3)
 	}
 	// buf already starts with info.Role + ": " (a canonical prefix like
 	// TLS:/TLCP:/UPSTREAM:) — a hardcoded "TLS: " here duplicated the prefix

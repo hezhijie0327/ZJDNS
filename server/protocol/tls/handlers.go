@@ -176,7 +176,8 @@ func (s *Server) HandleDTLSFromPacketListener(pl dtlsnet.PacketListener) error {
 
 // getConfigForClient returns a GetConfigForClient callback that clones the
 // server's base TLS config, scopes NextProtos to the given listener-specific
-// protocols, and logs the negotiated TLS parameters once per handshake.
+// protocols, and logs the negotiated TLS parameters once per handshake with
+// the client's ClientHello fingerprint beside them.
 func (s *Server) getConfigForClient(nextProtos []string) func(*eTLS.ClientHelloInfo) (*eTLS.Config, error) {
 	return func(info *eTLS.ClientHelloInfo) (*eTLS.Config, error) {
 		if log.IsDebug() {
@@ -198,6 +199,9 @@ func (s *Server) getConfigForClient(nextProtos []string) func(*eTLS.ClientHelloI
 					Cipher:     eTLS.CipherSuiteName(cs.CipherSuite),
 					Group:      cs.CurveID.String(),
 					Resumed:    cs.DidResume,
+					// The hello's lists are still in hand here — the JA3 string
+					// reads a client's TLS library off the wire order.
+					JA3: clientHelloJA3(info),
 				})
 			}
 			return nil

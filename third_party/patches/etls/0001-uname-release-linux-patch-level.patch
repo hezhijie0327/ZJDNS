@@ -1,0 +1,33 @@
+diff --git a/internal/uname/uname.go b/internal/uname/uname.go
+index 1b29dd2..6bb3e5a 100644
+--- a/internal/uname/uname.go
++++ b/internal/uname/uname.go
+@@ -19,9 +19,10 @@ const numbers string = "0123456789"
+ // ParseRelease parses the release string returned by uname(2).
+ //
+ // Unlike semantic versions, uname releases are expected to be in the form
+-// "<major>.<minor>[-suffix][+build]", where any suffix (such as "-RELEASE"
+-// or "-CURRENT") and build metadata are ignored. The returned Version
+-// contains only the major and minor components.
++// "<major>.<minor>[.patch...][-suffix][+build]", where any patch level
++// (Linux "6.18.33", vendor "6.18.33.2-microsoft-standard-WSL2"), suffix
++// (such as "-RELEASE" or "-CURRENT") and build metadata are ignored. The
++// returned Version contains only the major and minor components.
+ func ParseRelease(s string) (semver.Version, error) {
+ 	if len(s) == 0 {
+ 		return semver.Version{}, errors.New("Version string empty")
+@@ -52,6 +53,14 @@ func ParseRelease(s string) (semver.Version, error) {
+ 	if preIndex := strings.IndexRune(parts[1], '-'); preIndex != -1 {
+ 		parts[1] = parts[1][:preIndex]
+ 	}
++	// LOCAL-PATCH-1: Linux releases carry a patch level after the minor
++	// ("6.18.33", "6.8.0-51-generic") and vendor kernels a 4-part core
++	// (WSL "6.18.33.2-microsoft-standard-WSL2"); FreeBSD's uname -r never
++	// does. Without this cut every Linux release failed the digits-only
++	// check below, and init() disabled kTLS process-wide.
++	if patchIndex := strings.IndexRune(parts[1], '.'); patchIndex != -1 {
++		parts[1] = parts[1][:patchIndex]
++	}
+ 	if !containsOnly(parts[1], numbers) {
+ 		return semver.Version{}, fmt.Errorf("Invalid character(s) found in minor number %q", parts[1])
+ 	}
