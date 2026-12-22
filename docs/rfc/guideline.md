@@ -30,19 +30,19 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 | 状态 | 数量 |
 |------|------|
 | Internet Standard / Standard | 3 (RFC 768, 1034, 1035) |
-| Proposed Standard | 84 |
+| Proposed Standard | 85 |
 | Best Current Practice | 8 (RFC 1918, 2929, 6303, 6895, 8499×2 双列, 8906, 9276) |
 | Informational | 12 |
 | Experimental | 8 |
 | Historic | 7 |
 | Internet-Draft | 5 (DNS Stamp, DNSCrypt, DELEG, DNS 0x20, ML-DSA) |
 | 国密标准 | 1 (TLCP/DTLCP) |
-| **总计** | **130 条目 / 115 章节**（含 2065/2537、4033/4034/4035 等合并段；条目按 RFC 号出现次数计（合并段展开；RFC 6840、8499 兼有独立章节与合并段，双列计入）；115 章节 = 107 个 RFC 编号章节（含 PQC 策略与 ML-DSA-MTL 两个 I-D）+ 8 个其它：DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / ML-DSA 草案 / SOCKS5 / TLCP / 已知偏离；其中 SOCKS5 与已知偏离不计条目） |
+| **总计** | **131 条目 / 116 章节**（含 2065/2537、4033/4034/4035 等合并段；条目按 RFC 号出现次数计（合并段展开；RFC 6840、8499 兼有独立章节与合并段，双列计入）；116 章节 = 108 个 RFC 编号章节（含 PQC 策略与 ML-DSA-MTL 两个 I-D）+ 8 个其它：DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / ML-DSA 草案 / SOCKS5 / TLCP / 已知偏离；其中 SOCKS5 与已知偏离不计条目） |
 
 | 合规 | 数量 |
 |------|------|
 | ✅ 合规 | 96 |
-| ⚠️ 部分合规 | 3 (RFC 8998, 9567, ML-DSA 草案) |
+| ⚠️ 部分合规 | 4 (RFC 8998, 9567, 5652, ML-DSA 草案) |
 | ⚪ 参考 | 26 |
 
 合规标记逐条目计（合并段每个 RFC 号各一枚）；DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / SOCKS5 / TLCP / RFC 1918 七个章节不带标记——前六个是非 RFC 或仅作参照，RFC 1918 不含协议要求。
@@ -612,6 +612,30 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ---
 
+## RFC 5652 — Cryptographic Message Syntax (CMS)  `[RFC 5652: Proposed Standard (Obsoletes RFC 3852)]`  ⚠️
+
+**通用密码消息语法（RFC 2315 → RFC 2630 → RFC 3369 → RFC 3852 → 本文档）。本项目只实现 detached signed-data 的验签，供 RFC 7958 §4 使用（IANA 的 root-anchors.p7s）。**
+
+### 关键要求
+
+- §5.1 SignedData：`{version, digestAlgorithms, encapContentInfo, certificates [0], crls [1], signerInfos}`；version 规则——证书集合或 CRL 含 "other" 值为 5，含 v2 属性证书为 4，含 v1 属性证书、任一 version 3 的 SignerInfo 或非 `id-data` 的 eContentType 为 3，否则为 1
+- §5.2 encapContentInfo：`{eContentType, eContent [0] EXPLICIT OPTIONAL}`——eContent 缺席即 detached（外部）签名
+- §5.3 SignerInfo：`{version, sid, digestAlgorithm, signedAttrs [0] IMPLICIT, signatureAlgorithm, signature, unsignedAttrs [1] IMPLICIT}`；`SignerIdentifier ::= CHOICE { issuerAndSerialNumber, subjectKeyIdentifier [0] }`，两种形式接收方都必须支持，version 分别为 1 / 3；有 signedAttrs 时必须含 content-type 与 message-digest，且 SignedAttributes 必须是 DER 编码
+- §5.4/§5.6：无属性时签名覆盖 eContent；有属性时覆盖 SignedAttrs 的完整 DER 编码（把 IMPLICIT [0] 换回 SET OF 标签）；接收方必须重算 message-digest 并比对，content-type 必须等于 eContentType
+- §10.2：`CertificateChoices`（certificate / `[0]` 扩展证书 / `[1]` v1 属性证书 / `[2]` v2 属性证书 / `[3]` other）、`RevocationInfoChoice`（crl / `[1]` other）
+- §11.1–§11.3：content-type、message-digest 必须存在、单值、不得重复；signing-time 单值且不得出现两次，1950–2049 必须用 UTCTime（50–99 → 19xx，00–49 → 20xx）
+
+### 我们的实现
+
+- 只验不签（`internal/cms`，2026-12）：`VerifyDetached(der, content, roots)` 验 detached 的 signed-data——eContent 必须缺席，所有签名者都必须验过并链到给定信任池（nil 信任池拒绝——`x509.VerifyOptions` 否则会退回系统根）；消息里的其余证书作为中间证书
+- 结构：§5.1 version 规则、两种 `SignerIdentifier`（匹配到两张不同证书即拒绝）、`CertificateChoices` 中非 X.509 证书的项跳过但计入 version 规则、其余元素类型拒绝；digestAlgorithms 仅供参考，各 SignerInfo 以自身 digestAlgorithm 为准
+- 属性：§11.1–§11.3 逐条执行；签名覆盖属性集合的 DER 编码且先验签后信属性——传输字节必须等于规范编码，乱序或非 DER 直接拒绝；证书链按已认证的 signing-time 对应的时刻验证（签名比证书活得久），无该属性时按当前时钟；`ExtKeyUsageAny`
+- 算法（`algorithms.go`）：RSA PKCS #1 v1.5（`rsaEncryption` 与 RFC 5754 的 `shaNNNWithRSAEncryption`）、RSASSA-PSS（RFC 4056：hashAlgorithm 即 digestAlgorithm、MGF1 同摘要、trailerField 1）、ECDSA（RFC 5753）、Ed25519 / Ed448（RFC 8419，纯模式无 context）、ML-DSA-44/65/87（RFC 9882 表 1 的摘要强度）、SLH-DSA 十二个参数集（RFC 9814 各配其摘要）——纯模式算法无属性时直接签内容本身，ML-DSA / SLH-DSA 此时按各自 RFC 忽略 digestAlgorithm；SHA-1、DSA、SHA-3 摘要、RSASSA-PSS 主题公钥按名拒绝
+- 只收 DER：不定长/非最短编码由解码器直接拒绝；解析按固定 Go 类型递归，嵌套深度由类型决定（`TestVerifyDetachedDeepNesting`）
+- 未实现（故标 ⚠️）：签名生成、enveloped / signed-and-enveloped / digested / encrypted 内容类型、带内 eContent（非 detached）、unsignedAttrs 语义（counterSignature 等）、CRL 吊销检查、属性证书作为链的一环、RSASSA-PSS 主题公钥的四项参数核对（RFC 4056 §3）
+
+---
+
 ## RFC 5702 — SHA-2 in DNSSEC  `[RFC 5702: Proposed Standard]`  ✅
 
 **SHA-256/SHA-512 的 DNSSEC 支持：算法 8（RSASHA256）/10（RSASHA512）、DS 摘要 2（SHA-256）/4（SHA-384）。**
@@ -1105,7 +1129,8 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 
 - 根信任锚静态加载（`named.root`/`root-anchors.xml`）✓；RFC 5011 自动化见 5011 条目（`dnssec/anchor_tracker.go`，2026-12 实现）
 - §2.1 锚条目校验（`dnssec/trust_anchor.go`）：每条锚必须同时带非零 KeyTag 与摘要——缺任一项即跳过并 Warn；XML KeyTag 须与重建的 DNSKEY 算得的 key tag 一致，摘要须与重建公钥的摘要一致，不支持的摘要类型跳过
-- §4 detached CMS 验签（`dnssec/cms_verify.go`，2026-12）：加载 root-anchors.xml 前必须先验随附的 root-anchors.p7s——`gmsm/pkcs7` 解析 SignedData、以导出 `Content` 字段供给 detached 内容、`VerifyWithChain` 对内嵌 ICANN Root CA（`icannRootCAPEM`，SHA-256 指纹 aee89906…d603d）做链验证；验签失败/p7s 不可得均 fail-closed 回退内嵌 KSK（不会服务未验证的锚）；真实 IANA 文件以 testdata 固定回归（`TestVerifyRootAnchorCMS*`，signer 证书 2029-03-13 到期需换 fixture）。p7s 在验签前仍是未认证输入，而 CMS 解析器的 BER→DER 按嵌套层级递归——深层嵌套是 fatal 栈溢出而非返回错误，pin 管不到——`cms_ber.go` 先迭代式扫描结构，嵌套超过 64 层（gmsm 自身的上限）即拒绝；gmsm pin 带上 `af57142`（v0.45.7+）后可删
+- §4 detached CMS 验签（`dnssec/cms_verify.go` + `internal/cms`，2026-12）：加载 root-anchors.xml 前必须先验随附的 root-anchors.p7s——自研的只验不签 CMS 验证器 `internal/cms.VerifyDetached`（RFC 5652，见该条目）以 XML 作为 detached 内容，对内嵌 ICANN Root CA（`icannRootCAPEM`，SHA-256 指纹 aee89906…d603d）做签名与链验证；验签失败/p7s 不可得均 fail-closed 回退内嵌 KSK（不会服务未验证的锚）；真实 IANA 文件以 testdata 固定回归（`TestVerifyRootAnchorCMS*`，signer 证书 2029-03-13 到期需换 fixture；`TestVerifyRootAnchorCMSAgreesWithGMSM` 逐字节翻转与 gmsm 交叉比对，`gmsm/pkcs7` 仅留在测试里）。p7s 在验签前仍是未认证输入——验证器只收 DER、按固定 Go 类型解析（递归深度由类型决定而非输入的嵌套深度，不定长编码由解码器直接拒绝），因此不再需要 BER 深度预扫描
+
 - 加载失败后重试（每个失败 streak 一次 Warn），不烧掉唯一一次机会
 
 ---

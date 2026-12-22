@@ -1,11 +1,10 @@
 package dnssec
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
-
-	"github.com/emmansun/gmsm/pkcs7"
-	"github.com/emmansun/gmsm/smx509"
+	"zjdns/internal/cms"
 )
 
 // icannRootCAPEM is the ICANN Root CA certificate (serial 1, valid
@@ -41,27 +40,28 @@ j/Br5BZw3X/zd325TvnswzMC1+ljLzHnQGGk
 // beside root-anchors.xml (RFC 7958 §4): the SignedData must carry the exact
 // XML bytes as its content and the signer must chain to the embedded ICANN
 // Root CA.  The CMS carries the signer certificate; only the root is pinned
-// here, so a signer rollover does not require a code change.
+// here, so a signer rollover does not require a code change.  The p7s is
+// untrusted input down to the last byte: DER-only parsing into fixed types
+// is what bounds what its bytes can make the verifier do before the
+// signature is checked.
 func verifyRootAnchorCMS(xml, p7s []byte) error {
-	// The p7s is untrusted until the signature below verifies, and the
-	// parser recurses per BER nesting level (fatal on overflow, before any
-	// check runs) — bound the depth first.
-	if err := checkBERDepth(p7s); err != nil {
-		return fmt.Errorf("root-anchors CMS rejected: %w", err)
-	}
-	signed, err := pkcs7.Parse(p7s)
+	// Detached signature (RFC 7958 §4): the XML travels beside the .p7s, so
+	// it is supplied to the verifier as the signed content.
+	roots, err := icannRootPool()
 	if err != nil {
-		return fmt.Errorf("parsing root-anchors CMS: %w", err)
+		return err
 	}
-	// Detached signature (RFC 7958 §4): the XML travels beside the .p7s,
-	// so the parsed SignedData has no embedded content — supply it.
-	signed.Content = xml
-	pool := smx509.NewCertPool()
-	if !pool.AppendCertsFromPEM([]byte(icannRootCAPEM)) {
-		return errors.New("embedded ICANN Root CA unparsable")
-	}
-	if err := signed.VerifyWithChain(pool); err != nil {
+	if err := cms.VerifyDetached(p7s, xml, roots); err != nil {
 		return fmt.Errorf("root-anchors CMS verification failed: %w", err)
 	}
 	return nil
+}
+
+// icannRootPool holds the single trust anchor of the root-anchors signature.
+func icannRootPool() (*x509.CertPool, error) {
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(icannRootCAPEM)) {
+		return nil, errors.New("embedded ICANN Root CA unparsable")
+	}
+	return pool, nil
 }

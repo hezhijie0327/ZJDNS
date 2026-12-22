@@ -12,8 +12,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+	"zjdns/internal/cms"
 
-	"github.com/emmansun/gmsm/pkcs7"
+	gmsmpkcs7 "github.com/emmansun/gmsm/pkcs7"
 	"github.com/emmansun/gmsm/smx509"
 )
 
@@ -85,17 +86,81 @@ func TestVerifyRootAnchorCMSUntrustedSigner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("creating CA cert: %v", err)
 	}
-	pool := smx509.NewCertPool()
+	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})) {
 		t.Fatal("test assumption broken: generated CA unparsable")
 	}
-
-	signed, err := pkcs7.Parse(p7s)
-	if err != nil {
-		t.Fatalf("parsing fixture CMS: %v", err)
-	}
-	signed.Content = xml
-	if err := signed.VerifyWithChain(pool); err == nil {
+	if err := cms.VerifyDetached(p7s, xml, pool); err == nil {
 		t.Fatal("signature chaining to an unrelated CA must not verify against the fixture")
+	}
+}
+
+// TestVerifyRootAnchorCMSAgreesWithGMSM cross-checks the verifier against the
+// implementation it replaced, over the live fixture and every single-byte
+// flip of it: whatever this verifier accepts, gmsm has to accept too.  The
+// reverse is not asserted — gmsm also takes BER and a wider algorithm set.
+//
+// One region is exempt from the cross-check, the message's copy of the trust
+// anchor: the chain is built on the embedded root, never on that copy, so a
+// corrupt copy cannot move the verdict — while gmsm's certificate parser
+// refuses it before a chain is ever looked at.  Two things are asserted
+// there directly instead: the signer's own certificate does not survive a
+// single flipped byte, and neither does any cut of the blob.
+func TestVerifyRootAnchorCMSAgreesWithGMSM(t *testing.T) {
+	xml, p7s := loadRootAnchorFixture(t)
+	roots, err := icannRootPool()
+	if err != nil {
+		t.Fatalf("ICANN root pool: %v", err)
+	}
+	gmsmRoots := smx509.NewCertPool()
+	if !gmsmRoots.AppendCertsFromPEM([]byte(icannRootCAPEM)) {
+		t.Fatal("test assumption broken: gmsm cannot read the embedded ICANN Root CA")
+	}
+	gmsmAccepts := func(blob []byte) bool {
+		signed, err := gmsmpkcs7.Parse(blob)
+		if err != nil {
+			return false
+		}
+		signed.Content = xml
+		return signed.VerifyWithChain(gmsmRoots) == nil
+	}
+	if !gmsmAccepts(p7s) {
+		t.Fatal("test assumption broken: gmsm no longer verifies the fixture")
+	}
+	parsed, err := gmsmpkcs7.Parse(p7s)
+	if err != nil {
+		t.Fatalf("parsing fixture with gmsm: %v", err)
+	}
+	signer := parsed.GetOnlySigner()
+	rootBlock, _ := pem.Decode([]byte(icannRootCAPEM))
+	if signer == nil || rootBlock == nil {
+		t.Fatal("test assumption broken: gmsm sees no single signer, or the embedded root is not PEM")
+	}
+	rootCopy := bytes.Index(p7s, rootBlock.Bytes)
+	signerCopy := bytes.Index(p7s, signer.Raw)
+	if rootCopy < 0 || signerCopy < 0 {
+		t.Fatal("test assumption broken: the fixture does not carry the root and signer certificates as is")
+	}
+	inRootCopy := func(i int) bool { return i >= rootCopy && i < rootCopy+len(rootBlock.Bytes) }
+	inSignerCopy := func(i int) bool { return i >= signerCopy && i < signerCopy+len(signer.Raw) }
+
+	mutated := make([]byte, len(p7s))
+	for i := range p7s {
+		copy(mutated, p7s)
+		mutated[i] ^= 0xff
+		accepted := cms.VerifyDetached(mutated, xml, roots) == nil
+		switch {
+		case inSignerCopy(i):
+			if accepted {
+				t.Fatalf("byte %d of the signer certificate flipped: verifier accepted", i)
+			}
+		case !inRootCopy(i) && accepted && !gmsmAccepts(mutated):
+			t.Fatalf("byte %d flipped: verifier accepted what gmsm rejects", i)
+		}
+	}
+	for i := range p7s {
+		if err := cms.VerifyDetached(p7s[:i], xml, roots); err == nil {
+			t.Fatalf("blob cut to %d bytes: verifier accepted", i)
+		}
 	}
 }

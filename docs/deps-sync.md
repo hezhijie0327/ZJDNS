@@ -56,8 +56,8 @@ go build ./... && go test ./... -short && golangci-lint run
 | github.com/pion/dtls/v4 | github.com/pion/dtls | DTLS 1.2+ client/server (v3 line frozen; switched to v4 in 2026-11: zero exported-surface breakage, SessionStore interface unchanged) |
 | gitlab.com/go-extension/tls | **Build-time patch**: `scripts/prepare-patches.{sh,ps1}` → `.patched/etls` (go.mod replace; patches in `third_party/patches/etls/`, see `third_party/patches/README.md`; dependency refresh goes through `scripts/update-deps.{sh,ps1}`) | eTLS (crypto/tls fork + KTLS) |
 | gitlab.com/go-extension/tlsfinger | gitlab.com/go-extension/tlsfinger | Browser ClientHello presets (`upstreams[].tls_fingerprint`: firefox/chrome/edge/safari) |
-| github.com/cloudflare/circl | github.com/cloudflare/circl | X-Wing PQ/T KEM (DNSCrypt) |
-| github.com/emmansun/gmsm | github.com/emmansun/gmsm | SM2/SM3/SM4/XTS (TLCP side, RFC 8998 suites, DNSSEC SM3 DS); `pkcs7` (IANA root-anchors CMS, RFC 7958 §4) |
+| github.com/cloudflare/circl | github.com/cloudflare/circl | X-Wing PQ/T KEM (DNSCrypt); Ed448 and SLH-DSA signatures (`internal/cms`, RFC 8419 / RFC 9814) |
+| github.com/emmansun/gmsm | github.com/emmansun/gmsm | SM2/SM3/SM4/XTS (TLCP side, RFC 8998 suites, DNSSEC SM3 DS); `pkcs7` is test-only — the byte-for-byte cross-check of `internal/cms` on the IANA root-anchors file (RFC 7958 §4) |
 | gitee.com/Trisia/gotlcp | **Build-time patch**: same flow → `.patched/gotlcp` (patches in `third_party/patches/gotlcp/`: DTLCP cookie ClientHello sent at once, close_notify before the socket close) | TLCP/DTLCP protocol stacks |
 | github.com/klauspost/compress | github.com/klauspost/compress | zstd (DNS wire compression) |
 
@@ -67,9 +67,7 @@ golang.org/x/{crypto,net,sync,sys} track tags; no update from the proxy's `go li
 
 Local workarounds for upstream defects — code that exists only until a pin carries the fix.  Check this table whenever the named dependency moves: a workaround kept past its fix is dead code with a test pinning it in place.
 
-| Workaround | Upstream fix | Remove when |
-|------|----------|---------|
-| `server/resolver/dnssec/cms_ber.go` (+ `cms_ber_test.go` and the `checkBERDepth` call in `cms_verify.go`): an iterative BER nesting bound in front of `pkcs7.Parse`, the parser's own recursion being unbounded — a deep blob is a fatal stack overflow, not an error | gmsm `af57142` "fix(pkcs7): limit BER nesting depth and prevent length overflow in ber2der" | the gmsm pin is **v0.45.7 or later**.  The fix sits on `develop`; the v0.45.6 tag is the main-side merge commit it does not descend from, so `git merge-base --is-ancestor af57142 <tag>` is the check — and a develop pseudo-version cannot be `go get` into the build either (it sorts *below* v0.45.6, MVS picks the tag back).  After the bump `go test ./server/resolver/dnssec/` must stay green on `TestVerifyRootAnchorCMS*` alone |
+None at present — the last entry, the BER nesting walk in front of `gmsm/pkcs7`, left with `cms_ber.go` when the DER-only `internal/cms` verifier took over the root-anchors path.
 
 ## Notes
 
