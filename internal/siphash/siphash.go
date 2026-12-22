@@ -6,12 +6,12 @@
 // overhead on the hot path.
 package siphash
 
-// Sum64 computes the SipHash-2-4 64-bit MAC of msg under the given 128-bit key.
-// A nil key returns 0 (a valid-looking MAC) — callers must always pass a
-// non-nil key; the nil guard exists for the cookie path's optional-key flow.
+// Sum64 computes the SipHash-2-4 64-bit MAC of msg under the given 128-bit
+// key.  A nil key panics: there is no keyless SipHash, and a constant output
+// would be a MAC anybody can forge.
 func Sum64(key *[16]byte, msg []byte) uint64 {
 	if key == nil {
-		return 0
+		panic("siphash: nil key")
 	}
 	k0 := uint64(key[0]) | uint64(key[1])<<8 | uint64(key[2])<<16 | uint64(key[3])<<24 |
 		uint64(key[4])<<32 | uint64(key[5])<<40 | uint64(key[6])<<48 | uint64(key[7])<<56
