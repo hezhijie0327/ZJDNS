@@ -630,9 +630,9 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 - 只验不签（`internal/cms`，2026-12）：`VerifyDetached(der, content, roots)` 验 detached 的 signed-data——eContent 必须缺席，所有签名者都必须验过并链到给定信任池（nil 信任池拒绝——`x509.VerifyOptions` 否则会退回系统根）；消息里的其余证书作为中间证书
 - 结构：§5.1 version 规则、两种 `SignerIdentifier`（匹配到两张不同证书即拒绝）、`CertificateChoices` 中非 X.509 证书的项跳过但计入 version 规则、其余元素类型拒绝；digestAlgorithms 仅供参考，各 SignerInfo 以自身 digestAlgorithm 为准
 - 属性：§11.1–§11.3 逐条执行；签名覆盖属性集合的 DER 编码且先验签后信属性——传输字节必须等于规范编码，乱序或非 DER 直接拒绝；证书链按已认证的 signing-time 对应的时刻验证（签名比证书活得久），无该属性时按当前时钟；`ExtKeyUsageAny`
-- 算法（`algorithms.go`）：RSA PKCS #1 v1.5（`rsaEncryption` 与 RFC 5754 的 `shaNNNWithRSAEncryption`）、RSASSA-PSS（RFC 4056：hashAlgorithm 即 digestAlgorithm、MGF1 同摘要、trailerField 1）、ECDSA（RFC 5753）、Ed25519 / Ed448（RFC 8419，纯模式无 context）、ML-DSA-44/65/87（RFC 9882 表 1 的摘要强度）、SLH-DSA 十二个参数集（RFC 9814 各配其摘要）——纯模式算法无属性时直接签内容本身，ML-DSA / SLH-DSA 此时按各自 RFC 忽略 digestAlgorithm；SHA-1、DSA、SHA-3 摘要、RSASSA-PSS 主题公钥按名拒绝
+- 算法（`algorithms.go`）：RSA PKCS #1 v1.5（`rsaEncryption` 与 RFC 5754 的 `shaNNNWithRSAEncryption`）、RSASSA-PSS（RFC 4056：hashAlgorithm 即 digestAlgorithm、MGF1 同摘要、trailerField 1；saltLength 按声明精确校验，0 即空盐；id-RSASSA-PSS 主题公钥做 §3 四项核对——同摘要、同 MGF1、签名盐长不短于密钥的、同 trailerField）、ECDSA（RFC 5753）、Ed25519 / Ed448（RFC 8419，纯模式无 context）、ML-DSA-44/65/87（RFC 9882 表 1 的摘要强度）、SLH-DSA 十二个参数集（RFC 9814 各配其摘要）——纯模式算法无属性时直接签内容本身，ML-DSA / SLH-DSA 此时按各自 RFC 忽略 digestAlgorithm；SHA-1、DSA、SHA-3 摘要按名拒绝
 - 只收 DER：不定长/非最短编码由解码器直接拒绝；解析按固定 Go 类型递归，嵌套深度由类型决定（`TestVerifyDetachedDeepNesting`）
-- 未实现（故标 ⚠️）：签名生成、enveloped / signed-and-enveloped / digested / encrypted 内容类型、带内 eContent（非 detached）、unsignedAttrs 语义（counterSignature 等）、CRL 吊销检查、属性证书作为链的一环、RSASSA-PSS 主题公钥的四项参数核对（RFC 4056 §3）
+- 未实现（故标 ⚠️）：签名生成、enveloped / signed-and-enveloped / digested / encrypted 内容类型、带内 eContent（非 detached）、unsignedAttrs 语义（counterSignature 等）、CRL 吊销检查、属性证书作为链的一环
 
 ---
 

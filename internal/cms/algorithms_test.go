@@ -6,7 +6,9 @@ import (
 	"crypto/rsa"
 	sha256sum "crypto/sha256"
 	"crypto/sha3"
+	"crypto/x509"
 	"encoding/asn1"
+	"math/big"
 	"slices"
 	"testing"
 	"time"
@@ -207,7 +209,7 @@ func TestVerifyDetachedAlgorithmRules(t *testing.T) {
 			m := p.valid(p.pss, true)
 			m.sis[0].sigAlg = pssAlg(pssMGF(digSHA256), pssSalt(32))
 			return m
-		}, "without a hashAlgorithm"},
+		}, "not the digestAlgorithm sha256"},
 		{"rsassa-pss hashing sha384", func(p *testPKI) *message {
 			m := p.valid(p.pss, true)
 			m.sis[0].sigAlg = pssAlg(pssHash(digSHA384), pssMGF(digSHA384), pssSalt(32))
@@ -222,7 +224,7 @@ func TestVerifyDetachedAlgorithmRules(t *testing.T) {
 			m := p.valid(p.pss, true)
 			m.sis[0].sigAlg = pssAlg(pssHash(digSHA256), pssSalt(32))
 			return m
-		}, "without a maskGenAlgorithm"},
+		}, "mgf1 must run over the digestAlgorithm sha256"},
 		{"rsassa-pss with another mask generation function", func(p *testPKI) *message {
 			m := p.valid(p.pss, true)
 			m.sis[0].sigAlg = pssAlg(pssHash(digSHA256), derTLV(0xA1, digSHA256.der()), pssSalt(32))
@@ -243,6 +245,51 @@ func TestVerifyDetachedAlgorithmRules(t *testing.T) {
 			m.sis[0].digestAlg = digShake256
 			return m
 		}, "rsassa-pss over shake256 is not supported"},
+		{"rsassa-pss with an empty salt", func(p *testPKI) *message {
+			m := p.valid(p.pss, true)
+			m.sis[0].sigAlg = pssAlg(pssHash(digSHA256), pssMGF(digSHA256), pssSalt(0))
+			m.sis[0].sign = func(msg []byte) []byte { return pssSignEmptySalt(p.leafKey, msg) }
+			return m
+		}, ""},
+		{"rsassa-pss declaring an empty salt over a salted signature", func(p *testPKI) *message {
+			m := p.valid(p.pss, true)
+			m.sis[0].sigAlg = pssAlg(pssHash(digSHA256), pssMGF(digSHA256), pssSalt(0))
+			return m
+		}, "verifying the signature"},
+
+		// An id-RSASSA-PSS subject public key (RFC 4056 §2.1, §3).
+		{"an rsassa-pss key with matching parameters", func(p *testPKI) *message {
+			return p.valid(p.pssKeySigner(pssAlg(pssHash(digSHA256), pssMGF(digSHA256), pssSalt(20)).params), true)
+		}, ""},
+		{"an rsassa-pss key without parameters", func(p *testPKI) *message {
+			return p.valid(p.pssKeySigner(nil), true)
+		}, ""},
+		{"an rsassa-pss key under a pkcs#1 v1.5 signature", func(p *testPKI) *message {
+			m := p.valid(p.pssKeySigner(pssAlg(pssHash(digSHA256), pssMGF(digSHA256), pssSalt(20)).params), true)
+			m.sis[0].sigAlg, m.sis[0].sign = algRSAEnc, pkcs1Sign(p.leafKey)
+			return m
+		}, ""},
+		{"an rsassa-pss key hashing sha384", func(p *testPKI) *message {
+			return p.valid(p.pssKeySigner(pssAlg(pssHash(digSHA384), pssMGF(digSHA384), pssSalt(20)).params), true)
+		}, "hashAlgorithm is not the signer key's"},
+		{"an rsassa-pss key with mgf1 over sha384", func(p *testPKI) *message {
+			return p.valid(p.pssKeySigner(pssAlg(pssHash(digSHA256), pssMGF(digSHA384), pssSalt(20)).params), true)
+		}, "maskGenAlgorithm is not the signer key's"},
+		{"a signature salt shorter than the key's", func(p *testPKI) *message {
+			return p.valid(p.pssKeySigner(pssAlg(pssHash(digSHA256), pssMGF(digSHA256), pssSalt(33)).params), true)
+		}, "saltLength is shorter than the signer key's"},
+		{"an rsassa-pss key with trailerField 2", func(p *testPKI) *message {
+			return p.valid(p.pssKeySigner(pssAlg(pssHash(digSHA256), pssMGF(digSHA256), pssSalt(20), pssTrailer(2)).params), true)
+		}, "trailerField is not the signer key's"},
+		{"an rsassa-pss key with parameters that are not RSASSA-PSS-params", func(p *testPKI) *message {
+			return p.valid(p.pssKeySigner(derOf(1)), true)
+		}, "the signer's rsassa-pss key"},
+		{"rsassa-pss under an id-Ed25519 key", func(p *testPKI) *message {
+			return p.signed(p.ed25519, sha256, digSHA256, pssAlg(pssHash(digSHA256), pssMGF(digSHA256), pssSalt(32)))
+		}, "not of the signature algorithm's type"},
+		{"rsassa-pss under an id-Ed448 key", func(p *testPKI) *message {
+			return p.signed(p.ed448, sha256, digSHA256, pssAlg(pssHash(digSHA256), pssMGF(digSHA256), pssSalt(32)))
+		}, "not of the signature algorithm's type"},
 	})
 }
 
@@ -252,6 +299,47 @@ func pssSignWith(key *rsa.PrivateKey, salt int) func([]byte) []byte {
 		sum := sha256sum.Sum256(message)
 		return must(rsa.SignPSS(rand.Reader, key, crypto.SHA256, sum[:],
 			&rsa.PSSOptions{SaltLength: salt, Hash: crypto.SHA256}))
+	}
+}
+
+// pssSignEmptySalt is RSASSA-PSS over the SHA-256 of message with a salt of
+// exactly no bytes.  rsa.SignPSS cannot produce one — it reads a salt
+// length of 0 as "as long as fits" — so the encoded message is built by
+// hand (RFC 8017 §9.1.1) and the private operation is applied to it.
+func pssSignEmptySalt(key *rsa.PrivateKey, message []byte) []byte {
+	sum := sha256sum.Sum256(message)
+	emBits := key.N.BitLen() - 1
+	emLen := (emBits + 7) / 8
+	h := crypto.SHA256.New()
+	_, _ = h.Write(make([]byte, 8)) // M' = 0x00×8 ‖ mHash ‖ salt
+	_, _ = h.Write(sum[:])
+	digest := h.Sum(nil)
+	db := make([]byte, emLen-len(digest)-1) // PS ‖ 0x01 ‖ (no salt)
+	db[len(db)-1] = 0x01
+	mask := mgf1(digest, len(db), crypto.SHA256)
+	for i := range db {
+		db[i] ^= mask[i]
+	}
+	db[0] &= byte(0xff) >> (8*emLen - emBits)
+	sig := new(big.Int).SetBytes(slices.Concat(db, digest, []byte{0xbc}))
+	sig.Exp(sig, key.D, key.N)
+	return sig.FillBytes(make([]byte, emLen))
+}
+
+// pssKeySigner is an RSASSA-PSS signer whose certificate carries an
+// id-RSASSA-PSS key — the RSA leaf key under the given RSASSA-PSS-params,
+// nil for none — and whose signature is p.valid's, salt 32.
+func (p *testPKI) pssKeySigner(keyParams []byte) *testSigner {
+	pkcs1 := x509.MarshalPKCS1PublicKey(&p.leafKey.PublicKey)
+	spkiDER := derTLV(0x30,
+		derTLV(0x30, derOf(oidRSASSAPSS), keyParams),
+		derTLV(0x03, append([]byte{0x00}, pkcs1...)))
+	leafDER := issue(p.root, p.rootKey, spkiDER, 90, "ZJDNS CMS Test rsassa-pss key",
+		[2]time.Time{leafValid, leafExpires}, nil, false)
+	return &testSigner{
+		name: "rsassa-pss key", leaf: must(x509.ParseCertificate(leafDER)), leafDER: leafDER,
+		sigAlg:  pssAlg(pssHash(digSHA256), pssMGF(digSHA256), pssSalt(32)),
+		digAlgs: [2]testAlg{digSHA256, digSHA256}, digest: sha256, sign: pssSignWith(p.leafKey, 32),
 	}
 }
 

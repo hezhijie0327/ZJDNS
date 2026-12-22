@@ -23,9 +23,9 @@ import (
 // #1 v1.5 (RFC 3370 §3.2, RFC 5754 §3.2), RSASSA-PSS (RFC 4056), ECDSA
 // (RFC 5753 §2.1.1), Ed25519 (RFC 8419) and ML-DSA (RFC 9882) on the
 // standard library; Ed448 (RFC 8419) and SLH-DSA (RFC 9814) on circl.
-// Anything else — SHA-1, DSA, the SHA-3 digests, an RSASSA-PSS subject
-// public key — is refused by name: RFC 5652 §5.1 asks for graceful handling
-// of unimplemented algorithms, and a guess is not that.
+// Anything else — SHA-1, DSA, the SHA-3 digests — is refused by name: RFC
+// 5652 §5.1 asks for graceful handling of unimplemented algorithms, and a
+// guess is not that.
 
 // digestKind is a CMS message digest algorithm.
 type digestKind uint8
@@ -415,15 +415,28 @@ func (s *signatureScheme) bind(digestAlgorithm *pkix.AlgorithmIdentifier, signed
 func (s *signatureScheme) verify(signer *x509.Certificate, message, signature []byte) error {
 	switch s.kind {
 	case rsaPKCS1v15, rsaPSS:
-		pub, ok := signer.PublicKey.(*rsa.PublicKey)
-		if !ok {
-			return errWrongKeyType
+		pub, keyPSS, err := rsaKey(signer)
+		if err != nil {
+			return err
 		}
 		h, _ := s.digest.hash()
-		if s.kind == rsaPSS {
-			return rsa.VerifyPSS(pub, h, s.digest.sum(message), signature, &rsa.PSSOptions{SaltLength: s.salt})
+		if s.kind == rsaPKCS1v15 {
+			return rsa.VerifyPKCS1v15(pub, h, s.digest.sum(message), signature)
 		}
-		return rsa.VerifyPKCS1v15(pub, h, s.digest.sum(message), signature)
+		if keyPSS != nil {
+			if err := s.pss.matchesKey(keyPSS); err != nil {
+				return err
+			}
+		}
+		if err := rsa.VerifyPSS(pub, h, s.digest.sum(message), signature, &rsa.PSSOptions{SaltLength: s.salt}); err != nil {
+			return err
+		}
+		// rsa.VerifyPSS reads a salt length of 0 as "any"; the parameters say
+		// empty, so empty it has to be (RFC 8017 §8.1.2).
+		if s.salt == 0 && !hasNoSalt(pub, h, signature) {
+			return rsa.ErrVerification
+		}
+		return nil
 	case ecdsaSig:
 		pub, ok := signer.PublicKey.(*ecdsa.PublicKey)
 		if !ok {
