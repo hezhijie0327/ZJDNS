@@ -224,7 +224,7 @@ pwsh scripts/install-hook.ps1                  # Windows
 
 Module path: `zjdns` (Go 1.27.5, pure Go — `CGO_ENABLED=0` compatible).
 
-Key dependencies: `codeberg.org/miekg/dns` (DNS), `github.com/quic-go/quic-go` (QUIC/DoQ/DoH3), `gitlab.com/go-extension/http` (eHTTP — net/http with native eTLS for DoH), `gitlab.com/go-extension/tls` (eTLS — crypto/tls fork with KTLS; build-time patched), `github.com/pion/dtls/v4` (DTLS 1.2+), `github.com/cloudflare/circl` (X-Wing PQ/T KEM for DNSCrypt, HPKE for ODoH), `gitee.com/Trisia/gotlcp` (TLCP + DTLCP — SM2/SM3/SM4, pure Go; build-time patched), `github.com/smallstep/pkcs7` (CMS SignedData verification — IANA root-anchors detached signature, RFC 7958 §4), `golang.org/x/net/idna` (A-label conversion for IDN stamp hostnames).
+Key dependencies: `codeberg.org/miekg/dns` (DNS), `github.com/quic-go/quic-go` (QUIC/DoQ/DoH3), `gitlab.com/go-extension/tls` (eTLS — crypto/tls fork with KTLS; build-time patched), `github.com/pion/dtls/v4` (DTLS 1.2+), `github.com/cloudflare/circl` (X-Wing PQ/T KEM for DNSCrypt, HPKE for ODoH), `gitee.com/Trisia/gotlcp` (TLCP + DTLCP — SM2/SM3/SM4, pure Go; build-time patched), `github.com/smallstep/pkcs7` (CMS SignedData verification — IANA root-anchors detached signature, RFC 7958 §4), `golang.org/x/net/idna` (A-label conversion for IDN stamp hostnames).
 
 ## Version Bumping
 

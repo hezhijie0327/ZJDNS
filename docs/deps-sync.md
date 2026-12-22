@@ -14,13 +14,12 @@ decisions by impact.
 # 1. Check latest versions via the proxy (reference only; goproxy.io 502s on gitee modules, proxy.golang.org may be unreachable)
 go list -m -u codeberg.org/miekg/dns github.com/quic-go/quic-go ...  # all direct dependencies
 
-# 2. Clone the 9 direct-dependency repos in parallel (replace <pin> with the commit/tag from go.mod)
+# 2. Clone the 8 direct-dependency repos in parallel (replace <pin> with the commit/tag from go.mod)
 mkdir -p /tmp/dep-review && cd /tmp/dep-review
 (git clone https://codeberg.org/miekg/dns dns &)           # or git fetch an existing clone
 (git clone https://github.com/quic-go/quic-go &)
 (git clone https://github.com/pion/dtls dtls &)            # master is v4
 (git clone https://gitlab.com/go-extension/tls etls &)
-(git clone https://gitlab.com/go-extension/http ehttp &)
 (git clone https://github.com/cloudflare/circl &)
 (git clone https://gitee.com/Trisia/gotlcp &)
 (git clone https://github.com/emmansun/gmsm &)
@@ -55,7 +54,6 @@ go build ./... && go test ./... -short && golangci-lint run
 | github.com/quic-go/quic-go | github.com/quic-go/quic-go | QUIC/DoQ/DoH3 |
 | github.com/pion/dtls/v4 | github.com/pion/dtls | DTLS 1.2+ client/server (v3 line frozen; switched to v4 in 2026-11: zero exported-surface breakage, SessionStore interface unchanged) |
 | gitlab.com/go-extension/tls | **Build-time patch**: `scripts/prepare-patches.{sh,ps1}` → `.patched/etls` (go.mod replace; patches in `third_party/patches/etls/`, see `third_party/patches/README.md`; dependency refresh goes through `scripts/update-deps.{sh,ps1}`) | eTLS (crypto/tls fork + KTLS) |
-| gitlab.com/go-extension/http | gitlab.com/go-extension/http | eHTTP (net/http + native eTLS) |
 | github.com/cloudflare/circl | github.com/cloudflare/circl | X-Wing PQ/T KEM (DNSCrypt) |
 | github.com/emmansun/gmsm | github.com/emmansun/gmsm | SM2/SM3/SM4/XTS (TLCP side + DNSSEC SM3 DS) |
 | gitee.com/Trisia/gotlcp | **Build-time patch**: same flow → `.patched/gotlcp` (patches in `third_party/patches/gotlcp/`: DTLCP cookie ClientHello sent at once, close_notify before the socket close) | TLCP/DTLCP protocol stacks |
@@ -78,7 +76,7 @@ golang.org/x/{crypto,net,sync,sys} track tags; no update from the proxy's `go li
         "$(go env GOMODCACHE)/<mod>@<new>"           # source diff between two versions; see changes without git
   ```
 - Proxy 502s / timeouts do not affect the conclusion — the step-2 git comparison is the basis.
-- Codeberg clones slowly (~10 minutes for a full clone); do the other 8 repos first. Codeberg also has a Gitea API for quickly pulling the week's commits:
+- Codeberg clones slowly (~10 minutes for a full clone); do the other 7 repos first. Codeberg also has a Gitea API for quickly pulling the week's commits:
   `https://codeberg.org/api/v1/repos/miekg/dns/commits?since=<ISO8601>&limit=50`
 - If upstream breaks the API after a pin bump, land the adaptation code in the same commit as the pin bump for easy tracing.
 
