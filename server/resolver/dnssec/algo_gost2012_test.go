@@ -122,7 +122,7 @@ func gost2012SignRRset(t *testing.T, prv []byte, key *dns.DNSKEY, rrset []dns.RR
 		SignerName:  key.Header().Name,
 		Signature:   base64.StdEncoding.EncodeToString(make([]byte, gost2012SignatureLen)),
 	}
-	rrsig.Signature = base64.StdEncoding.EncodeToString(gost2012Sign(t, prv, sm2CaptureSignedData(t, rrsig, key, rrset)))
+	rrsig.Signature = base64.StdEncoding.EncodeToString(gost2012Sign(t, prv, captureSignedData(t, rrsig, key, rrset)))
 	return rrsig
 }
 
@@ -206,7 +206,7 @@ func TestGOST2012SignerMatchesRFC9558Example(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest := gost2012Digest(sm2CaptureSignedData(t, rrsig, zsk, rrset))
+	digest := gost2012Digest(captureSignedData(t, rrsig, zsk, rrset))
 	sig := gost3410sign.SignDigest(gost2012Curve, prv, digest, nonce)
 	if sig == nil {
 		t.Fatal("signer rejected the RFC 9558 nonce")
@@ -281,7 +281,7 @@ func TestVerifyRRsetGOST2012Roundtrip(t *testing.T) {
 func TestVerifyGOST2012ShapeGuards(t *testing.T) {
 	zsk := rfc9558DNSKEY(dns.FlagZONE, rfc9558ZSKPublicKey)
 	rrset, rrsig := rfc9558MXRRset()
-	message := sm2CaptureSignedData(t, rrsig, zsk, rrset)
+	message := captureSignedData(t, rrsig, zsk, rrset)
 	sig, err := base64.StdEncoding.DecodeString(rrsig.Signature)
 	if err != nil {
 		t.Fatal(err)

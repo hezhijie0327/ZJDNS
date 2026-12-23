@@ -129,3 +129,181 @@ func TestMatchesNSEC3NXDOMAIN_CompactNXNAME(t *testing.T) {
 		t.Fatal("an NSEC3 without the NXNAME bit must not prove NXDOMAIN")
 	}
 }
+
+func TestHasOptOutInProof(t *testing.T) {
+	noOptOut := []*dns.NSEC3{
+		{Hdr: dns.Header{Name: "abc.com.", Class: dns.ClassINET, TTL: 300}, Hash: dns.SHA1, Flags: 0},
+	}
+	if hasOptOutInProof(noOptOut) {
+		t.Fatal("no Opt-Out: should return false")
+	}
+	withOptOut := []*dns.NSEC3{
+		{Hdr: dns.Header{Name: "abc.com.", Class: dns.ClassINET, TTL: 300}, Hash: dns.SHA1, Flags: 1},
+	}
+	if !hasOptOutInProof(withOptOut) {
+		t.Fatal("Opt-Out flag set: should return true")
+	}
+}
+
+func TestNsec3HashLabel(t *testing.T) {
+	if got := nsec3HashLabel("ABCDEF.example.com."); got != "abcdef" {
+		t.Errorf("full owner: got %q, want %q", got, "abcdef")
+	}
+	if got := nsec3HashLabel("ABCDEF"); got != "abcdef" {
+		t.Errorf("bare hash: got %q, want %q", got, "abcdef")
+	}
+	if got := nsec3HashLabel("HASH.sub.example.com."); got != "hash" {
+		t.Errorf("multi-label: got %q, want %q", got, "hash")
+	}
+}
+
+func TestMatchNSEC3(t *testing.T) {
+	nsec3 := &dns.NSEC3{
+		Hdr:  dns.Header{Name: "abcd.example.com.", Class: dns.ClassINET, TTL: 300},
+		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: "eeee", TypeBitMap: []uint16{dns.TypeA},
+	}
+	verified := []*dns.NSEC3{nsec3}
+
+	if matchNSEC3(verified, "ABCD") == nil {
+		t.Error("case-insensitive match should find ABCD in abcd owner")
+	}
+	if matchNSEC3(verified, "XXXX") != nil {
+		t.Error("non-matching hash should return nil")
+	}
+}
+
+func TestHasNSEC3Covering(t *testing.T) {
+	// Interval (aaaa, zzzz) covers bbbb but not 0000
+	nsec3 := &dns.NSEC3{
+		Hdr:  dns.Header{Name: "aaaa.example.com.", Class: dns.ClassINET, TTL: 300},
+		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: "zzzz", TypeBitMap: []uint16{},
+	}
+	verified := []*dns.NSEC3{nsec3}
+
+	if !hasNSEC3Covering(verified, "BBBB") {
+		t.Error("bbbb should be inside (aaaa, zzzz)")
+	}
+	if hasNSEC3Covering(verified, "0000") {
+		t.Error("0000 should be outside (aaaa, zzzz)")
+	}
+	// Equal to owner: not covered (strict inequality).
+	if hasNSEC3Covering(verified, "AAAA") {
+		t.Error("aaaa should not be covered (equal to owner)")
+	}
+}
+
+func TestNsec3ParamsConsistent(t *testing.T) {
+	same := []*dns.NSEC3{
+		{Hash: dns.SHA1, Iterations: 5, Salt: "AB"},
+		{Hash: dns.SHA1, Iterations: 5, Salt: "AB"},
+	}
+	if !nsec3ParamsConsistent(same) {
+		t.Error("identical params should be consistent")
+	}
+
+	diffIter := []*dns.NSEC3{
+		{Hash: dns.SHA1, Iterations: 5, Salt: "AB"},
+		{Hash: dns.SHA1, Iterations: 10, Salt: "AB"},
+	}
+	if nsec3ParamsConsistent(diffIter) {
+		t.Error("different iterations should be inconsistent")
+	}
+
+	diffSalt := []*dns.NSEC3{
+		{Hash: dns.SHA1, Iterations: 5, Salt: "AB"},
+		{Hash: dns.SHA1, Iterations: 5, Salt: "CD"},
+	}
+	if nsec3ParamsConsistent(diffSalt) {
+		t.Error("different salt should be inconsistent")
+	}
+}
+
+func TestStripLeftmostLabel(t *testing.T) {
+	if got := stripLeftmostLabel("a.b.example.com."); got != "b.example.com." {
+		t.Errorf("got %q, want %q", got, "b.example.com.")
+	}
+	if got := stripLeftmostLabel("example.com."); got != "com." {
+		t.Errorf("got %q, want %q", got, "com.")
+	}
+	if got := stripLeftmostLabel("com."); got != "" {
+		t.Errorf("single label: got %q, want empty", got)
+	}
+	if got := stripLeftmostLabel(""); got != "" {
+		t.Errorf("empty: got %q, want empty", got)
+	}
+}
+
+func TestFindClosestEncloser_Valid(t *testing.T) {
+	// QNAME = a.b.g.example.com.
+	// CE should be g.example.com. (closest existing ancestor)
+	// Need NSEC3s covering H(a.b.g.example.com.) and H(b.g.example.com.)
+	// and matching H(g.example.com.).
+	zone := "example.com."
+	ceName := "g.example.com."
+	midName := "b.g.example.com."
+	qname := "a.b.g.example.com."
+
+	hCE := nsec3HashName(ceName, dns.SHA1, 0, "")
+	hMid := nsec3HashName(midName, dns.SHA1, 0, "")
+	hQname := nsec3HashName(qname, dns.SHA1, 0, "")
+
+	// Universal cover: (000...0, VVV...V) covers every real hash.
+	lowHash := strings.Repeat("0", 32)
+	highHash := strings.Repeat("V", 32)
+	universalCover := &dns.NSEC3{
+		Hdr:  dns.Header{Name: lowHash + "." + zone, Class: dns.ClassINET, TTL: 300},
+		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: highHash, TypeBitMap: []uint16{},
+	}
+	// CE match: owner hash label equals H(ceName).
+	ceMatch := &dns.NSEC3{
+		Hdr:  dns.Header{Name: hCE + "." + zone, Class: dns.ClassINET, TTL: 300},
+		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: hCE, TypeBitMap: []uint16{dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC3},
+	}
+
+	verified := []*dns.NSEC3{universalCover, ceMatch}
+	ce, ok := findClosestEncloser(verified, qname, dns.SHA1, 0, "")
+	if !ok {
+		t.Fatal("should find closest encloser")
+	}
+	if ce != ceName {
+		t.Errorf("CE = %q, want %q", ce, ceName)
+	}
+	// Verify internal steps: hQname covered by universalCover, hMid covered by universalCover.
+	_ = hQname
+	_ = hMid
+}
+
+func TestFindClosestEncloser_BogusMatchWithoutCover(t *testing.T) {
+	// If H(qname) matches directly without a prior cover, the proof is bogus
+	// (attacker could have stripped the next-closer proof).
+	zone := "example.com."
+	qname := "a.example.com."
+	hQname := nsec3HashName(qname, dns.SHA1, 0, "")
+
+	directMatch := &dns.NSEC3{
+		Hdr:  dns.Header{Name: hQname + "." + zone, Class: dns.ClassINET, TTL: 300},
+		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: hQname, TypeBitMap: []uint16{dns.TypeA},
+	}
+	verified := []*dns.NSEC3{directMatch}
+	_, ok := findClosestEncloser(verified, qname, dns.SHA1, 0, "")
+	if ok {
+		t.Error("match without prior cover should be bogus")
+	}
+}
+
+func TestFindClosestEncloser_NoCE(t *testing.T) {
+	// No NSEC3 matches any ancestor → fail.
+	zone := "example.com."
+	qname := "deep.sub.example.com."
+	lowHash := strings.Repeat("0", 32)
+	highHash := strings.Repeat("V", 32)
+	cover := &dns.NSEC3{
+		Hdr:  dns.Header{Name: lowHash + "." + zone, Class: dns.ClassINET, TTL: 300},
+		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: highHash, TypeBitMap: []uint16{},
+	}
+	verified := []*dns.NSEC3{cover}
+	_, ok := findClosestEncloser(verified, qname, dns.SHA1, 0, "")
+	if ok {
+		t.Error("no CE match should fail")
+	}
+}

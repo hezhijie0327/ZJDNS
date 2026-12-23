@@ -117,7 +117,7 @@ func TestVerifyRRsetED448Roundtrip(t *testing.T) {
 		Signature:   base64.StdEncoding.EncodeToString(make([]byte, ed448SignatureLen)),
 	}
 
-	message := ed448CaptureSignedData(t, rrsig, dnskey, rrset)
+	message := captureSignedData(t, rrsig, dnskey, rrset)
 	rrsig.Signature = base64.StdEncoding.EncodeToString(ed448.Sign(priv, message, ""))
 	if err := cv.VerifyRRset(rrset, rrsig, dnskey); err != nil {
 		t.Fatalf("valid Ed448 RRSIG rejected: %v", err)
@@ -141,19 +141,4 @@ func TestVerifyRRsetED448Roundtrip(t *testing.T) {
 	if err := cv.VerifyRRset(rrset, rrsig, dnskey); !errors.Is(err, ErrBogusSignature) {
 		t.Fatalf("tampered Ed448 RRSIG: want ErrBogusSignature, got %v", err)
 	}
-}
-
-// ed448CaptureSignedData records the exact RFC 4034 §3.1.8.1 signed data
-// miekg hands to the VerifyFunc (same technique as sm2sm3_test.go).
-func ed448CaptureSignedData(t *testing.T, rrsig *dns.RRSIG, dnskey *dns.DNSKEY, rrset []dns.RR) []byte {
-	t.Helper()
-	var captured []byte
-	_ = rrsig.Verify(dnskey, rrset, &dns.SignOption{VerifyFunc: func(_ *dns.DNSKEY, message, _ []byte) bool {
-		captured = append([]byte(nil), message...)
-		return false
-	}})
-	if captured == nil {
-		t.Fatal("VerifyFunc not invoked — signed data not captured")
-	}
-	return captured
 }

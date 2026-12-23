@@ -2,17 +2,11 @@ package dnssec
 
 import (
 	"context"
-	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"errors"
-	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 	"zjdns/config"
@@ -20,183 +14,6 @@ import (
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
 )
-
-type chainTestZone struct {
-	name    string
-	ksk     *dns.DNSKEY
-	kskPriv crypto.Signer
-	zsk     *dns.DNSKEY
-	zskPriv crypto.Signer
-}
-
-type chainTestEnv struct {
-	cv       *CryptoValidator
-	root     *chainTestZone
-	child    *chainTestZone
-	other    *chainTestZone
-	answers  map[rrsetKey][]dns.RR
-	auth     map[rrsetKey][]dns.RR
-	lookups  atomic.Int32 // the signer path looks DS and DNSKEY up concurrently
-	noDSAuth map[string][]dns.RR
-}
-
-func newTestZone(t *testing.T, name string) *chainTestZone {
-	t.Helper()
-	name = dnsutil.Canonical(dnsutil.Fqdn(name))
-	ksk, kskPriv := genTestKey(name, dns.FlagSEP|dns.FlagZONE)
-	zsk, zskPriv := genTestKey(name, dns.FlagZONE)
-	return &chainTestZone{name: name, ksk: ksk, kskPriv: kskPriv, zsk: zsk, zskPriv: zskPriv}
-}
-
-func (z *chainTestZone) sign(t *testing.T, rrset []dns.RR, useKSK bool, labelsOverride ...uint8) *dns.RRSIG {
-	t.Helper()
-	signer := z.zskPriv
-	keyTag := z.zsk.KeyTag()
-	alg := z.zsk.Algorithm
-	if useKSK {
-		signer = z.kskPriv
-		keyTag = z.ksk.KeyTag()
-		alg = z.ksk.Algorithm
-	}
-	lbl := uint8(countLabels(rrset[0].Header().Name)) //nolint:gosec // G115: DNS label count fits in uint8
-	if len(labelsOverride) > 0 {
-		lbl = labelsOverride[0]
-	}
-	now := uint32(time.Now().Unix()) //nolint:gosec // G115: DNSSEC timestamp
-	sig := &dns.RRSIG{
-		Hdr:         dns.Header{Name: rrset[0].Header().Name, Class: dns.ClassINET, TTL: rrset[0].Header().TTL},
-		TypeCovered: dns.RRToType(rrset[0]),
-		Algorithm:   alg,
-		Labels:      lbl,
-		OrigTTL:     rrset[0].Header().TTL,
-		Expiration:  now + 3600,
-		Inception:   now - 3600,
-		KeyTag:      keyTag,
-		SignerName:  z.name,
-	}
-	if err := sig.Sign(signer, rrset, &dns.SignOption{}); err != nil {
-		t.Fatalf("sign %s/%s: %v", rrset[0].Header().Name, dns.TypeToString[sig.TypeCovered], err)
-	}
-	return sig
-}
-
-func (z *chainTestZone) dnskeyAnswer(t *testing.T) []dns.RR {
-	t.Helper()
-	rrset := []dns.RR{z.ksk, z.zsk}
-	return append(rrset, z.sign(t, rrset, true))
-}
-
-func (z *chainTestZone) dsFor(t *testing.T, child *chainTestZone) []dns.RR {
-	t.Helper()
-	ds := child.ksk.ToDS(dns.SHA256)
-	if ds == nil {
-		t.Fatalf("ToDS failed for %s", child.name)
-	}
-	ds.Hdr.TTL = 3600
-	rrset := []dns.RR{ds}
-	return append(rrset, z.sign(t, rrset, false))
-}
-
-func (z *chainTestZone) signedA(t *testing.T, owner, ip string, labelsOverride ...uint8) []dns.RR {
-	t.Helper()
-	a := &dns.A{
-		Hdr:  dns.Header{Name: dnsutil.Canonical(dnsutil.Fqdn(owner)), Class: dns.ClassINET, TTL: 300},
-		Addr: netip.MustParseAddr(ip),
-	}
-	return []dns.RR{a, z.sign(t, []dns.RR{a}, false, labelsOverride...)}
-}
-
-func (z *chainTestZone) signedWildcardA(t *testing.T, wildcardOwner, expandedOwner, ip string) []dns.RR {
-	t.Helper()
-	wc := &dns.A{
-		Hdr:  dns.Header{Name: dnsutil.Canonical(dnsutil.Fqdn(wildcardOwner)), Class: dns.ClassINET, TTL: 300},
-		Addr: netip.MustParseAddr(ip),
-	}
-	// Sign the wildcard RRset literally (*.zone.), which sets sig.Labels to the
-	// wildcard's non-asterisk label count; then expand both RR and RRSIG owner
-	// names to expandedOwner as an authoritative server does (RFC 4035 §5.3.4).
-	sig := z.sign(t, []dns.RR{wc}, false)
-	expanded := dnsutil.Canonical(dnsutil.Fqdn(expandedOwner))
-	wc.Hdr.Name = expanded
-	sig.Hdr.Name = expanded
-	return []dns.RR{wc, sig}
-}
-
-func (z *chainTestZone) signedNSEC(t *testing.T, owner, next string, types ...uint16) []dns.RR {
-	t.Helper()
-	n := &dns.NSEC{
-		Hdr:        dns.Header{Name: dnsutil.Canonical(dnsutil.Fqdn(owner)), Class: dns.ClassINET, TTL: 300},
-		NextDomain: dnsutil.Canonical(dnsutil.Fqdn(next)),
-		TypeBitMap: types,
-	}
-	return []dns.RR{n, z.sign(t, []dns.RR{n}, false)}
-}
-
-func (z *chainTestZone) signedNSEC3(t *testing.T, ownerName, nextHash string, flags uint8, types ...uint16) []dns.RR {
-	t.Helper()
-	h := strings.ToLower(dnsutil.NSEC3Name(dnsutil.Canonical(dnsutil.Fqdn(ownerName)), "", 0))
-	n := &dns.NSEC3{
-		Hdr:        dns.Header{Name: h + "." + z.name, Class: dns.ClassINET, TTL: 300},
-		Hash:       dns.SHA1,
-		Flags:      flags,
-		Iterations: 0,
-		Salt:       "",
-		NextDomain: strings.ToLower(nextHash),
-		TypeBitMap: types,
-	}
-	return []dns.RR{n, z.sign(t, []dns.RR{n}, false)}
-}
-
-func newChainTestEnv(t *testing.T) *chainTestEnv {
-	t.Helper()
-	root := newTestZone(t, ".")
-	child := newTestZone(t, "child.")
-	other := newTestZone(t, "other.")
-
-	cv := NewCryptoValidator(nil)
-	cv.SetRootKeys([]*dns.DNSKEY{root.ksk})
-
-	env := &chainTestEnv{
-		cv:       cv,
-		root:     root,
-		child:    child,
-		other:    other,
-		answers:  make(map[rrsetKey][]dns.RR),
-		auth:     make(map[rrsetKey][]dns.RR),
-		noDSAuth: make(map[string][]dns.RR),
-	}
-	env.answers[rrsetKey{".", dns.TypeDNSKEY}] = root.dnskeyAnswer(t)
-	env.answers[rrsetKey{"child.", dns.TypeDS}] = root.dsFor(t, child)
-	env.answers[rrsetKey{"child.", dns.TypeDNSKEY}] = child.dnskeyAnswer(t)
-	env.answers[rrsetKey{"other.", dns.TypeDS}] = root.dsFor(t, other)
-	env.answers[rrsetKey{"other.", dns.TypeDNSKEY}] = other.dnskeyAnswer(t)
-	env.auth[rrsetKey{"unsigned.", dns.TypeDS}] = root.signedNSEC(t, "unsigned.", "zzz.", dns.TypeNS, dns.TypeRRSIG, dns.TypeNSEC)
-	return env
-}
-
-func (e *chainTestEnv) lookup(ctx context.Context, name string, qtype uint16) (*dns.Msg, error) {
-	e.lookups.Add(1)
-	key := rrsetKey{dnsutil.Canonical(dnsutil.Fqdn(name)), qtype}
-	msg := &dns.Msg{Rcode: dns.RcodeSuccess}
-	dnsutil.SetQuestion(msg, key.name, qtype)
-	if ans, ok := e.answers[key]; ok {
-		msg.Answer = slices.Clone(ans)
-	}
-	if ns, ok := e.auth[key]; ok {
-		msg.Ns = slices.Clone(ns)
-	}
-	return msg, nil
-}
-
-func makeResponse(qname string, qtype, rcode uint16, answer, ns []dns.RR) *dns.Msg {
-	m := &dns.Msg{
-		Rcode:  rcode,
-		Answer: answer,
-		Ns:     ns,
-	}
-	dnsutil.SetQuestion(m, dnsutil.Canonical(dnsutil.Fqdn(qname)), qtype)
-	return m
-}
 
 func TestValidateResponse_ChainSecureAndCached(t *testing.T) {
 	env := newChainTestEnv(t)
@@ -348,44 +165,6 @@ func TestValidateResponse_DNAMESynthesizedCNAME(t *testing.T) {
 	}
 }
 
-func TestValidateResponse_WildcardExpansionProof(t *testing.T) {
-	env := newChainTestEnv(t)
-	// Expanded from *.child. (Labels=1) to a.child. (2 labels).
-	wcAnswer := env.child.signedWildcardA(t, "*.child.", "a.child.", "192.0.2.10")
-
-	// Without authority closest-encloser proof: MUST be rejected (RFC 4035 §5.3.4).
-	resMissing := env.cv.ValidateResponse(context.Background(), makeResponse("a.child.", dns.TypeA, dns.RcodeSuccess, wcAnswer, nil), "u1", env.lookup)
-	if resMissing.Status != ChainBogus || !errors.Is(resMissing.Err, ErrWildcardUnproven) {
-		t.Fatalf("unproven wildcard: status=%d err=%v, want ChainBogus/ErrWildcardUnproven", resMissing.Status, resMissing.Err)
-	}
-	if resMissing.EDECode != dns.ExtendedErrorNSECMissing {
-		t.Errorf("unproven wildcard EDE = %d, want NSECMissing (%d)", resMissing.EDECode, dns.ExtendedErrorNSECMissing)
-	}
-
-	// Recursive IsResponseValid shares the same wildcard expansion proof guard.
-	if v, _, _, err := env.cv.IsResponseValid(makeResponse("a.child.", dns.TypeA, dns.RcodeSuccess, wcAnswer, nil), []*dns.DNSKEY{env.child.zsk}); v || !errors.Is(err, ErrWildcardUnproven) {
-		t.Fatalf("IsResponseValid unproven wildcard: valid=%t err=%v, want false/ErrWildcardUnproven", v, err)
-	}
-
-	// With signed NSEC covering "a.child." whose closest encloser is "child.": MUST pass.
-	ns := env.child.signedNSEC(t, "*.child.", "z.child.", dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC)
-	resOK := env.cv.ValidateResponse(context.Background(), makeResponse("a.child.", dns.TypeA, dns.RcodeSuccess, env.child.signedWildcardA(t, "*.child.", "a.child.", "192.0.2.10"), ns), "u1", env.lookup)
-	if resOK.Status != ChainSecure || resOK.ADSuppressed {
-		t.Fatalf("proven NSEC wildcard: status=%d adSuppressed=%t err=%v, want ChainSecure/false", resOK.Status, resOK.ADSuppressed, resOK.Err)
-	}
-	if v, sup, _, err := env.cv.IsResponseValid(makeResponse("a.child.", dns.TypeA, dns.RcodeSuccess, env.child.signedWildcardA(t, "*.child.", "a.child.", "192.0.2.10"), ns), []*dns.DNSKEY{env.child.zsk}); !v || sup || err != nil {
-		t.Fatalf("IsResponseValid proven NSEC wildcard: valid=%t sup=%t err=%v, want true/false/nil", v, sup, err)
-	}
-
-	// NSEC3 Opt-Out covering next-closer suppresses AD (RFC 5155 §9.2).
-	hChild := strings.ToLower(dnsutil.NSEC3Name("child.", "", 0))
-	ns3OptOut := env.child.signedNSEC3(t, "child.", hChild, nsec3OptOutFlag, dns.TypeNS, dns.TypeSOA, dns.TypeRRSIG, dns.TypeNSEC3)
-	resOpt := env.cv.ValidateResponse(context.Background(), makeResponse("a.child.", dns.TypeA, dns.RcodeSuccess, env.child.signedWildcardA(t, "*.child.", "a.child.", "192.0.2.10"), ns3OptOut), "u1", env.lookup)
-	if resOpt.Status != ChainSecure || !resOpt.ADSuppressed {
-		t.Fatalf("NSEC3 Opt-Out wildcard: status=%d adSuppressed=%t err=%v, want ChainSecure/ADSuppressed=true", resOpt.Status, resOpt.ADSuppressed, resOpt.Err)
-	}
-}
-
 func TestValidateResponse_KeyTrapLimits(t *testing.T) {
 	// 1. Signature verification amplification (CVE-2023-50387).
 	env := newChainTestEnv(t)
@@ -502,100 +281,6 @@ func TestValidateResponse_RevokedKeyAndUnsupportedDS(t *testing.T) {
 	}
 }
 
-func TestValidateResponse_DenialsAndENT(t *testing.T) {
-	env := newChainTestEnv(t)
-
-	// 1. NSEC Empty Non-Terminal NODATA: NSEC(child. -> a.b.child.) proves b.child. is ENT.
-	entNS := env.child.signedNSEC(t, "child.", "a.b.child.", dns.TypeNS, dns.TypeSOA, dns.TypeRRSIG, dns.TypeNSEC)
-	resENT := env.cv.ValidateResponse(context.Background(), makeResponse("b.child.", dns.TypeA, dns.RcodeSuccess, nil, entNS), "u1", env.lookup)
-	if resENT.Status != ChainSecure {
-		t.Fatalf("NSEC ENT NODATA: status=%d err=%v, want ChainSecure", resENT.Status, resENT.Err)
-	}
-
-	// 2. Same NSEC must NOT validate NXDOMAIN for ENT b.child.!
-	resENTNX := env.cv.ValidateResponse(context.Background(), makeResponse("b.child.", dns.TypeA, dns.RcodeNameError, nil, entNS), "u1", env.lookup)
-	if resENTNX.Status != ChainBogus {
-		t.Fatalf("NSEC ENT as NXDOMAIN: status=%d, want ChainBogus", resENTNX.Status)
-	}
-
-	// 3. NSEC NXDOMAIN wrap-around closest encloser: NSEC(a.child. -> child.) covers x.a.child.
-	// Closest encloser is a.child., NOT child. — requires covering *.a.child. too!
-	wrapOnly := env.child.signedNSEC(t, "a.child.", "child.", dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC)
-	// Interval (a.child., child.) covers both x.a.child. and *.a.child. in canonical order:
-	// a.child. < *.a.child. < x.a.child. < (wrap) child.
-	resWrap := env.cv.ValidateResponse(context.Background(), makeResponse("x.a.child.", dns.TypeA, dns.RcodeNameError, nil, wrapOnly), "u1", env.lookup)
-	if resWrap.Status != ChainSecure {
-		t.Fatalf("NSEC wrap-around NXDOMAIN: status=%d err=%v, want ChainSecure", resWrap.Status, resWrap.Err)
-	}
-
-	// 4. Bare empty DS without NSEC/NSEC3 denial must be Bogus (RFC 4035 §5.2).
-	env.answers[rrsetKey{"bare.", dns.TypeDS}] = nil
-	bareA := &dns.A{Hdr: dns.Header{Name: "www.bare.", Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("192.0.2.8")}
-	resBare := env.cv.ValidateResponse(context.Background(), makeResponse("www.bare.", dns.TypeA, dns.RcodeSuccess, []dns.RR{bareA}, nil), "u1", env.lookup)
-	if resBare.Status != ChainBogus {
-		t.Fatalf("unproven empty DS: status=%d, want ChainBogus", resBare.Status)
-	}
-
-	// 5. Bailiwick check: other. cannot sign records in child.
-	outOfBailiwick := env.other.signedA(t, "www.child.", "192.0.2.77")
-	resBail := env.cv.ValidateResponse(context.Background(), makeResponse("www.child.", dns.TypeA, dns.RcodeSuccess, outOfBailiwick, nil), "u1", env.lookup)
-	if resBail.Status != ChainBogus || !errors.Is(resBail.Err, ErrSignerOutOfBailiwick) {
-		t.Fatalf("out-of-bailiwick signer: status=%d err=%v, want ChainBogus/ErrSignerOutOfBailiwick", resBail.Status, resBail.Err)
-	}
-
-	// 6. Truncated response must fail validation.
-	truncResp := makeResponse("www.child.", dns.TypeA, dns.RcodeSuccess, env.child.signedA(t, "www.child.", "192.0.2.1"), nil)
-	truncResp.Truncated = true
-	resTrunc := env.cv.ValidateResponse(context.Background(), truncResp, "u1", env.lookup)
-	if resTrunc.Status != ChainBogus {
-		t.Fatalf("truncated response: status=%d, want ChainBogus", resTrunc.Status)
-	}
-}
-
-func TestIsAnswerSectionValid_KeyTagCollision(t *testing.T) {
-	// Generate two distinct keys and check that key-tag collision maps both keys
-	// (the real signing key is placed first, and another key with identical
-	// tag or same slice does not overwrite it).
-	cv := NewCryptoValidator(nil)
-	zone := "collide.example."
-	realKey, realPriv := genTestKey(zone, dns.FlagZONE)
-	decoyPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = decoyPriv
-	// Put a second key with the exact same KeyTag (different algorithm) AFTER
-	// realKey: old map[uint16]int overwrote realKey and failed verification!
-	sameTagOtherAlg := *realKey
-	sameTagOtherAlg.Algorithm = dns.ECDSAP384SHA384
-	a := &dns.A{Hdr: dns.Header{Name: "www." + zone, Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("192.0.2.1")}
-	sig := signRRset([]dns.RR{a}, zone, realPriv, realKey.KeyTag(), realKey.Algorithm)
-
-	resp := makeResponse("www."+zone, dns.TypeA, dns.RcodeSuccess, []dns.RR{a, sig}, nil)
-	valid, _, _, err := cv.IsResponseValid(resp, []*dns.DNSKEY{realKey, &sameTagOtherAlg})
-	if err != nil || !valid {
-		t.Fatalf("key tag collision broke validation: valid=%t err=%v (keytag1=%d keytag2=%d)", valid, err, realKey.KeyTag(), sameTagOtherAlg.KeyTag())
-	}
-	_ = fmt.Sprintf // keep fmt imported if needed
-}
-
-// TestValidateResponse_ApexNSECProvesDSNODATA is the A11-2 red test: an
-// apex NSEC (SOA set) whose bitmap lacks DS is a fully valid "no DS at this
-// signed zone apex" proof — RFC 6840 §4.1 restricts only ancestor-delegation
-// NSECs (NS set, SOA clear).  A same-server parent+child answering DS for
-// its own apex from the child-zone copy produces exactly this shape; the
-// old apex rejection filtered the proof out and the denial fell through to
-// a bogus verdict (EDE 12, SERVFAIL under dnssec_enforce).
-func TestValidateResponse_ApexNSECProvesDSNODATA(t *testing.T) {
-	env := newChainTestEnv(t)
-	nsec := env.child.signedNSEC(t, "child.", "zzz.child.",
-		dns.TypeNS, dns.TypeSOA, dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC, dns.TypeDNSKEY)
-	res := env.cv.ValidateResponse(context.Background(), makeResponse("child.", dns.TypeDS, dns.RcodeSuccess, nil, nsec), "u1", env.lookup)
-	if res.Status != ChainSecure {
-		t.Fatalf("DS NODATA at a signed apex: status=%d err=%v, want ChainSecure", res.Status, res.Err)
-	}
-}
-
 // TestValidateResponse_DeadlineNotBogus is the A11-3 red test: a validation
 // whose auxiliary lookups stall past the deadline returns the deadline
 // sentinel — never a forged-data (DNSSEC Bogus) verdict.  The deadline
@@ -635,97 +320,62 @@ func TestValidateResponse_BudgetExhaustionNotBogus(t *testing.T) {
 	}
 }
 
-// TestValidationEDE pins the set of EDE codes that are DNSSEC validation
-// verdicts: everything ErrorToEDE produces except the validation-limit code,
-// which says the validator gave up, not that the data is bad.  A new mapping
-// in ErrorToEDE must be added here too, or its failures stop reading as
-// bogus downstream.
-func TestValidationEDE(t *testing.T) {
-	for _, tc := range []struct {
-		err     error
-		code    uint16
-		verdict bool
-	}{
-		{ErrSignatureExpired, dns.ExtendedErrorSignatureExpired, true},
-		{ErrSignatureNotYet, dns.ExtendedErrorSignatureNotYetValid, true},
-		{ErrUnsupportedAlgorithm, dns.ExtendedErrorUnsupportedDNSKEYAlgorithm, true},
-		{ErrUnsupportedDigest, dns.ExtendedErrorUnsupportedDSDigestType, true},
-		{ErrNoZoneKeyBit, dns.ExtendedErrorNoZoneKeyBitSet, true},
-		{ErrMissingNSEC, dns.ExtendedErrorNSECMissing, true},
-		{ErrWildcardUnproven, dns.ExtendedErrorNSECMissing, true},
-		{ErrMissingRRSIG, dns.ExtendedErrorRRSIGsMissing, true},
-		{ErrNoRRSIG, dns.ExtendedErrorRRSIGsMissing, true},
-		{ErrNoDNSKEY, dns.ExtendedErrorDNSKEYMissing, true},
-		{ErrNoTrustAnchor, dns.ExtendedErrorDNSKEYMissing, true},
-		{ErrUnsupportedNSEC3Iterations, dns.ExtendedErrorUnsupportedNSEC3IterValue, true},
-		{ErrBogusSignature, dns.ExtendedErrorDNSBogus, true},
-		{ErrLimitExceeded, EDEZJDNSValidationLimit, false},
-		{ErrValidationDeadline, EDEZJDNSValidationLimit, false},
-	} {
-		if got := ErrorToEDE(tc.err); got != tc.code {
-			t.Errorf("ErrorToEDE(%v) = %d, want %d", tc.err, got, tc.code)
-		}
-		if ValidationEDE(tc.code) != tc.verdict {
-			t.Errorf("ValidationEDE(%d) for %v = %v, want %v", tc.code, tc.err, !tc.verdict, tc.verdict)
-		}
+func TestFullDNSSECChain(t *testing.T) {
+	store := testCache()
+	t.Cleanup(func() { _ = store.Close() })
+	cv := NewCryptoValidator(store)
+	childZone := "child.example.net"
+
+	childKSK, _ := genTestKey(childZone, dns.FlagSEP|dns.FlagZONE)
+	childZSK, childZSKPriv := genTestKey(childZone, dns.FlagZONE)
+	ds := childKSK.ToDS(dns.SHA256)
+
+	// Step 1: verify child DNSKEY against parent DS
+	matchedKey, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{childKSK, childZSK})
+	if err != nil {
+		t.Fatalf("DS→DNSKEY should match: %v", err)
 	}
-	// Codes that describe a resolution failure, not the data's DNSSEC state.
-	for _, code := range []uint16{
-		0, dns.ExtendedErrorOther, dns.ExtendedErrorStaleAnswer, dns.ExtendedErrorForgedAnswer,
-		dns.ExtendedErrorCachedError, dns.ExtendedErrorNotReady, dns.ExtendedErrorBlocked,
-		dns.ExtendedErrorCensored, dns.ExtendedErrorFiltered, dns.ExtendedErrorProhibited,
-		dns.ExtendedErrorStaleNXDOMAINAnswer, dns.ExtendedErrorNotAuthoritative,
-		dns.ExtendedErrorNotSupported, dns.ExtendedErrorNoReachableAuthority,
-		dns.ExtendedErrorNetworkError, dns.ExtendedErrorInvalidData,
-	} {
-		if ValidationEDE(code) {
-			t.Errorf("ValidationEDE(%d) = true, want false", code)
-		}
+	if matchedKey.KeyTag() != childKSK.KeyTag() {
+		t.Fatalf("matched wrong key: tag %d != %d", matchedKey.KeyTag(), childKSK.KeyTag())
+	}
+	cv.CacheZoneKeys(childZone, []*dns.DNSKEY{childKSK, childZSK}, nil)
+
+	// Step 2: verify a signed A record against child's verified DNSKEYs
+	aRec := &dns.A{
+		Hdr:  dns.Header{Name: dnsutil.Fqdn(childZone), Class: dns.ClassINET, TTL: 300},
+		Addr: netip.MustParseAddr("198.51.100.1"),
+	}
+	rrsig := signRRset([]dns.RR{aRec}, childZone, childZSKPriv, childZSK.KeyTag(), dns.ECDSAP256SHA256)
+	response := &dns.Msg{
+		Rcode:  dns.RcodeSuccess,
+		Answer: []dns.RR{aRec, rrsig},
+	}
+
+	verifiedKeys := cv.ZoneKeys(childZone)
+	if len(verifiedKeys) == 0 {
+		t.Fatal("zone keys not cached")
+	}
+	validated, _, _, err := cv.IsResponseValid(response, verifiedKeys)
+	if err != nil {
+		t.Errorf("full chain validation should pass: %v", err)
+	}
+	if !validated {
+		t.Error("full chain should produce validated=true")
 	}
 }
 
-// TestValidateResponse_CompactNXNAME_NXDOMAIN is the X4-2 red test: ZJDNS
-// sends CO=1 (RFC 9824 §5.1), so a compact-answer authority restores
-// NXDOMAIN for a nonexistent name with a SINGLE NSEC whose owner equals the
-// qname and whose bitmap carries the NXNAME pseudo-type.  That NSEC is the
-// whole proof (§3) — rejecting it as unproven marked every such NXDOMAIN
-// ChainBogus (EDE 12, SERVFAIL under dnssec_enforce).
-func TestValidateResponse_CompactNXNAME_NXDOMAIN(t *testing.T) {
-	env := newChainTestEnv(t)
-	nsec := env.child.signedNSEC(t, "nx.child.", "zzz.child.", dns.TypeRRSIG, dns.TypeNSEC, dns.TypeNXNAME)
-	res := env.cv.ValidateResponse(context.Background(), makeResponse("nx.child.", dns.TypeA, dns.RcodeNameError, nil, nsec), "u1", env.lookup)
-	if res.Status != ChainSecure {
-		t.Fatalf("compact NXDOMAIN via NXNAME-matching NSEC: status=%d err=%v (ede=%d), want ChainSecure",
-			res.Status, res.Err, res.EDECode)
-	}
-	if res.DenialProof == nil {
-		t.Fatal("the compact NXDOMAIN proof must feed the RFC 8198 aggressive-negative index")
-	}
-}
+func TestDNSSEC_BogusDelegation(t *testing.T) {
+	cv := NewCryptoValidator(nil)
+	childZone := "bogus.example.com"
 
-// RFC 9824 §5.1 (compact denial): a CO-signaled answer's restored NXDOMAIN
-// carries ONE NSEC3 matching H(qname) whose bitmap sets the NXNAME
-// pseudo-type — the NSEC3 counterpart of the NSEC shape nsecProvesNXDOMAIN
-// already accepts.  The chain validator returned not-proven for it, so a
-// validating ZJDNS forwarding to an RFC 9824 §5.1 authority (a ZJDNS
-// cascade included — restoreCompactNXNAME emits exactly this shape)
-// classified every compact NXDOMAIN in an NSEC3 zone bogus.
-func TestValidateResponse_NSEC3CompactNXNAME(t *testing.T) {
-	env := newChainTestEnv(t)
-	next := strings.ToLower(dnsutil.NSEC3Name(dnsutil.Canonical(dnsutil.Fqdn("zzz.child.")), "", 0))
-	nsec3 := env.child.signedNSEC3(t, "nx.child.", next, 0, dns.TypeRRSIG, dns.TypeNSEC3, dns.TypeNXNAME)
-	res := env.cv.ValidateResponse(context.Background(),
-		makeResponse("nx.child.", dns.TypeA, dns.RcodeNameError, nil, nsec3), "u1", env.lookup)
-	if res.Status != ChainSecure {
-		t.Fatalf("NSEC3 compact NXNAME NXDOMAIN: status=%d err=%v, want ChainSecure (RFC 9824 §5.1)", res.Status, res.Err)
-	}
+	realKSK, _ := genTestKey(childZone, dns.FlagSEP|dns.FlagZONE)
+	ds := realKSK.ToDS(dns.SHA256)
 
-	// A matching NSEC3 WITHOUT the NXNAME bit stays unproven (it cannot
-	// prove its own nonexistence).
-	plain := env.child.signedNSEC3(t, "nx2.child.", next, 0, dns.TypeRRSIG, dns.TypeNSEC3)
-	resPlain := env.cv.ValidateResponse(context.Background(),
-		makeResponse("nx2.child.", dns.TypeA, dns.RcodeNameError, nil, plain), "u1", env.lookup)
-	if resPlain.Status != ChainBogus {
-		t.Fatalf("NSEC3 match without NXNAME: status=%d, want ChainBogus", resPlain.Status)
+	// Child presents a DIFFERENT KSK (not matching the DS)
+	fakeKSK, _ := genTestKey(childZone, dns.FlagSEP|dns.FlagZONE)
+
+	_, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{fakeKSK})
+	if err == nil {
+		t.Error("bogus delegation: DS from parent must not match a different child KSK")
 	}
 }

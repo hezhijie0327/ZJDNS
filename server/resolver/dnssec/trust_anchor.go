@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
+	"zjdns/internal/statestore"
 
 	"codeberg.org/miekg/dns"
 )
@@ -214,4 +216,161 @@ func loadVerifiedTrustAnchors(xmlPath string) ([]*dns.DNSKEY, error) {
 		return nil, err
 	}
 	return loadTrustAnchorsFromFile(xmlPath)
+}
+
+// SetAnchorState wires the unified state file namespace the RFC 5011
+// tracker persists through (nil = memory-only).  Must run before
+// LoadTrustAnchors, whose bootstrap merge reads the persisted state.
+func (c *CryptoValidator) SetAnchorState(ns *statestore.Namespace) {
+	c.anchorNS = ns
+}
+
+// LoadTrustAnchors loads the IANA root trust anchors from root-anchors.xml,
+// accepting the file only when its detached CMS signature verifies (RFC 7958
+// §4) and falling back to the embedded IANA KSKs otherwise.
+func (c *CryptoValidator) LoadTrustAnchors() {
+	path := zdnsutil.ResolveDataFile(trustAnchorFileName, trustAnchorURL)
+	if path != "" {
+		keys, err := loadVerifiedTrustAnchors(path)
+		if err == nil && len(keys) > 0 {
+			c.rootKeys = keys
+			log.Infof("SECURITY: loaded %d root trust anchor(s) from %s (CMS verified)", len(keys), path)
+			c.trackerStart()
+			return
+		}
+		log.Warnf("SECURITY: loading root trust anchors from %s failed: %v — falling back to embedded anchors", path, err)
+	} else {
+		log.Warnf("SECURITY: trust anchor file unavailable — falling back to embedded anchors")
+	}
+	c.rootKeys = defaultRootKeys()
+	log.Infof("SECURITY: loaded %d embedded root trust anchor(s)", len(c.rootKeys))
+	c.trackerStart()
+}
+
+// trackerStart merges the persisted state first (persisted state wins — a
+// key revoked in a previous run stays revoked), then seeds the configured
+// anchors: Bootstrap skips already-tracked keys, so the store ends with the
+// union of both, revocations intact.
+func (c *CryptoValidator) trackerStart() {
+	c.anchors.SetPersist(c.anchorNS)
+	if c.anchorNS != nil {
+		if _, _, _, wire, ok := c.anchorNS.Get(anchorStateFileKey); ok {
+			if err := c.anchors.Restore(wire); err != nil {
+				log.Warnf("SECURITY: trust anchor state restore failed: %v — configured anchors only", err)
+			}
+		}
+	}
+	c.anchors.Bootstrap(c.rootKeys)
+}
+
+// ObserveRootDNSKEY feeds one validated root DNSKEY RRset to the RFC 5011
+// tracker: rrset must have verified against the current trusted set, with
+// validators naming the trusted keys whose signatures covered it.  The
+// tracker advances the §4 state machine, checks §2.1 revocations and
+// persists its state.
+func (c *CryptoValidator) ObserveRootDNSKEY(rrset []*dns.DNSKEY, rrsigs []*dns.RRSIG, validators []*dns.DNSKEY) {
+	if c == nil || c.anchors == nil || len(rrset) == 0 {
+		return
+	}
+	c.anchors.Observe(rrset, rrsigs, validators)
+}
+
+// AnchorRefreshDue reports whether the §2.3 active refresh is overdue.
+func (c *CryptoValidator) AnchorRefreshDue() bool {
+	return c != nil && c.anchors != nil && c.anchors.RefreshDue()
+}
+
+// AnchorRefreshFailed schedules the §2.3 failure-retry cadence.
+func (c *CryptoValidator) AnchorRefreshFailed() {
+	if c != nil && c.anchors != nil {
+		c.anchors.MarkRefreshFailed()
+	}
+}
+
+// HasTrustAnchors reports whether the validator has at least one root trust
+// anchor loaded.
+func (c *CryptoValidator) HasTrustAnchors() bool {
+	return c != nil && c.trustedRootKeys() != nil
+}
+
+// TrustPointDeleted reports the RFC 5011 §5 deleted state: the store was
+// seeded (bootstrap or restore) and holds no trusted anchor — every one of
+// them revoked or removed.  The root zone has no superior trust point, so
+// data at and below it is considered INSECURE (§5), never bogus: no
+// cryptography ran in this state, and an EDE verdict here would dilute the
+// validation-verdict set the stats journal keys on.
+func (c *CryptoValidator) TrustPointDeleted() bool {
+	return c != nil && c.anchors != nil && c.anchors.Seeded() && len(c.anchors.Trusted()) == 0
+}
+
+// SetRootKeys replaces the loaded root trust anchors and resets the RFC 5011
+// store around them (intended for tests).
+func (c *CryptoValidator) SetRootKeys(keys []*dns.DNSKEY) {
+	c.rootKeys = keys
+	c.anchors = NewAnchorTracker(nil)
+	c.anchors.SetPersist(c.anchorNS)
+	c.anchors.Bootstrap(keys)
+}
+
+// trustedRootKeys returns the currently trusted root anchors — the RFC 5011
+// store when it holds trusted entries, else the configured set for a
+// validator whose LoadTrustAnchors never ran (e.g. no upstreams configured).
+// A seeded store with zero trusted keys is the §5 deleted-trust-point state:
+// it yields nil, never the configured set (which the store may hold as
+// revoked).
+func (c *CryptoValidator) trustedRootKeys() []*dns.DNSKEY {
+	if c == nil {
+		return nil
+	}
+	if trusted := c.anchors.Trusted(); len(trusted) > 0 {
+		return trusted
+	}
+	if c.anchors.Seeded() {
+		return nil // RFC 5011 §5 — every tracked anchor revoked or removed
+	}
+	return c.rootKeys
+}
+
+// TrustedRootKeyTags returns the key tags of the currently trusted root
+// anchors (RFC 5011 §4.2 valid+missing states), ascending — the CHAOS
+// trustanchor endpoint's content.
+func (c *CryptoValidator) TrustedRootKeyTags() []uint16 {
+	if c == nil {
+		return nil
+	}
+	keys := c.trustedRootKeys()
+	tags := make([]uint16, 0, len(keys))
+	for _, k := range keys {
+		tags = append(tags, k.KeyTag())
+	}
+	slices.Sort(tags)
+	return tags
+}
+
+// MatchingRootKeys returns the subset of usable zone keys in dnskeys that
+// match a currently trusted root anchor (RFC 5011 revoked keys and non-zone
+// keys are excluded).
+func (c *CryptoValidator) MatchingRootKeys(dnskeys []*dns.DNSKEY) []*dns.DNSKEY {
+	trusted := c.trustedRootKeys()
+	var matched []*dns.DNSKEY
+	for _, k := range dnskeys {
+		if !isUsableZoneKey(k) {
+			continue
+		}
+		for _, rk := range trusted {
+			if k.Algorithm == rk.Algorithm &&
+				k.KeyTag() == rk.KeyTag() &&
+				k.PublicKey == rk.PublicKey {
+				matched = append(matched, k)
+				break
+			}
+		}
+	}
+	return matched
+}
+
+// ContainsRootKey reports whether any usable KSK in dnskeys matches a loaded
+// trust anchor.
+func (c *CryptoValidator) ContainsRootKey(dnskeys []*dns.DNSKEY) bool {
+	return len(c.MatchingRootKeys(dnskeys)) > 0
 }

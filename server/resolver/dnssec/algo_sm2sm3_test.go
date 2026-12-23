@@ -36,22 +36,6 @@ func sm2GenKey(t *testing.T, zone string) (*dns.DNSKEY, *sm2.PrivateKey) {
 	}, priv
 }
 
-// sm2CaptureSignedData runs miekg's RRSIG.Verify with a recording VerifyFunc
-// to obtain the exact RFC 4034 §3.1.8.1 signed data the library hands to
-// verifySM2SM3.
-func sm2CaptureSignedData(t *testing.T, rrsig *dns.RRSIG, dnskey *dns.DNSKEY, rrset []dns.RR) []byte {
-	t.Helper()
-	var captured []byte
-	_ = rrsig.Verify(dnskey, rrset, &dns.SignOption{VerifyFunc: func(_ *dns.DNSKEY, message, _ []byte) bool {
-		captured = append([]byte(nil), message...)
-		return false
-	}})
-	if captured == nil {
-		t.Fatal("VerifyFunc not invoked — signed data not captured")
-	}
-	return captured
-}
-
 // sm2SignWire signs the message per RFC 9563: standard SM2 with the default
 // user ID (GM/T 0003.2 §6), DER converted to the fixed-width "r | s" wire
 // form.  rrsig.Sign cannot be used — it passes the raw data to
@@ -96,7 +80,7 @@ func TestVerifyRRsetSM2SM3(t *testing.T) {
 		Signature:   base64.StdEncoding.EncodeToString(make([]byte, sm2SignatureLen)),
 	}
 
-	message := sm2CaptureSignedData(t, rrsig, dnskey, rrset)
+	message := captureSignedData(t, rrsig, dnskey, rrset)
 	rrsig.Signature = base64.StdEncoding.EncodeToString(sm2SignWire(t, priv, message))
 	if err := cv.VerifyRRset(rrset, rrsig, dnskey); err != nil {
 		t.Fatalf("valid SM2SM3 RRSIG rejected: %v", err)
@@ -134,7 +118,7 @@ func TestVerifyRRsetSM2SM3DNSKEYSelfSignature(t *testing.T) {
 		SignerName:  dnsutil.Fqdn(zone),
 		Signature:   base64.StdEncoding.EncodeToString(make([]byte, sm2SignatureLen)),
 	}
-	message := sm2CaptureSignedData(t, rrsig, dnskey, rrset)
+	message := captureSignedData(t, rrsig, dnskey, rrset)
 	rrsig.Signature = base64.StdEncoding.EncodeToString(sm2SignWire(t, priv, message))
 	if err := cv.VerifyRRset(rrset, rrsig, dnskey); err != nil {
 		t.Fatalf("valid SM2SM3 DNSKEY self-signature rejected: %v", err)

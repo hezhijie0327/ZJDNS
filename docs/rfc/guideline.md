@@ -400,7 +400,7 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 ### 我们的实现
 
 - §3.2.3 跨区 RRset：跳过未验证的跨区集合时响应仍可服务但不置 AD（`adSuppressed`）；§5.2：no-DS 证明在子名存在 exact-match NSEC/NSEC3 时须带 NS 位（`ProvesNoDSAtDelegation`）——Opt-Out 覆盖形状（子名无记录，RFC 5155 §9）直接接受，2026-09 实测回归修正：对覆盖形状强求 NS 位曾断掉所有 .com/.net 相邻的粘胶追踪（dnssec.works→udag.net 一例 3/3 复现）、DS 匹配的密钥须签名整个 DNSKEY RRset 而非集合中任意密钥（`verifyDNSKEYWithDS`，防注入的 rogue key 自签）；§5.3.3：缓存 zone-key TTL 由覆盖 RRSIG 剩余有效期封顶（`CacheZoneKeys`，2026-09）；内部 zone-key memo 存于响应缓存的 TYPE65534 私有命名空间（不与客户端 `(zone, DNSKEY)` 键冲突），条目携带覆盖 RRSIG
-- **可归因的验证结论**（`dnssec/chain.go` `ErrorToEDE`）：签名过期/未生效、不支持的算法/摘要、缺 NSEC/RRSIG/DNSKEY、NSEC3 迭代超上限各映射到对应的 RFC 8914 码（签名不成立报 EDE 6 DNSSEC Bogus，缺 RRSIG 报 EDE 10）。验证超出 `DefaultDNSSECValidationTimeout`（5s）或工作预算时报 ZJDNS 私有 EDE 65281——那是验证器的限制，不是对数据的裁决，RFC 8914 没有对应的已分配码。`ValidationEDE` 是裁决码的闭集（`ErrorToEDE` 的输出减去 65281）：`zjdns.stats` 的 `bogus` 只认它——lame delegation 塞进同一字段的 EDE 22、上游自带的任意 EDE 都是可达性问题，不计入 bogus
+- **可归因的验证结论**（`dnssec/errors.go` `ErrorToEDE`）：签名过期/未生效、不支持的算法/摘要、缺 NSEC/RRSIG/DNSKEY、NSEC3 迭代超上限各映射到对应的 RFC 8914 码（签名不成立报 EDE 6 DNSSEC Bogus，缺 RRSIG 报 EDE 10）。验证超出 `DefaultDNSSECValidationTimeout`（5s）或工作预算时报 ZJDNS 私有 EDE 65281——那是验证器的限制，不是对数据的裁决，RFC 8914 没有对应的已分配码。`ValidationEDE` 是裁决码的闭集（`ErrorToEDE` 的输出减去 65281）：`zjdns.stats` 的 `bogus` 只认它——lame delegation 塞进同一字段的 EDE 22、上游自带的任意 EDE 都是可达性问题，不计入 bogus
 - **RRSIG Labels 检查**（§5.3.1 第 4 点，`dnssec/crypto.go`）：owner 的标签数必须不少于签名的 Labels 字段——签名声称的标签数多于 owner 实际携带时，会被当成 exact-name 签名验证通过而无 closest-encloser 证明（依赖库的 Verify 不检查 Labels）
 - **跨 zone RRset**（§5.3/§5.5，`dnssec/crypto_response.go`）：RRSIG 签名者位于本次链步无法验证的 zone 的应答 RRset 被剥离（连同 RRSIG）；问题自身的 RRset 无法验证则整级失败
 - **bogus 应答 fail-closed**（§5.5：验证型解析器对 bogus 应答 MUST 返回 RCODE 2，CD=1 除外）：递归上游默认 `dnssec_enforce` 开启——`config.UpstreamServer.EnforcesDNSSEC`（`dnssec_enforce` 未写时取协议默认：递归 true、转发 false），显式 `false` 是 opt-out。`dnssec_enforce` 只拒绝密码学上可证伪的应答：未签名区内的伪造应答与真实应答不可区分，以未验证数据（AD=0）服务——那种情况只有 `defense` 管道能挡。验证子查询（DS/DNSKEY/CDS/CDNSKEY）继承走查的传输态势：poisonguard 触发 TCP 重启后它们同样走 TCP（`dnssecChain.forceTCP`），否则注入者仍握有信任链所经的 UDP 路径
@@ -454,7 +454,7 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ### 我们的实现
 
-- `dnssec/crypto_ds.go` 验证器支持 DS 摘要类型 2（SHA-256）✓
+- `dnssec/algo.go` 验证器支持 DS 摘要类型 2（SHA-256）✓
 
 ---
 
@@ -521,7 +521,7 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 - **§2.3 活跃刷新**：queryInterval = MAX(1h, MIN(15d, ½OrigTTL, ½RRSIG 过期间隔))，失败重试 retryTime = MAX(1h, MIN(1d, 10%TTL, 10%间隔))——服务端每小时 tick 检查到期，经常规解析管道发 `. DNSKEY`（`Resolver.RefreshRootAnchors`），递归 walk 与转发验证的根钩子（`ObserveRootDNSKEY`）喂状态机；管道未喂到则按重试节奏调度
 - **§4.2 Missing 仍受信**（异常态 ≠ 失信）；**§2.4.2** revoked 键 30 天未见后清除；**§5** 全部锚吊销/移除 → 信任点删除、根区按 insecure 处理（Warn 一次）
 - **持久化**：`internal/statestore` 新 namespace `trustanchor`（单记录 JSON，版本字段拒绝外来格式），压缩 keep-all——吊销状态必须在重写中存活；观察即写（异步 writer）
-- 观察入口三处（递归 walk 根分支 `dnssec_trust.go` / 链构建 `dnssec_chain.go` / 转发验证 `dnssec/chain.go` `rootZoneKeys`），都以"该 RRset 已对当前受信集验证成功"为前提传入验证者键集
+- 观察入口三处（递归 walk 根分支 `dnssec_trust.go` / 链构建 `dnssec_chain.go` / 转发验证 `dnssec/chain_trust.go` `rootZoneKeys`），都以"该 RRset 已对当前受信集验证成功"为前提传入验证者键集
 
 ---
 
@@ -644,7 +644,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ### 我们的实现
 
-- `dnssec/crypto_ds.go` 验证器支持 RSASHA256(8)/RSASHA512(10) + SHA-256 DS ✓
+- `dnssec/algo.go` 验证器支持 RSASHA256(8)/RSASHA512(10) + SHA-256 DS ✓
 
 ---
 
@@ -909,11 +909,11 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ### 我们的实现
 
-- **并集（§4.2.1 MUST）**：本地验证的解析（递归、`dnssec_enforce` 转发）出站携带「客户端列表 ∪ 验证器自身列表」——`server/resolver/algo_signal.go` 的 `algorithmSignal` 调 `edns.UnionAlgoSignal(客户端列表, dnssec.SupportedAlgorithms)`。自身列表由验证器自己的验证谓词派生（`dnssec/crypto_ds.go` `supportedAlgorithms`：DAU = 可验证的签名算法、DHU = 可验证的 DS 摘要、N3U = 可验证的 NSEC3 哈希），三张表不可能与实际支持的算法漂移。权威若对列表之外的算法抑制签名，剥掉的恰好是本解析器要验证的记录，所以并集不是可选项
+- **并集（§4.2.1 MUST）**：本地验证的解析（递归、`dnssec_enforce` 转发）出站携带「客户端列表 ∪ 验证器自身列表」——`server/resolver/algo_signal.go` 的 `algorithmSignal` 调 `edns.UnionAlgoSignal(客户端列表, dnssec.SupportedAlgorithms)`。自身列表由验证器自己的验证谓词派生（`dnssec/algo.go` `supportedAlgorithms`：DAU = 可验证的签名算法、DHU = 可验证的 DS 摘要、N3U = 可验证的 NSEC3 哈希），三张表不可能与实际支持的算法漂移。权威若对列表之外的算法抑制签名，剥掉的恰好是本解析器要验证的记录，所以并集不是可选项
 - **透传（§4.2.2 MUST）**：非验证解析原样复制客户端的列表（`algorithmSignal(false, …)` 原样返回）。链路：`edns.ParseAlgoSignal`（EDNS 中间件解析存 `qctx.AlgoSignal`）→ `Question.Algo` 贯穿解析链 → `forward.go` / `ns_concurrent.go` 按 `dnssec_enforce` 附加（`edns.AttachAlgoSignal`）。singleflight 下共享解析结果取 leader 的列表（多下游的合理近似）
 - **从不自发添加**：客户端未带选项时出站不带任何信号——§4.2.1 的自发广告只是 MAY；且实测部分权威（如腾讯 qq.com/tencent-cloud.net NS）会**静默丢弃**同时携带未知 EDNS 选项（如 MQTYPE-Query）与 RFC 6975 选项的查询。ZJDNS 支持 DAU 列表内的全部算法，权威按默认算法签名即可验证，无功能损失
 - 响应侧永不设置这些选项，发回 stub 的响应不携带（§4.2.1 / §4.2.2 MUST NOT）
-- 回归 `edns/algo_signal_test.go`、`server/resolver/algo_relay_test.go`（`TestAlgoSignalOutbound` / `TestAlgoSignalOutboundRecursive`）、`server/resolver/dnssec/supported_algorithms_test.go`、`server/handler/middleware/edns_algo_test.go`
+- 回归 `edns/algo_signal_test.go`、`server/resolver/algo_relay_test.go`（`TestAlgoSignalOutbound` / `TestAlgoSignalOutboundRecursive`）、`server/resolver/dnssec/algo_test.go`、`server/handler/middleware/edns_algo_test.go`
 
 ---
 
@@ -1168,10 +1168,10 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 
 | RFC      | 关键点                      | 引用位置             |
 | -------- | --------------------------- | -------------------- |
-| RFC 9558 | DNSKEY 公钥 64 字节 = LE(x)‖LE(y)（§2）；`hash = GOSTR3411-2012(signed data)`，签名 wire 格式兼容 RFC 7091（§3）；DS 摘要类型 5，256 位（§4）；密钥/签名 512 位、摘要 256 位 MUST（§5）；支持 OPTIONAL，不支持者按 RFC 6840 §5.2 忽略（§6）；建议双算法 KSK，否则 GOST 签名区会被不支持者视为未签名（§8） | `dnssec/crypto_ds.go`（`verifyGOST2012`、`dsDigest`、`ComputeDS`） |
-| RFC 7091 | §6.1 签名、§6.2 验证七步（`0<r,s<q`、`e = α mod q`、`v = e⁻¹`、`z1 = s·v`、`z2 = −r·v`、`C = z1·P + z2·Q`、`R = x_C mod q = r`）；§5.3 向量与整数的映射 | `dnssec/crypto_ds.go`（`verifyGOST2012` → 库的 `VerifyDigest`） |
-| RFC 6986 | Streebog 哈希，256 位与 512 位两种输出；§10 测试向量 | `dnssec/crypto_ds.go`（`dsDigest`、`gost2012Digest`） |
-| RFC 7836 | §4.1 / 附录 A：`id-tc26-gost-3410-2012-256-paramSetA`（OID `1.2.643.7.1.2.1.1.1`），RFC 9558 §2 为算法 23 选定的唯一参数集 | `dnssec/crypto_ds.go`（`gost2012CurveOID`、`gost2012Curve`） |
+| RFC 9558 | DNSKEY 公钥 64 字节 = LE(x)‖LE(y)（§2）；`hash = GOSTR3411-2012(signed data)`，签名 wire 格式兼容 RFC 7091（§3）；DS 摘要类型 5，256 位（§4）；密钥/签名 512 位、摘要 256 位 MUST（§5）；支持 OPTIONAL，不支持者按 RFC 6840 §5.2 忽略（§6）；建议双算法 KSK，否则 GOST 签名区会被不支持者视为未签名（§8） | `dnssec/algo_gost2012.go`（`verifyGOST2012`）、`dnssec/crypto_ds.go`（`dsDigest`、`ComputeDS`） |
+| RFC 7091 | §6.1 签名、§6.2 验证七步（`0<r,s<q`、`e = α mod q`、`v = e⁻¹`、`z1 = s·v`、`z2 = −r·v`、`C = z1·P + z2·Q`、`R = x_C mod q = r`）；§5.3 向量与整数的映射 | `dnssec/algo_gost2012.go`（`verifyGOST2012` → 库的 `VerifyDigest`） |
+| RFC 6986 | Streebog 哈希，256 位与 512 位两种输出；§10 测试向量 | `dnssec/crypto_ds.go`（`dsDigest`）、`dnssec/algo_gost2012.go`（`gost2012Digest`） |
+| RFC 7836 | §4.1 / 附录 A：`id-tc26-gost-3410-2012-256-paramSetA`（OID `1.2.643.7.1.2.1.1.1`），RFC 9558 §2 为算法 23 选定的唯一参数集 | `dnssec/algo_gost2012.go`（`gost2012CurveOID`、`gost2012Curve`） |
 
 ### 我们的实现
 
@@ -1870,7 +1870,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- `crypto_ds.go` `ComputeDS` 是唯一的 DS 摘要计算入口：`ToDS` 不能计算 SM3（库无 gmsm 依赖），digest type 6 回退到 `sm3DS` 经 gmsm 本地计算；委派匹配 `VerifyDelegationDS` 与 RFC 7958 信任锚装载两处共用——后者曾直接调用 `ToDS`，SM3 条目被当作不支持的摘要跳过；构造正确性经 `TestSM3DSDigestConstruction` 与 ToDS(SHA-256) 交叉验证 + 冻结回归向量，`TestComputeDS` 钉住"可计算的摘要类型"与 `isSupportedDSDigest` 一致，`TestLoadTrustAnchorsFromFile_SM3Digest` 覆盖信任锚装载
+- `crypto_ds.go` `ComputeDS` 是唯一的 DS 摘要计算入口：`ToDS` 不能计算 SM3（库无 gmsm 依赖），digest type 6（SM3）与 5（GOST R 34.11-2012）回退到 `dsDigest` 本地计算；委派匹配 `VerifyDelegationDS` 与 RFC 7958 信任锚装载两处共用——后者曾直接调用 `ToDS`，SM3 条目被当作不支持的摘要跳过；构造正确性经 `TestSM3DSDigestConstruction` 与 ToDS(SHA-256) 交叉验证 + 冻结回归向量，`TestComputeDS` 钉住"可计算的摘要类型"与 `isSupportedDSDigest` 一致，`TestLoadTrustAnchorsFromFile_SM3Digest` 覆盖信任锚装载
 - `VerifyRRset` → `SignOption.VerifyFunc` → `verifySM2SM3`：算法 17 的 RRSIG 经 gmsm 按标准 SM2（[GM/T 0003.2](gm-t-0003-2-2012.md) §6，默认 UID）验签——DNSKEY 公钥 64 字节 "x|y"（补 SEC 1 0x04 前缀构造点）、RRSIG 签名 64 字节 "r|s"（转 ASN.1 DER）；`nativelyVerified` 保持库原生算法外的 GOST/未知算法仍报 EDE 1（Unsupported DNSKEY Algorithm）
 - RFC §6 示例 zone 自身不一致（私钥与 DNSKEY 公钥不配对、DS key tag 27215≠65042、NSEC3PARAM 的 RRSIG 截断），无法作冻结向量；回归改用"捕获签名数据 + 签名 + 验签"往返（`TestVerifyRRsetSM2SM3`、`TestVerifyRRsetSM2SM3DNSKEYSelfSignature`）
 
@@ -2409,7 +2409,7 @@ Verify: 按 issuer+serial 在证书集合找 signer
 
 **关键常量**：DNSKEY alg=18；DS 摘要类型 SHA-384；公钥/签名长度按 ML-DSA-44 参数（FIPS 204）。
 
-**我们的实现**：`server/resolver/dnssec` 的 `nativelyVerified` 接受 `dns.MLDSA44`（crypto_ds.go），`TestVerifyRRset_MLDSA44` 覆盖链路；RFC 6975 DAU 列表由谓词派生自动包含 18。⚠️ 仍是 I-D 非 RFC：出版正式 RFC 后需替换本存档并复核算法号/编码是否变动。
+**我们的实现**：`server/resolver/dnssec` 的 `nativelyVerified` 接受 `dns.MLDSA44`（algo.go），`TestVerifyRRset_MLDSA44` 覆盖链路；RFC 6975 DAU 列表由谓词派生自动包含 18。⚠️ 仍是 I-D 非 RFC：出版正式 RFC 后需替换本存档并复核算法号/编码是否变动。
 
 ## draft-sheth-pqc-dnssec-strategy-02 — DNSSEC 后量子密码策略 [Internet-Draft, rev 02, expires 2027-04-19, Informational] ⚪
 
