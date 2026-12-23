@@ -38,6 +38,8 @@ github.com/quic-go/quic-go v0.67.1-0.20261222100030-500c021cc0ba h1:yx3nnNVUwbUR
 github.com/quic-go/quic-go v0.67.1-0.20261222100030-500c021cc0ba/go.mod h1:EsGfq90HtWYx4/Spn8YTmFdqUXf0XeyR9nsm+Yz4/LU=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
+github.com/tarantool/go-gostcrypto v0.2.0 h1:MoKOJsTGQOBCyzz174/1V8UGuSOT5JOkyWYiDz5ZeRg=
+github.com/tarantool/go-gostcrypto v0.2.0/go.mod h1:oieRliQHLNWjZ5qrpIamIFNHJ3j7dEvU4evBr6HeEFc=
 gitlab.com/CoiaPrant/lib v0.0.0-20261223100101-a240cbf26310 h1:V6JJsvwyPEgjLU69CMbh+AV/LBK5dRQztVtHOkir/Ao=
 gitlab.com/CoiaPrant/lib v0.0.0-20261223100101-a240cbf26310/go.mod h1:lvLMrwS0S/2vN57qsjD2aZhFTtj98DQHRHr53I5gmKY=
 gitlab.com/go-extension/hash v0.0.0-20250912170447-263d1d8375e4 h1:SMsGMMkGS9WBYrlbVsGyvky2InkWVhyPLRBwynzmxvI=

@@ -88,8 +88,10 @@ source PDF's `hcno` is recorded in each file's header.
 | rfc6844.txt | DNS Certification Authority Authorization (CAA) Resource Record |
 | rfc6891.txt | Extension Mechanisms for DNS (EDNS(0)) |
 | rfc6895.txt | Domain Name System (DNS) IANA Considerations |
+| rfc6986.txt | GOST R 34.11-2012: Hash Function (Streebog) |
 | rfc6944.txt | 5155, 5702, 5933 Applicability Statement: DNS Security (DNSSEC) DNSKEY Algorithm Implementation Status |
 | rfc6975.txt | Signaling Cryptographic Algorithm Understanding in DNS Security Extensions (DNSSEC) |
+| rfc7091.txt | GOST R 34.10-2012: Digital Signature Algorithm |
 | rfc7043.txt | Resource Records for EUI-48 and EUI-64 Addresses in the DNS |
 | rfc7314.txt | Extension Mechanisms for DNS (EDNS) EXPIRE Option |
 | rfc7344.txt | Automating DNSSEC Delegation Trust Maintenance |
@@ -99,6 +101,7 @@ source PDF's `hcno` is recorded in each file's header.
 | rfc7766.txt | DNS Transport over TCP - Implementation Requirements |
 | rfc7828.txt | The edns-tcp-keepalive EDNS0 Option |
 | rfc7830.txt | The EDNS(0) Padding Option |
+| rfc7836.txt | Guidelines on the Cryptographic Algorithms to Accompany the Usage of Standards GOST R 34.10-2012 and GOST R 34.11-2012 |
 | rfc7858.txt | Specification for DNS over Transport Layer Security (TLS) |
 | rfc7871.txt | Client Subnet in DNS Queries |
 | rfc7873.txt | Domain Name System (DNS) Cookies |
@@ -139,6 +142,7 @@ source PDF's `hcno` is recorded in each file's header.
 | rfc9443.txt | Multiplexing Scheme Updates for QUIC |
 | rfc9471.txt | DNS Glue Requirements in Referral Responses |
 | rfc9520.txt | Negative Caching of DNS Resolution Failures (RFC 9520) |
+| rfc9558.txt | Use of GOST 2012 Signature Algorithms in DNSKEY and RRSIG Resource Records for DNSSEC |
 | rfc9567.txt | DNS Error Reporting |
 | rfc9563.txt | SM2 Digital Signature Algorithm for DNSSEC |
 | rfc9606.txt | DNS Resolver Information (RESINFO RR) |

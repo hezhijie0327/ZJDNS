@@ -143,8 +143,9 @@ func TestVerifyRRsetSM2SM3DNSKEYSelfSignature(t *testing.T) {
 
 // TestVerifyRRsetUnsupportedAlgorithmPreserved guards the EDE 1
 // classification: with VerifyFunc wired, algorithms the validator cannot
-// verify (GOST 23 here) must still surface ErrUnsupportedAlgorithm, not a
-// generic bogus.
+// verify (ECC-GOST 12 here — RFC 8624 §3.1 lists it MUST NOT for
+// validation) must still surface ErrUnsupportedAlgorithm, not a generic
+// bogus.
 func TestVerifyRRsetUnsupportedAlgorithmPreserved(t *testing.T) {
 	cv := NewCryptoValidator(nil)
 	zone := "gost.example.com"
@@ -152,7 +153,7 @@ func TestVerifyRRsetUnsupportedAlgorithmPreserved(t *testing.T) {
 		Hdr:       dns.Header{Name: dnsutil.Fqdn(zone), Class: dns.ClassINET, TTL: 3600},
 		Flags:     dns.FlagZONE,
 		Protocol:  3,
-		Algorithm: dns.ECCGOST12,
+		Algorithm: dns.ECCGOST,
 		PublicKey: base64.StdEncoding.EncodeToString(make([]byte, 64)),
 	}
 	rrset := []dns.RR{&dns.A{
@@ -162,7 +163,7 @@ func TestVerifyRRsetUnsupportedAlgorithmPreserved(t *testing.T) {
 	rrsig := &dns.RRSIG{
 		Hdr:         dns.Header{Name: dnsutil.Fqdn(zone), Class: dns.ClassINET, TTL: 3600},
 		TypeCovered: dns.TypeA,
-		Algorithm:   dns.ECCGOST12,
+		Algorithm:   dns.ECCGOST,
 		Labels:      uint8(dnsutil.Labels(dnsutil.Fqdn(zone))), //nolint:gosec // G115: DNS label count — protocol-bounded byte
 		OrigTTL:     300,
 		Expiration:  uint32(time.Now().Add(24 * time.Hour).Unix()), //nolint:gosec // G115: DNSSEC timestamp — protocol-bounded uint32

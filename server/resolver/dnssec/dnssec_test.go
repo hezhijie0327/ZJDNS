@@ -198,9 +198,9 @@ func TestVerifyDelegationDS_SM3(t *testing.T) {
 	childZone := "child.example.com"
 	ksk, _ := genTestKey(childZone, dns.FlagSEP|dns.FlagZONE)
 
-	ds := sm3DS(ksk)
+	ds := ComputeDS(ksk, dns.SM3)
 	if ds == nil {
-		t.Fatal("sm3DS returned nil")
+		t.Fatal("ComputeDS(SM3) returned nil")
 	}
 
 	matchedKey, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{ksk})
@@ -219,7 +219,7 @@ func TestVerifyDelegationDS_SM3Mismatch(t *testing.T) {
 
 	// Digest type 6 is computable via gmsm — a wrong digest must be a
 	// mismatch, not the unsupported-digest skip.
-	ds := sm3DS(ksk)
+	ds := ComputeDS(ksk, dns.SM3)
 	ds.Digest = "deadbeef"
 
 	_, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{ksk})
@@ -254,12 +254,12 @@ func TestSM3DSDigestConstruction(t *testing.T) {
 		t.Errorf("manual digest input diverges from ToDS(SHA-256): got %s want %s", got, want)
 	}
 
-	ds := sm3DS(dnskey)
+	ds := ComputeDS(dnskey, dns.SM3)
 	if ds.DigestType != dns.SM3 {
-		t.Errorf("sm3DS digest type = %d, want %d (SM3)", ds.DigestType, dns.SM3)
+		t.Errorf("ComputeDS(SM3) digest type = %d, want %d (SM3)", ds.DigestType, dns.SM3)
 	}
 	if ds.KeyTag != dnskey.KeyTag() {
-		t.Errorf("sm3DS key tag = %d, want %d", ds.KeyTag, dnskey.KeyTag())
+		t.Errorf("ComputeDS(SM3) key tag = %d, want %d", ds.KeyTag, dnskey.KeyTag())
 	}
 	const wantSM3 = "bf2926ffa51421c1a6f5ac3022dc1d9ae93780842c914b7f18b6240556fcbc4d"
 	if ds.Digest != wantSM3 {
@@ -270,9 +270,9 @@ func TestSM3DSDigestConstruction(t *testing.T) {
 // TestComputeDS pins the one DS digest site every caller shares (delegation
 // match and the RFC 7958 anchor load): the SHA digests are the library's own
 // ToDS output, SM3 (RFC 9563 digest type 6, which ToDS cannot compute)
-// carries the frozen sm3DS vector, and computability never drifts from
-// isSupportedDSDigest — the predicate the RFC 6975 DHU list is advertised
-// from.
+// carries the frozen TestSM3DSDigestConstruction vector, and computability
+// never drifts from isSupportedDSDigest — the predicate the RFC 6975 DHU
+// list is advertised from.
 func TestComputeDS(t *testing.T) {
 	dnskey := &dns.DNSKEY{
 		Hdr:   dns.Header{Name: "example.", Class: dns.ClassINET, TTL: 3600},
@@ -287,7 +287,7 @@ func TestComputeDS(t *testing.T) {
 		}
 	}
 	if got := ComputeDS(dnskey, dns.SM3); got == nil || got.Digest != "bf2926ffa51421c1a6f5ac3022dc1d9ae93780842c914b7f18b6240556fcbc4d" {
-		t.Errorf("ComputeDS(SM3) = %v, want the frozen sm3DS vector", got)
+		t.Errorf("ComputeDS(SM3) = %v, want the frozen SM3 vector", got)
 	}
 	for digestType := range 256 {
 		if got, want := ComputeDS(dnskey, uint8(digestType)) != nil, isSupportedDSDigest(uint8(digestType)); got != want {

@@ -56,6 +56,7 @@ Invoke-Step go get -u github.com/emmansun/gmsm@develop
 Invoke-Step go get -u github.com/klauspost/compress@master
 Invoke-Step go get -u github.com/pion/dtls/v4@main
 Invoke-Step go get -u github.com/quic-go/quic-go@master
+Invoke-Step go get -u github.com/tarantool/go-gostcrypto@master
 Invoke-Step go get -u gitlab.com/go-extension/tlsfinger@master
 Invoke-Step go get -u golang.org/x/crypto@master
 Invoke-Step go get -u golang.org/x/net@master

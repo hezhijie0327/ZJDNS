@@ -33,16 +33,16 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 | Internet Standard / Standard | 3 (RFC 768, 1034, 1035) |
 | Proposed Standard | 86 |
 | Best Current Practice | 8 (RFC 1918, 2929, 6303, 6895, 8499×2 双列, 8906, 9276) |
-| Informational | 12 |
+| Informational | 16 |
 | Experimental | 8 |
 | Historic | 7 |
 | Internet-Draft | 5 (DNS Stamp, DNSCrypt, DELEG, DNS 0x20, ML-DSA) |
 | 国密标准 | 2 (TLCP/DTLCP、SM2 加密签名消息格式) |
-| **总计** | **133 条目 / 118 章节**（含 2065/2537、4033/4034/4035 等合并段；条目按 RFC 号出现次数计（合并段展开；RFC 6840、8499 兼有独立章节与合并段，双列计入）；118 章节 = 109 个 RFC 编号章节（含 PQC 策略与 ML-DSA-MTL 两个 I-D）+ 9 个其它：DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / ML-DSA 草案 / SOCKS5 / TLCP / SM2 加密签名消息格式 / 已知偏离；其中 SOCKS5 与已知偏离不计条目） |
+| **总计** | **137 条目 / 119 章节**（含 2065/2537、4033/4034/4035 等合并段；条目按 RFC 号出现次数计（合并段展开；RFC 6840、8499 兼有独立章节与合并段，双列计入）；119 章节 = 110 个 RFC 编号章节（含 PQC 策略与 ML-DSA-MTL 两个 I-D）+ 9 个其它：DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / ML-DSA 草案 / SOCKS5 / TLCP / SM2 加密签名消息格式 / 已知偏离；其中 SOCKS5 与已知偏离不计条目） |
 
 | 合规 | 数量 |
 |------|------|
-| ✅ 合规 | 95 |
+| ✅ 合规 | 99 |
 | ⚠️ 部分合规 | 6 (RFC 8998, 9567, 5652, ML-DSA 草案, TLCP/DTLCP, SM2 加密签名消息格式) |
 | ⚪ 参考 | 28 |
 
@@ -1159,6 +1159,31 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 - **无条件应用**:独立于 `aggressive_nsec` 开关与 CD 位(rcode 语义,无 DNSSEC 断言;
   RFC 6147 对 NXDOMAIN 本就不做 DNS64 合成)
 - 回归:`TestNegativeAncestor_*`(cache)、`TestCacheLookup_NXDOMAINCut*`(middleware)
+
+---
+
+## RFC 9558/7091/6986/7836 — GOST 2012 for DNSSEC  `[RFC 9558: Informational | RFC 7091: Informational | RFC 6986: Informational | RFC 7836: Informational]`  ✅ ✅ ✅ ✅
+
+**ECC-GOST12（算法 23）与 GOST R 34.11-2012（Streebog）DS 摘要类型 5：GOST R 34.10-2012 签名、GOST R 34.11-2012 哈希、参数集 A。**
+
+| RFC      | 关键点                      | 引用位置             |
+| -------- | --------------------------- | -------------------- |
+| RFC 9558 | DNSKEY 公钥 64 字节 = LE(x)‖LE(y)（§2）；`hash = GOSTR3411-2012(signed data)`，签名 wire 格式兼容 RFC 7091（§3）；DS 摘要类型 5，256 位（§4）；密钥/签名 512 位、摘要 256 位 MUST（§5）；支持 OPTIONAL，不支持者按 RFC 6840 §5.2 忽略（§6）；建议双算法 KSK，否则 GOST 签名区会被不支持者视为未签名（§8） | `dnssec/crypto_ds.go`（`verifyGOST2012`、`dsDigest`、`ComputeDS`） |
+| RFC 7091 | §6.1 签名、§6.2 验证七步（`0<r,s<q`、`e = α mod q`、`v = e⁻¹`、`z1 = s·v`、`z2 = −r·v`、`C = z1·P + z2·Q`、`R = x_C mod q = r`）；§5.3 向量与整数的映射 | `dnssec/crypto_ds.go`（`verifyGOST2012` → 库的 `VerifyDigest`） |
+| RFC 6986 | Streebog 哈希，256 位与 512 位两种输出；§10 测试向量 | `dnssec/crypto_ds.go`（`dsDigest`、`gost2012Digest`） |
+| RFC 7836 | §4.1 / 附录 A：`id-tc26-gost-3410-2012-256-paramSetA`（OID `1.2.643.7.1.2.1.1.1`），RFC 9558 §2 为算法 23 选定的唯一参数集 | `dnssec/crypto_ds.go`（`gost2012CurveOID`、`gost2012Curve`） |
+
+### 我们的实现
+
+- **验签**：miekg/dns 没有算法 23 的原生路径，`SignOption.VerifyFunc` → `verifyDelegated` → `verifyGOST2012`，密码运算交给 `github.com/tarantool/go-gostcrypto`（BSD-2-Clause，纯 Go，零依赖；只用 `gost3410sign`、`gost3410curves`、`streebog` 三个子包）。形状守卫：算法、签名 64 字节、公钥 64 字节；库再拒绝不在曲线上的公钥点与 `[1, q−1]` 之外的 r、s（RFC 7091 §6.2 步骤 1）。验证按 RFC 7091 §6.2 原文不做 cofactor 子群检查——参数集 A 的 cofactor 为 4，但参与验签的公钥点先经 DS 或信任锚认证，合规签名方产出的公钥都在基点生成的子群里
+- **签名字段布局**：`s ‖ r`，每半大端。RFC 7091 §6.1 步骤 6 字面写的是 `R ‖ S`，而 RFC 9558 §3.1 示例的字节是 s 在前——验证器以示例为准，因为那是签名方实际产出的形态
+- **字节序**（接入时由外部向量抓出）：Streebog 输出的字节序是各实现通用的约定（与独立实现 gogost 逐字节一致，也与库自带的 gost-engine 测试向量一致），与 RFC 6986 §10 文本的印法相反——文本向量要消息反转进、摘要反转出才对得上。DS 摘要类型 5 直接取该输出（RFC 9558 §4.1 示例吻合）。验签时摘要作为 GOST R 34.10-2012 的小端整数 α 读入（RFC 7091 §6.1 步骤 2），而库的 `VerifyDigest` 按大端读 digest 参数，所以 `gost2012Digest` 先整串反转——库自带的 `x509gost` 包对自己的 X.509 路径做的是同一个桥接
+- **DS**：`isSupportedDSDigest` 含 `dns.GOST2012`；`ComputeDS` → `dsDigest` 的 Streebog-256 分支，委派匹配（`verifyDelegationDSAll`）与 RFC 7958 信任锚加载共用这一个摘要站点
+- **RFC 6975**：DAU 含 23、DHU 含 5（由谓词派生，`TestSupportedAlgorithms` 钉住具体集合）
+- **EDE 分类**：23 属于 delegated-verified，签名被篡改是 EDE 6（DNSSEC Bogus），不再是 EDE 1
+- **依赖尽调**：Streebog 与独立实现 gogost 在 6 个输入上逐字节一致；用 RFC 9558 §3.1 披露的私钥 d 与 nonce k 经 `big.Int` 独立重算 r、s，与示例签名吻合，库的签名器以同一 d、k 复现出逐字节相同的签名；验签实现逐行对照 RFC 7091 §6.2；库的 CryptoPro-A 参数与 RFC 4357 §11.4 一致。RFC 7091 §7 的官方便例用的是 2001 年的 `id-GostR3410-2001-TestParamSet`，库未收录该测试曲线，故该示例不在覆盖内——与 DNSSEC 无关，RFC 9558 只用参数集 A
+- **部署现状**：IANA 状态 MAY；2026-12 实测 .ru / .рф / .su / .moscow 均用 RSA/SHA-256 签名，未见算法 23 的在线签名区，回归覆盖全部来自 RFC 冻结向量与库的往返
+- 回归：`TestVerifyRRsetGOST2012RFC9558Vector`（§3.1 真实签名经生产验签路径，篡改后拒绝）、`TestGOST2012SignerMatchesRFC9558Example`（公钥与签名由披露的 d、k 重建）、`TestComputeDSGOST2012RFC9558Vector`（§4.1 DS 摘要与委派匹配）、`TestStreebog256RFC6986Vectors`（§10 两条向量）、`TestVerifyRRsetGOST2012Roundtrip`、`TestVerifyGOST2012ShapeGuards`、`TestValidateResponse_GOST2012Chain`（digest 5 的 DS + GOST 自签的 DNSKEY RRset + GOST 签名的 A，全链）
 
 ---
 

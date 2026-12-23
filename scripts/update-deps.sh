@@ -45,6 +45,7 @@ run go get -u github.com/emmansun/gmsm@develop
 run go get -u github.com/klauspost/compress@master
 run go get -u github.com/pion/dtls/v4@main
 run go get -u github.com/quic-go/quic-go@master
+run go get -u github.com/tarantool/go-gostcrypto@master
 run go get -u gitlab.com/go-extension/tlsfinger@master
 run go get -u golang.org/x/crypto@master
 run go get -u golang.org/x/net@master

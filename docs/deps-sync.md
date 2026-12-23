@@ -60,6 +60,7 @@ go build ./... && go test ./... -short && golangci-lint run
 | github.com/emmansun/gmsm | github.com/emmansun/gmsm | SM2/SM3/SM4/XTS (TLCP side, RFC 8998 suites, DNSSEC SM3 DS); `sm2` / `sm3` / `smx509` verify the GB/T 35275-2026 signed-data of `internal/cms` (the standard library cannot read an SM2 certificate); `pkcs7` is test-only — the byte-for-byte cross-checks of `internal/cms` on the IANA root-anchors file (RFC 7958 §4) and on GB/T 35275 messages (`TestVerifyDetachedSM2AgreesWithGMSM`) |
 | gitee.com/Trisia/gotlcp | **Build-time patch**: same flow → `.patched/gotlcp` (patches in `third_party/patches/gotlcp/`: DTLCP cookie ClientHello sent at once, close_notify before the socket close) | TLCP/DTLCP protocol stacks |
 | github.com/klauspost/compress | github.com/klauspost/compress | zstd (DNS wire compression) |
+| github.com/tarantool/go-gostcrypto | github.com/tarantool/go-gostcrypto | ECC-GOST12 DNSSEC verification (RFC 9558): GOST R 34.10-2012 signatures and the Streebog-256 DS digest type 5 — the `gost3410sign` / `gost3410curves` / `streebog` sub-packages only; pinned to the RFC 9558 examples in `server/resolver/dnssec/gost2012_test.go` |
 
 ## Pending removals
 

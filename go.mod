@@ -10,6 +10,7 @@ require (
 	github.com/klauspost/compress v1.21.1-0.20261222150103-16d07393b3b0
 	github.com/pion/dtls/v4 v4.0.4
 	github.com/quic-go/quic-go v0.67.1-0.20261222100030-500c021cc0ba
+	github.com/tarantool/go-gostcrypto v0.2.0
 	gitlab.com/go-extension/tls v0.0.0-20261223122854-ad32dd5c963b
 	gitlab.com/go-extension/tlsfinger v0.0.0-20261220204114-6ba1e87f74bd
 	golang.org/x/crypto v0.62.1-0.20261222204925-9fdfd382df7f

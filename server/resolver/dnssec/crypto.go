@@ -428,14 +428,15 @@ func (c *CryptoValidator) VerifyRRset(rrset []dns.RR, rrsig *dns.RRSIG, dnskey *
 	// Verify the cryptographic signature.  Legacy SHA-1 (RRSIG algorithms
 	// 5/7, DS digest 1) is deliberately accepted for VERIFICATION: RFC 8624
 	// §3.1 deprecates SHA-1 for signers, not validators — existing zones
-	// signed before the transition must still validate.  SM2SM3 (RFC 9563)
-	// and ED448 (RFC 8080) have no native path in miekg/dns —
-	// SignOption.VerifyFunc delegates them to verifyDelegated below.
+	// signed before the transition must still validate.  SM2SM3 (RFC 9563),
+	// ED448 (RFC 8080) and ECC-GOST12 (RFC 9558) have no native path in
+	// miekg/dns — SignOption.VerifyFunc delegates them to verifyDelegated
+	// below.
 	if err := rrsig.Verify(dnskey, rrset, &dns.SignOption{Pooler: sigBufPool, VerifyFunc: verifyDelegated}); err != nil {
 		if errors.Is(err, dns.ErrAlg) ||
 			(errors.Is(err, dns.ErrSig) && !nativelyVerified(rrsig.Algorithm) && !delegatedVerified(rrsig.Algorithm)) {
 			// EDE 1: the RRSIG uses an algorithm the validator cannot verify
-			// (e.g. DSA, GOST, or an unknown algorithm) — report precisely
+			// (e.g. DSA, ECC-GOST, or an unknown algorithm) — report precisely
 			// instead of a generic bogus.  With VerifyFunc set the library
 			// folds every delegated algorithm into ErrSig; only a bad
 			// signature of a natively or delegated verified algorithm

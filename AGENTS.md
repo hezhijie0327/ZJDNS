@@ -229,7 +229,7 @@ go run scripts/audit-cjk.go
 
 Module path: `zjdns` (Go 1.27.5, pure Go — `CGO_ENABLED=0` compatible).
 
-Key dependencies: `codeberg.org/miekg/dns` (DNS), `github.com/quic-go/quic-go` (QUIC/DoQ/DoH3), `gitlab.com/go-extension/tls` (eTLS — crypto/tls fork with KTLS; build-time patched), `gitlab.com/go-extension/tlsfinger` (browser ClientHello presets — `upstreams[].tls_fingerprint`), `github.com/pion/dtls/v4` (DTLS 1.2+), `github.com/cloudflare/circl` (X-Wing PQ/T KEM for DNSCrypt, HPKE for ODoH), `gitee.com/Trisia/gotlcp` (TLCP + DTLCP — SM2/SM3/SM4, pure Go; build-time patched), `github.com/emmansun/gmsm` (SM2/SM3/SM4 behind TLCP, the RFC 8998 suites and the GB/T 35275 signed-data of `internal/cms`), `golang.org/x/net/idna` (A-label conversion for IDN stamp hostnames).
+Key dependencies: `codeberg.org/miekg/dns` (DNS), `github.com/quic-go/quic-go` (QUIC/DoQ/DoH3), `gitlab.com/go-extension/tls` (eTLS — crypto/tls fork with KTLS; build-time patched), `gitlab.com/go-extension/tlsfinger` (browser ClientHello presets — `upstreams[].tls_fingerprint`), `github.com/pion/dtls/v4` (DTLS 1.2+), `github.com/cloudflare/circl` (X-Wing PQ/T KEM for DNSCrypt, HPKE for ODoH), `gitee.com/Trisia/gotlcp` (TLCP + DTLCP — SM2/SM3/SM4, pure Go; build-time patched), `github.com/emmansun/gmsm` (SM2/SM3/SM4 behind TLCP, the RFC 8998 suites and the GB/T 35275 signed-data of `internal/cms`), `github.com/tarantool/go-gostcrypto` (GOST R 34.10-2012 signatures and the Streebog DS digest — ECC-GOST12 DNSSEC verification, RFC 9558), `golang.org/x/net/idna` (A-label conversion for IDN stamp hostnames).
 
 ## Version Bumping
 
@@ -516,5 +516,5 @@ Prefix matches logical component, not Go package. `HIJACK:`/`DNSSEC:` → `SECUR
 | [docs/benchmark/loadtest-baseline.txt](docs/benchmark/loadtest-baseline.txt) | benchclient all-protocol QPS/latency baseline (12 protocols, updated each round) |
 | Fuzz targets | 8 parser targets: `FuzzParse` (`internal/stamp`), `FuzzCertificateUnmarshal` (`internal/dnscryptcrypto`), `FuzzOpen` (`internal/spillfile`), `FuzzParseMessage` / `FuzzParsePlaintext` / `FuzzParseConfigs` (`internal/odoh`), `FuzzSkipWireName` / `FuzzDecompress` (`internal/dnsutil`) — a recorded failing input stays under `testdata/fuzz/<Name>/` as a regression seed that plain `go test` replays (`FuzzParse`, `FuzzCertificateUnmarshal` and `FuzzParseConfigs` do today); live run: `go test -run '^$' -fuzz '^<Name>$' -fuzztime 60s ./<pkg>/`. Plus one defense property target, `FuzzRandomizeCase` (`server/defense`, no seed corpus) |
 | [docs/poc/README.md](docs/poc/README.md) | Defense-mechanism proof-of-concept programs (hopguard/spoofguard/splitguard/poisonguard/capsguard) |
-| [docs/rfc/](docs/rfc/) | Mirrored RFCs/drafts (159 txt files) and national/industry standards (11 md files) |
+| [docs/rfc/](docs/rfc/) | Mirrored RFCs/drafts (163 txt files) and national/industry standards (11 md files) |
 | [docs/rfc/guideline.md](docs/rfc/guideline.md) | RFC digest — key constants, protocol flows, compliance status per RFC |
