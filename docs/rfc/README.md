@@ -103,6 +103,7 @@ source PDF's `hcno` is recorded in each file's header.
 | rfc7871.txt | Client Subnet in DNS Queries |
 | rfc7873.txt | Domain Name System (DNS) Cookies |
 | rfc7958.txt | DNSSEC Trust Anchor Publication for the Root Zone |
+| rfc8078.txt | Managing DS Records from the Parent via CDS/CDNSKEY |
 | rfc8080.txt | Edwards-Curve Digital Security Algorithm (EdDSA) for DNSSEC |
 | rfc8020.txt | NXDOMAIN: There Really Is Nothing Underneath |
 | rfc8624.txt | Algorithm Implementation Requirements and Usage Guidance for DNSSEC |

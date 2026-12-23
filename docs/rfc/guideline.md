@@ -31,20 +31,20 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 | 状态 | 数量 |
 |------|------|
 | Internet Standard / Standard | 3 (RFC 768, 1034, 1035) |
-| Proposed Standard | 85 |
+| Proposed Standard | 86 |
 | Best Current Practice | 8 (RFC 1918, 2929, 6303, 6895, 8499×2 双列, 8906, 9276) |
 | Informational | 12 |
 | Experimental | 8 |
 | Historic | 7 |
 | Internet-Draft | 5 (DNS Stamp, DNSCrypt, DELEG, DNS 0x20, ML-DSA) |
 | 国密标准 | 2 (TLCP/DTLCP、SM2 加密签名消息格式) |
-| **总计** | **132 条目 / 117 章节**（含 2065/2537、4033/4034/4035 等合并段；条目按 RFC 号出现次数计（合并段展开；RFC 6840、8499 兼有独立章节与合并段，双列计入）；117 章节 = 108 个 RFC 编号章节（含 PQC 策略与 ML-DSA-MTL 两个 I-D）+ 9 个其它：DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / ML-DSA 草案 / SOCKS5 / TLCP / SM2 加密签名消息格式 / 已知偏离；其中 SOCKS5 与已知偏离不计条目） |
+| **总计** | **133 条目 / 118 章节**（含 2065/2537、4033/4034/4035 等合并段；条目按 RFC 号出现次数计（合并段展开；RFC 6840、8499 兼有独立章节与合并段，双列计入）；118 章节 = 109 个 RFC 编号章节（含 PQC 策略与 ML-DSA-MTL 两个 I-D）+ 9 个其它：DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / ML-DSA 草案 / SOCKS5 / TLCP / SM2 加密签名消息格式 / 已知偏离；其中 SOCKS5 与已知偏离不计条目） |
 
 | 合规 | 数量 |
 |------|------|
 | ✅ 合规 | 95 |
 | ⚠️ 部分合规 | 6 (RFC 8998, 9567, 5652, ML-DSA 草案, TLCP/DTLCP, SM2 加密签名消息格式) |
-| ⚪ 参考 | 27 |
+| ⚪ 参考 | 28 |
 
 合规标记逐条目计（合并段每个 RFC 号各一枚，国密标准章节各一枚）；DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / SOCKS5 / RFC 1918 六个章节不带标记——前五个是非 RFC 或仅作参照，RFC 1918 不含协议要求。
 
@@ -734,7 +734,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 | -------- | --------------------------- | -------------------- |
 | RFC 6604 | NXDOMAIN 可包含 CNAME/DNAME | `ns_concurrent.go`（CNAME/DNAME-in-NXDOMAIN 处理，206-233）   |
 | RFC 6840 | §4.1 祖先委托排除           | `dnssec/nsec.go:451`  |
-| RFC 7344 | CDS/CDNSKEY：子区向父区自动发布 DS 的协议，§6 明示由 Parental Agent 的工具消费；对验证器无规范要求——验证器按 RFC 4035 §5.2 要求 DS 匹配的密钥签名整个 DNSKEY RRset | 不适用：KSK 离线保管但发布在 RRset 中的部署走标准路径（回归 `TestFetchZoneDNSKEYs_TrustShapes`）；曾有的 CDS/CDNSKEY 回退不改判定结论，已移除 |
+| RFC 7344 | CDS/CDNSKEY：子区向父区自动发布 DS 的协议，§6 明示由 Parental Agent 的工具消费；对验证器无规范要求——验证器按 RFC 4035 §5.2 要求 DS 匹配的密钥签名整个 DNSKEY RRset；经 RFC 8078 §6.1 提升为 Standards Track | 不适用：KSK 离线保管但发布在 RRset 中的部署走标准路径（回归 `TestFetchZoneDNSKEYs_TrustShapes`）；曾有的 CDS/CDNSKEY 回退不改判定结论，已移除 |
 
 ---
 
@@ -1159,6 +1159,25 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 - **无条件应用**:独立于 `aggressive_nsec` 开关与 CD 位(rcode 语义,无 DNSSEC 断言;
   RFC 6147 对 NXDOMAIN 本就不做 DNS64 合成)
 - 回归:`TestNegativeAncestor_*`(cache)、`TestCacheLookup_NXDOMAINCut*`(middleware)
+
+---
+
+## RFC 8078 — Managing DS Records from the Parent via CDS/CDNSKEY  `[RFC 8078: Proposed Standard]`  ⚪
+
+**CDS/CDNSKEY 的三种用途（初始登记、KSK 轮换、删除 DS）与父区的接受策略；§6.1 把 RFC 7344 从 Informational 提升为 Standards Track。**
+
+### 关键点
+
+- §2：发布 CDS/CDNSKEY 即指令父区把 DS RRset 同步成其内容——初始发布、轮换（RFC 7344）或全部删除；接受策略由父区（parental agent）制定
+- §3：初始登记的五种接受策略（认证通道、附加检查、延迟接受、挑战、注册即签），均为父区职责
+- §4：删除信号——CDS/CDNSKEY RRset MUST 只含一条记录：`CDS 0 0 0 0` / `CDNSKEY 0 3 0 0`；父区验证并通过其它接受检查后 MUST 移除 DS RRset。算法 0 只在 CDS/CDNSKEY 中表示「删除」，对 DS 与 DNSKEY 仍是保留值（IANA：0 = Delete DS，不可用于签名）
+- §4（全文唯一约束验证器的条款）：验证器不得把算法 0 当作有效签名算法——见到算法 0 的 DNSKEY 或 DS 按未知处理，该区视为未签名，除非还有其它算法
+
+### 我们的实现
+
+- ⚪ DS 的增删与接受策略：父区职责，非递归解析器的事；验证器只看到结果（DS 出现 → 安全委派，DS 消失 → insecure 委派）
+- §4 验证器条款：算法 0 既不在 `isVerifiedAlgorithm` 也不在 `isSupportedDSDigest` 之内，`isSupportedDS` 将其过滤；DS RRset 只剩算法 0 时降级为 insecure（RFC 4035 §5.2），与受支持的 DS 并存时照常走受支持的算法，已签名 RRset 里混入算法 0 的 DNSKEY 不影响验证（RFC 6840 §5.11）——回归 `TestValidateResponse_RFC8078AlgorithmZero`
+- 两种删除信号作为普通记录类型原样透传（RR 59/60；RFC 7344 §3.1：解析器不做特殊处理）——回归 `TestRFC8078DeleteSignalsRoundTrip`
 
 ---
 
