@@ -45,7 +45,7 @@ go build ./... && go test ./... -short && golangci-lint run
 | **Must adapt** | Public API signature changes, constructor renames, behavior breakage | Bump the pin + change code in the same commit (see the 8/29–8/30 pion/dtls v3 refactor adaptation) |
 | **Free win** | Behavior fixes, performance optimizations, compliance fixes; API unchanged | Bump the pin only; confirm all tests green |
 | **Adoptable capability** | New feature fits this project's scenarios | Implement as needed; keep the conclusion and delta analysis in the implementation/upgrade commit (e.g. SM3 DS in `4a59f92`) |
-| **Irrelevant** | `internal/`, CI, docs, unrelated platforms (riscv64 assembly, etc.) | Leave alone; tag pins wait for the next tag |
+| **Irrelevant** | `internal/`, CI, docs, unrelated platforms (riscv64 assembly, etc.) | Leave alone |
 
 ## Direct dependency list
 
@@ -61,8 +61,6 @@ go build ./... && go test ./... -short && golangci-lint run
 | gitee.com/Trisia/gotlcp | **Build-time patch**: same flow → `.patched/gotlcp` (patches in `third_party/patches/gotlcp/`: DTLCP cookie ClientHello sent at once, close_notify before the socket close) | TLCP/DTLCP protocol stacks |
 | github.com/klauspost/compress | github.com/klauspost/compress | zstd (DNS wire compression) |
 
-golang.org/x/{crypto,net,sync,sys} track tags; no update from the proxy's `go list -m -u` means already latest.
-
 ## Pending removals
 
 Local workarounds for upstream defects — code that exists only until a pin carries the fix.  Check this table whenever the named dependency moves: a workaround kept past its fix is dead code with a test pinning it in place.
@@ -71,11 +69,9 @@ None at present — the last entry, the BER nesting walk in front of `gmsm/pkcs7
 
 ## Notes
 
-- **Pin policy**: pseudo-versions (commit pins) stay at upstream HEAD; tag-release deps (gmsm, x/*) track the latest tag.
-- **Relationship to CI**: `.github/workflows/deps.yml` (manual trigger) runs `go get -u <mod>@<branch>` + PR
-  for the 8 commit-pinned dependencies; the local inspection is equivalent to running that command first
-  (an empty `git diff go.mod` means everything is already at branch HEAD), then adding gmsm/x/* and per-repo
-  diff reading — CI guarantees "keeping up", the inspection answers "what did we keep up with".
+- **Pin policy**: every direct dependency floats to its active upstream branch (HEAD commit pins) —
+  no tag-held direct dependencies remain; `scripts/update-deps.{sh,ps1}` does the floating.
+  An empty `git diff go.mod` after the script means everything is already at branch HEAD.
 - **Fallback when cloning fails**: no need to clone the whole repo —
   ```bash
   go doc codeberg.org/miekg/dns <Type/Func>          # API signatures of the currently pinned version
@@ -87,15 +83,3 @@ None at present — the last entry, the BER nesting walk in front of `gmsm/pkcs7
 - Codeberg clones slowly (~10 minutes for a full clone); do the other 8 repos first. Codeberg also has a Gitea API for quickly pulling the week's commits:
   `https://codeberg.org/api/v1/repos/miekg/dns/commits?since=<ISO8601>&limit=50`
 - If upstream breaks the API after a pin bump, land the adaptation code in the same commit as the pin bump for easy tracing.
-
-## Inspection record: 2026-11-14 (commit 7974576d)
-
-| Dependency | Pin change | Category | Notes |
-|------|----------|------|------|
-| miekg/dns | 20261103 → 20261113 (v0.6.134) | Free win + evaluated & rejected | `MsgOptionPackExpand` evaluated, not adopted (compression is a load-bearing dependency of the UDP truncation budget; Pack only happens on cache-write); msg.Z→Flags unused in this repo. **Cost**: Pack/Unpack path +2 allocs/+96B (proven via worktree isolation) |
-| pion/dtls/v4 | rc.8 → v4.0.3 | Free win | Data delivery before close_notify (#1291), continued accept after rejection, DTLS 1.3 hardening series |
-| quic-go | v0.65.0 → 20261110 | Free win | send-stream reset leak (#6157), http3 Server.Close deadlock (#6162), two-level frame sorter 4096 (#6185) |
-| gmsm | v0.45.2 → v0.45.3 | Free win | Minor fixes |
-| klauspost/compress | 20261103 → 20261111 | Free win | zstd/s2/gzip boundary and error fix series |
-| x/crypto, x/sync, x/sys, x/text, brotli | floating | Free win | |
-| gotlcp / circl / eTLS | no change | — | Already latest |

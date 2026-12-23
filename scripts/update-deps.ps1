@@ -13,8 +13,8 @@
 # (the Docker build uses the POSIX twin scripts/prepare-patches.sh instead).
 #
 # Local workarounds waiting on an upstream fix are tabled in
-# docs/deps-sync.md "Pending removals".  gmsm is tag-tracked and bumped by
-# hand, not by this script - check that table whenever its pin moves.
+# docs/deps-sync.md "Pending removals".  Every direct dependency floats to its
+# active upstream branch - gmsm tracks develop, golang.org/x/* track master.
 
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
@@ -52,10 +52,15 @@ Invoke-Step pwsh scripts/prepare-patches.ps1
 
 Invoke-Step go get -u codeberg.org/miekg/dns@main
 Invoke-Step go get -u github.com/cloudflare/circl@main
+Invoke-Step go get -u github.com/emmansun/gmsm@develop
 Invoke-Step go get -u github.com/klauspost/compress@master
 Invoke-Step go get -u github.com/pion/dtls/v4@main
 Invoke-Step go get -u github.com/quic-go/quic-go@master
 Invoke-Step go get -u gitlab.com/go-extension/tlsfinger@master
+Invoke-Step go get -u golang.org/x/crypto@master
+Invoke-Step go get -u golang.org/x/net@master
+Invoke-Step go get -u golang.org/x/sync@master
+Invoke-Step go get -u golang.org/x/sys@master
 
 # Patched modules track upstream HEAD: a patch that no longer applies there
 # fails the prepare step below loudly; on failure re-add the replaces so go.mod
