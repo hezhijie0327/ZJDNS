@@ -2,8 +2,10 @@ package dnssec
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"codeberg.org/miekg/dns"
@@ -144,5 +146,63 @@ func TestLoadTrustAnchorsFromFile_MissingIntegrityFields(t *testing.T) {
 	}
 	if len(keys) != 0 {
 		t.Fatal("an anchor entry without its RFC 7958 §2.1 integrity fields must never be trusted")
+	}
+}
+
+// TestLoadTrustAnchorsFromFile_SM3Digest pins RFC 9563 digest type 6 on the
+// RFC 7958 anchor path: the XML digest is recomputed through ComputeDS (the
+// library's ToDS cannot compute SM3), so an SM3 KeyDigest loads — and its
+// integrity check still bites: a tampered SM3 digest is refused, never waved
+// through on the strength of its digest type.
+func TestLoadTrustAnchorsFromFile_SM3Digest(t *testing.T) {
+	ksk, _ := sm2GenKey(t, ".")
+	ksk.Flags = dns.FlagSEP | dns.FlagZONE
+	ds := ComputeDS(ksk, dns.SM3)
+	tampered := "0" + ds.Digest[1:]
+	if ds.Digest[0] == '0' {
+		tampered = "1" + ds.Digest[1:]
+	}
+
+	tests := []struct {
+		name    string
+		digest  string
+		wantErr bool
+	}{
+		// IANA's file carries uppercase hex digests.
+		{"SM3 digest loads", strings.ToUpper(ds.Digest), false},
+		{"tampered SM3 digest refused", tampered, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			xml := fmt.Sprintf(`<TrustAnchor id="test" source="test">
+	<Zone>.</Zone>
+	<KeyDigest id="K1" validFrom="2017-02-02T00:00:00+00:00">
+		<KeyTag>%d</KeyTag>
+		<Algorithm>%d</Algorithm>
+		<DigestType>%d</DigestType>
+		<Digest>%s</Digest>
+		<PublicKey>%s</PublicKey>
+		<Flags>%d</Flags>
+	</KeyDigest>
+</TrustAnchor>`, ds.KeyTag, ds.Algorithm, ds.DigestType, tt.digest, ksk.PublicKey, ksk.Flags)
+			path := filepath.Join(t.TempDir(), "root-anchors.xml")
+			if err := os.WriteFile(path, []byte(xml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			keys, err := loadTrustAnchorsFromFile(path)
+			if tt.wantErr {
+				if !errors.Is(err, errNoValidAnchor) {
+					t.Fatalf("tampered SM3 digest: keys=%d err=%v, want the entry skipped", len(keys), err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(keys) != 1 || keys[0].KeyTag() != ds.KeyTag {
+				t.Fatalf("loaded %d keys, want exactly the key_tag=%d anchor", len(keys), ds.KeyTag)
+			}
+		})
 	}
 }

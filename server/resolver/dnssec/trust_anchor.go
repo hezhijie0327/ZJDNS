@@ -169,9 +169,9 @@ func loadTrustAnchorsFromFile(path string) ([]*dns.DNSKEY, error) {
 			log.Debugf("SECURITY: unparseable digest for trust anchor key_tag=%d: %v — skipping", kd.KeyTag, err)
 			continue
 		}
-		ds := dnskey.ToDS(kd.DigestType)
+		ds := ComputeDS(dnskey, kd.DigestType)
 		if ds == nil {
-			// Fork's ToDS returns nil for unsupported digest types (e.g. GOST)
+			// ComputeDS returns nil for unsupported digest types (e.g. GOST)
 			// and un-packable keys — fail closed like every other malformed
 			// anchor branch instead of dereferencing nil.
 			log.Debugf("SECURITY: unsupported digest type %d for trust anchor key_tag=%d — skipping", kd.DigestType, kd.KeyTag)

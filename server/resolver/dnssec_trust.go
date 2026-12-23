@@ -531,7 +531,7 @@ func (r *Recursive) verifyViaCDNSKEY(ctx context.Context, nameservers []string, 
 	cdnskeyRecords := dnssec.FindCDNSKEY(cdnskeyResp.Answer)
 	for _, ds := range chain.childDS {
 		for _, cdnskey := range cdnskeyRecords {
-			computed := cdnskey.ToDS(ds.DigestType)
+			computed := dnssec.ComputeDS(&cdnskey.DNSKEY, ds.DigestType)
 			if computed == nil {
 				continue
 			}

@@ -1826,7 +1826,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- `dnssec/crypto.go` `VerifyDelegationDS` + `crypto_ds.go` `sm3DS`：`ToDS` 不能计算 SM3（库无 gmsm 依赖），DigestType=6 时经 gmsm 本地计算摘要比对；构造正确性经 `TestSM3DSDigestConstruction` 与 ToDS(SHA-256) 交叉验证 + 冻结回归向量
+- `crypto_ds.go` `ComputeDS` 是唯一的 DS 摘要计算入口：`ToDS` 不能计算 SM3（库无 gmsm 依赖），digest type 6 回退到 `sm3DS` 经 gmsm 本地计算；委派匹配 `VerifyDelegationDS`、RFC 7344 offline-KSK 的 CDNSKEY 恢复（`verifyViaCDNSKEY`）、RFC 7958 信任锚装载三处共用——后两处曾直接调用 `ToDS`，SM3 条目被当作不支持的摘要跳过；构造正确性经 `TestSM3DSDigestConstruction` 与 ToDS(SHA-256) 交叉验证 + 冻结回归向量，`TestComputeDS` 钉住"可计算的摘要类型"与 `isSupportedDSDigest` 一致，`TestVerifyViaCDNSKEY_DigestTypes` / `TestLoadTrustAnchorsFromFile_SM3Digest` 覆盖两条旁路
 - `VerifyRRset` → `SignOption.VerifyFunc` → `verifySM2SM3`：算法 17 的 RRSIG 经 gmsm 按标准 SM2（[GM/T 0003.2](gm-t-0003-2-2012.md) §6，默认 UID）验签——DNSKEY 公钥 64 字节 "x|y"（补 SEC 1 0x04 前缀构造点）、RRSIG 签名 64 字节 "r|s"（转 ASN.1 DER）；`nativelyVerified` 保持库原生算法外的 GOST/未知算法仍报 EDE 1（Unsupported DNSKEY Algorithm）
 - RFC §6 示例 zone 自身不一致（私钥与 DNSKEY 公钥不配对、DS key tag 27215≠65042、NSEC3PARAM 的 RRSIG 截断），无法作冻结向量；回归改用"捕获签名数据 + 签名 + 验签"往返（`TestVerifyRRsetSM2SM3`、`TestVerifyRRsetSM2SM3DNSKEYSelfSignature`）
 

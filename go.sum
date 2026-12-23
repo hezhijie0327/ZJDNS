@@ -10,8 +10,8 @@ github.com/cloudflare/circl v1.6.6-0.20261216164134-db2e483979aa h1:0qiHXqjT7iDc
 github.com/cloudflare/circl v1.6.6-0.20261216164134-db2e483979aa/go.mod h1:h5LNyxAc5nTue9DS5jT+48en2PSDYt3zdGnz5OstK6c=
 github.com/dgryski/go-camellia v0.0.0-20191119043421-69a8a13fb23d h1:CPqTNIigGweVPT4CYb+OO2E6XyRKFOmvTHwWRLgCAlE=
 github.com/dgryski/go-camellia v0.0.0-20191119043421-69a8a13fb23d/go.mod h1:QX5ZVULjAfZJux/W62Y91HvCh9hyW6enAwcrrv/sLj0=
-github.com/emmansun/gmsm v0.45.7-0.20261222064328-eb86afcdc97d h1:7Kvf2RwmM/MJzGeFiEDfDi2k9qrTgZElupqsInwCsy8=
-github.com/emmansun/gmsm v0.45.7-0.20261222064328-eb86afcdc97d/go.mod h1:9eVFmkQ4KZv2xlReaZ5M3LHo7f28nkS5vH5OrwUnSN0=
+github.com/emmansun/gmsm v0.45.7-0.20261223082100-f0ed865081ce h1:UII/AdDdO3DNAGo0PQ5P7JZO7WdRJMamddQGW46nyW0=
+github.com/emmansun/gmsm v0.45.7-0.20261223082100-f0ed865081ce/go.mod h1:9eVFmkQ4KZv2xlReaZ5M3LHo7f28nkS5vH5OrwUnSN0=
 github.com/ericlagergren/aegis v0.0.0-20250325060835-cd0defd64358 h1:kXYqH/sL8dS/FdoFjr12ePjnLPorPo2FsnrHNuXSDyo=
 github.com/ericlagergren/aegis v0.0.0-20250325060835-cd0defd64358/go.mod h1:hkIFzoiIPZYxdFOOLyDho59b7SrDfo+w3h+yWdlg45I=
 github.com/ericlagergren/saferand v0.0.0-20211228043234-529f04ad6e1a h1:3UO1DBvRL8/6uPtg75UP4XwAV+eFOQxvBxk0aOQue6Y=
@@ -22,8 +22,8 @@ github.com/klauspost/compress v1.21.1-0.20261222150103-16d07393b3b0 h1:sJINgdcdG
 github.com/klauspost/compress v1.21.1-0.20261222150103-16d07393b3b0/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/molecule-man/go-brrr v1.3.1 h1:EwaJUzRIlp/dFmIpzq4J17CA5Zi5OHo2vOGmu09hF1w=
 github.com/molecule-man/go-brrr v1.3.1/go.mod h1:7ybW6/7gA3oKY45jOfVNjSJDtrr6ea4tzbsTkjmQDC4=
-github.com/pion/dtls/v4 v4.0.4-0.20261220044449-8eb7c9822f26 h1:HskUXxUIrolZ9JhYW1n5AvY40ojVCB0ydxeiplbOnoI=
-github.com/pion/dtls/v4 v4.0.4-0.20261220044449-8eb7c9822f26/go.mod h1:a1t21sJHQECIpKOejva4jgr1RNmrTHfqx9HcFsr0YIY=
+github.com/pion/dtls/v4 v4.0.4 h1:U4XseDuVTAkk690Wt3XQRZ964bYHIwb/IY6/ZLZM1HI=
+github.com/pion/dtls/v4 v4.0.4/go.mod h1:a1t21sJHQECIpKOejva4jgr1RNmrTHfqx9HcFsr0YIY=
 github.com/pion/logging v0.2.4 h1:tTew+7cmQ+Mc1pTBLKH2puKsOvhm32dROumOZ655zB8=
 github.com/pion/logging v0.2.4/go.mod h1:DffhXTKYdNZU+KtJ5pyQDjvOAh/GsNSyv1lbkFbe3so=
 github.com/pion/transport/v5 v5.1.7 h1:cE0CkAEx6jEco/XExkh5Ghv6y0YPoGIKlORQrpktkfs=
@@ -38,8 +38,8 @@ github.com/quic-go/quic-go v0.67.1-0.20261222100030-500c021cc0ba h1:yx3nnNVUwbUR
 github.com/quic-go/quic-go v0.67.1-0.20261222100030-500c021cc0ba/go.mod h1:EsGfq90HtWYx4/Spn8YTmFdqUXf0XeyR9nsm+Yz4/LU=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
-gitlab.com/CoiaPrant/lib v0.0.0-20261222170154-281d20b8e791 h1:RE4rkTG9Z4R/0gLXuFuUjbU1O31mdJCYHFhGrCPk1qU=
-gitlab.com/CoiaPrant/lib v0.0.0-20261222170154-281d20b8e791/go.mod h1:lvLMrwS0S/2vN57qsjD2aZhFTtj98DQHRHr53I5gmKY=
+gitlab.com/CoiaPrant/lib v0.0.0-20261223100101-a240cbf26310 h1:V6JJsvwyPEgjLU69CMbh+AV/LBK5dRQztVtHOkir/Ao=
+gitlab.com/CoiaPrant/lib v0.0.0-20261223100101-a240cbf26310/go.mod h1:lvLMrwS0S/2vN57qsjD2aZhFTtj98DQHRHr53I5gmKY=
 gitlab.com/go-extension/hash v0.0.0-20250912170447-263d1d8375e4 h1:SMsGMMkGS9WBYrlbVsGyvky2InkWVhyPLRBwynzmxvI=
 gitlab.com/go-extension/hash v0.0.0-20250912170447-263d1d8375e4/go.mod h1:fgbJOB/r2jzfdhIdj6N0Hz6hahFqzSdU5TH1Hpoqq7c=
 gitlab.com/go-extension/io v0.0.0-20261221094658-c48bc7ddff94 h1:2LO3hSxtAFNmP79SB1vloFG67nyYuPRzTO1XIiupsqQ=

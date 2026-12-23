@@ -267,6 +267,35 @@ func TestSM3DSDigestConstruction(t *testing.T) {
 	}
 }
 
+// TestComputeDS pins the one DS digest site every caller shares (delegation
+// match, RFC 7344 CDNSKEY recovery, RFC 7958 anchor load): the SHA digests
+// are the library's own ToDS output, SM3 (RFC 9563 digest type 6, which
+// ToDS cannot compute) carries the frozen sm3DS vector, and computability
+// never drifts from isSupportedDSDigest — the predicate the RFC 6975 DHU
+// list is advertised from.
+func TestComputeDS(t *testing.T) {
+	dnskey := &dns.DNSKEY{
+		Hdr:   dns.Header{Name: "example.", Class: dns.ClassINET, TTL: 3600},
+		Flags: 257, Protocol: 3, Algorithm: dns.ECDSAP256SHA256,
+		PublicKey: "Ia5n5UPIQNA/r39KBXpCk5drAn+XrLdGV7MHnoHhTtBiL1eovsQ6CPRuzwjMMw5qL/45KKA3l5hpU4zPqHOayQ==",
+	}
+
+	for _, digestType := range []uint8{dns.SHA1, dns.SHA256, dns.SHA384} {
+		got, want := ComputeDS(dnskey, digestType), dnskey.ToDS(digestType)
+		if got == nil || want == nil || got.Digest != want.Digest {
+			t.Errorf("ComputeDS(%d): got %v, want %v", digestType, got, want)
+		}
+	}
+	if got := ComputeDS(dnskey, dns.SM3); got == nil || got.Digest != "bf2926ffa51421c1a6f5ac3022dc1d9ae93780842c914b7f18b6240556fcbc4d" {
+		t.Errorf("ComputeDS(SM3) = %v, want the frozen sm3DS vector", got)
+	}
+	for digestType := range 256 {
+		if got, want := ComputeDS(dnskey, uint8(digestType)) != nil, isSupportedDSDigest(uint8(digestType)); got != want {
+			t.Errorf("ComputeDS(%d) computable = %t, isSupportedDSDigest = %t", digestType, got, want)
+		}
+	}
+}
+
 func TestVerifyDelegationDS_NoZoneKeyOnly(t *testing.T) {
 	cv := NewCryptoValidator(nil)
 	childZone := "child.example.com"

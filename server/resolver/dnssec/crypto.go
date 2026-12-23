@@ -488,7 +488,7 @@ func (c *CryptoValidator) verifyDelegationDSAll(dsRecords []*dns.DS, childDNSKEY
 			// Fast pre-filter before paying digest computation — also bounds
 			// KeyTrap DS×DNSKEY amplification under the work budget.
 			if ds.KeyTag != tag || ds.Algorithm != dnskey.Algorithm {
-				if ds.DigestType != dns.SHA1 && ds.DigestType != dns.SHA256 && ds.DigestType != dns.SHA384 && ds.DigestType != dns.SM3 {
+				if !isSupportedDSDigest(ds.DigestType) {
 					unsupportedDigest = true
 				}
 				continue
@@ -499,12 +499,7 @@ func (c *CryptoValidator) verifyDelegationDSAll(dsRecords []*dns.DS, childDNSKEY
 			// The SEP bit is a deployment convention (RFC 4034 §2.1.1), not a
 			// validation requirement: RFC 4034/4035 do not require the key
 			// referenced by a DS to have SEP set.
-			computedDS := dnskey.ToDS(ds.DigestType)
-			if computedDS == nil && ds.DigestType == dns.SM3 {
-				// RFC 9563 digest type 6: ToDS computes SHA-1/256/384
-				// only — build the SM3 digest locally via gmsm.
-				computedDS = sm3DS(dnskey)
-			}
+			computedDS := ComputeDS(dnskey, ds.DigestType)
 			if computedDS == nil {
 				unsupportedDigest = true
 				continue
