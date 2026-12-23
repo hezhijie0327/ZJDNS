@@ -268,11 +268,11 @@ func TestSM3DSDigestConstruction(t *testing.T) {
 }
 
 // TestComputeDS pins the one DS digest site every caller shares (delegation
-// match, RFC 7344 CDNSKEY recovery, RFC 7958 anchor load): the SHA digests
-// are the library's own ToDS output, SM3 (RFC 9563 digest type 6, which
-// ToDS cannot compute) carries the frozen sm3DS vector, and computability
-// never drifts from isSupportedDSDigest — the predicate the RFC 6975 DHU
-// list is advertised from.
+// match and the RFC 7958 anchor load): the SHA digests are the library's own
+// ToDS output, SM3 (RFC 9563 digest type 6, which ToDS cannot compute)
+// carries the frozen sm3DS vector, and computability never drifts from
+// isSupportedDSDigest — the predicate the RFC 6975 DHU list is advertised
+// from.
 func TestComputeDS(t *testing.T) {
 	dnskey := &dns.DNSKEY{
 		Hdr:   dns.Header{Name: "example.", Class: dns.ClassINET, TTL: 3600},

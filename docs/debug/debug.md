@@ -621,34 +621,35 @@ The probe rides the normal transport dispatch, so DoH/DoH3/DoT/DoQ/
 DNSCrypt/TLCP upstreams are covered by the same code path; transport errors
 are inconclusive and never warned about.
 
-### Offline KSK (SEP relaxation + CDS fallback)
+### Offline KSK (SEP not required)
 
-Some domains deploy with an offline KSK: the KSK signs the DNSKEY RRset but
-is never published in it — only the ZSK appears in the DNSKEY set.
+Two deployment shapes read as an "offline KSK", and both validate through
+the ordinary DS match — there is no separate recovery path:
 
-Two complementary mechanisms make validation succeed:
+- **A key without the SEP bit** (`VerifyDelegationDS`): the SEP bit is a
+  deployment convention (RFC 4034 §2.1.2), not a validation requirement. A DS
+  digest matching any DNSKEY suffices, and that key must then sign the whole
+  RRset (RFC 4035 §5.2). `jellyfin.org` is the live example: its parent DS is
+  computed from a key published with flags=256, and the same key signs every
+  RRset.
+- **A KSK kept offline but published** in the DNSKEY RRset under a long-lived
+  RRSIG: the DS match and the self-signature verify as for any other zone, for
+  as long as that RRSIG stays valid.
 
-1. **SEP-only DS matching** (`VerifyDelegationDS` / `SelfVerifyDNSKEY`):
-   the SEP bit is a deployment convention (RFC 4034 §2.1.2), not a validation
-   requirement. A DS digest matching any DNSKEY suffices; the SEP flag is not
-   required. This works for `jellyfin.org` (its DS is computed from the ZSK,
-   so the SEP relaxation matches directly).
-
-2. **CDS/CDNSKEY fallback** (`verifyOfflineKSK` → `verifyViaCDS` / `verifyViaCDNSKEY`):
-   when the DS is computed from a KSK that is never published in the DNSKEY
-   RRset (a true offline KSK), the CDS/CDNSKEY records of the child zone are
-   queried (RFC 7344) and matched against the parent DS by full SHA-256
-   digest. This fallback is **intentionally kept** — digest matching is
-   cryptographically equivalent to standard DS validation; do not remove it.
+A KSK that is *never published* in the DNSKEY RRset cannot be trusted —
+nothing from the parent then authenticates the keys that are published. The
+CDS/CDNSKEY "recovery" path (RFC 7344) once tried for that case never changed
+a verdict and has been removed: RFC 7344 addresses the parental agent, not
+the validator. The shapes above are pinned by `TestFetchZoneDNSKEYs_TrustShapes`.
 
 ```bash
 /tmp/zjdns -config docs/debug/loopback/server-dnssec.json &
 sleep 2
 
-# Offline KSK — DNSSEC chain validation
-dig @127.0.0.1 -p 12733 jellyfin.org DNSKEY +short
-# Expected: single ZSK (flags=256), no KSK published
-#   → SEP relaxation: ZSK directly matches parent DS
+# Key without the SEP bit — validated through the ordinary DS match
+dig @127.0.0.1 -p 12733 jellyfin.org A +dnssec
+# Expected: "flags: qr rd ra ad", and in the server log:
+#   SECURITY: verified zone DNSKEY for jellyfin.org. via DS match (key_tag=28389)
 
 # A-record lookups may time out when the authoritative NS is unreachable
 # (jellyfin uses Gandi NS; out-of-bailiwick resolution takes longer) — a

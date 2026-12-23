@@ -108,7 +108,7 @@ func TestResolve_TCPWalkQueriesDNSKEYOverTCP(t *testing.T) {
 }
 
 // TestDNSSESSubqueriesInheritWalkTCPPosture pins the validation sub-queries
-// on the chain's posture: DS, DNSKEY, CDS and CDNSKEY all ride chain.forceTCP
+// on the chain's posture: DS and DNSKEY both ride chain.forceTCP
 // — an injection that moved the walk to TCP would otherwise still own the UDP
 // path the chain of trust rides (field run, 2026-12: a 7ms forged DNSKEY
 // answer turned a signed, injected domain into EDE 6 under a walk that had
@@ -129,12 +129,6 @@ func TestDNSSESSubqueriesInheritWalkTCPPosture(t *testing.T) {
 		}},
 		{"DS follows a TCP walk", dns.TypeDS, true, func(r *Recursive, chain *dnssecChain) {
 			r.verifyNoDSInParent(context.Background(), servers, "www."+zone, zone, chain)
-		}},
-		{"CDS follows a TCP walk", dns.TypeCDS, true, func(r *Recursive, chain *dnssecChain) {
-			r.verifyViaCDS(context.Background(), servers, zone, chain)
-		}},
-		{"CDNSKEY follows a TCP walk", dns.TypeCDNSKEY, true, func(r *Recursive, chain *dnssecChain) {
-			r.verifyViaCDNSKEY(context.Background(), servers, zone, chain)
 		}},
 		{"DNSKEY stays on UDP for a UDP walk", dns.TypeDNSKEY, false, func(r *Recursive, chain *dnssecChain) {
 			r.fetchZoneDNSKEYs(context.Background(), servers, zone, chain)

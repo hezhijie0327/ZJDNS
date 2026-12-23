@@ -394,11 +394,9 @@ graph TD
     DS -->|No| NODS[Authenticated no-DS denial<br/>NSEC/NSEC3 validation]
     NODS -->|Pass| INSEC[Insecure delegation<br/>continue walk]
     NODS -->|Fail| BOGUS[Bogus]
-    TLD --> KEYFAIL{DNSKEY match failed?<br/>offline KSK}
-    KEYFAIL -->|Yes| CDS{CDS/CDNSKEY fallback<br/>RFC 7344}
-    CDS -->|Match| TLD
-    CDS -->|No| BOGUS
-    KEYFAIL -->|No| AUTH[Authoritative DNSKEY]
+    TLD --> KEYFAIL{Matched key signs the whole RRset?<br/>RFC 4035 §5.2}
+    KEYFAIL -->|Yes| AUTH[Authoritative DNSKEY]
+    KEYFAIL -->|No| BOGUS
     AUTH --> RRSIG{RRSIG Valid?}
     RRSIG -->|Yes| SUPP{Opt-out / cross-zone proof?<br/>RFC 5155 §9.2 / RFC 4035 §3.2.3}
     SUPP -->|No| VALID[AD=1 · NOERROR]
@@ -413,14 +411,14 @@ graph TD
     classDef fail fill:#fee2e2,stroke:#ef4444,color:#991b1b
     classDef insecure fill:#e2e8f0,stroke:#64748b,color:#1e293b
     class Q start
-    class HINT,ROOT,ROOTKSK,DS,NODS,TLD,KEYFAIL,CDS,AUTH,RRSIG,ENFORCE chain
+    class HINT,ROOT,ROOTKSK,DS,NODS,TLD,KEYFAIL,AUTH,RRSIG,ENFORCE chain
     class VALID ok
     class BOGUS,SERVFAIL fail
     class INSEC,PASSIVE insecure
 ```
 
 > When a delegation has no DS, a **validated no-DS denial** (NSEC/NSEC3) marks it insecure rather than outright bogus;
-> CDS/CDNSKEY (RFC 7344) is tried only when the DS→DNSKEY match fails (offline KSK deployments).
+> An offline-KSK deployment — the KSK kept offline but published in the DNSKEY RRset, under a long-lived RRSIG — validates through the same DS match; a KSK absent from the RRset is not trusted, because nothing from the parent then authenticates the keys that are published (RFC 7344 addresses the parental agent, not the validator).
 > Bogus → SERVFAIL when `dnssec_enforce` is on — the default for a recursive upstream (RFC 4035 §5.5); `"dnssec_enforce": false` serves the bogus data unvalidated (AD=0).
 > The forwarding path validates locally too: `checkForwardDNSSEC` fetches DS/DNSKEY with CD=1 and verifies against the embedded anchors (the upstream's AD is never trusted).  A signed zone whose answer arrives without RRSIGs carries an EDE with a "it likely strips DNSSEC records" hint — EDE 10 at a zone apex, EDE 12 for a host name under it — whether served unvalidated or failed closed, and a startup probe warns about such `dnssec_enforce` upstreams on every transport line.  Referral scope: an NS owner above the current zone is not a referral — the response falls through to the NODATA terminal.
 

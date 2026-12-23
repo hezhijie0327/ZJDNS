@@ -42,9 +42,9 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 | 合规 | 数量 |
 |------|------|
-| ✅ 合规 | 96 |
+| ✅ 合规 | 95 |
 | ⚠️ 部分合规 | 6 (RFC 8998, 9567, 5652, ML-DSA 草案, TLCP/DTLCP, SM2 加密签名消息格式) |
-| ⚪ 参考 | 26 |
+| ⚪ 参考 | 27 |
 
 合规标记逐条目计（合并段每个 RFC 号各一枚，国密标准章节各一枚）；DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / SOCKS5 / RFC 1918 六个章节不带标记——前五个是非 RFC 或仅作参照，RFC 1918 不含协议要求。
 
@@ -399,7 +399,7 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ### 我们的实现
 
-- §3.2.3 跨区 RRset：跳过未验证的跨区集合时响应仍可服务但不置 AD（`adSuppressed`）；§5.2：no-DS 证明在子名存在 exact-match NSEC/NSEC3 时须带 NS 位（`ProvesNoDSAtDelegation`）——Opt-Out 覆盖形状（子名无记录，RFC 5155 §9）直接接受，2026-09 实测回归修正：对覆盖形状强求 NS 位曾断掉所有 .com/.net 相邻的粘胶追踪（dnssec.works→udag.net 一例 3/3 复现）、CDS/CDNSKEY 回退接受的 DNSKEY 集须由匹配 KSK 的 RRSIG 绑定（`dnskeySetSignedBy`）；§5.3.3：缓存 zone-key TTL 由覆盖 RRSIG 剩余有效期封顶（`CacheZoneKeys`，2026-09）；内部 zone-key memo 存于响应缓存的 TYPE65534 私有命名空间（不与客户端 `(zone, DNSKEY)` 键冲突），条目携带覆盖 RRSIG
+- §3.2.3 跨区 RRset：跳过未验证的跨区集合时响应仍可服务但不置 AD（`adSuppressed`）；§5.2：no-DS 证明在子名存在 exact-match NSEC/NSEC3 时须带 NS 位（`ProvesNoDSAtDelegation`）——Opt-Out 覆盖形状（子名无记录，RFC 5155 §9）直接接受，2026-09 实测回归修正：对覆盖形状强求 NS 位曾断掉所有 .com/.net 相邻的粘胶追踪（dnssec.works→udag.net 一例 3/3 复现）、DS 匹配的密钥须签名整个 DNSKEY RRset 而非集合中任意密钥（`verifyDNSKEYWithDS`，防注入的 rogue key 自签）；§5.3.3：缓存 zone-key TTL 由覆盖 RRSIG 剩余有效期封顶（`CacheZoneKeys`，2026-09）；内部 zone-key memo 存于响应缓存的 TYPE65534 私有命名空间（不与客户端 `(zone, DNSKEY)` 键冲突），条目携带覆盖 RRSIG
 - **可归因的验证结论**（`dnssec/chain.go` `ErrorToEDE`）：签名过期/未生效、不支持的算法/摘要、缺 NSEC/RRSIG/DNSKEY、NSEC3 迭代超上限各映射到对应的 RFC 8914 码（签名不成立报 EDE 6 DNSSEC Bogus，缺 RRSIG 报 EDE 10）。验证超出 `DefaultDNSSECValidationTimeout`（5s）或工作预算时报 ZJDNS 私有 EDE 65281——那是验证器的限制，不是对数据的裁决，RFC 8914 没有对应的已分配码。`ValidationEDE` 是裁决码的闭集（`ErrorToEDE` 的输出减去 65281）：`zjdns.stats` 的 `bogus` 只认它——lame delegation 塞进同一字段的 EDE 22、上游自带的任意 EDE 都是可达性问题，不计入 bogus
 - **RRSIG Labels 检查**（§5.3.1 第 4 点，`dnssec/crypto.go`）：owner 的标签数必须不少于签名的 Labels 字段——签名声称的标签数多于 owner 实际携带时，会被当成 exact-name 签名验证通过而无 closest-encloser 证明（依赖库的 Verify 不检查 Labels）
 - **跨 zone RRset**（§5.3/§5.5，`dnssec/crypto_response.go`）：RRSIG 签名者位于本次链步无法验证的 zone 的应答 RRset 被剥离（连同 RRSIG）；问题自身的 RRset 无法验证则整级失败
@@ -726,7 +726,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ---
 
-## RFC 6604/6840/7344 — DNSSEC 补充  `[RFC 6604: Proposed Standard | RFC 6840: Proposed Standard | RFC 7344: Informational]`  ✅ ✅ ✅
+## RFC 6604/6840/7344 — DNSSEC 补充  `[RFC 6604: Proposed Standard | RFC 6840: Proposed Standard | RFC 7344: Informational]`  ✅ ✅ ⚪
 
 **对 DNSSEC 的澄清和自动化更新。**
 
@@ -734,7 +734,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 | -------- | --------------------------- | -------------------- |
 | RFC 6604 | NXDOMAIN 可包含 CNAME/DNAME | `ns_concurrent.go`（CNAME/DNAME-in-NXDOMAIN 处理，206-233）   |
 | RFC 6840 | §4.1 祖先委托排除           | `dnssec/nsec.go:451`  |
-| RFC 7344 | CDS/CDNSKEY 自动化信任锚    | `dnssec_chain.go`    |
+| RFC 7344 | CDS/CDNSKEY：子区向父区自动发布 DS 的协议，§6 明示由 Parental Agent 的工具消费；对验证器无规范要求——验证器按 RFC 4035 §5.2 要求 DS 匹配的密钥签名整个 DNSKEY RRset | 不适用：KSK 离线保管但发布在 RRset 中的部署走标准路径（回归 `TestFetchZoneDNSKEYs_TrustShapes`）；曾有的 CDS/CDNSKEY 回退不改判定结论，已移除 |
 
 ---
 
@@ -1826,7 +1826,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- `crypto_ds.go` `ComputeDS` 是唯一的 DS 摘要计算入口：`ToDS` 不能计算 SM3（库无 gmsm 依赖），digest type 6 回退到 `sm3DS` 经 gmsm 本地计算；委派匹配 `VerifyDelegationDS`、RFC 7344 offline-KSK 的 CDNSKEY 恢复（`verifyViaCDNSKEY`）、RFC 7958 信任锚装载三处共用——后两处曾直接调用 `ToDS`，SM3 条目被当作不支持的摘要跳过；构造正确性经 `TestSM3DSDigestConstruction` 与 ToDS(SHA-256) 交叉验证 + 冻结回归向量，`TestComputeDS` 钉住"可计算的摘要类型"与 `isSupportedDSDigest` 一致，`TestVerifyViaCDNSKEY_DigestTypes` / `TestLoadTrustAnchorsFromFile_SM3Digest` 覆盖两条旁路
+- `crypto_ds.go` `ComputeDS` 是唯一的 DS 摘要计算入口：`ToDS` 不能计算 SM3（库无 gmsm 依赖），digest type 6 回退到 `sm3DS` 经 gmsm 本地计算；委派匹配 `VerifyDelegationDS` 与 RFC 7958 信任锚装载两处共用——后者曾直接调用 `ToDS`，SM3 条目被当作不支持的摘要跳过；构造正确性经 `TestSM3DSDigestConstruction` 与 ToDS(SHA-256) 交叉验证 + 冻结回归向量，`TestComputeDS` 钉住"可计算的摘要类型"与 `isSupportedDSDigest` 一致，`TestLoadTrustAnchorsFromFile_SM3Digest` 覆盖信任锚装载
 - `VerifyRRset` → `SignOption.VerifyFunc` → `verifySM2SM3`：算法 17 的 RRSIG 经 gmsm 按标准 SM2（[GM/T 0003.2](gm-t-0003-2-2012.md) §6，默认 UID）验签——DNSKEY 公钥 64 字节 "x|y"（补 SEC 1 0x04 前缀构造点）、RRSIG 签名 64 字节 "r|s"（转 ASN.1 DER）；`nativelyVerified` 保持库原生算法外的 GOST/未知算法仍报 EDE 1（Unsupported DNSKEY Algorithm）
 - RFC §6 示例 zone 自身不一致（私钥与 DNSKEY 公钥不配对、DS key tag 27215≠65042、NSEC3PARAM 的 RRSIG 截断），无法作冻结向量；回归改用"捕获签名数据 + 签名 + 验签"往返（`TestVerifyRRsetSM2SM3`、`TestVerifyRRsetSM2SM3DNSKEYSelfSignature`）
 

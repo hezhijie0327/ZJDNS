@@ -1,6 +1,6 @@
 // DNSSEC chain-of-trust construction: DNSKEY retrieval per zone, DS
 // verification at delegations, insecure-zone denial (no-DS in parent), and
-// the offline trust-anchor / CDS / CDNSKEY recovery paths.
+// the root trust-anchor path.
 
 package resolver
 
@@ -266,7 +266,7 @@ func (r *Recursive) ensureZoneDNSKEYs(ctx context.Context, nameservers []string,
 }
 
 // fetchZoneDNSKEYs queries the zone's authoritative nameservers for DNSKEY
-// records, verifies them (DS match, offline KSK, root trust anchors) and
+// records, verifies them (DS match, root trust anchors) and
 // caches the verified keys.
 func (r *Recursive) fetchZoneDNSKEYs(ctx context.Context, nameservers []string, zone string, chain *dnssecChain) {
 	crypto := r.resolver.validator.Crypto
@@ -305,45 +305,6 @@ func (r *Recursive) fetchZoneDNSKEYs(ctx context.Context, nameservers []string, 
 			crypto.CacheZoneKeys(zone, dnskeyRecords, dnskeyRRSIGs)
 			if log.IsDebug() {
 				log.Debugf("SECURITY: verified zone DNSKEY for %s via DS match (key_tag=%d)", zone, matchedKey.KeyTag())
-			}
-			return
-		}
-		// DS→DNSKEY mismatch may indicate an offline KSK (RFC 7344): the KSK
-		// is referenced by the parent DS but not published in the DNSKEY set.
-		// CDS/CDNSKEY records in the child zone carry the intended DS/key,
-		// signed by the offline KSK. The digest match against the parent DS
-		// (full SHA-256) is cryptographically equivalent to DS validation —
-		// an attacker who can forge a matching digest already owns the keys.
-		// The DNSKEY set is then bound to the matched digest: a key in the
-		// set must produce the same digest (the CDS/CDNSKEY and the DNSKEY
-		// are separate responses — the match authenticates the KSK, the
-		// binding prevents an injected rogue key from riding along).
-		//
-		// DESIGN NOTE: verifyOfflineKSK (→ verifyViaCDS / verifyViaCDNSKEY)
-		// is intentionally kept as a defense-in-depth measure for true offline
-		// KSK deployments.  This is NOT dead code — do not remove.
-		if matchedDS := r.verifyOfflineKSK(ctx, nameservers, zone, chain); matchedDS != nil {
-			matchedKey, err := crypto.VerifyDelegationDS([]*dns.DS{matchedDS}, dnskeyRecords)
-			if err != nil || matchedKey == nil {
-				if log.IsDebug() {
-					log.Debugf("SECURITY: offline KSK matched for %s but DNSKEY set lacks the key: %v", zone, err)
-				}
-				return
-			}
-			// Bind the WHOLE accepted set: the DNSKEY RRset signature made
-			// by the matched KSK covers every member — a rogue key injected
-			// into the DNSKEY response breaks the set signature and is
-			// rejected here (RFC 4035 §5.2), instead of riding along.
-			if !dnskeySetSignedBy(crypto, matchedKey, dnskeyRecords, dnskeyRRSIGs) {
-				if log.IsDebug() {
-					log.Debugf("SECURITY: offline KSK matched for %s but the DNSKEY RRset is not signed by it — set not trusted", zone)
-				}
-				return
-			}
-			chain.zoneDNSKEYs = dnskeyRecords
-			crypto.CacheZoneKeys(zone, dnskeyRecords, dnskeyRRSIGs)
-			if log.IsDebug() {
-				log.Debugf("SECURITY: verified zone DNSKEY for %s via offline KSK (CDS/CDNSKEY match)", zone)
 			}
 			return
 		}
@@ -438,112 +399,6 @@ func (r *Recursive) verifyDelegationDSRRSIG(response *dns.Msg, childZone string,
 
 	if log.IsDebug() {
 		log.Debugf("SECURITY: DS RRSIG verification failed for %s", childZone)
-	}
-	return nil
-}
-
-// verifyOfflineKSK confirms an offline-KSK delegation (RFC 7344) via CDS or
-// CDNSKEY: either record set matching the parent DS validates the delegation.
-// CDS is tried first; CDNSKEY is the fallback (RFC 7344 §6).  Returns the
-// matched digest record (as a DS) so the caller can bind the child zone's
-// DNSKEY RRset to it — the CDS/CDNSKEY match alone authenticates the offline
-// KSK; the DNSKEY set returned in a separate response must still be proven
-// to contain that key.
-//
-// The match requires the FULL digest (not just key tag) to equal the parent DS
-// — an attacker who can forge a SHA-256 preimage already owns the child zone's
-// keys, so this is cryptographically equivalent to standard DS validation.
-// dnskeySetSignedBy reports whether any RRSIG over the DNSKEY RRset
-// verifies with the matched key — binding the entire set.
-func dnskeySetSignedBy(crypto *dnssec.CryptoValidator, key *dns.DNSKEY, keys []*dns.DNSKEY, sigs []*dns.RRSIG) bool {
-	if crypto == nil || key == nil || len(sigs) == 0 {
-		return false
-	}
-	rrset := make([]dns.RR, len(keys))
-	for i, k := range keys {
-		rrset[i] = k
-	}
-	for _, sig := range sigs {
-		if sig.KeyTag == key.KeyTag() {
-			if err := crypto.VerifyRRset(rrset, sig, key); err == nil {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (r *Recursive) verifyOfflineKSK(ctx context.Context, nameservers []string, zone string, chain *dnssecChain) *dns.DS {
-	if ds := r.verifyViaCDS(ctx, nameservers, zone, chain); ds != nil {
-		return ds
-	}
-	return r.verifyViaCDNSKEY(ctx, nameservers, zone, chain)
-}
-
-// verifyViaCDS confirms a secure delegation by querying the child zone's CDS
-// records and checking that they match the parent DS (RFC 7344 §3.1).
-func (r *Recursive) verifyViaCDS(ctx context.Context, nameservers []string, zone string, chain *dnssecChain) *dns.DS {
-	cdsQ := Question{Name: dnsutil.Fqdn(zone), Qtype: dns.TypeCDS, Qclass: dns.ClassINET}
-	cdsResp, _, err := r.queryNameserversConcurrent(ctx, nameservers, cdsQ, nil, chain.forceTCP, zone, r.resolver.validator.Poisonguard, false) // _ = verdict: poison already gated per-response in queryNameserversConcurrent
-	if err != nil || cdsResp == nil {
-		if log.IsDebug() {
-			log.Debugf("SECURITY: CDS query failed for %s: %v", zone, err)
-		}
-		return nil
-	}
-	defer pool.DefaultMessage.Put(cdsResp)
-
-	cdsRecords := dnssec.FindCDS(cdsResp.Answer)
-	for _, ds := range chain.childDS {
-		for _, cds := range cdsRecords {
-			if cds.KeyTag == ds.KeyTag &&
-				cds.Algorithm == ds.Algorithm &&
-				cds.DigestType == ds.DigestType &&
-				cds.Digest == ds.Digest {
-				if log.IsDebug() {
-					log.Debugf("SECURITY: CDS matches DS for %s (key_tag=%d)", zone, ds.KeyTag)
-				}
-				// CDS shares the DS wire format (RFC 7344 §3.1) — the
-				// embedded dns.DS is the binding record for the DNSKEY set.
-				return &cds.DS
-			}
-		}
-	}
-	return nil
-}
-
-// verifyViaCDNSKEY confirms a secure delegation by querying the child zone's
-// CDNSKEY records and computing their DS digests against the parent DS
-// (RFC 7344 §3.2). The CDNSKEY RRSIG cannot be verified in the offline-KSK
-// case (signed by the unpublished KSK), so the digest match against the parent
-// DS is the effective authentication.
-func (r *Recursive) verifyViaCDNSKEY(ctx context.Context, nameservers []string, zone string, chain *dnssecChain) *dns.DS {
-	cdnskeyQ := Question{Name: dnsutil.Fqdn(zone), Qtype: dns.TypeCDNSKEY, Qclass: dns.ClassINET}
-	cdnskeyResp, _, err := r.queryNameserversConcurrent(ctx, nameservers, cdnskeyQ, nil, chain.forceTCP, zone, r.resolver.validator.Poisonguard, false) // _ = verdict: poison already gated per-response in queryNameserversConcurrent
-	if err != nil || cdnskeyResp == nil {
-		if log.IsDebug() {
-			log.Debugf("SECURITY: CDNSKEY query failed for %s: %v", zone, err)
-		}
-		return nil
-	}
-	defer pool.DefaultMessage.Put(cdnskeyResp)
-
-	cdnskeyRecords := dnssec.FindCDNSKEY(cdnskeyResp.Answer)
-	for _, ds := range chain.childDS {
-		for _, cdnskey := range cdnskeyRecords {
-			computed := dnssec.ComputeDS(&cdnskey.DNSKEY, ds.DigestType)
-			if computed == nil {
-				continue
-			}
-			if computed.KeyTag == ds.KeyTag &&
-				computed.Algorithm == ds.Algorithm &&
-				computed.Digest == ds.Digest {
-				if log.IsDebug() {
-					log.Debugf("SECURITY: CDNSKEY→DS matches for %s (key_tag=%d)", zone, computed.KeyTag)
-				}
-				return computed
-			}
-		}
 	}
 	return nil
 }

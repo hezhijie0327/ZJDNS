@@ -144,9 +144,9 @@ func sm3DS(dnskey *dns.DNSKEY) *dns.DS {
 // ComputeDS derives the DS record for dnskey under digestType — the one DS
 // digest site. miekg/dns's ToDS computes SHA-1/256/384 only, so SM3 (RFC 9563
 // digest type 6) is routed through sm3DS here. Every caller that turns a key
-// into a digest goes through this function: the delegation match, the RFC 7344
-// CDNSKEY recovery and the RFC 7958 anchor load. Returns nil for a digest type
-// isSupportedDSDigest rejects.
+// into a digest goes through this function: the delegation match and the
+// RFC 7958 anchor load. Returns nil for a digest type isSupportedDSDigest
+// rejects.
 func ComputeDS(dnskey *dns.DNSKEY, digestType uint8) *dns.DS {
 	if ds := dnskey.ToDS(digestType); ds != nil {
 		return ds
