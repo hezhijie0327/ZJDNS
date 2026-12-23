@@ -114,7 +114,10 @@ func (c *Client) dohClientFor(key, name string, server *config.UpstreamServer) *
 			MaxConnsPerHost:     config.DefaultMaxIdleConnsPerHost,
 			IdleConnTimeout:     config.DefaultHTTPIdleConnTimeout,
 			DisableCompression:  true,
-			ForceAttemptHTTP2:   true,
+			// No ForceAttemptHTTP2: net/http only upgrades to h2 through a
+			// *tls.Conn, and DialTLSContext returns a *tlcp.Conn, so this
+			// transport is HTTP/1.1 keep-alive only — matching the
+			// http/1.1-only NextProtoHTTPTLCP ALPN.
 			DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				return c.dialTLCPConn(ctx, addr, tlcpCfg, proxyDialer)
 			},
