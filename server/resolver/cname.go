@@ -31,7 +31,7 @@ type Chaser struct {
 
 // maxSynthesizedNameLength is the RFC 1035 §2.3.4 wire limit for a domain
 // name (255 octets including the root label) — a DNAME substitution beyond it
-// fails the query with YXDOMAIN (RFC 6672 §2.4).
+// fails the query with YXDOMAIN (RFC 6672 §2.2).
 const maxSynthesizedNameLength = 255
 
 // cnameAliasFollowed reports whether a CNAME's owner is the target of any
@@ -61,7 +61,7 @@ func cnameAliasFollowed(c *dns.CNAME, answer []dns.RR) bool {
 // When the answer carries no CNAME at the queried name, RFC 6672 §3.4 CNAME
 // synthesis applies: a bare DNAME whose owner is a proper suffix of the qname
 // redirects the query — the synthesized CNAME is returned as the next chain
-// step, or yxdomain reports the RFC 6672 §2.4 substitution overflow.
+// step, or yxdomain reports the RFC 6672 §2.2 substitution overflow.
 func findChainStep(answer []dns.RR, question Question) (nextCNAME *dns.CNAME, hasTargetType, yxdomain bool) {
 	for _, r := range answer {
 		if cname, ok := r.(*dns.CNAME); ok {
@@ -85,7 +85,7 @@ func findChainStep(answer []dns.RR, question Question) (nextCNAME *dns.CNAME, ha
 // for qname: the qname's labels before the matched owner suffix are
 // prepended to the DNAME's target (Table 1: a.example.com. + owner
 // example.com. + target example.net. → a.example.net.), TTL from the DNAME
-// record.  yxdomain reports the RFC 6672 §2.4 overflow case: the
+// record.  yxdomain reports the RFC 6672 §2.2 overflow case: the
 // substituted name would exceed the RFC 1035 §2.3.4 limit and the query
 // must fail with YXDOMAIN.  The caller guarantees owner is a proper
 // ancestor of qname (whole labels, owner != qname).
@@ -110,7 +110,7 @@ func synthesizeFromDNAME(owner, target string, class uint16, ttl uint32, qname s
 // synthesized CNAME of §2.4 and it is dropped en route), the resolver
 // performs the substitution itself — the qname's labels before the matched
 // suffix prepended to the DNAME's target, TTL from the DNAME record.  The
-// closest (longest) matching owner wins.  yxdomain reports the RFC 6672 §2.4
+// closest (longest) matching owner wins.  yxdomain reports the RFC 6672 §2.2
 // overflow case: the substituted name would exceed the RFC 1035 §2.3.4 limit
 // and the query must fail with YXDOMAIN.
 func synthesizeDNAMECNAME(answer []dns.RR, question Question) (*dns.CNAME, bool) {
@@ -138,7 +138,7 @@ func synthesizeDNAMECNAME(answer []dns.RR, question Question) (*dns.CNAME, bool)
 }
 
 // dnameProof collects the answer's DNAME RRsets with their paired RRSIGs —
-// the RFC 6672 §2.4 proof records a YXDOMAIN chain result carries.
+// the RFC 6672 §2.2 proof records a YXDOMAIN chain result carries.
 func dnameProof(answer []dns.RR) []dns.RR {
 	sigs := dnssec.CollectRRSIGs(answer)
 	var proof []dns.RR
@@ -496,13 +496,13 @@ func (c *Chaser) resolveInner(ctx context.Context, question Question, ecs *edns.
 			}
 		}
 
-		// RFC 6672 §2.4: the DNAME substitution would exceed the 255-octet
+		// RFC 6672 §2.2: the DNAME substitution would exceed the 255-octet
 		// name limit — fail the chain with YXDOMAIN, carrying the DNAME and
 		// its signature as the proof.  Never cached: the result is a
 		// synthetic negative no store path expects.
 		if yxdomain {
 			if log.IsDebug() {
-				log.Debugf("RECURSION: DNAME substitution for %s exceeds the 255-octet name limit — YXDOMAIN (RFC 6672 §2.4)", currentName)
+				log.Debugf("RECURSION: DNAME substitution for %s exceeds the 255-octet name limit — YXDOMAIN (RFC 6672 §2.2)", currentName)
 			}
 			proof := dnameProof(qr.Answer)
 			if len(proof) == 0 {

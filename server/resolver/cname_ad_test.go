@@ -46,7 +46,7 @@ func TestCNAMEChain_AggregatesADSuppression(t *testing.T) {
 }
 
 // TestResolveInner_YXDOMAINCarriesADSuppression pins the YXDOMAIN exit of
-// the chain aggregation: the hop that triggers the RFC 6672 §2.4 overflow
+// the chain aggregation: the hop that triggers the RFC 6672 §2.2 overflow
 // contributes its suppression mark before the early return — the same
 // accumulator the final return carries, so deleting the field on either
 // exit alone fails this test.

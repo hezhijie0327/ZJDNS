@@ -232,7 +232,7 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 ### TTL 限制（§8）
 
 - TTL 为无符号 32 位（最大 2^31 − 1）
-- MSB 置位的 TTL 值应视为 0
+- MSB 置位的 TTL 值应视为 0（RFC 2181 §8 原文——**已被 RFC 8767 §4 推翻**：MSB 置位的 TTL 按正值处理，实现遵循 RFC 8767）
 - 实现可以强制上限
 
 ### 我们的实现
@@ -240,7 +240,7 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 - TC 语义：`server/handler_bridge.go` 分级截断（§9——先剥 Additional、再剥 Authority，仅 Answer 放不下才 TC=1 回退 `TruncateWire` 保 OPT；RFC 8914 §3 的 EDE 取舍由构造保证）。**已知偏差**：当 OPT 保持拼接两级都放不下、而一次普通节裁剪恰好放得下时，该回退发出的响应不带 OPT 且 TC=0——RFC 6891 §6.1.1 要求 OPT-in/OPT-out 对称（带 OPT 的查询必得带 OPT 的响应）；触发需要响应头部预算恰好落在两个拼接块与单节之间，实践中罕见，TC=1 路径（保 OPT）总是可达
 - RRSet 验证：`dnssec/crypto.go` 遵循 §5
 - 源地址选择：多宿主主机按 §4.1 将应答源地址写为查询目的地址——listener 经 `ipv4.ReadBatch` + `FlagDst` 捕获 dst 入 `sess.OOB`，fork 的 `Msg.WriteTo` 内置 `udpoob.Source` 回写 Src=dst（单地址主机无差异；非 unix 平台回退内核默认）
-- §5.2 混合 TTL：`cache.cacheTTL` 取全段最低 TTL——任一零 TTL 记录（含 MSB 置位，§8）钳制整条为 0、不缓存（`TestSet_ZeroTTLNotCached`）
+- §5.2 混合 TTL：`cache.cacheTTL` 取全段最低 TTL——任一字面零 TTL 记录钳制整条为 0、不缓存（`TestSet_ZeroTTLNotCached`）；MSB 置位的 TTL 按正值处理（RFC 8767 §4，取代 §8 的"视为 0"）并照常封顶（`TestCacheTTL_MSBSetPositive`）
 
 ## RFC 2308 — Negative Caching of DNS Queries (DNS NCACHE)  `[RFC 2308: Proposed Standard]`  ✅
 
@@ -399,7 +399,7 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ### 我们的实现
 
-- §3.2.3 跨区 RRset：跳过未验证的跨区集合时响应仍可服务但不置 AD（`adSuppressed`）；§5.2：no-DS 证明在子名存在 exact-match NSEC/NSEC3 时须带 NS 位（`ProvesNoDSAtDelegation`）——Opt-Out 覆盖形状（子名无记录，RFC 5155 §9）直接接受，2026-09 实测回归修正：对覆盖形状强求 NS 位曾断掉所有 .com/.net 相邻的粘胶追踪（dnssec.works→udag.net 一例 3/3 复现）、DS 匹配的密钥须签名整个 DNSKEY RRset 而非集合中任意密钥（`verifyDNSKEYWithDS`，防注入的 rogue key 自签）；§5.3.3：缓存 zone-key TTL 由覆盖 RRSIG 剩余有效期封顶（`CacheZoneKeys`，2026-09）；内部 zone-key memo 存于响应缓存的 TYPE65534 私有命名空间（不与客户端 `(zone, DNSKEY)` 键冲突），条目携带覆盖 RRSIG
+- §3.2.3 跨区 RRset：跳过未验证的跨区集合时响应仍可服务但不置 AD（`adSuppressed`）；§5.2：no-DS 证明在子名存在 exact-match NSEC/NSEC3 时须带 NS 位（`ProvesNoDSAtDelegation`）——Opt-Out 覆盖形状（子名无记录，RFC 5155 §6）直接接受，2026-09 实测回归修正：对覆盖形状强求 NS 位曾断掉所有 .com/.net 相邻的粘胶追踪（dnssec.works→udag.net 一例 3/3 复现）、DS 匹配的密钥须签名整个 DNSKEY RRset 而非集合中任意密钥（`verifyDNSKEYWithDS`，防注入的 rogue key 自签）；§5.3.3：缓存 zone-key TTL 由覆盖 RRSIG 剩余有效期封顶（`CacheZoneKeys`，2026-09）；内部 zone-key memo 存于响应缓存的 TYPE65534 私有命名空间（不与客户端 `(zone, DNSKEY)` 键冲突），条目携带覆盖 RRSIG
 - **可归因的验证结论**（`dnssec/errors.go` `ErrorToEDE`）：签名过期/未生效、不支持的算法/摘要、缺 NSEC/RRSIG/DNSKEY、NSEC3 迭代超上限各映射到对应的 RFC 8914 码（签名不成立报 EDE 6 DNSSEC Bogus，缺 RRSIG 报 EDE 10）。验证超出 `DefaultDNSSECValidationTimeout`（5s）或工作预算时报 ZJDNS 私有 EDE 65281——那是验证器的限制，不是对数据的裁决，RFC 8914 没有对应的已分配码。`ValidationEDE` 是裁决码的闭集（`ErrorToEDE` 的输出减去 65281）：`zjdns.stats` 的 `bogus` 只认它——lame delegation 塞进同一字段的 EDE 22、上游自带的任意 EDE 都是可达性问题，不计入 bogus
 - **RRSIG Labels 检查**（§5.3.1 第 4 点，`dnssec/crypto.go`）：owner 的标签数必须不少于签名的 Labels 字段——签名声称的标签数多于 owner 实际携带时，会被当成 exact-name 签名验证通过而无 closest-encloser 证明（依赖库的 Verify 不检查 Labels）
 - **跨 zone RRset**（§5.3/§5.5，`dnssec/crypto_response.go`）：RRSIG 签名者位于本次链步无法验证的 zone 的应答 RRset 被剥离（连同 RRSIG）；问题自身的 RRset 无法验证则整级失败
@@ -593,7 +593,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 - **MUST**: 忽略 Flags 非 0/1 的 NSEC3（§8.2）
 - 最近可证明包围体（Closest Encloser）证明需要至多 2 个 NSEC3 RR
 - Name Error 需要至多 3 个 NSEC3（最近包围体证明 + 覆盖泛域名）
-- No Data (DS)：若无匹配 NSEC3，需要最近可证明包围体证明（Opt-Out 位覆盖）
+- No Data (DS)：若无匹配 NSEC3，需要最近可证明包围体证明（Opt-Out 位覆盖）——§8.6 的 Opt-Out 位检查落在 **next-closer** 名（CE 朝 qname 方向的子名，§8.3）上，不是 H(qname)：CE 是更高祖先时两者分叉（2026-12 审计修正，`TestMatchesNSEC3Denial_DSOptOutNextCloser`）
 
 ### 我们的实现
 

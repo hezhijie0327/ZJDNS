@@ -119,7 +119,10 @@ func (c *CryptoValidator) CacheZoneKeys(zone string, keys []*dns.DNSKEY, sigs []
 }
 
 // CacheZoneKeysWithCap stores verified DNSKEYs with an additional upper TTL
-// cap (e.g. the authenticating parent DS RRset TTL per RFC 4035 §5.3.3).
+// cap — the authenticating parent DS RRset TTL.  RFC 4035 §5.3.3's list has
+// four components (RRset TTL, RRSIG TTL, Original TTL, Signature Expiration
+// − now); the parent DS TTL is this resolver's stricter local policy on top
+// of that list.
 func (c *CryptoValidator) CacheZoneKeysWithCap(zone string, keys []*dns.DNSKEY, sigs []*dns.RRSIG, extraCap uint32) {
 	if c == nil || len(keys) == 0 {
 		return

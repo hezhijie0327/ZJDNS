@@ -121,7 +121,7 @@ func (r *Recursive) harvestDNAMEs(answer []dns.RR, zone string, validated bool) 
 // the question — the RFC 6672 §3.4.1 step 1 counterpart of the in-answer
 // synthesizeDNAMECNAME.  Returns the synthesized CNAME (nil on miss), the
 // §2.4 proof records for the YXDOMAIN case, and whether the substitution
-// overflows the 255-octet name limit (RFC 6672 §2.4 — YXDOMAIN).
+// overflows the 255-octet name limit (RFC 6672 §2.2 — YXDOMAIN).
 //
 // Zone-cut safety: an entry applies only to a qname at-or-below the zone it
 // was validated in, and only to a proper descendant of its owner (the owner

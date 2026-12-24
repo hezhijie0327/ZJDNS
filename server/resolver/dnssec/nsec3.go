@@ -154,12 +154,18 @@ func matchesNSEC3NODATA(verified []*dns.NSEC3, qname string, qtype uint16, hashA
 	}
 	matched := matchNSEC3(verified, wildcardHash)
 	if matched == nil {
-		// RFC 5155 §8.6: the Opt-Out cover of H(qname) proves an insecure
-		// delegation only for DS queries — §8.7 requires an NSEC3 RR that
-		// MATCHES the wildcard for every other type (the Opt-Out span may
-		// hold the wildcard itself).
+		// RFC 5155 §8.6: for DS the Opt-Out cover of the NEXT CLOSER name
+		// (the child of the closest encloser toward the qname, §8.3) proves
+		// the insecure delegation — the cover of H(qname) and the cover of
+		// the next closer diverge when the closest encloser is a higher
+		// ancestor.  §8.7 requires an NSEC3 RR that MATCHES the wildcard for
+		// every other type (the Opt-Out span may hold the wildcard itself).
 		if qtype == dns.TypeDS {
-			return nsec3CoveringHasOptOut(verified, qnameHash)
+			ncHash := nsec3HashNameWithBudget(nsec3NextCloser(qname, ce), hashAlg, iterations, salt, budget)
+			if ncHash == "" {
+				return false
+			}
+			return nsec3CoveringHasOptOut(verified, ncHash)
 		}
 		return false
 	}
@@ -231,6 +237,27 @@ func stripLeftmostLabel(name string) string {
 		return ""
 	}
 	return name[idx+1:]
+}
+
+// nsec3NextCloser returns the next-closer name for a qname whose closest
+// encloser is ce (RFC 5155 §8.3): the name one label longer than the closest
+// encloser on the path toward the qname — the immediate child of ce.  When
+// ce is the qname's parent the next closer IS the qname.  ce is always an
+// ancestor of qname (it comes from the §8.3 walk), so the loop terminates;
+// a non-ancestor falls back to the qname.
+func nsec3NextCloser(qname, ce string) string {
+	nc := qname
+	for nc != ce {
+		parent := stripLeftmostLabel(nc)
+		if parent == "" || parent == nc {
+			return qname
+		}
+		if parent == ce {
+			return nc
+		}
+		nc = parent
+	}
+	return qname
 }
 
 // nsec3HashName hashes a domain name using the NSEC3 parameters specified in the

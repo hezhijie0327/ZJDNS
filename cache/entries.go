@@ -378,8 +378,9 @@ func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSO
 	now := log.NowUnix()
 	entryTTL := cacheTTL(answer, authority, additional)
 	if entryTTL <= 0 {
-		// Zero TTL (incl. RFC 2181 §8 MSB-set values) or a negative
-		// response without an SOA (RFC 2308 §5) — nothing to cache.
+		// Literal zero TTL (an MSB-set TTL is positive per RFC 8767 §4 and
+		// capped in cacheTTL) or a negative response without an SOA
+		// (RFC 2308 §5) — nothing to cache.
 		return
 	}
 

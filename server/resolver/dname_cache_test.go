@@ -362,7 +362,7 @@ func TestResolveInner_CachedDNAMEOverflowYXDOMAIN(t *testing.T) {
 		t.Fatalf("YXDOMAIN is a chain result, not an error: %v", qr.Err)
 	}
 	if qr.Rcode != dns.RcodeYXDomain {
-		t.Fatalf("rcode = %s, want YXDOMAIN (RFC 6672 §2.4, cached-path)", dns.RcodeToString[qr.Rcode])
+		t.Fatalf("rcode = %s, want YXDOMAIN (RFC 6672 §2.2, cached-path)", dns.RcodeToString[qr.Rcode])
 	}
 	if len(qr.Answer) == 0 {
 		t.Fatal("the cached DNAME proof records must ride along")

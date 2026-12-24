@@ -325,3 +325,132 @@ func TestIsResponseValid_UnsupportedNSEC3IterationsEDE27(t *testing.T) {
 		t.Fatalf("ErrorToEDE = %d, want EDE 27 (Unsupported NSEC3 Iterations Value)", got)
 	}
 }
+
+// TestMatchesNSEC3Denial_DSOptOutNextCloser pins RFC 5155 §8.6: a DS query
+// with no NSEC3 matching H(qname) is proven insecure by the closest-encloser
+// proof plus the Opt-Out bit on the record covering the NEXT CLOSER name —
+// the child of the closest encloser toward the qname (§8.3).  The cover of
+// H(qname) and the cover of the next closer diverge when the closest
+// encloser is a higher ancestor: the check must consult the next closer,
+// not H(qname).
+func TestMatchesNSEC3Denial_DSOptOutNextCloser(t *testing.T) {
+	zone := "example.com."
+	ceName := "example.com."
+	hCE := strings.ToLower(nsec3HashName(ceName, dns.SHA1, 0, ""))
+
+	// SHA-1 ordering is not predictable — search for a next-closer/qname
+	// pair whose hashes give the disjoint geometry H(CE) < H(next-closer) <
+	// H(qname).  One span then covers the next closer alone (its interval
+	// (H(CE), H(qname)) excludes H(qname) by the exclusive upper bound) while
+	// H(qname) itself is covered by nothing — the pre-fix check (Opt-Out
+	// cover of H(qname)) must fail, the §8.6 check (cover of the next
+	// closer) must succeed.
+	var qname string
+outer:
+	for _, nc := range ncCandidates() {
+		h := strings.ToLower(nsec3HashName(nc, dns.SHA1, 0, ""))
+		if hCE >= h {
+			continue
+		}
+		for _, leaf := range leafCandidates() {
+			q := leaf + "." + nc
+			if strings.ToLower(nsec3HashName(q, dns.SHA1, 0, "")) > h {
+				qname = q
+				break outer
+			}
+		}
+	}
+	if qname == "" {
+		t.Fatal("no candidate pair yields the disjoint next-closer geometry")
+	}
+	hQ := strings.ToLower(nsec3HashName(qname, dns.SHA1, 0, ""))
+
+	// One span: owner H(CE), next H(qname), Opt-Out set — the §8.3 CE match
+	// and the next-closer Opt-Out cover in a single record (empty bitmap:
+	// no DNAME bit, the walk's only bitmap requirement).  The interval
+	// (H(CE), H(qname)) covers the next closer strictly inside it and
+	// excludes H(qname) by the exclusive upper bound.
+	span := &dns.NSEC3{
+		Hdr:  dns.Header{Name: hCE + "." + zone, Class: dns.ClassINET, TTL: 300},
+		Hash: dns.SHA1, Flags: nsec3OptOutFlag, Iterations: 0, Salt: "",
+		NextDomain: hQ, TypeBitMap: []uint16{},
+	}
+	verified := []*dns.NSEC3{span}
+
+	if !matchesNSEC3DenialWithBudget(verified, qname, dns.TypeDS, "NODATA", dns.SHA1, 0, "", nil) {
+		t.Error("DS NODATA: Opt-Out cover of the next closer must prove the insecure delegation (RFC 5155 §8.6)")
+	}
+}
+
+// TestMatchesNSEC3Denial_DSOptOutNextCloserIsQname pins the common shape:
+// when the closest encloser IS the qname's parent, the next closer is the
+// qname itself (§8.3) — the Opt-Out cover of H(qname) proves the DS
+// insecurity exactly as before.
+func TestMatchesNSEC3Denial_DSOptOutNextCloserIsQname(t *testing.T) {
+	zone := "example.com."
+	ceName := "example.com."
+	hCE := strings.ToLower(nsec3HashName(ceName, dns.SHA1, 0, ""))
+
+	// Search a direct child qname and an upper boundary with
+	// H(CE) < H(qname) < H(boundary) so the span (H(CE), boundary) covers
+	// H(qname).
+	var qname, boundary string
+outer:
+	for _, leaf := range leafCandidates() {
+		hQ := strings.ToLower(nsec3HashName(leaf+".example.com.", dns.SHA1, 0, ""))
+		if hCE >= hQ {
+			continue
+		}
+		for _, top := range leafCandidates() {
+			if hQ < strings.ToLower(nsec3HashName(top+".example.com.", dns.SHA1, 0, "")) {
+				qname, boundary = leaf+".example.com.", strings.ToLower(nsec3HashName(top+".example.com.", dns.SHA1, 0, ""))
+				break outer
+			}
+		}
+	}
+	if qname == "" {
+		t.Fatal("no candidate pair yields the cover geometry")
+	}
+
+	span := &dns.NSEC3{
+		Hdr:  dns.Header{Name: hCE + "." + zone, Class: dns.ClassINET, TTL: 300},
+		Hash: dns.SHA1, Flags: nsec3OptOutFlag, Iterations: 0, Salt: "",
+		NextDomain: boundary, TypeBitMap: []uint16{},
+	}
+	verified := []*dns.NSEC3{span}
+
+	if !matchesNSEC3DenialWithBudget(verified, qname, dns.TypeDS, "NODATA", dns.SHA1, 0, "", nil) {
+		t.Error("DS NODATA with CE == parent(qname): the Opt-Out cover of H(qname) must prove the insecure delegation")
+	}
+}
+
+// TestNsec3NextCloser pins the next-closer derivation (RFC 5155 §8.3): the
+// name one label longer than the closest encloser on the path toward the
+// qname — the qname itself when the CE is its parent.
+func TestNsec3NextCloser(t *testing.T) {
+	for _, tc := range []struct{ qname, ce, want string }{
+		{"a.b.example.com.", "example.com.", "b.example.com."},
+		{"b.example.com.", "example.com.", "b.example.com."},
+		{"a.b.c.example.com.", "c.example.com.", "b.c.example.com."},
+	} {
+		if got := nsec3NextCloser(tc.qname, tc.ce); got != tc.want {
+			t.Errorf("nsec3NextCloser(%s, %s) = %s, want %s", tc.qname, tc.ce, got, tc.want)
+		}
+	}
+}
+
+// ncCandidates and leafCandidates feed the SHA-1 ordering searches above —
+// the hash order of a handful of fixed names is not predictable, so the
+// searches walk a wide, deterministic label space.
+func ncCandidates() []string {
+	labels := []string{"b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "p", "r", "s", "t", "u", "w", "x"}
+	out := make([]string, 0, len(labels))
+	for _, l := range labels {
+		out = append(out, l+".example.com.")
+	}
+	return out
+}
+
+func leafCandidates() []string {
+	return []string{"q", "r", "s", "t", "u", "w", "x", "y", "z", "v", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"}
+}

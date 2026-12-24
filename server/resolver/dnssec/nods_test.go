@@ -8,7 +8,7 @@ import (
 
 // TestProvesNoDSAtDelegation pins RFC 4035 §5.2: a no-DS denial at a
 // delegation point must show the NS bit (the delegation exists) without DS;
-// Opt-Out NSEC3 coverage also proves the insecure delegation (RFC 5155 §9).
+// Opt-Out NSEC3 coverage also proves the insecure delegation (RFC 5155 §6).
 func TestProvesNoDSAtDelegation(t *testing.T) {
 	child := "sub.example.com."
 	nsec := func(bitmap []uint16) *dns.Msg {
@@ -30,7 +30,7 @@ func TestProvesNoDSAtDelegation(t *testing.T) {
 
 // TestProvesNoDSAtDelegationOptOut regression: an Opt-Out denial carries NO
 // record at the child name (opt-out delegations have no NSEC3 of their own,
-// RFC 5155 §9) — the covered shape must be accepted, not demanded to show
+// RFC 5155 §6) — the covered shape must be accepted, not demanded to show
 // an NS bit. Rejected opt-out no-DS proofs broke every .com/.net-adjacent
 // glue chase in the 2026-09 live regression (dnssec.works via udag.net).
 func TestProvesNoDSAtDelegationOptOut(t *testing.T) {
@@ -42,7 +42,7 @@ func TestProvesNoDSAtDelegationOptOut(t *testing.T) {
 		NextDomain: "a1rtlnpg.example.com.", TypeBitMap: []uint16{dns.TypeNS, dns.TypeSOA},
 	}}}
 	if !ProvesNoDSAtDelegation(resp, child) {
-		t.Error("covered opt-out denial must prove the insecure delegation (RFC 5155 §9)")
+		t.Error("covered opt-out denial must prove the insecure delegation (RFC 5155 §6)")
 	}
 	// Plain NSEC covering (no exact match) — accepted the same way.
 	resp2 := &dns.Msg{Ns: []dns.RR{&dns.NSEC{

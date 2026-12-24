@@ -358,7 +358,7 @@ func (c *CryptoValidator) verifyNSECsig(nsec *dns.NSEC, rrsigs []*dns.RRSIG, ver
 // without DS (RFC 4035 §5.2) — an ordinary-name NODATA must not mark the
 // delegation insecure. When NO record matches the child name the name is
 // covered instead: in NSEC3 Opt-Out space that IS the insecure-delegation
-// proof (RFC 5155 §9 — opt-out delegations have no NSEC3 of their own), and
+// proof (RFC 5155 §6 — opt-out delegations have no NSEC3 of their own), and
 // IsResponseValid has already authenticated the covering chain, so the
 // denial is accepted as-is. Signature validity is the caller's concern.
 func ProvesNoDSAtDelegation(response *dns.Msg, child string) bool {

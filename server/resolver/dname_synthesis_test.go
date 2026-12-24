@@ -97,7 +97,7 @@ func TestSynthesizeDNAMECNAME_LongestOwnerWins(t *testing.T) {
 	}
 }
 
-// TestSynthesizeDNAMECNAME_OverflowYXDOMAIN pins RFC 6672 §2.4: a
+// TestSynthesizeDNAMECNAME_OverflowYXDOMAIN pins RFC 6672 §2.2: a
 // substitution beyond the RFC 1035 §2.3.4 255-octet name limit yields
 // YXDOMAIN instead of a synthesized CNAME.
 func TestSynthesizeDNAMECNAME_OverflowYXDOMAIN(t *testing.T) {
@@ -157,7 +157,7 @@ func TestFindChainStep_DNAMESynthesis(t *testing.T) {
 
 // TestResolveInner_BareDNAMESynthesizesCNAME drives a full two-hop chain
 // against a scripted authority that answers the first hop with a bare DNAME
-// (RFC 6672 §2.4: some authorities emit the TTL-0 synthesized CNAME that gets
+// (RFC 6672 §3.1: some authorities emit the TTL-0 synthesized CNAME that gets
 // dropped en route): the client-visible chain must contain the synthesized
 // CNAME plus the followed target's answer.
 func TestResolveInner_BareDNAMESynthesizesCNAME(t *testing.T) {
@@ -321,7 +321,7 @@ func TestResolveInner_DNAMEOverflowYXDOMAIN(t *testing.T) {
 		t.Fatalf("YXDOMAIN is a chain result, not an error: %v", qr.Err)
 	}
 	if qr.Rcode != dns.RcodeYXDomain {
-		t.Fatalf("rcode = %s, want YXDOMAIN (RFC 6672 §2.4)", dns.RcodeToString[qr.Rcode])
+		t.Fatalf("rcode = %s, want YXDOMAIN (RFC 6672 §2.2)", dns.RcodeToString[qr.Rcode])
 	}
 	if len(qr.Answer) == 0 {
 		t.Fatal("the DNAME proof record must ride along")
