@@ -274,9 +274,21 @@ func (h *Handler) ApplyToMessage(msg *dns.Msg, opt MessageOptions) {
 		msg.Security = true
 	}
 
-	wrote := make(map[string]bool, len(optionWriters))
+	// The Debug log below reads two writers' outcomes; the rest need no
+	// tracking — a per-response map here allocated on the EDNS finalize
+	// path for log-only data.
+	var wroteECS, wroteNSID bool
+	dbg := log.IsDebug()
 	for i := range optionWriters {
-		wrote[optionWriters[i].name] = optionWriters[i].write(msg, &opt)
+		ok := optionWriters[i].write(msg, &opt)
+		if dbg {
+			switch optionWriters[i].name {
+			case "ecs":
+				wroteECS = ok
+			case "nsid":
+				wroteNSID = ok
+			}
+		}
 	}
 
 	paddingBlockSize := config.DefaultPaddingResponseBlockSize
@@ -287,7 +299,7 @@ func (h *Handler) ApplyToMessage(msg *dns.Msg, opt MessageOptions) {
 
 	if log.IsDebug() {
 		log.Debugf("EDNS: built OPT secure=%t ecs=%t cookie=%t ede=%t keepalive=%d nsid=%t padding=%d bytes block=%d req=%t want_pad=%t",
-			opt.IsSecure, wrote["ecs"], opt.Cookie != "", opt.EDE != nil, opt.TCPKeepalive, wrote["nsid"], paddingBytes, paddingBlockSize, opt.IsRequest, opt.ClientWantsPadding)
+			opt.IsSecure, wroteECS, opt.Cookie != "", opt.EDE != nil, opt.TCPKeepalive, wroteNSID, paddingBytes, paddingBlockSize, opt.IsRequest, opt.ClientWantsPadding)
 	}
 }
 
