@@ -97,7 +97,7 @@ func TestServeExpiredWithRefresh_BackgroundExitNeverReleasesGate(t *testing.T) {
 		Protocol:  "udp",
 		Res:       handler.BuildResponseMsg(testQuery(t)),
 	})
-	_ = c.serveExpiredWithRefresh(qctx, qname, qtype, qclass, nil, nil)
+	_ = c.serveExpiredWithRefresh(qctx, qname, qtype, qclass, nil)
 
 	// serveExpiredWithRefresh returned via the timer path — the foreground
 	// refresh is still blocked in Query.  Cancel the refresh context so the
@@ -155,7 +155,7 @@ func serveExpiredFast(t *testing.T, qr *resolver.QueryResult, outbound *edns.ECS
 		Res:         handler.BuildResponseMsg(testQuery(t)),
 		ECSOutbound: outbound,
 	})
-	_ = c.serveExpiredWithRefresh(qctx, qname, qtype, qclass, nil, nil)
+	_ = c.serveExpiredWithRefresh(qctx, qname, qtype, qclass, nil)
 	if err := g.Wait(); err != nil {
 		t.Fatalf("refresh group: %v", err)
 	}
@@ -204,5 +204,27 @@ func TestServeExpiredWithRefresh_FastRefreshVerifiesECS(t *testing.T) {
 	}
 	if qctx.Result != "error" {
 		t.Fatalf("ECS-mismatch classification = %q, want error", qctx.Result)
+	}
+}
+
+// TestServeExpiredWithRefresh_FastRefreshCarriesResolutionMetadata pins the
+// journal classification on the stale-refresh fast path: buildFreshResponse
+// must publish the QueryResult into qctx.ResolutionResult — the Stats
+// middleware reads it for every ResultMiss record, and the refresh path
+// never runs the Resolution middleware.  Without the assignment a
+// refresh-completed serve journals "miss" with no DNSSEC/Poisoned class.
+func TestServeExpiredWithRefresh_FastRefreshCarriesResolutionMetadata(t *testing.T) {
+	qctx := serveExpiredFast(t, &resolver.QueryResult{
+		Answer:    []dns.RR{testARecord("192.0.2.1")},
+		Rcode:     dns.RcodeSuccess,
+		Cacheable: true,
+		Validated: true,
+	}, nil)
+
+	if qctx.ResolutionResult == nil {
+		t.Fatal("fast-refresh serve left ResolutionResult nil — the stats journal records the miss with no DNSSEC classification")
+	}
+	if !qctx.ResolutionResult.Validated {
+		t.Fatal("ResolutionResult lost the validated flag")
 	}
 }

@@ -34,6 +34,10 @@ func (m *MQType) merge(qctx *handler.QueryContext, mq *dns.MQQUERY, qtResults <-
 			if log.IsDebug() {
 				log.Debugf("MQTYPE: unpack pre-packed primary response failed: %v", unpackErr)
 			}
+			// RFC 10029 §3.4: the MQTYPE-Response option MUST still be
+			// returned (empty list — support signal), like the TC branch
+			// below and the failed-primary branch in mqtype.go.
+			msg.Pseudo = append(msg.Pseudo, &dns.MQRESPONSE{})
 			return
 		}
 	}

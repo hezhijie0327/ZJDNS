@@ -74,6 +74,12 @@ func (m *CacheStore) Wrap(next handler.QueryHandler) handler.QueryHandler {
 // pass-through.  Classifies the query as "miss" (or "error" on the ECS
 // mismatch branch).
 func buildFreshResponse(qctx *handler.QueryContext, qr *resolver.QueryResult, store cache.Store, prober handler.LatencyProber) *dns.Msg {
+	// Publish the result for the journal: the miss path's Resolution
+	// middleware already set this field; the stale-refresh fast path never
+	// runs Resolution, and without this assignment its refresh-completed
+	// serves journal "miss" with no DNSSEC/Poisoned classification (the
+	// same qr pointer — the miss-path assignment is idempotent).
+	qctx.ResolutionResult = qr
 	qname := qctx.Qname
 	qtype := qctx.Qtype
 	qclass := qctx.Qclass

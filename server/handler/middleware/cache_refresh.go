@@ -136,7 +136,7 @@ func (c *refreshCoordinator) refreshCtx() context.Context {
 // foreground refresh races a client timeout: on a fast fresh result the
 // fresh response replaces the stale one, on timeout (or refresh failure) the
 // stale response stands and the refresh continues in the background.
-func (c *refreshCoordinator) serveExpiredWithRefresh(qctx *handler.QueryContext, qname string, qtype, qclass uint16, ecsOpt *edns.ECSOption, _ *cache.Entry) error {
+func (c *refreshCoordinator) serveExpiredWithRefresh(qctx *handler.QueryContext, qname string, qtype, qclass uint16, ecsOpt *edns.ECSOption) error {
 	done := make(chan struct{})
 	var qr *resolver.QueryResult
 	// gateHeld is the release token for the ONE in-flight gate startThrottled

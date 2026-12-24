@@ -14,7 +14,6 @@ import (
 // anything else unpacks for modification and re-applies the negotiated EDNS
 // options (ECS echo, cookie, EDE, padding, keepalive, NSID).  It sits inside
 // Stats (the journal wraps the full chain) and outside EDNS.
-// (ECS, Cookie, EDE, padding, TCP keepalive) to the final response.
 // It always runs — for short-circuited and freshly resolved responses alike.
 type Response struct {
 	edns handler.EDNSHandler

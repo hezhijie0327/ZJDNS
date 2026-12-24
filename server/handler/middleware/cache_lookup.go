@@ -85,7 +85,7 @@ func (m *CacheLookup) Wrap(next handler.QueryHandler) handler.QueryHandler {
 				return nil
 			}
 
-			return m.refresh.serveExpiredWithRefresh(qctx, qname, qtype, qclass, ecsOpt, entry)
+			return m.refresh.serveExpiredWithRefresh(qctx, qname, qtype, qclass, ecsOpt)
 		}
 
 		// Expired and cannot serve stale — let the resolver handle it.
