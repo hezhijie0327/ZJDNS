@@ -237,7 +237,7 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 ### 我们的实现
 
-- TC 语义：`server/handler_bridge.go` 分级截断（§9——先剥 Additional、再剥 Authority，仅 Answer 放不下才 TC=1 回退 `TruncateWire` 保 OPT；RFC 8914 §3 的 EDE 取舍由构造保证）
+- TC 语义：`server/handler_bridge.go` 分级截断（§9——先剥 Additional、再剥 Authority，仅 Answer 放不下才 TC=1 回退 `TruncateWire` 保 OPT；RFC 8914 §3 的 EDE 取舍由构造保证）。**已知偏差**：当 OPT 保持拼接两级都放不下、而一次普通节裁剪恰好放得下时，该回退发出的响应不带 OPT 且 TC=0——RFC 6891 §6.1.1 要求 OPT-in/OPT-out 对称（带 OPT 的查询必得带 OPT 的响应）；触发需要响应头部预算恰好落在两个拼接块与单节之间，实践中罕见，TC=1 路径（保 OPT）总是可达
 - RRSet 验证：`dnssec/crypto.go` 遵循 §5
 - 源地址选择：多宿主主机按 §4.1 将应答源地址写为查询目的地址——listener 经 `ipv4.ReadBatch` + `FlagDst` 捕获 dst 入 `sess.OOB`，fork 的 `Msg.WriteTo` 内置 `udpoob.Source` 回写 Src=dst（单地址主机无差异；非 unix 平台回退内核默认）
 - §5.2 混合 TTL：`cache.cacheTTL` 取全段最低 TTL——任一零 TTL 记录（含 MSB 置位，§8）钳制整条为 0、不缓存（`TestSet_ZeroTTLNotCached`）
