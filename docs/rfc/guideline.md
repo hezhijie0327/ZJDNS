@@ -1249,7 +1249,7 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 - 端口 **853**（RFC 8094 §7，与 DoQ 共享 UDP 853）
 - `DefaultDTLSIdleTimeout = 30s`
 - 空闲超时关闭 DTLS 会话——pion/dtls 的 `Close()` 发的是 close_notify，不是 §3 点名的 fatal alert：固定版本的库没有发送 fatal alert 的 API。两种 alert 都终结客户端会话，wire 上可观察到的差异仅是 alert 类型；记入"已知偏离"表
-- ✓ DTLS 失败时自动 fallback 到 DoT（RFC 8094 §3.3 PMTU 场景）
+- ✓ DTLS 失败时自动 fallback 到 DoT（RFC 8094 §5 PMTU 场景）
 - 上游 DTLS 线按 §3.3 发送裸 record（不加 2 字节长度前缀），响应接受裸 record 与 2 字节前缀帧两种形式
 
 ---
@@ -1745,6 +1745,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 - `DefaultQUICPort = "853"`，ALPN `"doq"` ✓
 - 客户端：`server/transport/tls/quic.go` — 正确设置 `msg.ID = 0`
+- ✓ §5.4 查询填充（2026-12 补齐）: 未配置 QUIC 包级 padding 时 MUST 用 EDNS(0) PADDING——客户端每查询按 RFC 8467 §4.1 的 128B 块对齐（`edns.PadQuery`）；响应侧填充是对端服务器的同条义务
 - ✓ 服务端验证 Message ID = 0（非零 → `DOQ_PROTOCOL_ERROR`）
 - ✓ 全部 7 个 DoQ 错误码已定义（`QUICCode*`）
 

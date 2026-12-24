@@ -35,10 +35,11 @@ type dtlsStreamConn struct {
 // Read serves reads of any size from the buffered stream.
 func (c *dtlsStreamConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
-// ExecuteDTLS performs a DNS-over-DTLS query (RFC 8094).  DNS messages are
-// framed with a 2-byte big-endian length prefix, same as DoT (RFC 7858).
-// Uses the pipelined connection pool when available (one DTLS connection
-// multiplexes many queries), falling back to a per-query dial.
+// ExecuteDTLS performs a DNS-over-DTLS query (RFC 8094).  DNS messages ride
+// bare records (RFC 8094 §3.3: one DNS message per DTLS application-data
+// record — the 2-byte framing of RFC 7858 §3.3 is a TCP/TLS rule and does
+// not apply).  Uses the pipelined connection pool when available (one DTLS
+// connection multiplexes many queries), falling back to a per-query dial.
 func (c *Client) ExecuteDTLS(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
 	if msg == nil {
 		return nil, errors.New("nil query message")

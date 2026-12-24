@@ -46,6 +46,15 @@ func PadResponse(msg *dns.Msg, isSecure, clientWantsPadding bool) int {
 	return addPadding(msg, isSecure, config.DefaultPaddingResponseBlockSize, clientWantsPadding)
 }
 
+// PadQuery attaches a query-side PADDING option aligned to the RFC 8467
+// §4.1 request block.  DoQ rides this unconditionally: RFC 9250 §5.4 makes
+// EDNS(0) padding a MUST for DoQ queries when QUIC packet-level padding is
+// not used — this client configures none.  The transport must be encrypted
+// (RFC 7830 §6 forbids the option on an unencrypted one).
+func PadQuery(msg *dns.Msg) int {
+	return addPadding(msg, true, config.DefaultPaddingRequestBlockSize, true)
+}
+
 func addPadding(msg *dns.Msg, isSecureConnection bool, blockSize int, clientWantsPadding bool) int {
 	if !isSecureConnection || !clientWantsPadding {
 		return 0

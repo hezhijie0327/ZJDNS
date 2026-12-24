@@ -144,12 +144,16 @@ func (c *Conn) Exchange(ctx context.Context, msg *dns.Msg) (response *dns.Msg, e
 	// exchanges never reach here: their connection closes after one query,
 	// so keepalive would be meaningless.  The option is connection-scoped,
 	// not message-scoped (RFC 7828 §3.3.1): popped again before returning —
-	// the fan-out callers re-send the same Msg to other lines, and a
-	// datagram line must not carry it.  The attach is idempotent, so an
-	// option the CALLER attached predates this exchange and is not ours to
-	// remove.
-	kaAttached := !edns.QueryTCPKeepalive(msg)
-	edns.AttachTCPKeepalive(msg)
+	// the fan-out callers re-send the same Msg to other lines.  The
+	// attach is idempotent, so an option the CALLER attached predates this
+	// exchange and is not ours to remove.  A bare-framing conn is a UDP
+	// transport (DTLS per RFC 8094, DTLCP per GM/T 0128) — §3.2.1 forbids
+	// the option on UDP queries, so only stream conns attach it.
+	kaAttached := false
+	if !c.bare {
+		kaAttached = !edns.QueryTCPKeepalive(msg)
+		edns.AttachTCPKeepalive(msg)
+	}
 	// msg.ID was rewritten to a tracking ID and Pack() captured it in
 	// msg.Data.  On failure the caller falls back to a transport that
 	// reuses msg.Data without re-Packing (miekg's Exchange) — a stale

@@ -105,8 +105,8 @@ func (m *Response) Wrap(next handler.QueryHandler) handler.QueryHandler {
 // runs before every short-circuit — see EDNS.Wrap).  Response never re-parses
 // the request.
 func (m *Response) ednsStateFor(qctx *handler.QueryContext) ednsState {
-	// RFC 6891 §6.1.3: an OPT is embedded in a response if and only if the
-	// request carried one.  The fork folds the OPT into the header fields on
+	// RFC 6891 §6.1.1 + §7: an OPT is embedded in a response if and only if
+	// the request carried one.  The fork folds the OPT into the header fields on
 	// Unpack — a request with EDNS always has UDPSize >= MinMsgSize (512,
 	// RFC 6891 §6.2.3) and a legacy request keeps UDPSize == 0 (see
 	// edns.HasPaddingOption).  This is both the E2 gate (a bare-EDNS query
