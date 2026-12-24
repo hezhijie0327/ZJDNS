@@ -171,16 +171,18 @@ func TestAddPadding_PaddingBytesAreRandom(t *testing.T) {
 	}
 }
 
-// TestPadQuery_AlignedEdgeCarriesOption pins RFC 9250 §5.4 at the block
-// boundary: a DoQ query whose wire is already a multiple of the request
-// block must STILL carry the PADDING option ("all DNS queries ... are
-// padded ... using the EDNS(0) padding extension") — RFC 8467 §4.1 sizes
-// the target as a multiple of wire+4, so an aligned message pads one full
-// block.  The option is also what triggers the server's response padding
-// (RFC 8467 §4.1(2)).
-func TestPadQuery_AlignedEdgeCarriesOption(t *testing.T) {
-	var probe *dns.Msg
-	for n := range 127 {
+// TestPadQuery_PadsEveryOffset sweeps the packed query size across every
+// offset inside one request block and pins two invariants for EACH offset
+// (RFC 9250 §5.4 "all DNS queries ... are padded ... using the EDNS(0)
+// padding extension", RFC 8467 §4.1 block alignment): the padded wire
+// lands on a block multiple, and exactly one PADDING option rides the
+// message.  The negative edges matter most — the block-aligned offset (the
+// sizing target overshoots by the 4-byte option header) and the 1-3 byte
+// pre-boundary offsets (where the raw formula also goes negative) must all
+// pad to the NEXT multiple, never to a size past it.
+func TestPadQuery_PadsEveryOffset(t *testing.T) {
+	block := config.DefaultPaddingRequestBlockSize
+	for n := range block - 1 {
 		msg := new(dns.Msg)
 		_ = dnsutil.SetQuestion(msg, fillerQname(n), dns.TypeA)
 		// A non-padding option forces the OPT record into the measured wire
@@ -190,28 +192,20 @@ func TestPadQuery_AlignedEdgeCarriesOption(t *testing.T) {
 		if err := msg.Pack(); err != nil {
 			t.Fatalf("probe pack: %v", err)
 		}
-		if size := len(msg.Data) - dns.MsgPrefixSize; size%config.DefaultPaddingRequestBlockSize == 0 && size > 0 {
-			probe = msg
-			break
+		pre := len(msg.Data) - dns.MsgPrefixSize
+		PadQuery(msg)
+		if post := len(msg.Data) - dns.MsgPrefixSize; post%block != 0 {
+			t.Fatalf("wire %d (offset %d): padded to %d, not a block multiple — RFC 8467 §4.1 lands on the NEXT multiple", pre, pre%block, post)
 		}
-	}
-	if probe == nil {
-		t.Fatal("no filler qname lands the packed query on a block boundary")
-	}
-	if n := PadQuery(probe); n <= 0 {
-		t.Fatalf("aligned-edge query padded %d bytes, want one full block — RFC 9250 §5.4 makes the option a MUST on every DoQ query (RFC 8467 §4.1: target is a multiple of wire+4)", n)
-	}
-	if (len(probe.Data)-dns.MsgPrefixSize)%config.DefaultPaddingRequestBlockSize != 0 {
-		t.Errorf("aligned-edge padded wire %d no longer block-aligned", len(probe.Data)-dns.MsgPrefixSize)
-	}
-	count := 0
-	for _, o := range probe.Pseudo {
-		if _, ok := o.(*dns.PADDING); ok {
-			count++
+		count := 0
+		for _, o := range msg.Pseudo {
+			if _, ok := o.(*dns.PADDING); ok {
+				count++
+			}
 		}
-	}
-	if count != 1 {
-		t.Fatalf("aligned-edge query carries %d PADDING options, want 1", count)
+		if count != 1 {
+			t.Fatalf("wire %d (offset %d): %d PADDING options, want 1", pre, pre%block, count)
+		}
 	}
 }
 

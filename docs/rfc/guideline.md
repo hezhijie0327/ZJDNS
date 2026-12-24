@@ -1745,7 +1745,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 - `DefaultQUICPort = "853"`，ALPN `"doq"` ✓
 - 客户端：`server/transport/tls/quic.go` — 正确设置 `msg.ID = 0`
-- ✓ §5.4 查询填充（2026-12 补齐）: 未配置 QUIC 包级 padding 时 MUST 用 EDNS(0) PADDING——客户端每查询按 RFC 8467 §4.1 的 128B 块对齐（`edns.PadQuery`）；响应侧填充是对端服务器的同条义务
+- ✓ §5.4 查询填充（2026-12 补齐）: 未配置 QUIC 包级 padding 时 MUST 用 EDNS(0) PADDING——客户端每查询按 RFC 8467 §4.1 的 128B 块对齐（`edns.PadQuery`；目标是 wire+4 的倍数，负边缘——对齐线与差 1-3 字节到边界——都补到下一个倍数，全偏移扫描钉住 `TestPadQuery_PadsEveryOffset`；无 option 重试的重排先剥旧 PADDING，线上不出现双 option）；响应侧填充是对端服务器的同条义务
 - ✓ 服务端验证 Message ID = 0（非零 → `DOQ_PROTOCOL_ERROR`）
 - ✓ 全部 7 个 DoQ 错误码已定义（`QUICCode*`）
 

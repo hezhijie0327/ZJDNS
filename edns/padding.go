@@ -83,12 +83,14 @@ func addPadding(msg *dns.Msg, isSecureConnection bool, blockSize int, clientWant
 	targetSize := ((currentSize + blockSize - 1) / blockSize) * blockSize
 	paddingDataSize := targetSize - currentSize - paddingHeaderSize
 	if paddingDataSize < 0 {
-		// The only negative value is at the block-aligned edge (−4): RFC
-		// 8467 §4.1 sizes the target as a multiple of wire+4, so a message
-		// already on the boundary still pads one full block — and RFC 9250
-		// §5.4 makes that option a MUST on every DoQ query (it is also what
-		// triggers the remote's response padding, RFC 8467 §4.1(2)).
-		paddingDataSize = blockSize - paddingHeaderSize
+		// The negative edges — the block-aligned wire (targetSize overshoots
+		// by the 4-byte option header → −4) and the 1-3 byte pre-boundary
+		// offsets (−1..−3): RFC 8467 §4.1 sizes the target as a multiple of
+		// wire+4, so the option must push the message to the NEXT multiple —
+		// one block minus the overshoot.  RFC 9250 §5.4 makes the option a
+		// MUST on every DoQ query (it is also what triggers the remote's
+		// response padding, RFC 8467 §4.1(2)).
+		paddingDataSize += blockSize
 	}
 	// An empty PADDING option (4-byte header, zero data) is exactly what is
 	// needed to land on the block boundary — the == 0 case keeps it.
