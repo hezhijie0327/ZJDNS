@@ -10,6 +10,7 @@ import (
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
+	msgpool "zjdns/internal/pool"
 	"zjdns/internal/statestore"
 
 	"codeberg.org/miekg/dns"
@@ -28,7 +29,14 @@ func BenchmarkStoreSetGet(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		c.Set("www.example.com.", dns.TypeA, dns.ClassINET, nil, []dns.RR{a}, nil, nil, false, 0)
-		c.Get("www.example.com.", dns.TypeA, dns.ClassINET, nil)
+		// Mirror the serve path's release contract — Message.Put recycles
+		// the wire after the response is written; the offsets go back on
+		// the serve path.  Without this the benchmark leaks a pooled wire
+		// per iteration and measures GC pressure, not the cache.
+		if e, ok, _ := c.Get("www.example.com.", dns.TypeA, dns.ClassINET, nil); ok {
+			msgpool.ReleaseWire(e.ResponseWire)
+			e.ReleaseOffsets()
+		}
 	}
 }
 
@@ -47,7 +55,11 @@ func BenchmarkStoreParallel(b *testing.B) {
 				Addr: netip.AddrFrom4([4]byte{192, 0, 2, byte(i % 256)}),
 			}
 			c.Set(name, dns.TypeA, dns.ClassINET, nil, []dns.RR{a}, nil, nil, false, 0)
-			c.Get(name, dns.TypeA, dns.ClassINET, nil)
+			// Release contract as the serve path runs it (see above).
+			if e, ok, _ := c.Get(name, dns.TypeA, dns.ClassINET, nil); ok {
+				msgpool.ReleaseWire(e.ResponseWire)
+				e.ReleaseOffsets()
+			}
 			i++
 		}
 	})

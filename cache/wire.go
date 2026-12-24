@@ -50,64 +50,43 @@ func isZstdCompressed(data []byte) bool {
 		data[0] == 0x28 && data[1] == 0xB5 && data[2] == 0x2F && data[3] == 0xFD
 }
 
-// scanTTLOffsets walks the answer, authority and additional sections of a
-// packed DNS message and returns the byte offset of every TTL field.  The
-// question section (bytes 12..questionEnd) is skipped.  The returned slice
-// is pool-owned — release with ReleaseTTLOffsets when done.
-func scanTTLOffsets(wire []byte, questionEnd int) []uint16 {
-	offsets := AcquireTTLOffsets(0)
-	pos := questionEnd
+// scanWireRRs walks a packed DNS response's bare message: it skips the
+// question section, then records the byte offset of every TTL field and
+// reports whether any RR is a DNSSEC proof type (RRSIG/NSEC/NSEC3/DNSKEY/DS).
+// One walk replaces the two the Set path used to pay — the offset table and
+// the DO=0 serve-gate flag come from the same pass.  The only caller
+// supplies a full packed message; the len < 12 check keeps the helper safe
+// standalone.  The returned slice is pool-owned — release with
+// ReleaseTTLOffsets when done.
+func scanWireRRs(wire []byte) (offsets []uint16, hasDNSSEC bool) {
+	if len(wire) < 12 {
+		return nil, false
+	}
+	// Skip the question section: it is the first name in the message (never
+	// a compression pointer), followed by QTYPE+QCLASS.
+	pos, ok := zdnsutil.SkipWireName(wire, 12)
+	if !ok {
+		return nil, false
+	}
+	pos += 4 // QTYPE(2) + QCLASS(2)
+	offsets = AcquireTTLOffsets(0)
 	for pos+10 <= len(wire) {
 		// Skip the owner name (may include compression pointers).
 		off, ok := zdnsutil.SkipWireName(wire, pos)
 		if !ok || off+10 > len(wire) {
 			break
 		}
+		typ := binary.BigEndian.Uint16(wire[off:])
+		switch typ {
+		case dns.TypeRRSIG, dns.TypeNSEC, dns.TypeNSEC3, dns.TypeDNSKEY, dns.TypeDS:
+			hasDNSSEC = true
+		}
 		ttlOff := off + 4                         // TYPE(2) + CLASS(2) = 4 bytes after name
 		offsets = append(offsets, uint16(ttlOff)) //nolint:gosec // G115: wire format offset bounded by message size
 		rdLen := int(binary.BigEndian.Uint16(wire[off+8:]))
 		pos = off + 10 + rdLen // name + TYPE/CLASS/TTL/RDLENGTH(10) + RDATA
 	}
-	return offsets
-}
-
-// WireHasDNSSEC reports whether a packed DNS message contains DNSSEC record
-// types (RRSIG/NSEC/NSEC3/DNSKEY/DS) in its answer, authority or additional
-// sections.  Used by the Response middleware fast path: entries store
-// whatever the DO=1 upstream returned (the key never splits on the client's
-// DO bit), and a DO=0 client must not receive those proofs — if the wire
-// carries any, the response takes the unpack+filter path instead of being
-// served directly.
-func WireHasDNSSEC(wire []byte) bool {
-	// The only caller supplies a full packed message; the len < 12 check
-	// keeps the helper safe standalone.
-	if len(wire) < 12 {
-		return false
-	}
-	// Skip the 12-byte header + question section.
-	pos := 12
-	questions := int(binary.BigEndian.Uint16(wire[4:6]))
-	for range questions {
-		off, ok := zdnsutil.SkipWireName(wire, pos)
-		if !ok {
-			return false
-		}
-		pos = off + 4 // QTYPE(2) + QCLASS(2)
-	}
-	// Walk the RR sections checking TYPE codes.
-	for pos+10 <= len(wire) {
-		off, ok := zdnsutil.SkipWireName(wire, pos)
-		if !ok || off+10 > len(wire) {
-			return false
-		}
-		switch binary.BigEndian.Uint16(wire[off:]) {
-		case dns.TypeRRSIG, dns.TypeNSEC, dns.TypeNSEC3, dns.TypeDNSKEY, dns.TypeDS:
-			return true
-		}
-		rdLen := int(binary.BigEndian.Uint16(wire[off+8:]))
-		pos = off + 10 + rdLen // name + TYPE/CLASS/TTL/RDLENGTH(10) + RDATA
-	}
-	return false
+	return offsets, hasDNSSEC
 }
 
 // cacheTTL returns the TTL for a cache entry, or 0 when the response must

@@ -399,21 +399,9 @@ func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSO
 	// NOTE: the stored wire keeps the RAW records (DNSSEC proofs included —
 	// upstream queries always carry DO=1 per RFC 3225 §3, and the cache key
 	// never splits on the client's DO bit — see buildCacheKey).  DNSSEC
-	// filtering for DO=0 clients happens at SERVE time (WireHasDNSSEC gate +
-	// ProcessRecords in the Response middleware) so the zone-key cache
-	// (CacheZoneKeys) keeps its raw content.
-
-	// Build a complete DNS response message and pack it so the
-	// cache-hit path can serve the wire directly (skipping Unpack+Pack).
-	// The question section uses the canonical qname and the original
-	// qtype/qclass — the response echoes them exactly per RFC 1035 §4.1.2.
-	queryMsg := new(dns.Msg)
-	dnsutil.SetQuestion(queryMsg, qname, qtype)
-	// Pack the query just to get the wire-format question section length.
-	if err := queryMsg.Pack(); err != nil {
-		log.Debugf("CACHE: skipping cache write for %s (type=%d): query pack failed: %v", qname, qtype, err)
-		return
-	}
+	// filtering for DO=0 clients happens at SERVE time (the BLOB's
+	// has-DNSSEC flag + ProcessRecords in the Response middleware) so the
+	// zone-key cache (CacheZoneKeys) keeps its raw content.
 
 	// Sort A/AAAA records by latency before packing — the pre-packed
 	// wire preserves this order and serves it directly without re-sorting.
@@ -423,17 +411,28 @@ func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSO
 		answer = tmp.Answer
 	}
 
+	// Build a complete DNS response message and pack it so the cache-hit
+	// path can serve the wire directly (skipping Unpack+Pack).  The question
+	// section uses the canonical qname and the original qtype/qclass — the
+	// response echoes them exactly per RFC 1035 §4.1.2 (unknown types ride
+	// RFC 3597 via SetQuestionAny; the fork's SetQuestion-only path packed
+	// such entries with an EMPTY question section).  msg.Data is preset to a
+	// pooled pack buffer — Pack reuses its capacity, so responses up to
+	// UDPBufferSize pack allocation-free.
 	msg := pool.DefaultMessage.Get()
-	zdnsutil.SetReply(msg, queryMsg)
+	msg.Data = pool.AcquirePackBuf()
+	zdnsutil.SetQuestionAny(msg, qname, qtype, qclass)
 	// The pre-packed wire is served verbatim on cache hits (both the
 	// direct-wire fast path and the Unpack path re-derive header flags from
-	// the stored wire) — complete the fields SetReply leaves wrong: RA
-	// (recursion available) and the RCODE (SetReply always resets it to
-	// NOERROR — NXDOMAIN entries would otherwise be served as NODATA on
-	// every cache hit). AD is deliberately NOT baked into the wire: the
-	// direct-wire fast path serves it to DO=0 clients, and RFC 6840 §5.8
-	// forbids asserting validation to a requester that did not set DO/AD —
-	// the serve path (buildFromPrePacked) applies the gated AD instead.
+	// the stored wire) — the fields the serve path does not re-derive: RD
+	// and CD are re-applied per request at serve time (BuildPrePackedResponse
+	// + the Response middleware), RA and the RCODE come from here (NXDOMAIN
+	// entries must not be served as NODATA on a hit). AD is deliberately NOT
+	// baked into the wire: RFC 6840 §5.8 forbids asserting validation to a
+	// requester that did not set DO/AD — the serve path applies the gated AD
+	// instead.
+	msg.Response = true
+	msg.RecursionDesired = true
 	msg.RecursionAvailable = true
 	msg.Rcode = rcode
 	msg.Answer = answer
@@ -459,16 +458,11 @@ func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSO
 		return
 	}
 
-	// Scan TTL offsets in the packed response, skipping the 12-byte
-	// header plus the question section.  queryMsg.Data = query_header(12)
-	// + question_wire, so len(queryMsg.Data) = response_header(12) +
-	// question_wire — the exact offset where the answer section begins.
-	ttlOffsets := scanTTLOffsets(msg.Data[dns.MsgPrefixSize:], len(queryMsg.Data)-dns.MsgPrefixSize)
-
-	// hasDNSSEC must be computed BEFORE the Put below — Message.Put zeroes
-	// the struct (*msg = dns.Msg{}), so msg.Data reads as nil afterwards
-	// and the flag would never be set.
-	hasDNSSEC := WireHasDNSSEC(msg.Data[dns.MsgPrefixSize:])
+	// One wire walk over the packed response: the TTL-offset table and the
+	// DO=0 serve-gate's has-DNSSEC flag come from the same pass.  Both must
+	// be extracted BEFORE the Put below — Message.Put zeroes the struct
+	// (*msg = dns.Msg{}), so msg.Data reads as nil afterwards.
+	ttlOffsets, hasDNSSEC := scanWireRRs(msg.Data[dns.MsgPrefixSize:])
 
 	// Build the pre-packed BLOB:
 	//   [0x03] [1:scope] [1:flags] [2:num_offsets] [2 each:offset] [wire]
@@ -477,6 +471,10 @@ func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSO
 	if len(wire) > config.DefaultCompressionThreshold {
 		wire = zdnsutil.Compress(wire)
 	}
+	// Return the pack buffer before Put: Message.Put routes by capacity
+	// class (wire pool 2048) and would drop a 1232-class buffer to the GC.
+	msg.Data = nil
+	pool.ReleasePackBuf(wire)
 	pool.DefaultMessage.Put(msg)
 
 	// Build the BLOB with exact-size preallocation — a bytes.Buffer would
