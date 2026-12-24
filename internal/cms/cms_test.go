@@ -928,3 +928,68 @@ func TestVerifyDetachedDeepNesting(t *testing.T) {
 		t.Fatal("a million nested SEQUENCEs were accepted")
 	}
 }
+
+// tlvSplit reads one DER TLV from the front of b, returning the header plus
+// content bytes and the remainder.
+func tlvSplit(b []byte) (head, content, rest []byte, ok bool) {
+	if len(b) < 2 {
+		return nil, nil, nil, false
+	}
+	l := int(b[1])
+	pos := 2
+	if l&0x80 != 0 {
+		n := l & 0x7F
+		if n == 0 || n > 2 || len(b) < 2+n {
+			return nil, nil, nil, false
+		}
+		l = 0
+		for i := range n {
+			l = l<<8 | int(b[2+i])
+		}
+		pos = 2 + n
+	}
+	if len(b) < pos+l {
+		return nil, nil, nil, false
+	}
+	return b[:pos+l], b[pos : pos+l], b[pos+l:], true
+}
+
+// A ContentInfo whose wrapped value carries trailing bytes after the
+// SignedData is refused with its own error — not the nil-wrapped "%!w(<nil>)"
+// the shared err/len(rest) branch produced (the ContentInfo-level trailing
+// bytes already have their own message).
+func TestVerifyDetachedTrailingBytesInsideContent(t *testing.T) {
+	p := loadTestPKI(t)
+	m := p.valid(p.rsa, false)
+	der := m.der()
+
+	// outer = SEQUENCE { OID, [0] { SignedData } }; re-wrap the [0] with one
+	// junk byte after the SignedData SEQUENCE, keeping every length honest.
+	_, outerBody, _, ok := tlvSplit(der)
+	if !ok {
+		t.Fatal("outer SEQUENCE unparsable")
+	}
+	oidHead, _, rest, ok := tlvSplit(outerBody)
+	if !ok {
+		t.Fatal("OID TLV unparsable")
+	}
+	wrapHead, wrapContent, rest2, ok := tlvSplit(rest)
+	if !ok || len(rest2) != 0 {
+		t.Fatalf("content [0] wrapper unparsable or has a sibling (ok=%t, rest=%d)", ok, len(rest2))
+	}
+	// wrapContent = the intact SignedData SEQUENCE — re-wrap it with one
+	// junk byte after it, inside the [0], every length honest.
+	newWrap := derTLV(wrapHead[0], wrapContent, []byte{0x00})
+	broken := derTLV(0x30, oidHead, newWrap)
+
+	err := VerifyDetached(broken, m.content, Options{Roots: m.roots})
+	if err == nil {
+		t.Fatal("trailing bytes inside the content accepted")
+	}
+	if strings.Contains(err.Error(), "%!w") {
+		t.Fatalf("error wraps a nil error: %v", err)
+	}
+	if !strings.Contains(err.Error(), "trailing bytes") {
+		t.Fatalf("error does not name the trailing bytes: %v", err)
+	}
+}

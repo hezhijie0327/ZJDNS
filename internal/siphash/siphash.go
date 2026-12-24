@@ -18,11 +18,11 @@ func Sum64(key *[16]byte, msg []byte) uint64 {
 	k1 := uint64(key[8]) | uint64(key[9])<<8 | uint64(key[10])<<16 | uint64(key[11])<<24 |
 		uint64(key[12])<<32 | uint64(key[13])<<40 | uint64(key[14])<<48 | uint64(key[15])<<56
 
-	return Hash(k0, k1, msg)
+	return hash(k0, k1, msg)
 }
 
-// Hash returns the 64-bit SipHash-2-4 of p with two 64-bit key halves.
-func Hash(k0, k1 uint64, p []byte) uint64 {
+// hash returns the 64-bit SipHash-2-4 of p with two 64-bit key halves.
+func hash(k0, k1 uint64, p []byte) uint64 {
 	v0 := k0 ^ 0x736f6d6570736575
 	v1 := k1 ^ 0x646f72616e646f6d
 	v2 := k0 ^ 0x6c7967656e657261

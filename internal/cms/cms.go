@@ -178,8 +178,10 @@ func VerifyDetached(der, content []byte, opts Options) error {
 	var sd signedData
 	// An EXPLICIT [0] RawValue reports the wrapper as FullBytes and the
 	// wrapped value, unparsed, as Bytes.
-	if rest, err = asn1.Unmarshal(info.Content.Bytes, &sd); err != nil || len(rest) != 0 {
+	if rest, err = asn1.Unmarshal(info.Content.Bytes, &sd); err != nil {
 		return fmt.Errorf("parsing the SignedData: %w", err)
+	} else if len(rest) != 0 {
+		return errors.New("trailing bytes after the SignedData")
 	}
 	if len(sd.EncapContentInfo.EContent.FullBytes) != 0 {
 		return errors.New("the eContent is present: not a detached signature")

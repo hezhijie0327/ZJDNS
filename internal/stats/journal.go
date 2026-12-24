@@ -322,8 +322,9 @@ func protocolIndex(protocol string) int {
 	}
 }
 
-// rcodeIndex folds an extended RCODE (24..4095, e.g. bits carried by the OPT
-// record) into the bounded slot space, mirroring the journal's bucketing.
+// rcodeIndex folds every RCODE above 5 into the "other" slot — the combo
+// counters deliberately track only the six most common rcodes, a bounded
+// shape that intentionally diverges from the journal's 0..23 rcode buckets.
 func rcodeIndex(rcode int) int {
 	if rcode < 0 || rcode > idxRcodeOther-1 {
 		return idxRcodeOther

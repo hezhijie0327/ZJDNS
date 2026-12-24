@@ -106,9 +106,9 @@ func (d *TCPDemuxListener) Close() error {
 		return nil
 	}
 	d.closed = true
-	_ = d.inner.Close()
+	_ = d.inner.Close() // _ = error: best-effort close during teardown; no reader survives to act on it
 	for _, q := range d.queues {
-		_ = q.Close()
+		_ = q.Close() // _ = error: queue close is advisory — waiters wake on the closed channel
 	}
 	return nil
 }

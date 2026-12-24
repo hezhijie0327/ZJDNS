@@ -102,6 +102,8 @@ func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 	// when the final sortedEnd/blockCount are patched in below.
 	hdr := make([]byte, headerLen)
 	if _, err := tf.Write(hdr); err != nil {
+		// _ = error: best-effort close on an error path already
+		// returning a richer error.
 		_ = tf.Close()
 		return err
 	}
@@ -111,10 +113,12 @@ func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 	blockStart := tail
 	var firstKey string
 	records := 0
+	droppedRecords := 0
 	// dropped=true when the record was unreadable — skipped, not an error.
 	writeRec := func(m meta) (dropped bool, err error) {
 		wire := make([]byte, m.wireLen)
 		if _, err := oldRef.f.ReadAt(wire, m.wireOff); err != nil {
+			droppedRecords++
 			return true, nil //nolint:nilerr // unreadable record — drop it
 		}
 		rec := recordBytes(m.key, m.ts, m.ttl, m.validated, wire)
@@ -135,12 +139,19 @@ func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 	}
 	for _, k := range keys {
 		if _, err := writeRec(byKey[k]); err != nil {
+			// _ = error: best-effort close on an error path already
+			// returning a richer error.
 			_ = tf.Close()
 			return err
 		}
 	}
 	if records > 0 {
 		newSparse = append(newSparse, sparseEntry{firstKey: firstKey, blockStart: blockStart, blockEnd: tail, records: int32(records)})
+	}
+	if droppedRecords > 0 {
+		// Same silent-shrink-of-the-persisted-set failure mode the
+		// block-granularity path warns about below — one line for the batch.
+		log.Warnf("STATE: compaction dropped %d unreadable records", droppedRecords)
 	}
 
 	// Patch the placeholder header: sortedEnd == EOF (the tail region is
@@ -150,10 +161,14 @@ func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 	binary.BigEndian.PutUint64(hdr[len(Magic)+1:], uint64(tail))             //nolint:gosec // G115: file offsets fit uint64
 	binary.BigEndian.PutUint32(hdr[len(Magic)+1+8:], uint32(len(newSparse))) //nolint:gosec // G115: block count bounded by file records
 	if _, err := tf.WriteAt(hdr, 0); err != nil {
+		// _ = error: best-effort close on an error path already
+		// returning a richer error.
 		_ = tf.Close()
 		return err
 	}
 	if err := tf.Sync(); err != nil {
+		// _ = error: best-effort close on an error path already
+		// returning a richer error.
 		_ = tf.Close()
 		return err
 	}

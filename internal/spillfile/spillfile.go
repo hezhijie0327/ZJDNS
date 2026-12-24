@@ -186,6 +186,8 @@ func Open(path string) (*Store, error) {
 	st := &Store{path: path, tailMap: make(map[string]tailEntry)}
 	st.fref.Store(&fileRef{f: f})
 	if err := st.scan(); err != nil {
+		// _ = error: best-effort close on an error path already returning a
+		// richer error.
 		_ = f.Close()
 		return nil, err
 	}
@@ -202,6 +204,8 @@ func Create(path string) (*Store, error) {
 	st := &Store{path: path, tailMap: make(map[string]tailEntry)}
 	st.fref.Store(&fileRef{f: f})
 	if err := st.writeHeader(int64(headerLen), 0); err != nil {
+		// _ = error: best-effort close on an error path already returning a
+		// richer error.
 		_ = f.Close()
 		return nil, err
 	}
@@ -433,7 +437,6 @@ func (s *Store) Entries() []Entry {
 	return out
 }
 
-// Clear removes all records (index + file truncated back to the header).
 // Flush fsyncs the file — called periodically and on shutdown for
 // durability (Put only reaches the page cache).  The fsync runs without mu:
 // holding it stalls every Get/Set/Put for the full disk sync.

@@ -223,7 +223,7 @@ func TestVectors_GoldenRef(t *testing.T) {
 		if got := Sum64(&refKey, msg); got != want {
 			t.Errorf("goldenRef len=%d: got %016x, want %016x", len(msg), got, want)
 		}
-		if got := Hash(k0, k1, msg); got != want {
+		if got := hash(k0, k1, msg); got != want {
 			t.Errorf("goldenRef len=%d: Hash got %016x, want %016x", len(msg), got, want)
 		}
 		msg = append(msg, byte(i))
@@ -244,7 +244,7 @@ func TestHash_MatchesSum64(t *testing.T) {
 		k0 := toUint64LE(g.key[0:8])
 		k1 := toUint64LE(g.key[8:16])
 		a := Sum64(g.key, g.msg)
-		b := Hash(k0, k1, g.msg)
+		b := hash(k0, k1, g.msg)
 		if a != b || a != g.want {
 			t.Errorf("Sum64=%016x Hash=%016x want=%016x", a, b, g.want)
 		}
@@ -273,7 +273,7 @@ func TestEquivalence_Random(t *testing.T) {
 }
 
 func TestCrossCheck_dchest(t *testing.T) {
-	// Verify our Hash matches dchest/siphash.Hash for the reference vectors.
+	// Verify our hash matches dchest/siphash.Hash for the reference vectors.
 	// These are pre-computed via: go run -mod=mod ... dchest/siphash.Hash(k0,k1,msg)
 	//
 	// Cross-check: our Hash(k0=LE(key), k1=LE(key+8), msg) must match dchest.
@@ -282,7 +282,7 @@ func TestCrossCheck_dchest(t *testing.T) {
 		k0 := toUint64LE(g.key[0:8])
 		k1 := toUint64LE(g.key[8:16])
 
-		got := Hash(k0, k1, g.msg)
+		got := hash(k0, k1, g.msg)
 		if got != g.want {
 			t.Errorf("Hash mismatch for len=%d: got %016x, want %016x",
 				len(g.msg), got, g.want)

@@ -48,18 +48,13 @@ func (r *EncryptedResponse) encryptPQResponse(
 		if len(payload)+1 <= maxPlaintext {
 			padded, err := PadResponse(payload, &sharedKey, clientNonce, maxPlaintext)
 			if err == nil {
-				switch r.ESVersion {
-				case XWingPQ:
-					response, err = XchachaSeal(response, r.Nonce[:], padded, sharedKey[:])
-					if err != nil {
-						return nil, err
-					}
-					return response, nil
-				case XChacha20Poly1305:
-					return nil, ErrESVersion
-				default:
-					return nil, ErrESVersion
+				// Only ESVersion.IsPQ() responses reach this path (the
+				// caller checked) — seal directly, no switch needed.
+				response, err = XchachaSeal(response, r.Nonce[:], padded, sharedKey[:])
+				if err != nil {
+					return nil, err
 				}
+				return response, nil
 			}
 		}
 
@@ -72,18 +67,12 @@ func (r *EncryptedResponse) encryptPQResponse(
 				padded, err := PadResponse(payload, &sharedKey, clientNonce, maxPlaintext)
 				if err == nil {
 					r.PQControl = nil // already withheld
-					switch r.ESVersion {
-					case XWingPQ:
-						response, err = XchachaSeal(response, r.Nonce[:], padded, sharedKey[:])
-						if err != nil {
-							return nil, err
-						}
-						return response, nil
-					case XChacha20Poly1305:
-						return nil, ErrESVersion
-					default:
-						return nil, ErrESVersion
+					// Only ESVersion.IsPQ() responses reach this path.
+					response, err = XchachaSeal(response, r.Nonce[:], padded, sharedKey[:])
+					if err != nil {
+						return nil, err
 					}
+					return response, nil
 				}
 			}
 		}
@@ -100,19 +89,12 @@ func (r *EncryptedResponse) encryptPQResponse(
 	if err != nil {
 		return nil, err
 	}
-	switch r.ESVersion {
-	case XWingPQ:
-		sealed, sealErr := XchachaSeal(response, r.Nonce[:], padded, sharedKey[:])
-		if sealErr != nil {
-			return nil, sealErr
-		}
-		response = sealed
-	case XChacha20Poly1305:
-		return nil, ErrESVersion
-	default:
-		return nil, ErrESVersion
+	// Only ESVersion.IsPQ() responses reach this path (encrypted.go checked).
+	sealed, sealErr := XchachaSeal(response, r.Nonce[:], padded, sharedKey[:])
+	if sealErr != nil {
+		return nil, sealErr
 	}
-	return response, nil
+	return sealed, nil
 }
 
 // encryptPQ builds a PQ query.  When a resumption ticket is available it

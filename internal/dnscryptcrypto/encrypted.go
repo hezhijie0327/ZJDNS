@@ -151,14 +151,10 @@ func (r *EncryptedResponse) Encrypt(
 		}
 	}
 
-	switch r.ESVersion {
-	case XChacha20Poly1305, XWingPQ:
-		response, err = XchachaSeal(response, r.Nonce[:], padded, sharedKey[:])
-		if err != nil {
-			return nil, err
-		}
-	default:
-		return nil, ErrESVersion
+	// The PQ case dispatched above; only XChacha20Poly1305 reaches here.
+	response, err = XchachaSeal(response, r.Nonce[:], padded, sharedKey[:])
+	if err != nil {
+		return nil, err
 	}
 
 	return response, nil
