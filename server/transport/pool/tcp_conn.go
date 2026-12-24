@@ -55,6 +55,13 @@ type Conn struct {
 	// message per record, no prefix on the wire.
 	bare bool
 
+	// datagram marks a UDP transport (DTLS per RFC 8094, DTLCP per GM/T
+	// 0128): the edns-tcp-keepalive option is TCP-transport-scoped and
+	// RFC 7828 §3.2.1 forbids it on UDP queries, so datagram conns never
+	// attach it — regardless of their framing (DTLS is bare-recorded, DTLCP
+	// rides the fork-style length prefix).
+	datagram bool
+
 	// keepaliveTimeout is the idle timeout honoured from the upstream's
 	// edns-tcp-keepalive advertisement (RFC 7828 §3.2.2), in nanoseconds;
 	// 0 = the DefaultTCPPoolIdleTimeout default, keepaliveCloseIdle = the
@@ -83,19 +90,27 @@ var bareBufPool = sync.Pool{
 }
 
 func newConn(addr string, conn net.Conn, maxPipe int) *Conn {
-	return newConnMode(addr, conn, maxPipe, false)
+	return newConnMode(addr, conn, maxPipe, false, false)
 }
 
 // newBareConn is newConn's RFC 8094 §3.3 twin: the write path strips the
 // fork-style prefix and the read loop treats one record as one bare DNS
-// message.
+// message.  Bare-framing conns are always datagram transports (DTLS).
 func newBareConn(addr string, conn net.Conn, maxPipe int) *Conn {
-	return newConnMode(addr, conn, maxPipe, true)
+	return newConnMode(addr, conn, maxPipe, true, true)
 }
 
-// newConnMode builds the pipelined conn; bare must be decided here, before
-// the read loop starts.
-func newConnMode(addr string, conn net.Conn, maxPipe int, bare bool) *Conn {
+// newDatagramConn is the framed datagram twin: RFC 1035 §4.2.2 length
+// prefix over UDP — the DTLCP line (GM/T 0128), whose ZJDNS framing is the
+// fork-style Msg.Data.  Framing matches the stream conns, transport does
+// not: the keepalive gate reads datagram, not bare.
+func newDatagramConn(addr string, conn net.Conn, maxPipe int) *Conn {
+	return newConnMode(addr, conn, maxPipe, false, true)
+}
+
+// newConnMode builds the pipelined conn; bare and datagram must be decided
+// here, before the read loop starts.
+func newConnMode(addr string, conn net.Conn, maxPipe int, bare, datagram bool) *Conn {
 	if maxPipe <= 0 {
 		maxPipe = config.DefaultMaxPipe
 	}
@@ -116,6 +131,7 @@ func newConnMode(addr string, conn net.Conn, maxPipe int, bare bool) *Conn {
 
 		segmentSize: 0,
 		bare:        bare,
+		datagram:    datagram,
 	}
 	c.lastUsed.Store(log.NowUnix())
 	c.nextID.Store(rand.Uint32()) //nolint:gosec // G404: DNS message ID — not cryptographic
@@ -146,11 +162,12 @@ func (c *Conn) Exchange(ctx context.Context, msg *dns.Msg) (response *dns.Msg, e
 	// not message-scoped (RFC 7828 §3.3.1): popped again before returning —
 	// the fan-out callers re-send the same Msg to other lines.  The
 	// attach is idempotent, so an option the CALLER attached predates this
-	// exchange and is not ours to remove.  A bare-framing conn is a UDP
-	// transport (DTLS per RFC 8094, DTLCP per GM/T 0128) — §3.2.1 forbids
-	// the option on UDP queries, so only stream conns attach it.
+	// exchange and is not ours to remove.  The gate is the TRANSPORT, not
+	// the framing: UDP conns (DTLS per RFC 8094 — bare-recorded, DTLCP per
+	// GM/T 0128 — length-prefixed) must not carry it, stream conns attach
+	// it.
 	kaAttached := false
-	if !c.bare {
+	if !c.datagram {
 		kaAttached = !edns.QueryTCPKeepalive(msg)
 		edns.AttachTCPKeepalive(msg)
 	}

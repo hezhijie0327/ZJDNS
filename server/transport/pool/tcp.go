@@ -28,6 +28,14 @@ func (p *ConnPool) AcquireBare(ctx context.Context, key, dialAddr string, dial d
 	return p.acquire(ctx, key, dialAddr, dial, newBareConn)
 }
 
+// AcquireDatagram gets a reusable pipelined connection over UDP with the
+// RFC 1035 §4.2.2 length prefix — the DTLCP line (GM/T 0128), whose ZJDNS
+// framing is the fork-style Msg.Data.  Transport, not framing, is what the
+// keepalive gate reads (RFC 7828 §3.2.1 forbids the option on UDP).
+func (p *ConnPool) AcquireDatagram(ctx context.Context, key, dialAddr string, dial dialFunc) (*Conn, error) {
+	return p.acquire(ctx, key, dialAddr, dial, newDatagramConn)
+}
+
 // WarmUp dials a new connection and adds it to the pool without returning it.
 // This is used to pre-establish connections (e.g. TLS handshakes) so the first
 // real query doesn't pay the dial latency.  When the pool is at capacity the

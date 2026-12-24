@@ -1,6 +1,8 @@
 package edns
 
 import (
+	"net/netip"
+	"strings"
 	"testing"
 	"zjdns/config"
 
@@ -167,4 +169,102 @@ func TestAddPadding_PaddingBytesAreRandom(t *testing.T) {
 	if p1 == p2 {
 		t.Error("padding bytes should be random — two calls produced identical padding")
 	}
+}
+
+// TestPadQuery_AlignedEdgeCarriesOption pins RFC 9250 §5.4 at the block
+// boundary: a DoQ query whose wire is already a multiple of the request
+// block must STILL carry the PADDING option ("all DNS queries ... are
+// padded ... using the EDNS(0) padding extension") — RFC 8467 §4.1 sizes
+// the target as a multiple of wire+4, so an aligned message pads one full
+// block.  The option is also what triggers the server's response padding
+// (RFC 8467 §4.1(2)).
+func TestPadQuery_AlignedEdgeCarriesOption(t *testing.T) {
+	var probe *dns.Msg
+	for n := range 127 {
+		msg := new(dns.Msg)
+		_ = dnsutil.SetQuestion(msg, fillerQname(n), dns.TypeA)
+		// A non-padding option forces the OPT record into the measured wire
+		// — the real DoQ query always carries options before PadQuery runs,
+		// so the sizing pack must include the OPT overhead (paddedMsg's EDE).
+		msg.Pseudo = append(msg.Pseudo, &dns.EDE{InfoCode: dns.ExtendedErrorOther})
+		if err := msg.Pack(); err != nil {
+			t.Fatalf("probe pack: %v", err)
+		}
+		if size := len(msg.Data) - dns.MsgPrefixSize; size%config.DefaultPaddingRequestBlockSize == 0 && size > 0 {
+			probe = msg
+			break
+		}
+	}
+	if probe == nil {
+		t.Fatal("no filler qname lands the packed query on a block boundary")
+	}
+	if n := PadQuery(probe); n <= 0 {
+		t.Fatalf("aligned-edge query padded %d bytes, want one full block — RFC 9250 §5.4 makes the option a MUST on every DoQ query (RFC 8467 §4.1: target is a multiple of wire+4)", n)
+	}
+	if (len(probe.Data)-dns.MsgPrefixSize)%config.DefaultPaddingRequestBlockSize != 0 {
+		t.Errorf("aligned-edge padded wire %d no longer block-aligned", len(probe.Data)-dns.MsgPrefixSize)
+	}
+	count := 0
+	for _, o := range probe.Pseudo {
+		if _, ok := o.(*dns.PADDING); ok {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("aligned-edge query carries %d PADDING options, want 1", count)
+	}
+}
+
+// TestPadQuery_RepadsClean pins the optionless-retry contract: the retry
+// path (removeSUBNET / removeMQQUERY, then re-run the query build) re-pads
+// the SAME Msg — the previous attempt's PADDING must be stripped first, so
+// the wire never carries two PADDING options.
+func TestPadQuery_RepadsClean(t *testing.T) {
+	msg := new(dns.Msg)
+	_ = dnsutil.SetQuestion(msg, "retry.example.com.", dns.TypeA)
+	// An option the retry later removes (the shrink that used to leave the
+	// old padding attached and trigger a second append).
+	msg.Pseudo = append(msg.Pseudo, &dns.SUBNET{
+		Family:  1,
+		Netmask: 24,
+		Address: netip.MustParseAddr("192.0.2.1"),
+	})
+
+	if PadQuery(msg) <= 0 {
+		t.Fatal("first pad added nothing")
+	}
+	// The optionless retry: drop the ECS option, keep everything else.
+	for i, o := range msg.Pseudo {
+		if _, ok := o.(*dns.SUBNET); ok {
+			msg.Pseudo = append(msg.Pseudo[:i], msg.Pseudo[i+1:]...)
+			break
+		}
+	}
+	if PadQuery(msg) <= 0 {
+		t.Fatal("re-pad added nothing")
+	}
+	count := 0
+	for _, o := range msg.Pseudo {
+		if _, ok := o.(*dns.PADDING); ok {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("re-padded query carries %d PADDING options, want 1 — the retry must strip the previous attempt's option", count)
+	}
+}
+
+// fillerQname builds a qname carrying n filler bytes spread over labels,
+// so the packed query size sweeps every offset inside one block.
+func fillerQname(n int) string {
+	if n == 0 {
+		return "pad.example.com."
+	}
+	labels := make([]string, 0, 4)
+	for n > 0 {
+		seg := min(n, 60)
+		labels = append(labels, strings.Repeat("a", seg))
+		n -= seg
+	}
+	return strings.Join(labels, ".") + ".example.com."
 }

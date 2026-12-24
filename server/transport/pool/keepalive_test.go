@@ -211,3 +211,26 @@ func TestConnKeepaliveIdleOverrideCloses(t *testing.T) {
 	}
 	t.Fatal("connection not closed within 2s of a 200ms keepalive advertisement (RFC 7828 §3.2.2: close before the timeout expires)")
 }
+
+// TestConnExchangeDatagramNoKeepalive pins RFC 7828 §3.2.1 on the framed
+// datagram conn (DTLCP, GM/T 0128): the option is TCP-transport-scoped, and
+// a length-prefixed conn over UDP is still UDP — the exchange must not
+// attach the keepalive option the stream conns attach.
+func TestConnExchangeDatagramNoKeepalive(t *testing.T) {
+	client, queries, closeFn := keepaliveConnPair(150) // 15s
+	defer closeFn()
+
+	conn := newDatagramConn("fake", client, 16)
+	defer conn.close()
+
+	msg := dnsutil.SetQuestion(new(dns.Msg), "keepalive.example.com.", dns.TypeA)
+	if _, err := conn.Exchange(t.Context(), msg); err != nil {
+		t.Fatalf("exchange: %v", err)
+	}
+	q := <-queries
+	for _, o := range q.Pseudo {
+		if _, ok := o.(*dns.TCPKEEPALIVE); ok {
+			t.Fatal("framed datagram conn carries edns-tcp-keepalive (RFC 7828 §3.2.1: UDP transport MUST NOT)")
+		}
+	}
+}

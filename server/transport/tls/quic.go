@@ -254,9 +254,11 @@ func (c *Client) doQUICQuery(ctx context.Context, conn *quic.Conn, msg *dns.Msg,
 
 	// RFC 9250 §5.4: with no QUIC packet-level padding configured, DoQ MUST
 	// pad every query with the EDNS(0) padding extension (RFC 8467 §4.1
-	// block alignment).  The option rides this query only — the response's
-	// padding is the remote server's §5.4 obligation, and the caller's Msg
-	// must not carry it into a re-send on another line.
+	// block alignment — the aligned edge pads one full block, so every
+	// query carries the option).  The option rides this query only — the
+	// response's padding is the remote server's §5.4 obligation, a re-send
+	// on another line must not carry it, and the optionless-retry re-pad
+	// strips the previous attempt's option inside addPadding.
 	edns.PadQuery(msg)
 
 	err = msg.Pack()

@@ -70,7 +70,7 @@ func (c *Client) ExecuteDTLCP(ctx context.Context, msg *dns.Msg, server *config.
 	proxyDialer := c.getProxy(server)
 
 	if c.dtlcpPool != nil {
-		pc, acqErr := c.dtlcpPool.Acquire(ctx, tlcpPoolKey(server), server.Address, func(dialCtx context.Context, addr string) (net.Conn, error) {
+		pc, acqErr := c.dtlcpPool.AcquireDatagram(ctx, tlcpPoolKey(server), server.Address, func(dialCtx context.Context, addr string) (net.Conn, error) {
 			return c.dialDTLCPConn(dialCtx, addr, server, proxyDialer)
 		})
 		if acqErr == nil {
