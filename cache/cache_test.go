@@ -811,7 +811,7 @@ func TestUpdateLatencyBatch_FlagOnlyAfterValidIP(t *testing.T) {
 	if mc.hasLatencyData.Load() {
 		t.Fatal("all-invalid batch armed the latency-sort gate")
 	}
-	if n := mc.LatencyCount(); n != 0 {
+	if n := mc.latencyCount(); n != 0 {
 		t.Fatalf("latency table = %d entries, want 0", n)
 	}
 
@@ -819,7 +819,7 @@ func TestUpdateLatencyBatch_FlagOnlyAfterValidIP(t *testing.T) {
 	if !mc.hasLatencyData.Load() {
 		t.Fatal("valid IP in the batch did not arm the latency-sort gate")
 	}
-	if n := mc.LatencyCount(); n != 1 {
+	if n := mc.latencyCount(); n != 1 {
 		t.Fatalf("latency table = %d entries, want 1", n)
 	}
 }

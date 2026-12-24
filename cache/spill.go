@@ -37,12 +37,20 @@ func (s *Cache) loadEntriesNS(ns *statestore.Namespace, maxEntries int) {
 	// must not re-spill) and queues writes: OnEvict runs under the entries
 	// mutex.  Queue-full drops are counted and re-derivable.
 	s.spillW = ns.AsyncWriter()
-	s.entries.SetOnEvict(func(key cacheKey, ce *cacheEntry) {
+	s.entries.SetOnEvict(s.entriesEvictFunc())
+	log.Infof("CACHE: spill store ready: %d records on disk, %d loaded to memory", onDisk, len(warmed))
+}
+
+// entriesEvictFunc builds the spill-on-evict callback: a fresh, still-servable
+// entry is enqueued to the async writer.  One builder for both registration
+// sites (warm-up load and the FlushDB re-registration) so eviction
+// persistence cannot drift from the warm-up's eligibility rule.
+func (s *Cache) entriesEvictFunc() func(cacheKey, *cacheEntry) {
+	return func(key cacheKey, ce *cacheEntry) {
 		if ce.ts > 0 && ttl.CanServeExpired(ce.ts, ce.ttl, config.DefaultStaleMaxAge) {
 			s.spillW.Enqueue(key.encode(), ce.ts, ce.ttl, ce.validated, ce.msgWire)
 		}
-	})
-	log.Infof("CACHE: spill store ready: %d records on disk, %d loaded to memory", onDisk, len(warmed))
+	}
 }
 
 // spillScope extracts the RFC 7871 §7.3.1 scope byte from a spill BLOB —

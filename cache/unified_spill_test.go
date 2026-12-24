@@ -116,8 +116,8 @@ func TestUnifiedSpillRestartWarmup(t *testing.T) {
 		config.LimitSettings{Mem: 10, Disk: 0}, config.LimitSettings{Mem: 10, Disk: 0},
 		entriesNS, latNS,
 	)
-	if c2.EntryCount() != 10 {
-		t.Fatalf("EntryCount after warmup = %d, want 10 (mem cap)", c2.EntryCount())
+	if c2.entryCount() != 10 {
+		t.Fatalf("EntryCount after warmup = %d, want 10 (mem cap)", c2.entryCount())
 	}
 	if ts, ok := c2.LatencyLastProbe("192.0.2.1"); !ok || ts == 0 {
 		t.Fatalf("latency sample not warmed: ts=%d ok=%t", ts, ok)

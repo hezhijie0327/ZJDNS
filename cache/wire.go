@@ -79,8 +79,8 @@ func scanTTLOffsets(wire []byte, questionEnd int) []uint16 {
 // carries any, the response takes the unpack+filter path instead of being
 // served directly.
 func WireHasDNSSEC(wire []byte) bool {
-	// buildEntry only guarantees len >= 3 — a corrupt/truncated wire must
-	// not index out of range.
+	// The only caller supplies a full packed message; the len < 12 check
+	// keeps the helper safe standalone.
 	if len(wire) < 12 {
 		return false
 	}

@@ -59,12 +59,18 @@ func (s *Cache) loadLatencyNS(ns *statestore.Namespace, latencyMax int) {
 	}
 	// Async drain — OnEvict runs under the latencies mutex.
 	s.spillLatW = ns.AsyncWriter()
-	s.latencies.SetOnEvict(func(key string, e latEntry) {
+	s.latencies.SetOnEvict(s.latencyEvictFunc())
+	log.Infof("CACHE: latency spill store ready: %d records on disk, %d loaded to memory", onDisk, n)
+}
+
+// latencyEvictFunc builds the latency-tier eviction callback — one builder
+// for both registration sites, same discipline as entriesEvictFunc.
+func (s *Cache) latencyEvictFunc() func(string, latEntry) {
+	return func(key string, e latEntry) {
 		if e.lastProbe > 0 {
 			s.spillLatW.Enqueue(key, e.lastProbe, 0, false, marshalLatency(e))
 		}
-	})
-	log.Infof("CACHE: latency spill store ready: %d records on disk, %d loaded to memory", onDisk, n)
+	}
 }
 
 // getLatencyFromSpill reads a latency record by key and promotes it to

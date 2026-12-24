@@ -226,8 +226,8 @@ func (s *Cache) Flush() {
 	}
 }
 
-// EntryCount returns the number of cached entries.
-func (s *Cache) EntryCount() int { return s.entries.Len() }
+// entryCount returns the number of cached entries.
+func (s *Cache) entryCount() int { return s.entries.Len() }
 
-// LatencyCount returns the number of per-IP latency entries.
-func (s *Cache) LatencyCount() int { return s.latencies.Len() }
+// latencyCount returns the number of per-IP latency entries.
+func (s *Cache) latencyCount() int { return s.latencies.Len() }

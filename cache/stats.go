@@ -7,7 +7,6 @@ import (
 	"zjdns/config"
 	"zjdns/internal/log"
 	"zjdns/internal/stats"
-	"zjdns/internal/ttl"
 )
 
 // RecordRequest updates the in-memory query statistics (atomic counters) and,
@@ -60,11 +59,7 @@ func (s *Cache) FlushDB(target string) (int64, error) {
 			if err := s.spill.Clear(); err != nil {
 				log.Warnf("CACHE: spill clear failed: %v", err)
 			}
-			s.entries.SetOnEvict(func(key cacheKey, ce *cacheEntry) {
-				if ce.ts > 0 && ttl.CanServeExpired(ce.ts, ce.ttl, config.DefaultStaleMaxAge) {
-					s.spillW.Enqueue(key.encode(), ce.ts, ce.ttl, ce.validated, ce.msgWire)
-				}
-			})
+			s.entries.SetOnEvict(s.entriesEvictFunc())
 		}
 		return dropped, nil
 	case "latency":
@@ -87,11 +82,7 @@ func (s *Cache) FlushDB(target string) (int64, error) {
 			if err := s.spillLat.Clear(); err != nil {
 				log.Warnf("CACHE: latency spill clear failed: %v", err)
 			}
-			s.latencies.SetOnEvict(func(key string, e latEntry) {
-				if e.lastProbe > 0 {
-					s.spillLatW.Enqueue(key, e.lastProbe, 0, false, marshalLatency(e))
-				}
-			})
+			s.latencies.SetOnEvict(s.latencyEvictFunc())
 		}
 		return dropped, nil
 	case "delegation", "zone":

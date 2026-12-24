@@ -110,7 +110,7 @@ func BenchmarkStoreGetSpillHit(b *testing.B) {
 	// writers before asserting the disk-tier premise.
 	c.Flush()
 	if got := len(c.spill.Entries()); got == 0 {
-		b.Fatalf("setup: nothing spilled (mem=%d)", c.EntryCount())
+		b.Fatalf("setup: nothing spilled (mem=%d)", c.entryCount())
 	}
 
 	name := "host0.example.com."
