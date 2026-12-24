@@ -66,8 +66,8 @@ func resinfoKeys(cfg *ServerConfig) []string {
 //
 // The content is static (qnamemin + exterr + optional infourl), following the
 // same ZoneRule injection pattern as addChaosRecord/addDDRRecords.
-func addResolverInfoRecords(cfg *ServerConfig) {
-	if !shouldEnableDDR(cfg) {
+func addResolverInfoRecords(cfg *ServerConfig, ddr bool) {
+	if !ddr {
 		if hasZoneRule(cfg, "resolver.arpa") || hasZoneRule(cfg, wildcardResolverARPA) {
 			return
 		}

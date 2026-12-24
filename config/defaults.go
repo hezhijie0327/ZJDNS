@@ -240,9 +240,16 @@ const (
 const (
 	DefaultDNSCryptCertificateTTL     = 24 * time.Hour // cert validity period (matches ref encrypted-dns-server)
 	DefaultDNSCryptCertificateRenewal = 8 * time.Hour  // renewal interval — a new window is minted every 8h (matches ref)
-	DefaultDNSCryptSharedKeyCacheSize = 2048           // max cached shared keys per server
-	DefaultDNSCryptReplayCacheSize    = 8192           // max tracked (client, nonce) replay entries
-	DefaultDNSCryptReplayAllow        = 3              // occurrences per window before dropping (UDP retransmits are legitimate)
+	// DefaultDNSCryptMintCatchup caps the catch-up walk in deriveAndSign:
+	// windows older than this many renewals past now are skipped without
+	// signing (their certificates are long expired — no client can hold a
+	// live one) while the seed ratchet still advances through every step.
+	// A short renewal period plus a long downtime would otherwise mint an
+	// unbounded window list at startup.
+	DefaultDNSCryptMintCatchup        = 4
+	DefaultDNSCryptSharedKeyCacheSize = 2048 // max cached shared keys per server
+	DefaultDNSCryptReplayCacheSize    = 8192 // max tracked (client, nonce) replay entries
+	DefaultDNSCryptReplayAllow        = 3    // occurrences per window before dropping (UDP retransmits are legitimate)
 	DefaultDNSCryptReplayWindow       = 10 * time.Second
 	// DefaultDNSCryptEphemeralKeyWindow bounds how long the CLIENT-side
 	// ephemeral X25519 key pair (ephemeralKeys upstreams) lives before

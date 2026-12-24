@@ -8,7 +8,7 @@ package config
 
 import (
 	"slices"
-	"sort"
+	"strings"
 )
 
 // ProtocolDescriptor describes one protocol name: how it listens, how it is
@@ -264,7 +264,7 @@ func Protocols() []*ProtocolDescriptor {
 	for _, p := range protocolDescriptors {
 		out = append(out, p)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	slices.SortFunc(out, func(a, b *ProtocolDescriptor) int { return strings.Compare(a.Name, b.Name) })
 	return out
 }
 

@@ -1,5 +1,6 @@
 // Upstream-server validation: per-server protocol/address/defense checks,
-// match-rule references, and RFC 10029 MQTYPE bundle validation.
+// match-rule references, the relay/ODoH policy and privacy-profile keys, the
+// TLS ClientHello profile scope, and RFC 10029 MQTYPE bundle validation.
 
 package config
 
@@ -20,6 +21,17 @@ import (
 // odohProtocols are the ODoH transports — the only upstream protocols a
 // relay URI template applies to.
 var odohProtocols = map[string]bool{ProtoODoH: true, ProtoODoHTLCP: true, ProtoODoH3: true}
+
+// tlsFingerprintProtocols names the upstream protocols whose handshake runs
+// the eTLS client — the ClientHello profile is stamped onto eTLSClientConfig
+// only (DoT, DoH, the ODoH TLS hop).  QUIC/HTTP3 ride the stdlib hello, TLCP
+// and DTLS their own stacks, so a profile on those protocols would be parsed
+// but silently dropped.
+var tlsFingerprintProtocols = map[string]bool{
+	ProtoTLS:   true,
+	ProtoHTTPS: true,
+	ProtoODoH:  true,
+}
 
 func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) error {
 	validProtocols := map[string]bool{
@@ -296,12 +308,21 @@ func validateMQType(server *UpstreamServer) error {
 }
 
 // validateTLSFingerprint checks an upstream's TLS ClientHello profile name
-// against the TLSFingerprint* constants (empty is the default, all).
+// against the TLSFingerprint* constants (empty is the default, all) and
+// scopes the key to the eTLS handshake family — the same scoping Relay
+// applies to its own protocol-specific key.
 func validateTLSFingerprint(server *UpstreamServer) error {
 	switch server.TLSFingerprint {
-	case "", TLSFingerprintAll, TLSFingerprintFirefox, TLSFingerprintChrome,
-		TLSFingerprintEdge, TLSFingerprintSafari, TLSFingerprintGo:
+	case "":
 		return nil
+	case TLSFingerprintAll, TLSFingerprintFirefox, TLSFingerprintChrome,
+		TLSFingerprintEdge, TLSFingerprintSafari, TLSFingerprintGo:
+	default:
+		return fmt.Errorf("tls_fingerprint: unknown profile %q", server.TLSFingerprint)
 	}
-	return fmt.Errorf("tls_fingerprint: unknown profile %q", server.TLSFingerprint)
+	if !tlsFingerprintProtocols[server.Protocol] {
+		return fmt.Errorf("tls_fingerprint is only valid for %s/%s/%s upstreams (protocol %q sends the stdlib or its own handshake)",
+			ProtoTLS, ProtoHTTPS, ProtoODoH, server.Protocol)
+	}
+	return nil
 }

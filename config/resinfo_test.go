@@ -25,7 +25,7 @@ func testDDRConfig(infoURL string) *ServerConfig {
 // keys, and the optional infourl key appears only when configured.
 func TestAddResolverInfoRecords(t *testing.T) {
 	cfg := testDDRConfig("https://dns.example.com/help")
-	addResolverInfoRecords(cfg)
+	addResolverInfoRecords(cfg, true)
 
 	found := false
 	sentinel := false
@@ -71,7 +71,7 @@ func TestAddResolverInfoRecords(t *testing.T) {
 // TestAddResolverInfoRecords_NoInfoURL verifies infourl is omitted when unset.
 func TestAddResolverInfoRecords_NoInfoURL(t *testing.T) {
 	cfg := testDDRConfig("")
-	addResolverInfoRecords(cfg)
+	addResolverInfoRecords(cfg, true)
 
 	for _, rule := range cfg.Zone {
 		if rule.Name == "resolver.arpa" {
@@ -95,7 +95,7 @@ func TestAddResolverInfoRecords_DDRDisabled(t *testing.T) {
 			Features: FeatureFlags{DDR: DDRSettings{InfoURL: "https://dns.example.com/help"}},
 		},
 	}
-	addResolverInfoRecords(cfg)
+	addResolverInfoRecords(cfg, false)
 
 	sentinel, wildcard := false, false
 	for _, rule := range cfg.Zone {
