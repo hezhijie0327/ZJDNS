@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"zjdns/cache"
 	"zjdns/config"
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
@@ -176,6 +177,8 @@ func (c *Chaser) cachedHopResult(question Question, ecs *edns.ECSOption) *QueryR
 		pool.ReleaseWire(entry.ResponseWire)
 		return nil
 	}
+	// Registered before the resource releases so the shell clears last.
+	defer cache.ReleaseEntry(entry)
 	defer entry.ReleaseOffsets()
 	// cache.Get hands out a pool-owned response-wire copy on every hit; both
 	// pooled resources go back on every exit path below (the clones made by

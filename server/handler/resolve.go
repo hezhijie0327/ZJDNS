@@ -42,7 +42,9 @@ func (s *Secondary) Lookup(ctx context.Context, qname string, qtype, qclass uint
 			rcode, authoritative := entry.WireRcode(), entry.WireAuthoritative()
 			// The pooled TTL-offset slice and the pooled response wire are
 			// released on every path — the unpacked RR sections reference
-			// neither.
+			// neither.  The entry shell releases LAST (runs after the
+			// struct-literal reads below).
+			defer cache.ReleaseEntry(entry)
 			entry.ReleaseOffsets()
 			pool.ReleaseWire(entry.ResponseWire)
 			if ok {

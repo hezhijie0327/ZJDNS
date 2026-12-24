@@ -500,14 +500,12 @@ func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSO
 	// Build the pre-packed BLOB:
 	//   [0x03] [1:scope] [1:flags] [2:num_offsets] [2 each:offset] [wire]
 	// The wire portion may be zstd-compressed if above threshold.
-	wire := msg.Data
+	packedWire := msg.Data
+	wire := packedWire
 	if len(wire) > config.DefaultCompressionThreshold {
 		wire = zdnsutil.Compress(wire)
 	}
-	// Return the pack buffer before Put: Message.Put routes by capacity
-	// class (wire pool 2048) and would drop a 1232-class buffer to the GC.
 	msg.Data = nil
-	pool.ReleasePackBuf(wire)
 	pool.DefaultMessage.Put(msg)
 
 	// Build the BLOB with exact-size preallocation — a bytes.Buffer would
@@ -539,6 +537,13 @@ func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSO
 	}
 	msgWire = append(msgWire, wire...)
 	ReleaseTTLOffsets(ttlOffsets)
+	// The pack buffer is dead now — the BLOB copied (or compressed out of)
+	// its bytes.  Releasing it before the copy handed a live buffer back to
+	// the pool: the next Set's Pack raced this goroutine's final append
+	// (caught by -race on concurrent Sets).  Release the ORIGINAL pack
+	// allocation, not the compressed slice — Compress may return its own
+	// array whose capacity could collide with the pack class.
+	pool.ReleasePackBuf(packedWire)
 
 	// ── Synchronous memory write ───────────────────────────────────────────
 	// Set is immediately visible to Get — no async layer needed.

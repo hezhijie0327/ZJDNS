@@ -269,6 +269,7 @@ func (r *Recursive) lookupNSAddrsFromCache(nsName string, refreshEntry func()) [
 			if e != nil {
 				e.ReleaseOffsets()
 				pool.ReleaseWire(e.ResponseWire)
+				cache.ReleaseEntry(e)
 			}
 		}
 	}()

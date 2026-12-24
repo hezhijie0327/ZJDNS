@@ -1,6 +1,7 @@
 package dnssec
 
 import (
+	"zjdns/cache"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
@@ -232,7 +233,9 @@ func (c *CryptoValidator) ZoneKeys(zone string) []*dns.DNSKEY {
 	// response-wire copy — release both on every exit path, or every DNSKEY
 	// cache hit (a per-delegation-change hot path) leaks them to the GC.
 	// The unpacked keys own their data, so releasing before the memo Set is
-	// safe.
+	// safe.  The shell release registers first (runs last — the remaining-TTL
+	// read below happens before the struct clears).
+	defer cache.ReleaseEntry(cachedEntry)
 	defer cachedEntry.ReleaseOffsets()
 	defer pool.ReleaseWire(cachedEntry.ResponseWire)
 	// _ = error: an unpack failure leaves Answer nil — treated as a miss.

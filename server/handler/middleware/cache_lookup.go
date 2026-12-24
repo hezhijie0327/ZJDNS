@@ -47,17 +47,18 @@ func (m *CacheLookup) Wrap(next handler.QueryHandler) handler.QueryHandler {
 
 		// Fresh hit — serve immediately.
 		if !isExpired {
-			qctx.Res = buildCacheResponse(qctx, entry, false)
-			qctx.Result = stats.ResultHit // journal rcode comes from the served response (negative-cache NXDOMAIN → 3)
-
-			// Prefetch if TTL is below threshold.  startThrottled keeps the
-			// in-flight check before the cooldown's timestamp side effect —
-			// burning the cooldown on a refresh that never starts (already in
-			// flight) would throttle the key for nothing.
+			// Prefetch if TTL is below threshold, BEFORE buildCacheResponse
+			// releases the entry — ShouldPrefetch reads its timestamp/TTL.
+			// startThrottled keeps the in-flight check before the cooldown's
+			// timestamp side effect — burning the cooldown on a refresh that
+			// never starts (already in flight) would throttle the key for
+			// nothing.
 			if m.refresh.canStart() && entry.ShouldPrefetch(config.DefaultPrefetchThresholdPercent) &&
 				m.refresh.startThrottled(qname, qtype, qclass, ecsOpt) {
 				m.refresh.spawnPrefetch("prefetch fresh-hit", qname, qtype, qclass, ecsOpt)
 			}
+			qctx.Res = buildCacheResponse(qctx, entry, false)
+			qctx.Result = stats.ResultHit // journal rcode comes from the served response (negative-cache NXDOMAIN → 3)
 			return nil
 		}
 
@@ -96,6 +97,7 @@ func (m *CacheLookup) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		qctx.CacheExpiredUnservable = true
 		entry.ReleaseOffsets()
 		pool.ReleaseWire(entry.ResponseWire)
+		cache.ReleaseEntry(entry)
 		return next.ServeDNS(ctx, qctx)
 	})
 }
@@ -185,13 +187,16 @@ func (m *CacheLookup) serveSynthesized(ctx context.Context, qctx *handler.QueryC
 		// pooled slices instead of orphaning them to the GC.
 		entry.ReleaseOffsets()
 		pool.ReleaseWire(entry.ResponseWire)
+		cache.ReleaseEntry(entry)
 	}
 	return next.ServeDNS(ctx, qctx)
 }
 
 // buildCacheResponse builds a response from a cached entry, marking the
 // stale-answer EDE (RFC 8914 code 3, Stale Answer) when serving expired data. Shared by
-// CacheLookup and CacheStore.
+// CacheLookup and CacheStore.  It is the entry's last reader: the response
+// moves the wire, so the entry shell returns to the pool here — callers must
+// not touch the entry after this call.
 func buildCacheResponse(qctx *handler.QueryContext, entry *cache.Entry, isExpired bool) *dns.Msg {
 	qctx.ResHasDNSSEC = entry.HasDNSSEC
 	msg := handler.BuildPrePackedResponse(qctx.Req, entry, isExpired)
@@ -220,5 +225,6 @@ func buildCacheResponse(qctx *handler.QueryContext, entry *cache.Entry, isExpire
 	if isExpired {
 		qctx.EDE = &dns.EDE{InfoCode: dns.ExtendedErrorStaleAnswer, ExtraText: ""}
 	}
+	cache.ReleaseEntry(entry)
 	return msg
 }
