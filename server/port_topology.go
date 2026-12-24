@@ -34,7 +34,14 @@ type dnsCryptWiring struct {
 // udpSharedOnly reports the TCP-only-bind state.
 func (w dnsCryptWiring) udpSharedOnly() bool { return w.udpShared && !w.tcpShared }
 
-// anyShared reports whether the Mux owns either side.
+// tcpSharedOnly reports the UDP-only-bind state: the shared Manager owns the
+// TCP side (dnscrypt riding an HTTPS-anchored group), while the UDP group has
+// no other member — without a standalone UDP bind here the protocol's
+// primary datagram transport is left unbound and silent.
+func (w dnsCryptWiring) tcpSharedOnly() bool { return w.tcpShared && !w.udpShared }
+
+// anyShared reports whether the Mux owns either side.  After the two
+// *SharedOnly states are handled, only "both sides shared" reaches it.
 func (w dnsCryptWiring) anyShared() bool { return w.tcpShared || w.udpShared }
 
 // listenerTopology derives the topology.  A listener contributes once per

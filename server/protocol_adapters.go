@@ -152,9 +152,31 @@ func (s *Server) buildListeners(dc dnsCryptWiring) []protocol.Listener {
 				}
 				return nil
 			}
+		case dc.tcpSharedOnly():
+			// TCP-shared without a UDP partner: the Manager serves the TCP
+			// side; bind a UDP-only listener here — a standalone UDP bind
+			// never conflicts with the shared TCP group, and without it the
+			// protocol's primary datagram transport stays unbound.
+			start = func(ctx context.Context) error {
+				s.dnscryptServer.StartBackground()
+				errCh := make(chan error, 1)
+				go func() {
+					defer zdnsutil.HandlePanic("DNSCrypt UDP server")
+					errCh <- s.dnscryptServer.StartUDPOnly(s)
+				}()
+				select {
+				case err := <-errCh:
+					if err != nil {
+						return fmt.Errorf("DNSCrypt UDP startup: %w", err)
+					}
+					<-ctx.Done()
+				case <-ctx.Done():
+				}
+				return nil
+			}
 		case dc.anyShared():
-			// Shared-port mode: the shared Manager routes the shared
-			// sides; only start the key renewal loop.
+			// Shared-port mode with both sides owned by the Manager: only
+			// start the key renewal loop.
 			start = func(ctx context.Context) error {
 				s.dnscryptServer.StartBackground()
 				<-ctx.Done()

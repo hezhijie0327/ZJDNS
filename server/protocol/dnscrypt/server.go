@@ -383,6 +383,42 @@ func (s *Server) StartTCPOnly(dnsHandler edns.DNSHandler) error {
 	return nil
 }
 
+// StartUDPOnly binds only the UDP listeners: the TCP side is served by the
+// shared-port Manager (dnscrypt sharing a TCP port with an HTTPS-anchored
+// group).  Without a UDP listener on the dnscrypt port the protocol's
+// primary datagram transport is dead — this is the mirror of StartTCPOnly.
+// Call StartBackground first: this variant binds listeners only.
+func (s *Server) StartUDPOnly(dnsHandler edns.DNSHandler) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.handler = dnsHandler
+	udpAddrs, err := zdnsutil.ResolveBindAddrs("udp", s.port)
+	if err != nil {
+		return fmt.Errorf("resolving UDP bind addresses: %w", err)
+	}
+	for _, addr := range udpAddrs {
+		uaddr, err := net.ResolveUDPAddr("udp", addr)
+		if err != nil {
+			for _, c := range s.udpConns {
+				_ = c.Close()
+			}
+			return fmt.Errorf("resolving UDP address %s: %w", addr, err)
+		}
+		conn, err := net.ListenUDP("udp", uaddr)
+		if err != nil {
+			for _, c := range s.udpConns {
+				_ = c.Close()
+			}
+			return fmt.Errorf("listening UDP on %s: %w", addr, err)
+		}
+		s.udpConns = append(s.udpConns, conn)
+		go s.serveUDP(s.ctx, conn)
+	}
+	log.Infof("DNSCRYPT: listening on UDP %v", udpAddrs)
+	return nil
+}
+
 func (s *Server) start(dnsHandler edns.DNSHandler, bindUDP, bindTCP bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -551,7 +587,10 @@ func (s *Server) serveDNS(ctx context.Context, rw responseWriter, m *dns.Msg, pr
 	}
 
 	clientIP := zdnsutil.ClientIPFromAddr(rw.RemoteAddr())
-	resp := s.handler.ServeDNS(m, &edns.RequestMeta{ClientIP: clientIP, Protocol: protocol})
+	// IsSecure rides every encrypted listener's RequestMeta (handler.Context
+	// documents the contract): it gates EDNS response padding — without it
+	// DNSCrypt responses take the plaintext-transport padding policy.
+	resp := s.handler.ServeDNS(m, &edns.RequestMeta{ClientIP: clientIP, IsSecure: true, Protocol: protocol})
 	if resp == m { //nolint:revive // identity guard: ServeDNS must never return the request
 		resp = nil
 	}
