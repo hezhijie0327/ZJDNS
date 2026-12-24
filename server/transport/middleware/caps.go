@@ -55,6 +55,10 @@ func NewCapsGuard(next transport.Transport) *CapsGuard {
 	}
 }
 
+// Unwrap exposes the wrapped line: capability walks (transport.WarmerFor)
+// recover the line's own interfaces past the defense composition.
+func (g *CapsGuard) Unwrap() transport.Transport { return g.next }
+
 // capsDisabled reports whether 0x20 randomisation is currently skipped for
 // addr (too many echo mismatches within the retry window).  The
 // address-level downgrade state is shared across all queries.

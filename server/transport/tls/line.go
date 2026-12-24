@@ -80,7 +80,10 @@ func (t lineTransport) Exchange(ctx context.Context, q *transport.Query) (*trans
 	return &transport.Response{Msg: resp, Protocol: t.line, Error: err}, err
 }
 
-// WarmUp pre-establishes the line's transport connections.
+// WarmUp pre-establishes the line's transport connections.  DTLS has no
+// warmer: the default case dials TCP (WarmUpTLS, NextProto dot) — a doomed
+// dial against a UDP/DTLS address, so it falls to warmup.go's explicit
+// "no warm-up implemented" gap log instead.
 func (t lineTransport) WarmUp(ctx context.Context, server *config.UpstreamServer) {
 	switch t.line {
 	case config.ProtoQUIC:
@@ -89,6 +92,8 @@ func (t lineTransport) WarmUp(ctx context.Context, server *config.UpstreamServer
 		t.c.WarmUpHTTPS(ctx, server)
 	case config.ProtoHTTP3:
 		t.c.WarmUpHTTP3(ctx, server)
+	case config.ProtoDTLS:
+		// No DTLS warmer (see the doc comment).
 	default:
 		t.c.WarmUpTLS(ctx, server)
 	}

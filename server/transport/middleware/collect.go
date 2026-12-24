@@ -46,6 +46,9 @@ func NewCollectGuard(next transport.Transport, dc transport.DatagramCollect, tim
 	}
 }
 
+// Unwrap exposes the wrapped line for capability walks (transport.WarmerFor).
+func (g *CollectGuard) Unwrap() transport.Transport { return g.next }
+
 // collectApplies reports whether the query takes the collect discipline:
 // GFW only hijacks A/AAAA, and the machine runs when the upstream carries
 // one of the datagram defenses.  Capsguard rides the collect discipline

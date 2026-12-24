@@ -55,6 +55,9 @@ type FallbackSpec struct {
 	Timeout time.Duration
 }
 
+// Unwrap exposes the primary line for capability walks (transport.WarmerFor).
+func (t *fallbackTransport) Unwrap() transport.Transport { return t.next }
+
 // Fallback composes the cross-line retry around the primary line.
 func Fallback(spec *FallbackSpec, fallbackLine transport.Transport) transport.Middleware {
 	return func(next transport.Transport) transport.Transport {

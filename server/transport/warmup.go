@@ -29,6 +29,26 @@ type Warmer interface {
 // every query under a bad proxy configuration would print a Warn.
 var proxyErrorWarned sync.Map // address → struct{}{}
 
+// WarmerFor walks a composed line down its defense wrappers to the Warmer
+// capability.  ComposeStack wraps every line in middleware (CapsGuard /
+// Fallback / CollectGuard) that forwards Exchange only, so the capability
+// must be recovered by unwrapping — asserting Warmer on the composed line
+// itself would leave every pre-warm silently dead.  ok=false means neither
+// the line nor any wrapper underneath implements Warmer.
+func WarmerFor(line Transport) (Warmer, bool) {
+	for t := line; t != nil; {
+		if w, ok := t.(Warmer); ok {
+			return w, true
+		}
+		u, ok := t.(interface{ Unwrap() Transport })
+		if !ok {
+			return nil, false
+		}
+		t = u.Unwrap()
+	}
+	return nil, false
+}
+
 // ProxyDial returns a dialer through the first upstream's outbound proxy —
 // for auxiliary traffic that must leave the way queries do (ECS egress
 // detection).  nil when no upstream is proxied.
@@ -122,7 +142,7 @@ func (s *Stack) warmUpConnection(ctx context.Context, server *config.UpstreamSer
 	if !ok {
 		return
 	}
-	if warmer, ok := line.(Warmer); ok {
+	if warmer, ok := WarmerFor(line); ok {
 		warmer.WarmUp(ctx, server)
 		return
 	}
