@@ -32,9 +32,11 @@ func benchGet(b *testing.B, withLatency bool, answers int) {
 				b.Fatal("miss")
 			}
 			// Mirror the serve path: Message.Put recycles the wire after the
-			// response is written; the offsets are released by the serve path.
+			// response is written; the offsets are released by the serve path
+			// and the entry shell returns to its pool in buildCacheResponse.
 			msgpool.ReleaseWire(e.ResponseWire)
 			ReleaseTTLOffsets(e.TTLOffsets)
+			ReleaseEntry(e)
 		}
 	})
 }

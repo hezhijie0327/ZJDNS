@@ -265,6 +265,26 @@ func CloneRRs(rrs []dns.RR) []dns.RR {
 	return out
 }
 
+// CloneRRsFolded returns a deep copy of rrs with owner and rdata names
+// folded to lowercase in the same walk — the cache's canonical-key contract
+// (a mixed-case owner would be unreachable from the always-lowercase lookup
+// path, draft-vixie-dnsext-dns0x20-00 §5.4) paid once instead of the
+// clone-then-refold pair.  Nil entries are preserved as nil.
+func CloneRRsFolded(rrs []dns.RR) []dns.RR {
+	if len(rrs) == 0 {
+		return nil
+	}
+	out := make([]dns.RR, len(rrs))
+	for i, rr := range rrs {
+		if rr != nil {
+			clone := rr.Clone()
+			foldCaseRR(clone)
+			out[i] = clone
+		}
+	}
+	return out
+}
+
 // SetQuestionAny sets the question section for ANY DNS type, including ones
 // the library has no Go representation for (RFC 8906 §8.1.2: unknown-type
 // queries must still be forwarded, not dropped).  Unknown types are encoded

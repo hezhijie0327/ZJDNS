@@ -135,11 +135,12 @@ func cacheTTL(answer, authority, additional []dns.RR) int {
 	return int(min(minT, config.DefaultMaxCacheableTTL))
 }
 
-// cloneRRsNoOPT returns a deep copy of rrs excluding OPT pseudo-records.
-// These carry transport-layer padding which has no semantic value but can
-// occupy up to 468 bytes per encrypted response. The input slice belongs to
-// the caller, so filtering must not modify it in place.
-func cloneRRsNoOPT(rrs []dns.RR) []dns.RR {
+// cloneFoldNoOPT returns a deep copy of rrs excluding OPT pseudo-records,
+// folding owner/rdata names to lowercase in the same walk.  OPT records
+// carry transport-layer padding which has no semantic value but can occupy
+// up to 468 bytes per encrypted response.  The input slice belongs to the
+// caller, so filtering must not modify it in place.
+func cloneFoldNoOPT(rrs []dns.RR) []dns.RR {
 	n := 0
 	for _, rr := range rrs {
 		if dns.RRToType(rr) != dns.TypeOPT {
@@ -153,7 +154,7 @@ func cloneRRsNoOPT(rrs []dns.RR) []dns.RR {
 	j := 0
 	for _, rr := range rrs {
 		if dns.RRToType(rr) != dns.TypeOPT {
-			out[j] = rr.Clone()
+			out[j] = zdnsutil.FoldRR(rr.Clone())
 			j++
 		}
 	}

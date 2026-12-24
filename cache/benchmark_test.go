@@ -26,9 +26,13 @@ func BenchmarkStoreSetGet(b *testing.B) {
 		Addr: netip.MustParseAddr("192.0.2.1"),
 	}
 
+	// The answer slice is built once — production callers pass slices they
+	// already own; building one per iteration measured the benchmark, not
+	// the cache.
+	ans := []dns.RR{a}
 	b.ResetTimer()
 	for b.Loop() {
-		c.Set("www.example.com.", dns.TypeA, dns.ClassINET, nil, []dns.RR{a}, nil, nil, false, 0)
+		c.Set("www.example.com.", dns.TypeA, dns.ClassINET, nil, ans, nil, nil, false, 0)
 		// Mirror the serve path's release contract — Message.Put recycles
 		// the wire after the response is written; the offsets go back on
 		// the serve path.  Without this the benchmark leaks a pooled wire
@@ -36,6 +40,7 @@ func BenchmarkStoreSetGet(b *testing.B) {
 		if e, ok, _ := c.Get("www.example.com.", dns.TypeA, dns.ClassINET, nil); ok {
 			msgpool.ReleaseWire(e.ResponseWire)
 			e.ReleaseOffsets()
+			ReleaseEntry(e)
 		}
 	}
 }
@@ -59,6 +64,7 @@ func BenchmarkStoreParallel(b *testing.B) {
 			if e, ok, _ := c.Get(name, dns.TypeA, dns.ClassINET, nil); ok {
 				msgpool.ReleaseWire(e.ResponseWire)
 				e.ReleaseOffsets()
+				ReleaseEntry(e)
 			}
 			i++
 		}

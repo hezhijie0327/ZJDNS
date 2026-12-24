@@ -4,6 +4,7 @@ package cache
 
 import (
 	"encoding/binary"
+	"sync"
 	"sync/atomic"
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
@@ -31,6 +32,34 @@ type cacheEntry struct {
 	// latency-table generation moves.  The offsets copy is NOT pool-owned —
 	// readers clone into the TTL-offset pool per hit.
 	sorted atomic.Pointer[latencySortedWire]
+}
+
+// entryPool recycles the per-hit *Entry shell.  The wire and TTL offsets it
+// hands out already come from their own pools; the struct itself was the one
+// uncycled allocation on the direct-serve path (~150 B per hit).
+var entryPool = sync.Pool{New: func() any { return new(Entry) }}
+
+// AcquireEntry returns a zeroed pooled Entry.  The caller owns it until
+// ReleaseEntry.
+func AcquireEntry() *Entry {
+	e := entryPool.Get().(*Entry)
+	*e = Entry{}
+	return e
+}
+
+// ReleaseEntry returns the Entry's shell to the pool.  Every consumer must
+// release once the response is built: the wire moved into msg.Data (its
+// lifetime rides Message.Put's wire pool) or was returned by the caller, the
+// offsets went back through ReleaseOffsets, and the record sections either
+// alias caller slices or were detached — clearing the struct drops the
+// references, so a late reader of a released Entry observes a zero value
+// instead of dangling pooled memory.
+func ReleaseEntry(e *Entry) {
+	if e == nil {
+		return
+	}
+	*e = Entry{}
+	entryPool.Put(e)
 }
 
 // servesBucket reports the RFC 7871 §7.3.1/§7.3.2 serve tolerance for a hit
@@ -250,16 +279,15 @@ func (s *Cache) buildEntry(ce *cacheEntry, ts int64, entryTTL int, validated boo
 			return nil, false, false
 		}
 	}
-	entry := &Entry{
-		Timestamp:       ts,
-		TTL:             entryTTL,
-		Validated:       validated,
-		Scope:           entryScope,
-		CompactRestored: entryCompact,
-		ADSuppressed:    entryADSuppressed,
-		ResponseWire:    owned,
-		TTLOffsets:      offsets,
-	}
+	entry := AcquireEntry()
+	entry.Timestamp = ts
+	entry.TTL = entryTTL
+	entry.Validated = validated
+	entry.Scope = entryScope
+	entry.CompactRestored = entryCompact
+	entry.ADSuppressed = entryADSuppressed
+	entry.ResponseWire = owned
+	entry.TTLOffsets = offsets
 	entry.HasDNSSEC = entryHasDNSSEC
 	// When latency data is available, sort A/AAAA records and
 	// rebuild ResponseWire so the pre-packed response serves IPs
@@ -284,16 +312,15 @@ func (s *Cache) buildEntry(ce *cacheEntry, ts int64, entryTTL int, validated boo
 				ReleaseTTLOffsets(offsets)
 				fastWire := pool.AcquireWire(len(blob.wire))
 				copy(fastWire, blob.wire)
-				fast := &Entry{
-					Timestamp:       ts,
-					TTL:             entryTTL,
-					Validated:       validated,
-					Scope:           entryScope,
-					CompactRestored: entryCompact,
-					ADSuppressed:    entryADSuppressed,
-					ResponseWire:    fastWire,
-					TTLOffsets:      clonePooledOffsets(blob.offsets),
-				}
+				fast := AcquireEntry()
+				fast.Timestamp = ts
+				fast.TTL = entryTTL
+				fast.Validated = validated
+				fast.Scope = entryScope
+				fast.CompactRestored = entryCompact
+				fast.ADSuppressed = entryADSuppressed
+				fast.ResponseWire = fastWire
+				fast.TTLOffsets = clonePooledOffsets(blob.offsets)
 				fast.HasDNSSEC = entryHasDNSSEC
 				return fast, true, ttl.IsExpired(ts, entryTTL)
 			}
@@ -379,22 +406,19 @@ func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSO
 	// Strip EDNS OPT pseudo-record from additional before caching
 	// (padding and other EDNS options have no semantic value and waste
 	// storage space, up to 468 bytes per encrypted response). The
-	// single-pass clone+filter below avoids a second deep copy of the input.
-	additional = cloneRRsNoOPT(additional)
+	// single-pass clone+filter below avoids a second deep copy of the input;
+	// the fold rides the same pass.
+	additional = cloneFoldNoOPT(additional)
 
 	// Clone records to prevent downstream mutations (e.g. TTL deduction in
-	// the response path rewriting rr.Header()) from corrupting the cache.
-	answer = zdnsutil.CloneRRs(answer)
-	authority = zdnsutil.CloneRRs(authority)
-
-	// The upstream may echo a CapsGuard-randomized question case into record
-	// owners via compression pointers (draft-vixie-dnsext-dns0x20-00 §5.4) —
-	// canonicalize owners so that random case never reaches the cache or
-	// subsequent responses (records folded by the resolver fold to a no-op
-	// here).  additional was already deep-cloned above.
-	zdnsutil.FoldCase(answer)
-	zdnsutil.FoldCase(authority)
-	zdnsutil.FoldCase(additional)
+	// the response path rewriting rr.Header()) from corrupting the cache,
+	// folding owner/rdata case in the same walk: the upstream may echo a
+	// CapsGuard-randomized question case into record owners via compression
+	// pointers (draft-vixie-dnsext-dns0x20-00 §5.4), and canonical owners are
+	// the cache-key contract (records folded by the resolver fold to a
+	// no-op here).
+	answer = zdnsutil.CloneRRsFolded(answer)
+	authority = zdnsutil.CloneRRsFolded(authority)
 
 	// NOTE: the stored wire keeps the RAW records (DNSSEC proofs included —
 	// upstream queries always carry DO=1 per RFC 3225 §3, and the cache key
@@ -421,7 +445,16 @@ func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSO
 	// UDPBufferSize pack allocation-free.
 	msg := pool.DefaultMessage.Get()
 	msg.Data = pool.AcquirePackBuf()
-	zdnsutil.SetQuestionAny(msg, qname, qtype, qclass)
+	// The question section (RFC 1035 §4.1.2: the response echoes the
+	// question).  An RFC 3597 RR carries any type — packQuestion reads only
+	// Name/QTYPE/Class, so the wire bytes match the type-RR form the fork's
+	// SetQuestion produces for known types; unknown types previously packed
+	// with an EMPTY question section (fork SetQuestion returns nil for them).
+	// Built directly: SetQuestion also draws a crypto/rand message ID per
+	// call that this wire never uses — the ID is a placeholder, every serve
+	// path writes the client's ID (BuildPrePackedResponse /
+	// UnpackPrePackedForModify).
+	msg.Question = []dns.RR{&dns.RFC3597{Hdr: dns.Header{Name: qname, Class: qclass}, RRType: qtype}}
 	// The pre-packed wire is served verbatim on cache hits (both the
 	// direct-wire fast path and the Unpack path re-derive header flags from
 	// the stored wire) — the fields the serve path does not re-derive: RD

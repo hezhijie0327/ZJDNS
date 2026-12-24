@@ -20,6 +20,12 @@ import (
 // form (RFC 4343 §3): a whitespace-separated token ending in '.' and not
 // quoted is a domain name, so folding it cannot touch data (TXT/URI/CAA
 // values are always quoted).
+// FoldRR folds one RR's owner and every embedded rdata name to lowercase —
+// the single-record form callers filtering a section (the cache's
+// clone-fold-OPT-strip pass) need without wrapping it in a one-element
+// slice.  Same contract as FoldCase: the RR is uniquely owned.
+func FoldRR(rr dns.RR) dns.RR { return foldCaseRR(rr) }
+
 func FoldCase(rrs []dns.RR) {
 	for i, rr := range rrs {
 		if rr == nil {

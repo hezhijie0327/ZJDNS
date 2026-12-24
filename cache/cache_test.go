@@ -1611,3 +1611,54 @@ func TestSet_LatencySort_RRSIGAfterRRset(t *testing.T) {
 		t.Fatalf("chain answer = %v, want [CNAME, RRSIG]", entry2.Answer)
 	}
 }
+
+// The stored wire's question section echoes the canonical qname and the
+// original qtype/qclass (RFC 1035 §4.1.2) — for KNOWN types byte-identical
+// to the fork SetQuestion form, and for UNKNOWN types with a question
+// present at all: the fork's SetQuestion returns nil for types without a Go
+// RR constructor, and the old query+SetReply path packed such entries with
+// an EMPTY question section.
+func TestSetWithMetaQuestionEcho(t *testing.T) {
+	c := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	t.Cleanup(func() { _ = c.Close() })
+
+	a := &dns.A{Hdr: dns.Header{Name: "q.example.com.", Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("192.0.2.1")}
+	c.Set("q.example.com.", dns.TypeA, dns.ClassINET, nil, []dns.RR{a}, nil, nil, false, 0)
+	e, ok, _ := c.Get("q.example.com.", dns.TypeA, dns.ClassINET, nil)
+	if !ok {
+		t.Fatal("known-type entry missing")
+	}
+	t.Cleanup(func() { ReleaseEntry(e); e = nil })
+	msg := new(dns.Msg)
+	msg.Data = e.ResponseWire
+	if err := msg.Unpack(); err != nil {
+		t.Fatalf("unpack stored wire: %v", err)
+	}
+	if len(msg.Question) != 1 {
+		t.Fatalf("question count = %d, want 1", len(msg.Question))
+	}
+	q := msg.Question[0]
+	if q.Header().Name != "q.example.com." || dns.RRToType(q) != dns.TypeA || q.Header().Class != dns.ClassINET {
+		t.Fatalf("question echo = %s/%d/%d, want q.example.com./A/IN", q.Header().Name, dns.RRToType(q), q.Header().Class)
+	}
+	ReleaseEntry(e)
+
+	// Unknown type (RFC 3597 shape, no Go RR constructor): the question must
+	// still be present on the stored wire.
+	c.Set("u.example.com.", 0xFFFD, dns.ClassINET, nil, []dns.RR{&dns.RFC3597{
+		Hdr: dns.Header{Name: "u.example.com.", Class: dns.ClassINET, TTL: 300}, RRType: 0xFFFD,
+	}}, nil, nil, false, 0)
+	e2, ok, _ := c.Get("u.example.com.", 0xFFFD, dns.ClassINET, nil)
+	if !ok {
+		t.Fatal("unknown-type entry missing")
+	}
+	t.Cleanup(func() { ReleaseEntry(e2); e2 = nil })
+	msg2 := new(dns.Msg)
+	msg2.Data = e2.ResponseWire
+	if err := msg2.Unpack(); err != nil {
+		t.Fatalf("unpack unknown-type wire: %v", err)
+	}
+	if len(msg2.Question) != 1 || dns.RRToType(msg2.Question[0]) != 0xFFFD {
+		t.Fatalf("unknown-type question echo = %d records", len(msg2.Question))
+	}
+}
