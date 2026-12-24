@@ -240,16 +240,6 @@ func (c *CryptoValidator) VerifyRRset(rrset []dns.RR, rrsig *dns.RRSIG, dnskey *
 	return nil
 }
 
-// VerifyDelegationDS verifies that a child zone's DNSKEY matches the parent
-// zone's DS record. Returns the first matching usable zone DNSKEY on success.
-func (c *CryptoValidator) VerifyDelegationDS(dsRecords []*dns.DS, childDNSKEYs []*dns.DNSKEY) (*dns.DNSKEY, error) {
-	matched, err := c.verifyDelegationDSAll(dsRecords, childDNSKEYs, nil)
-	if err != nil {
-		return nil, err
-	}
-	return matched[0], nil
-}
-
 // VerifyDelegationDSAll returns all usable child DNSKEYs (ZONE set, REVOKE
 // clear) matching at least one parent DS record. Collecting all matches handles
 // key rollovers where multiple DS records exist and only one matching KSK
@@ -330,12 +320,6 @@ func (c *CryptoValidator) verifyDelegationDSAll(dsRecords []*dns.DS, childDNSKEY
 		return nil, ErrUnsupportedDigest
 	}
 	return nil, fmt.Errorf("%w: no DNSKEY matches the provided DS records", ErrDSMismatch)
-}
-
-// SelfVerifyDNSKEY verifies that a zone's DNSKEY RRset is self-signed by a
-// usable zone key in the RRset (ZONE set, REVOKE clear).
-func (c *CryptoValidator) SelfVerifyDNSKEY(dnskeys []*dns.DNSKEY, dnskeyRRSIGs []*dns.RRSIG) error {
-	return c.verifyDNSKEYSetWithBudget(dnskeys, dnskeys, dnskeyRRSIGs, newWorkBudget())
 }
 
 // VerifyDNSKEYWithTrusted verifies that a zone's full DNSKEY RRset is signed

@@ -54,7 +54,7 @@ func BenchmarkCryptoValidator_VerifyDelegationDS(b *testing.B) {
 
 	b.ResetTimer()
 	for b.Loop() {
-		_, _ = cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{ksk})
+		_, _ = cv.VerifyDelegationDSAll([]*dns.DS{ds}, []*dns.DNSKEY{ksk})
 	}
 }
 

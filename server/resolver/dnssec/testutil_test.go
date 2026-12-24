@@ -30,14 +30,13 @@ type chainTestZone struct {
 }
 
 type chainTestEnv struct {
-	cv       *CryptoValidator
-	root     *chainTestZone
-	child    *chainTestZone
-	other    *chainTestZone
-	answers  map[rrsetKey][]dns.RR
-	auth     map[rrsetKey][]dns.RR
-	lookups  atomic.Int32 // the signer path looks DS and DNSKEY up concurrently
-	noDSAuth map[string][]dns.RR
+	cv      *CryptoValidator
+	root    *chainTestZone
+	child   *chainTestZone
+	other   *chainTestZone
+	answers map[rrsetKey][]dns.RR
+	auth    map[rrsetKey][]dns.RR
+	lookups atomic.Int32 // the signer path looks DS and DNSKEY up concurrently
 }
 
 // genTestKey generates an ECDSA P-256 key pair + DNSKEY + private key for signing.
@@ -216,13 +215,12 @@ func newChainTestEnv(t *testing.T) *chainTestEnv {
 	cv.SetRootKeys([]*dns.DNSKEY{root.ksk})
 
 	env := &chainTestEnv{
-		cv:       cv,
-		root:     root,
-		child:    child,
-		other:    other,
-		answers:  make(map[rrsetKey][]dns.RR),
-		auth:     make(map[rrsetKey][]dns.RR),
-		noDSAuth: make(map[string][]dns.RR),
+		cv:      cv,
+		root:    root,
+		child:   child,
+		other:   other,
+		answers: make(map[rrsetKey][]dns.RR),
+		auth:    make(map[rrsetKey][]dns.RR),
 	}
 	env.answers[rrsetKey{".", dns.TypeDNSKEY}] = root.dnskeyAnswer(t)
 	env.answers[rrsetKey{"child.", dns.TypeDS}] = root.dsFor(t, child)
@@ -255,4 +253,11 @@ func makeResponse(qname string, qtype, rcode uint16, answer, ns []dns.RR) *dns.M
 	}
 	dnsutil.SetQuestion(m, dnsutil.Canonical(dnsutil.Fqdn(qname)), qtype)
 	return m
+}
+
+// isDenialOfExistenceValidNODATA is the NODATA shape of the denial validator
+// with a fresh budget — the test entry point (the removed isNODATAValid sugar
+// had no production caller).
+func (c *CryptoValidator) isDenialOfExistenceValidNODATA(response *dns.Msg, qname string, qtype uint16, verifiedDNSKEYs []*dns.DNSKEY) (validated, adSuppressed bool, proof []dns.RR, err error) {
+	return c.isDenialOfExistenceValid(response, qname, qtype, verifiedDNSKEYs, "NODATA", newWorkBudget())
 }

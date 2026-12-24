@@ -19,7 +19,7 @@ func TestDenialOfExistence_MissingNSEC(t *testing.T) {
 	resp.Response = true
 	resp.Rcode = dns.RcodeSuccess
 
-	_, _, _, err := cv.isNODATAValid(resp, "www.example.com.", dns.TypeA, []*dns.DNSKEY{ksk})
+	_, _, _, err := cv.isDenialOfExistenceValidNODATA(resp, "www.example.com.", dns.TypeA, []*dns.DNSKEY{ksk})
 	if !errors.Is(err, ErrMissingNSEC) {
 		t.Errorf("missing NSEC proof should map to ErrMissingNSEC, got %v", err)
 	}

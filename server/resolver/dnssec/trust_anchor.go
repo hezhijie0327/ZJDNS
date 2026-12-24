@@ -368,9 +368,3 @@ func (c *CryptoValidator) MatchingRootKeys(dnskeys []*dns.DNSKEY) []*dns.DNSKEY 
 	}
 	return matched
 }
-
-// ContainsRootKey reports whether any usable KSK in dnskeys matches a loaded
-// trust anchor.
-func (c *CryptoValidator) ContainsRootKey(dnskeys []*dns.DNSKEY) bool {
-	return len(c.MatchingRootKeys(dnskeys)) > 0
-}

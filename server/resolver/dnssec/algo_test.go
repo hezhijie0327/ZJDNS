@@ -112,7 +112,7 @@ func TestVerifyRRset_MLDSA44(t *testing.T) {
 	if ds == nil {
 		t.Fatal("MLDSA44 ToDS(SHA384) returned nil")
 	}
-	if _, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{dnskey}); err != nil {
+	if _, err := cv.VerifyDelegationDSAll([]*dns.DS{ds}, []*dns.DNSKEY{dnskey}); err != nil {
 		t.Errorf("MLDSA44 DS chain should verify: %v", err)
 	}
 }

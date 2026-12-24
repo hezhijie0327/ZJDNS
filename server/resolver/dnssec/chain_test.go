@@ -331,12 +331,12 @@ func TestFullDNSSECChain(t *testing.T) {
 	ds := childKSK.ToDS(dns.SHA256)
 
 	// Step 1: verify child DNSKEY against parent DS
-	matchedKey, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{childKSK, childZSK})
+	matched, err := cv.VerifyDelegationDSAll([]*dns.DS{ds}, []*dns.DNSKEY{childKSK, childZSK})
 	if err != nil {
 		t.Fatalf("DS→DNSKEY should match: %v", err)
 	}
-	if matchedKey.KeyTag() != childKSK.KeyTag() {
-		t.Fatalf("matched wrong key: tag %d != %d", matchedKey.KeyTag(), childKSK.KeyTag())
+	if len(matched) == 0 || matched[0].KeyTag() != childKSK.KeyTag() {
+		t.Fatalf("matched wrong key: tag %v != %d", matched, childKSK.KeyTag())
 	}
 	cv.CacheZoneKeys(childZone, []*dns.DNSKEY{childKSK, childZSK}, nil)
 
@@ -374,7 +374,7 @@ func TestDNSSEC_BogusDelegation(t *testing.T) {
 	// Child presents a DIFFERENT KSK (not matching the DS)
 	fakeKSK, _ := genTestKey(childZone, dns.FlagSEP|dns.FlagZONE)
 
-	_, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{fakeKSK})
+	_, err := cv.VerifyDelegationDSAll([]*dns.DS{ds}, []*dns.DNSKEY{fakeKSK})
 	if err == nil {
 		t.Error("bogus delegation: DS from parent must not match a different child KSK")
 	}

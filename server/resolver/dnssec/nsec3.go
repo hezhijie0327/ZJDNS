@@ -95,9 +95,6 @@ func (c *CryptoValidator) verifyNSEC3RRSIG(nsec3 *dns.NSEC3, rrsigs []*dns.RRSIG
 
 // matchesNSEC3Denial checks whether the verified NSEC3 set proves the
 // requested denial (RFC 5155 §8.4 NXDOMAIN, §8.5 NODATA, §8.7 wildcard NODATA).
-func matchesNSEC3Denial(verified []*dns.NSEC3, normalizedQname string, qtype uint16, denialType string, hashAlg uint8, iterations uint16, salt string) bool {
-	return matchesNSEC3DenialWithBudget(verified, normalizedQname, qtype, denialType, hashAlg, iterations, salt, nil)
-}
 
 func matchesNSEC3DenialWithBudget(verified []*dns.NSEC3, normalizedQname string, qtype uint16, denialType string, hashAlg uint8, iterations uint16, salt string, budget *workBudget) bool {
 	switch denialType {
@@ -172,9 +169,6 @@ func matchesNSEC3NODATA(verified []*dns.NSEC3, qname string, qtype uint16, hashA
 // ── NSEC3 proof helpers ─────────────────────────────────────────────────────
 
 // findClosestEncloser implements RFC 5155 §8.3.
-func findClosestEncloser(verified []*dns.NSEC3, qname string, hashAlg uint8, iterations uint16, salt string) (string, bool) {
-	return findClosestEncloserWithBudget(verified, qname, hashAlg, iterations, salt, nil)
-}
 
 func findClosestEncloserWithBudget(verified []*dns.NSEC3, qname string, hashAlg uint8, iterations uint16, salt string, budget *workBudget) (string, bool) {
 	sname := qname
@@ -394,10 +388,6 @@ func (c *CryptoValidator) isDenialOfExistenceValid(response *dns.Msg, qname stri
 	}
 
 	return false, false, nil, fmt.Errorf("%w: no signed NSEC/NSEC3 for %s", ErrMissingNSEC, denialType)
-}
-
-func (c *CryptoValidator) isNODATAValid(response *dns.Msg, qname string, qtype uint16, verifiedDNSKEYs []*dns.DNSKEY) (validated, adSuppressed bool, proof []dns.RR, err error) {
-	return c.isDenialOfExistenceValid(response, qname, qtype, verifiedDNSKEYs, "NODATA", newWorkBudget())
 }
 
 // harvestVerifiedDenials returns the signature-verified NSEC and NSEC3 records

@@ -182,7 +182,7 @@ func TestFindClosestEncloser_DNAMEMatchRejected(t *testing.T) {
 		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: hCE,
 		TypeBitMap: []uint16{dns.TypeDNAME, dns.TypeRRSIG, dns.TypeNSEC3},
 	}
-	if _, ok := findClosestEncloser([]*dns.NSEC3{universalCover, ceMatchDNAME}, qname, dns.SHA1, 0, ""); ok {
+	if _, ok := findClosestEncloserWithBudget([]*dns.NSEC3{universalCover, ceMatchDNAME}, qname, dns.SHA1, 0, "", nil); ok {
 		t.Error("DNAME-bit closest-encloser match must not prove nonexistence below it (RFC 6840 §4.1)")
 	}
 
@@ -192,7 +192,7 @@ func TestFindClosestEncloser_DNAMEMatchRejected(t *testing.T) {
 		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: hCE,
 		TypeBitMap: []uint16{dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC3},
 	}
-	ce, ok := findClosestEncloser([]*dns.NSEC3{universalCover, ceMatchPlain}, qname, dns.SHA1, 0, "")
+	ce, ok := findClosestEncloserWithBudget([]*dns.NSEC3{universalCover, ceMatchPlain}, qname, dns.SHA1, 0, "", nil)
 	if !ok || ce != ceName {
 		t.Errorf("CE = %q ok=%t, want %q true (control without DNAME bit)", ce, ok, ceName)
 	}

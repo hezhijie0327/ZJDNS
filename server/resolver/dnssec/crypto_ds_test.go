@@ -20,12 +20,12 @@ func TestVerifyDelegationDS_Matching(t *testing.T) {
 		t.Fatal("ToDS returned nil")
 	}
 
-	matchedKey, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{ksk})
+	matched, err := cv.VerifyDelegationDSAll([]*dns.DS{ds}, []*dns.DNSKEY{ksk})
 	if err != nil {
 		t.Errorf("matching DS should pass: %v", err)
 	}
-	if matchedKey.KeyTag() != ksk.KeyTag() {
-		t.Errorf("matched key tag %d != expected %d", matchedKey.KeyTag(), ksk.KeyTag())
+	if len(matched) != 1 || matched[0].KeyTag() != ksk.KeyTag() {
+		t.Errorf("matched key tag %v != expected %d", matched, ksk.KeyTag())
 	}
 }
 
@@ -40,7 +40,7 @@ func TestVerifyDelegationDS_UnsupportedDigest(t *testing.T) {
 		KeyTag: ksk.KeyTag(), Algorithm: dns.ECDSAP256SHA256, DigestType: 3, Digest: "deadbeef",
 	}
 
-	_, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{ksk})
+	_, err := cv.VerifyDelegationDSAll([]*dns.DS{ds}, []*dns.DNSKEY{ksk})
 	if !errors.Is(err, ErrUnsupportedDigest) {
 		t.Errorf("unsupported digest type should map to ErrUnsupportedDigest, got %v", err)
 	}
@@ -57,7 +57,7 @@ func TestVerifyDelegationDS_NoZoneKeyBit(t *testing.T) {
 		t.Fatal("ToDS returned nil")
 	}
 
-	_, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{badKey})
+	_, err := cv.VerifyDelegationDSAll([]*dns.DS{ds}, []*dns.DNSKEY{badKey})
 	if !errors.Is(err, ErrNoZoneKeyBit) {
 		t.Errorf("key without Zone Key flag should map to ErrNoZoneKeyBit, got %v", err)
 	}
@@ -76,12 +76,12 @@ func TestVerifyDelegationDS_ZoneKeyRollover(t *testing.T) {
 		t.Fatal("ToDS returned nil")
 	}
 
-	matched, err := cv.VerifyDelegationDS([]*dns.DS{dsRetired, dsCurrent}, []*dns.DNSKEY{retired, current})
+	matched, err := cv.VerifyDelegationDSAll([]*dns.DS{dsRetired, dsCurrent}, []*dns.DNSKEY{retired, current})
 	if err != nil {
 		t.Errorf("rollover DS set with a valid zone key should pass: %v", err)
 	}
-	if matched.KeyTag() != current.KeyTag() {
-		t.Errorf("matched key tag %d != current key tag %d", matched.KeyTag(), current.KeyTag())
+	if len(matched) == 0 || matched[0].KeyTag() != current.KeyTag() {
+		t.Errorf("matched key tag %v != current key tag %d", matched, current.KeyTag())
 	}
 }
 
@@ -95,12 +95,12 @@ func TestVerifyDelegationDS_SM3(t *testing.T) {
 		t.Fatal("ComputeDS(SM3) returned nil")
 	}
 
-	matchedKey, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{ksk})
+	matchedKey, err := cv.VerifyDelegationDSAll([]*dns.DS{ds}, []*dns.DNSKEY{ksk})
 	if err != nil {
 		t.Errorf("matching SM3 DS (RFC 9563) should pass: %v", err)
 	}
-	if matchedKey.KeyTag() != ksk.KeyTag() {
-		t.Errorf("matched key tag %d != expected %d", matchedKey.KeyTag(), ksk.KeyTag())
+	if len(matchedKey) != 1 || matchedKey[0].KeyTag() != ksk.KeyTag() {
+		t.Errorf("matched key tag %v != expected %d", matchedKey, ksk.KeyTag())
 	}
 }
 
@@ -114,7 +114,7 @@ func TestVerifyDelegationDS_SM3Mismatch(t *testing.T) {
 	ds := ComputeDS(ksk, dns.SM3)
 	ds.Digest = "deadbeef"
 
-	_, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{ksk})
+	_, err := cv.VerifyDelegationDSAll([]*dns.DS{ds}, []*dns.DNSKEY{ksk})
 	if !errors.Is(err, ErrDSMismatch) {
 		t.Errorf("tampered SM3 DS should map to ErrDSMismatch, got %v", err)
 	}
@@ -197,7 +197,7 @@ func TestVerifyDelegationDS_NoZoneKeyOnly(t *testing.T) {
 		t.Fatal("ToDS returned nil")
 	}
 
-	_, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{badKey})
+	_, err := cv.VerifyDelegationDSAll([]*dns.DS{ds}, []*dns.DNSKEY{badKey})
 	if !errors.Is(err, ErrNoZoneKeyBit) {
 		t.Errorf("only zone-flag-less keys should map to ErrNoZoneKeyBit, got %v", err)
 	}
@@ -211,7 +211,7 @@ func TestVerifyDelegationDS_Mismatch(t *testing.T) {
 
 	ds := ksk.ToDS(dns.SHA256)
 
-	_, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{otherKey})
+	_, err := cv.VerifyDelegationDSAll([]*dns.DS{ds}, []*dns.DNSKEY{otherKey})
 	if err == nil {
 		t.Error("mismatched DS should fail")
 	}
@@ -225,11 +225,11 @@ func TestVerifyDelegationDS_SkipsNonSEP(t *testing.T) {
 
 	ds := ksk.ToDS(dns.SHA256)
 
-	matchedKey, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{zsk, ksk})
+	matchedKey, err := cv.VerifyDelegationDSAll([]*dns.DS{ds}, []*dns.DNSKEY{zsk, ksk})
 	if err != nil {
 		t.Errorf("DS should match KSK even when ZSK present: %v", err)
 	}
-	if matchedKey.Flags&dns.FlagSEP == 0 {
+	if len(matchedKey) == 0 || matchedKey[0].Flags&dns.FlagSEP == 0 {
 		t.Error("matched key should have SEP flag set")
 	}
 }
@@ -247,7 +247,7 @@ func TestSelfVerifyDNSKEY_Valid(t *testing.T) {
 	}
 	rrsig := signRRset(rrset, zone, kskPriv, ksk.KeyTag(), dns.ECDSAP256SHA256)
 
-	if err := cv.SelfVerifyDNSKEY(dnskeys, []*dns.RRSIG{rrsig}); err != nil {
+	if err := cv.verifyDNSKEYSetWithBudget(dnskeys, dnskeys, []*dns.RRSIG{rrsig}, newWorkBudget()); err != nil {
 		t.Errorf("self-verify should pass for valid self-signed DNSKEY: %v", err)
 	}
 }
@@ -266,7 +266,7 @@ func TestSelfVerifyDNSKEY_ForeignSignature(t *testing.T) {
 	}
 	rrsig := signRRset(rrset, zone, wrongPriv, wrongKey.KeyTag(), dns.ECDSAP256SHA256)
 
-	if err := cv.SelfVerifyDNSKEY(dnskeys, []*dns.RRSIG{rrsig}); err == nil {
+	if err := cv.verifyDNSKEYSetWithBudget(dnskeys, dnskeys, []*dns.RRSIG{rrsig}, newWorkBudget()); err == nil {
 		t.Error("self-verify should fail when signed by foreign key")
 	}
 }
@@ -285,7 +285,7 @@ func TestSelfVerifyDNSKEY_NoSEPKey(t *testing.T) {
 
 	// RFC 4034 §2.1.2: SEP is a deployment convention, not a validation
 	// requirement — a non-SEP key may sign the DNSKEY RRset (jellyfin.org).
-	if err := cv.SelfVerifyDNSKEY(dnskeys, []*dns.RRSIG{rrsig}); err != nil {
+	if err := cv.verifyDNSKEYSetWithBudget(dnskeys, dnskeys, []*dns.RRSIG{rrsig}, newWorkBudget()); err != nil {
 		t.Errorf("self-verify should succeed for a non-SEP signer: %v", err)
 	}
 }
@@ -302,11 +302,11 @@ func TestVerifyDelegationDS_NonSEPKey(t *testing.T) {
 		t.Fatal("ToDS returned nil")
 	}
 
-	matched, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{ksk})
+	matched, err := cv.VerifyDelegationDSAll([]*dns.DS{ds}, []*dns.DNSKEY{ksk})
 	if err != nil {
 		t.Fatalf("VerifyDelegationDS should accept a non-SEP DS-referenced key: %v", err)
 	}
-	if matched.KeyTag() != ksk.KeyTag() {
-		t.Errorf("matched key tag %d, want %d", matched.KeyTag(), ksk.KeyTag())
+	if len(matched) == 0 || matched[0].KeyTag() != ksk.KeyTag() {
+		t.Errorf("matched key tag %v, want %d", matched, ksk.KeyTag())
 	}
 }

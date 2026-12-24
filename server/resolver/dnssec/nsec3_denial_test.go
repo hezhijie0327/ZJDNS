@@ -33,7 +33,7 @@ func TestMatchesNSEC3Denial_NXDOMAIN(t *testing.T) {
 	}
 
 	verified := []*dns.NSEC3{universalCover, ceMatch}
-	if !matchesNSEC3Denial(verified, qname, dns.TypeA, "NXDOMAIN", dns.SHA1, 0, "") {
+	if !matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NXDOMAIN", dns.SHA1, 0, "", nil) {
 		t.Error("full NXDOMAIN proof should pass")
 	}
 	// Assert wildcard hash is covered.
@@ -56,7 +56,7 @@ func TestMatchesNSEC3Denial_NXDOMAIN_SingleNSEC3Zone(t *testing.T) {
 		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: hCE, TypeBitMap: []uint16{dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC3},
 	}
 	verified := []*dns.NSEC3{ceMatch}
-	if !matchesNSEC3Denial(verified, qname, dns.TypeA, "NXDOMAIN", dns.SHA1, 0, "") {
+	if !matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NXDOMAIN", dns.SHA1, 0, "", nil) {
 		t.Error("single-NSEC3 zone (next == owner) should cover the whole ring and prove NXDOMAIN")
 	}
 }
@@ -74,7 +74,7 @@ func TestMatchesNSEC3Denial_NXDOMAIN_MissingNextCloserCover(t *testing.T) {
 		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: hQname, TypeBitMap: []uint16{dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC3},
 	}
 	verified := []*dns.NSEC3{directMatch}
-	if matchesNSEC3Denial(verified, qname, dns.TypeA, "NXDOMAIN", dns.SHA1, 0, "") {
+	if matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NXDOMAIN", dns.SHA1, 0, "", nil) {
 		t.Error("direct match without prior cover should fail NXDOMAIN")
 	}
 }
@@ -89,7 +89,7 @@ func TestMatchesNSEC3Denial_NODATA_Match(t *testing.T) {
 		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: hQname, TypeBitMap: []uint16{dns.TypeRRSIG, dns.TypeNSEC3},
 	}
 	verified := []*dns.NSEC3{nsec3}
-	if !matchesNSEC3Denial(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "") {
+	if !matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "", nil) {
 		t.Error("NODATA with matching NSEC3 and absent qtype should pass")
 	}
 }
@@ -105,7 +105,7 @@ func TestMatchesNSEC3Denial_NODATA_CNAMEBit(t *testing.T) {
 		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: hQname, TypeBitMap: []uint16{dns.TypeCNAME, dns.TypeRRSIG, dns.TypeNSEC3},
 	}
 	verified := []*dns.NSEC3{nsec3}
-	if matchesNSEC3Denial(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "") {
+	if matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "", nil) {
 		t.Error("CNAME bit set should return false for NODATA")
 	}
 }
@@ -121,7 +121,7 @@ func TestMatchesNSEC3Denial_NODATA_QtypePresent(t *testing.T) {
 		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: hQname, TypeBitMap: []uint16{dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC3},
 	}
 	verified := []*dns.NSEC3{nsec3}
-	if matchesNSEC3Denial(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "") {
+	if matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "", nil) {
 		t.Error("qtype present in bitmap should return false for NODATA")
 	}
 }
@@ -137,7 +137,7 @@ func TestMatchesNSEC3Denial_NODATA_EmptyNonTerminal(t *testing.T) {
 		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: hQname, TypeBitMap: []uint16{},
 	}
 	verified := []*dns.NSEC3{nsec3}
-	if !matchesNSEC3Denial(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "") {
+	if !matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "", nil) {
 		t.Error("empty non-terminal (empty bitmap) should pass NODATA")
 	}
 }
@@ -172,11 +172,11 @@ func TestMatchesNSEC3Denial_WildcardNODATA(t *testing.T) {
 
 	verified := []*dns.NSEC3{universalCover, ceMatch, wildcardMatch}
 	// Query for AAAA which is NOT in the wildcard bitmap → NODATA should pass.
-	if !matchesNSEC3Denial(verified, qname, dns.TypeAAAA, "NODATA", dns.SHA1, 0, "") {
+	if !matchesNSEC3DenialWithBudget(verified, qname, dns.TypeAAAA, "NODATA", dns.SHA1, 0, "", nil) {
 		t.Error("wildcard NODATA (AAAA absent from *.ce bitmap) should pass")
 	}
 	// But query for A (which IS in the bitmap) should fail.
-	if matchesNSEC3Denial(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "") {
+	if matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "", nil) {
 		t.Error("wildcard NODATA (A present in *.ce bitmap) should fail")
 	}
 }

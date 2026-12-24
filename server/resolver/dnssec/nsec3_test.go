@@ -30,11 +30,11 @@ func TestNSEC3OptOutSuppressesAD(t *testing.T) {
 		return resp
 	}
 
-	validated, suppressed, _, err := cv.isNODATAValid(build(0), qname, dns.TypeA, []*dns.DNSKEY{zsk})
+	validated, suppressed, _, err := cv.isDenialOfExistenceValidNODATA(build(0), qname, dns.TypeA, []*dns.DNSKEY{zsk})
 	if err != nil || !validated || suppressed {
 		t.Fatalf("non-Opt-Out: (%t, %t, %v), want (true, false, nil)", validated, suppressed, err)
 	}
-	validated, suppressed, _, err = cv.isNODATAValid(build(1), qname, dns.TypeA, []*dns.DNSKEY{zsk})
+	validated, suppressed, _, err = cv.isDenialOfExistenceValidNODATA(build(1), qname, dns.TypeA, []*dns.DNSKEY{zsk})
 	if err != nil || !validated || !suppressed {
 		t.Fatalf("Opt-Out: (%t, %t, %v), want (true, true, nil) — proof holds, AD suppressed", validated, suppressed, err)
 	}
@@ -56,7 +56,7 @@ func TestNSEC3ForeignFlagsIgnored(t *testing.T) {
 	}
 	sig := signRRset([]dns.RR{nsec3}, zone, zskPriv, zsk.KeyTag(), dns.ECDSAP256SHA256)
 	resp := &dns.Msg{Rcode: dns.RcodeSuccess, Ns: []dns.RR{nsec3, sig}}
-	if validated, _, _, _ := cv.isNODATAValid(resp, qname, dns.TypeA, []*dns.DNSKEY{zsk}); validated {
+	if validated, _, _, _ := cv.isDenialOfExistenceValidNODATA(resp, qname, dns.TypeA, []*dns.DNSKEY{zsk}); validated {
 		t.Fatal("NSEC3 with flags=0x02 must be ignored (RFC 5155 §8.2)")
 	}
 }
@@ -261,7 +261,7 @@ func TestFindClosestEncloser_Valid(t *testing.T) {
 	}
 
 	verified := []*dns.NSEC3{universalCover, ceMatch}
-	ce, ok := findClosestEncloser(verified, qname, dns.SHA1, 0, "")
+	ce, ok := findClosestEncloserWithBudget(verified, qname, dns.SHA1, 0, "", nil)
 	if !ok {
 		t.Fatal("should find closest encloser")
 	}
@@ -285,7 +285,7 @@ func TestFindClosestEncloser_BogusMatchWithoutCover(t *testing.T) {
 		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: hQname, TypeBitMap: []uint16{dns.TypeA},
 	}
 	verified := []*dns.NSEC3{directMatch}
-	_, ok := findClosestEncloser(verified, qname, dns.SHA1, 0, "")
+	_, ok := findClosestEncloserWithBudget(verified, qname, dns.SHA1, 0, "", nil)
 	if ok {
 		t.Error("match without prior cover should be bogus")
 	}
@@ -302,7 +302,7 @@ func TestFindClosestEncloser_NoCE(t *testing.T) {
 		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: highHash, TypeBitMap: []uint16{},
 	}
 	verified := []*dns.NSEC3{cover}
-	_, ok := findClosestEncloser(verified, qname, dns.SHA1, 0, "")
+	_, ok := findClosestEncloserWithBudget(verified, qname, dns.SHA1, 0, "", nil)
 	if ok {
 		t.Error("no CE match should fail")
 	}

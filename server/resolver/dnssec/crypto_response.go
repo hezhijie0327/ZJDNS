@@ -108,11 +108,6 @@ func (c *CryptoValidator) IsResponseValid(response *dns.Msg, verifiedDNSKEYs []*
 	return false, false, nil, nil
 }
 
-func (c *CryptoValidator) isAnswerSectionValid(answer, extra []dns.RR, verifiedDNSKEYs []*dns.DNSKEY) (validated, adSuppressed bool, err error) {
-	_, v, s, _, err := c.isAnswerSectionValidWithBudget(answer, extra, verifiedDNSKEYs, newWorkBudget())
-	return v, s, err
-}
-
 func (c *CryptoValidator) isAnswerSectionValidWithBudget(answer, extra []dns.RR, verifiedDNSKEYs []*dns.DNSKEY, budget *workBudget) (skipped []rrsetKey, validated, adSuppressed bool, verifiedSigs []*dns.RRSIG, err error) {
 	// Group records by owner name and type.
 	groups := groupRRset(answer)

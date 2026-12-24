@@ -230,11 +230,11 @@ func TestComputeDSGOST2012RFC9558Vector(t *testing.T) {
 	}
 
 	cv := NewCryptoValidator(nil)
-	if matched, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{ksk}); err != nil || matched.KeyTag() != 29468 {
+	if matched, err := cv.VerifyDelegationDSAll([]*dns.DS{ds}, []*dns.DNSKEY{ksk}); err != nil || len(matched) == 0 || matched[0].KeyTag() != 29468 {
 		t.Fatalf("delegation match on the RFC 9558 DS: matched=%v err=%v", matched, err)
 	}
 	ds.Digest = "deadbeef"
-	if _, err := cv.VerifyDelegationDS([]*dns.DS{ds}, []*dns.DNSKEY{ksk}); !errors.Is(err, ErrDSMismatch) {
+	if _, err := cv.VerifyDelegationDSAll([]*dns.DS{ds}, []*dns.DNSKEY{ksk}); !errors.Is(err, ErrDSMismatch) {
 		t.Fatalf("tampered GOST R 34.11-2012 DS: want ErrDSMismatch, got %v", err)
 	}
 }

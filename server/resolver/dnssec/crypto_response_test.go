@@ -40,7 +40,7 @@ func TestAnswerSection_UnsupportedAlgOrderIndependent(t *testing.T) {
 	bogusSig := signRRset(rrset, zone, wrongPriv, ecdsaKey.KeyTag(), dns.ECDSAP256SHA256)
 
 	answer := []dns.RR{aRec(zone, "192.0.2.1"), dsaSig, bogusSig}
-	_, _, err := cv.isAnswerSectionValid(answer, nil, []*dns.DNSKEY{ecdsaKey, dsaKey})
+	_, _, _, _, err := cv.isAnswerSectionValidWithBudget(answer, nil, []*dns.DNSKEY{ecdsaKey, dsaKey}, newWorkBudget())
 	if !errors.Is(err, ErrUnsupportedAlgorithm) {
 		t.Errorf("unsupported algorithm should win regardless of RRSIG order, got %v", err)
 	}
