@@ -379,6 +379,11 @@ func (s *Server) decryptPQResumed(b []byte) (msg *dns.Msg, query *dnscryptcrypto
 		return nil, nil, fmt.Errorf("unpacking dns message: %w", err)
 	}
 	if repErr := s.checkReplay(query); repErr != nil {
+		// The message is fully unpacked but never served — return it to the
+		// pool like the unpack-failure branch above (the sibling decrypt
+		// paths Put on exactly this error; a replayed datagram is
+		// attacker-rate and would otherwise leak one Msg per occurrence).
+		pool.DefaultMessage.Put(msg)
 		return nil, nil, repErr
 	}
 	return msg, query, nil

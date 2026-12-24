@@ -340,6 +340,17 @@ func (s *Server) deriveAndSign(previous *dnscryptcrypto.CertPair, now uint32) []
 		sk, pk := dnscryptcrypto.X25519KeyPairFromSeed(seed)
 		seed = sk // chain: this window's SK seeds the next
 
+		// Long-downtime catch-up: skip signing windows whose start fell
+		// more than DefaultDNSCryptMintCatchup renewals ago — their
+		// certificates are long expired and no client can hold a live one.
+		// The seed ratchet still advances through every step, so the next
+		// minted window derives from the same chain the reference server's
+		// seed walk produces.
+		if tsStart+renewalSec*config.DefaultDNSCryptMintCatchup < now {
+			tsStart += renewalSec
+			continue
+		}
+
 		if now >= tsStart {
 			rc.ResolverSk = dnscryptcrypto.HexEncodeKey(sk[:])
 			rc.ResolverPk = dnscryptcrypto.HexEncodeKey(pk[:])

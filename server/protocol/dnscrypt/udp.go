@@ -394,8 +394,5 @@ func fitCertReplyToQuery(reply []byte, reqLen int) []byte {
 		}
 		return nil
 	}
-	if log.IsDebug() {
-		log.Debugf("DNSCRYPT: dropping UDP cert response (%d bytes) for %d-byte request", origLen, reqLen)
-	}
 	return truncated.Data[dns.MsgPrefixSize:]
 }
