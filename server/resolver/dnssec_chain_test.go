@@ -939,3 +939,32 @@ func TestWalkDeletedTrustPointInsecure(t *testing.T) {
 		t.Fatalf("deleted trust point marked the delegation unverifiable: childDS=%d dsPresentButUnverified=%t", len(chain2.childDS), chain2.dsPresentButUnverified)
 	}
 }
+
+// TestIsValidWithDNSSEC_DSMismatchIsLevelFailure pins the bogus corner the
+// MQTYPE warm gate depends on: a signed delegation (childDS present) whose
+// DNSKEY set fails the DS match — a forged or stale key set — is a validation
+// FAILURE for the level, not a clean insecure fall-through.  The walk refuses
+// the answer under dnssec_enforce either way; without the flag the MQTYPE
+// warm gate derives warmEDE=0 and caches the unvalidated bundled types — an
+// enforce bypass through the QTx side door.
+func TestIsValidWithDNSSEC_DSMismatchIsLevelFailure(t *testing.T) {
+	rr := newTestRecursive()
+	zone := "forged.example.com"
+	realKey, _ := genTestKey(zone, 256)            // the parent DS names THIS key
+	forgedKey, forgedPriv := genTestKey(zone, 256) // the response carries THIS one
+	ds := realKey.ToDS(dns.SHA256)
+
+	// The response's DNSKEY RRset is self-signed by the forged key (the
+	// signature check passes) but its digest does not match the parent DS —
+	// verifyDNSKEYWithDS must fail.
+	sig := signRRset([]dns.RR{forgedKey}, zone, forgedPriv, forgedKey.KeyTag())
+	chain := &dnssecChain{childDS: []*dns.DS{ds}}
+	msg := &dns.Msg{Answer: []dns.RR{forgedKey, sig}}
+
+	if ok := rr.isValidWithDNSSEC(msg, zone, chain); ok {
+		t.Fatal("a DNSKEY set whose digest does not match the parent DS must not validate")
+	}
+	if !chain.levelValidationFailed {
+		t.Error("levelValidationFailed not set on a DS-mismatched DNSKEY set — the MQTYPE warm gate would cache the unvalidated bundled types")
+	}
+}

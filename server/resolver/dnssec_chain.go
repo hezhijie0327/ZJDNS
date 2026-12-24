@@ -172,6 +172,12 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 				chain.levelValidationFailed = false
 				return true
 			}
+			// The parent promised a signed zone (childDS present) but the
+			// response's DNSKEY set does not match it — a forged or stale key
+			// set.  The level is bogus, not clean insecure: mark the per-level
+			// signal so the MQTYPE warm gate refuses the bundled types (the
+			// enforce gate refuses the primary answer either way).
+			chain.levelValidationFailed = true
 		}
 
 		// Verify using self-signature against embedded root trust anchors:

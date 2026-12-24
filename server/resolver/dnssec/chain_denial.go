@@ -81,7 +81,7 @@ func (v *chainValidation) denialRecords(qname string, qtype uint16) map[string]c
 					recs.nsecs = append(recs.nsecs, r)
 				}
 			case *dns.NSEC3:
-				if chainNSEC3Usable(r, zone) && v.nsec3CanDeny(r, qname, qtype) {
+				if v.chainNSEC3Usable(r, zone) && v.nsec3CanDeny(r, qname, qtype) {
 					recs.nsec3s = append(recs.nsec3s, r)
 				}
 			}
@@ -141,6 +141,12 @@ func (v *chainValidation) validateDenial(qname string, qtype, rcode uint16) (opt
 	if v.budget.cryptoOps <= 0 {
 		return false, nil, ErrLimitExceeded
 	}
+	if v.budget.nsec3Unsupported {
+		// RFC 9276 §3.2: the authoritative's NSEC3 parameters exceed the
+		// validator's cap — report the unsupported parameters (EDE 27), not
+		// a generic missing-NSEC.  The fail-closed verdict itself stands.
+		return false, nil, ErrUnsupportedNSEC3Iterations
+	}
 	// No authenticated proof of denial: check whether qname sits beneath a
 	// provably unsigned delegation.
 	if _, _, err := v.findZone(qname, false); err != nil {
@@ -183,7 +189,7 @@ func (v *chainValidation) verifyDSDenial(ns []dns.RR, name string, parentKeys []
 					return false, recTTL, nil
 				}
 			case *dns.NSEC3:
-				if !chainNSEC3Usable(r, zone) {
+				if !v.chainNSEC3Usable(r, zone) {
 					continue
 				}
 				if v.nsec3Matches(r, name) {
@@ -201,6 +207,10 @@ func (v *chainValidation) verifyDSDenial(ns []dns.RR, name string, parentKeys []
 	}
 	if v.budget.cryptoOps <= 0 {
 		return false, 0, ErrLimitExceeded
+	}
+	if v.budget.nsec3Unsupported {
+		// RFC 9276 §3.2 — same verdict attribution as validateDenial.
+		return false, 0, ErrUnsupportedNSEC3Iterations
 	}
 	return false, 0, fmt.Errorf("%w: unauthenticated denial of DS for %s", ErrMissingNSEC, name)
 }
@@ -326,9 +336,20 @@ func splitNSEC3Owner(r *dns.NSEC3) (hash, zone string) {
 	return strings.ToLower(h), dnsutil.Fqdn(z)
 }
 
-func chainNSEC3Usable(r *dns.NSEC3, zone string) bool {
+// chainNSEC3Usable reports whether r can participate in a chain denial
+// proof.  Records whose parameters exceed the validator's support (RFC 9276
+// §3.2) mark the budget's nsec3Unsupported flag — the denial failure then
+// reports EDE 27, not a generic missing-NSEC, matching the walk path's
+// verdict attribution.
+func (v *chainValidation) chainNSEC3Usable(r *dns.NSEC3, zone string) bool {
+	if r.Hash != dns.SHA1 || r.Iterations > config.DefaultMaxNSEC3Iterations {
+		if v.budget != nil {
+			v.budget.nsec3Unsupported = true
+		}
+		return false
+	}
 	_, ownerZone := splitNSEC3Owner(r)
-	return ownerZone == zone && r.Hash == dns.SHA1 && r.Flags <= 1 && r.Iterations <= config.DefaultMaxNSEC3Iterations
+	return ownerZone == zone && r.Flags <= 1
 }
 
 func bitmapProvesInsecureDelegation(bitmap []uint16) bool {
