@@ -171,28 +171,49 @@ func TestAddPadding_PaddingBytesAreRandom(t *testing.T) {
 	}
 }
 
-// TestPadQuery_PadsEveryOffset sweeps the packed query size across every
-// offset inside one request block and pins two invariants for EACH offset
-// (RFC 9250 §5.4 "all DNS queries ... are padded ... using the EDNS(0)
-// padding extension", RFC 8467 §4.1 block alignment): the padded wire
-// lands on a block multiple, and exactly one PADDING option rides the
-// message.  The negative edges matter most — the block-aligned offset (the
-// sizing target overshoots by the 4-byte option header) and the 1-3 byte
-// pre-boundary offsets (where the raw formula also goes negative) must all
-// pad to the NEXT multiple, never to a size past it.
+// TestPadQuery_PadsEveryOffset pins the packed query size at EVERY offset
+// inside one request block — 128 probes, one per residue — and asserts two
+// invariants for each (RFC 9250 §5.4 "all DNS queries ... are padded ...
+// using the EDNS(0) padding extension", RFC 8467 §4.1 block alignment): the
+// padded wire lands on a block multiple, and exactly one PADDING option
+// rides the message.  The negative edges matter most — the block-aligned
+// offset (the sizing target overshoots by the 4-byte option header) and the
+// 1-3 byte pre-boundary offsets (where the raw formula also goes negative)
+// must all pad to the NEXT multiple, never to a size past it.  The probe
+// lands its offset through the EDE's ExtraText (one wire byte per text
+// byte), and a coverage assertion machine-checks the 128/128 claim —
+// a qname-length sweep drifts at label boundaries and skips offsets.
 func TestPadQuery_PadsEveryOffset(t *testing.T) {
 	block := config.DefaultPaddingRequestBlockSize
-	for n := range block - 1 {
+
+	base := new(dns.Msg)
+	_ = dnsutil.SetQuestion(base, "offset.example.com.", dns.TypeA)
+	// A non-padding option forces the OPT record into the measured wire —
+	// the real DoQ query always carries options before PadQuery runs, so the
+	// sizing pack must include the OPT overhead.
+	base.Pseudo = append(base.Pseudo, &dns.EDE{InfoCode: dns.ExtendedErrorOther})
+	if err := base.Pack(); err != nil {
+		t.Fatalf("base pack: %v", err)
+	}
+	baseOffset := (len(base.Data) - dns.MsgPrefixSize) % block
+
+	seen := map[int]bool{}
+	for off := range block {
 		msg := new(dns.Msg)
-		_ = dnsutil.SetQuestion(msg, fillerQname(n), dns.TypeA)
-		// A non-padding option forces the OPT record into the measured wire
-		// — the real DoQ query always carries options before PadQuery runs,
-		// so the sizing pack must include the OPT overhead (paddedMsg's EDE).
-		msg.Pseudo = append(msg.Pseudo, &dns.EDE{InfoCode: dns.ExtendedErrorOther})
+		_ = dnsutil.SetQuestion(msg, "offset.example.com.", dns.TypeA)
+		extra := (off - baseOffset + block) % block
+		msg.Pseudo = append(msg.Pseudo, &dns.EDE{
+			InfoCode:  dns.ExtendedErrorOther,
+			ExtraText: strings.Repeat("p", extra),
+		})
 		if err := msg.Pack(); err != nil {
-			t.Fatalf("probe pack: %v", err)
+			t.Fatalf("probe pack (offset %d): %v", off, err)
 		}
 		pre := len(msg.Data) - dns.MsgPrefixSize
+		if pre%block != off {
+			t.Fatalf("probe tuning broken: offset %d requested, wire %d sits at offset %d", off, pre, pre%block)
+		}
+		seen[pre%block] = true
 		PadQuery(msg)
 		if post := len(msg.Data) - dns.MsgPrefixSize; post%block != 0 {
 			t.Fatalf("wire %d (offset %d): padded to %d, not a block multiple — RFC 8467 §4.1 lands on the NEXT multiple", pre, pre%block, post)
@@ -206,6 +227,15 @@ func TestPadQuery_PadsEveryOffset(t *testing.T) {
 		if count != 1 {
 			t.Fatalf("wire %d (offset %d): %d PADDING options, want 1", pre, pre%block, count)
 		}
+	}
+	if len(seen) != block {
+		missing := []int{}
+		for off := range block {
+			if !seen[off] {
+				missing = append(missing, off)
+			}
+		}
+		t.Fatalf("offset sweep covers %d/%d offsets, missing %v — the every-offset claim must be machine-checked", len(seen), block, missing)
 	}
 }
 
@@ -246,19 +276,4 @@ func TestPadQuery_RepadsClean(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("re-padded query carries %d PADDING options, want 1 — the retry must strip the previous attempt's option", count)
 	}
-}
-
-// fillerQname builds a qname carrying n filler bytes spread over labels,
-// so the packed query size sweeps every offset inside one block.
-func fillerQname(n int) string {
-	if n == 0 {
-		return "pad.example.com."
-	}
-	labels := make([]string, 0, 4)
-	for n > 0 {
-		seg := min(n, 60)
-		labels = append(labels, strings.Repeat("a", seg))
-		n -= seg
-	}
-	return strings.Join(labels, ".") + ".example.com."
 }
