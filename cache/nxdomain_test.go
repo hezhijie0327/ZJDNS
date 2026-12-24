@@ -64,3 +64,45 @@ func TestNegativeAncestor_NoSOANotIndexed(t *testing.T) {
 		t.Fatal("indexed an NXDOMAIN that was never cached (no SOA, RFC 2308 §6.1)")
 	}
 }
+
+// The handed-out proof records are the serve path's to mutate (the TTL-cap
+// pass rewrites RRSIG headers in place): NegativeAncestor must return clones,
+// never the cached records themselves — a shared record would race concurrent
+// descendant queries and permanently ratchet the cached proof's TTLs down
+// (same discipline as the RFC 8198 index: nsec.go clones at index AND at
+// synthesis time).
+func TestNegativeAncestor_ProofIsolatedFromCaller(t *testing.T) {
+	s := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	nsec := &dns.NSEC{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 86400}, NextDomain: "albatross.example.com.", TypeBitMap: []uint16{dns.TypeSOA, dns.TypeNS}}
+	rrsig := &dns.RRSIG{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET, TTL: 86400}, TypeCovered: dns.TypeNSEC, OrigTTL: 100}
+	s.Set("foo.example.com.", dns.TypeA, dns.ClassINET, nil, nil,
+		[]dns.RR{nxdomainSOA(), nsec, rrsig}, nil, true, dns.RcodeNameError)
+
+	anc, ok := s.NegativeAncestor("x.foo.example.com.")
+	if !ok || len(anc.Proof) == 0 {
+		t.Fatalf("validated ancestor returned no proof (ok=%v, proof=%d)", ok, len(anc.Proof))
+	}
+
+	// Simulate the serve path's in-place TTL cap (dnssec.CapValidatedTTL).
+	for _, rr := range anc.Proof {
+		rr.Header().TTL = 100
+	}
+
+	anc2, ok := s.NegativeAncestor("y.foo.example.com.")
+	if !ok || len(anc2.Proof) == 0 {
+		t.Fatalf("second lookup returned no proof (ok=%v, proof=%d)", ok, len(anc2.Proof))
+	}
+	for _, rr := range anc2.Proof {
+		if rr.Header().TTL != 86400 {
+			t.Fatalf("cached proof record mutated by the first caller's TTL cap: type %d TTL=%d, want 86400", dns.RRToType(rr), rr.Header().TTL)
+		}
+	}
+	// Identity pin: the second call must never hand out the first call's records.
+	for _, a := range anc.Proof {
+		for _, b := range anc2.Proof {
+			if a == b {
+				t.Fatalf("NegativeAncestor handed out the same type-%d record twice", dns.RRToType(a))
+			}
+		}
+	}
+}

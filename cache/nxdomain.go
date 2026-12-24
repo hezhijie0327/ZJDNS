@@ -103,6 +103,24 @@ func cloneDenialProof(authority []dns.RR) []dns.RR {
 	return proof
 }
 
+// cloneProofForServe copies the cached denial proof for hand-out.  The serve
+// path's TTL-cap pass rewrites RRSIG headers in place, so the cached records
+// must stay isolated from every caller — a shared record would race
+// concurrent descendant queries and permanently ratchet the cached proof's
+// TTLs down (nsec.go's index/synthesis cloning discipline, applied to the
+// RFC 8020 cut too).  The nil case stays nil (zero-alloc on the probe path —
+// only a hit clones).
+func cloneProofForServe(proof []dns.RR) []dns.RR {
+	if len(proof) == 0 {
+		return nil
+	}
+	out := make([]dns.RR, len(proof))
+	for i, rr := range proof {
+		out[i] = rr.Clone()
+	}
+	return out
+}
+
 // NegativeAncestor walks qname's ancestors (excluding qname itself — exact
 // negatives are served by the plain cache) and returns the closest cached
 // NXDOMAIN (RFC 8020 §2: the subtree below a denied name is unreachable).
@@ -122,7 +140,7 @@ func (s *Cache) NegativeAncestor(qname string) (NegativeAncestry, bool) {
 		}
 		anc := NegativeAncestry{
 			TTL:       int(e.exp - now),
-			Proof:     e.proof,
+			Proof:     cloneProofForServe(e.proof),
 			Validated: e.validated,
 		}
 		if e.soa == nil {
