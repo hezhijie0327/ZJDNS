@@ -118,6 +118,7 @@ func ParseFlags(osArgs []string, build Build) (configFile string, exitAfter bool
 		fmt.Fprintf(os.Stderr, "  %s --probe --conn-reuse  tcp://host:port  # Test RFC 1035 connection reuse\n", fs.Name())
 		fmt.Fprintf(os.Stderr, "  %s --probe --idle-timeout tcp://host:port  # Measure server idle timeout\n", fs.Name())
 		fmt.Fprintf(os.Stderr, "  %s --probe --mqtype      tcp://host:port  # Test RFC 10029 MQTYPE support (udp:// works too)\n", fs.Name())
+		fmt.Fprintf(os.Stderr, "  %s --probe --keepalive   tcp://host:port  # Probe RFC 7828 EDNS TCP keepalive\n", fs.Name())
 		fmt.Fprintf(os.Stderr, "\n")
 	}
 
@@ -179,7 +180,7 @@ func ParseFlags(osArgs []string, build Build) (configFile string, exitAfter bool
 		fmt.Fprintln(os.Stderr, "error: --decode and --encode require --dnsstamp")
 		return "", true, 1
 	}
-	if dnscrypt && !generateConfig {
+	if (dnscrypt || dnscryptProvider != "" || dnscryptAddr != "127.0.0.1:8443") && !generateConfig {
 		fmt.Fprintln(os.Stderr, "error: --dnscrypt, --provider and --addr require --generate-config")
 		return "", true, 1
 	}

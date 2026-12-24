@@ -156,6 +156,11 @@ func ServeDatagrams(conn net.Conn, handler edns.DNSHandler, cfg *DatagramConfig)
 			if log.IsDebug() {
 				log.Debugf("%s: %s unpack failed: %v", prefix, name, err)
 			}
+			// Deliberately silent: answering FORMERR (the plain-UDP and
+			// stream twins do, RFC 8906) would require sealing a response
+			// under the peer's session state, which a failed unpack may
+			// not have — and the RFC 8094 client does not retransmit, so
+			// the silence costs one budgeted wait, not a loop.
 			pool.DefaultMessage.Put(query)
 			pool.DefaultBuffer.Put(buf)
 			continue

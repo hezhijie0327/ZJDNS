@@ -196,12 +196,12 @@ func (s *Server) startPrefetchCooldownCleanup() {
 // upstream, run once at startup — the warning names the configuration
 // problem before the first client query.
 func (s *Server) startDNSSECUpstreamProbe() {
-	go func() {
-		defer zdnsutil.HandlePanic("DNSSEC upstream probe")
+	s.backgroundGroup.Go(func() error {
 		for _, addr := range s.dnsResolver.ProbeDNSSECUpstreams(s.ctx) {
 			log.Warnf("SECURITY: upstream %s answered . DNSKEY without an RRSIG — it strips DNSSEC records; dnssec_enforce will fail closed for signed names (use a DNSSEC-preserving upstream, RFC 4035 §3.2.2)", addr)
 		}
-	}()
+		return nil
+	})
 }
 
 func (s *Server) setupSignalHandling() {

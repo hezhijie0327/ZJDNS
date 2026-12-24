@@ -5,10 +5,8 @@ package server
 import (
 	"context"
 	"errors"
-	_ "expvar" // /debug/vars: runtime MemStats for RSS diagnosis (served only when pprof is enabled)
 	"fmt"
 	"net/http"
-	_ "net/http/pprof" //nolint:gosec // G108: pprof is off unless configured
 	"os"
 	"runtime"
 	"strings"

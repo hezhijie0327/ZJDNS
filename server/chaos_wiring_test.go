@@ -119,3 +119,34 @@ func TestWireZoneDynamicContentDestructiveGate(t *testing.T) {
 		}
 	}
 }
+
+// TestWireZoneDynamicContentRegistryMatchesAdvertised enumerates the runtime
+// registry's key set against the advertised names (the reverse of the
+// destructive-gate test above): a registry entry dropped from the advertised
+// list loses its auto-appended zone rule and dies silently — queries REFUSED
+// at the terminal with every test green.
+func TestWireZoneDynamicContentRegistryMatchesAdvertised(t *testing.T) {
+	registry := zoneDynamicContent(nil, func() error { return nil }, nil)
+	want := map[string]bool{
+		zdnsutil.Canonical(config.DefaultProjectName + ".stats"):       true,
+		zdnsutil.Canonical(config.DefaultProjectName + ".stats.rcode"): true,
+		zdnsutil.Canonical(config.DefaultProjectName + ".whoami"):      true,
+		zdnsutil.Canonical(config.DefaultProjectName + ".trustanchor"): true,
+	}
+	for _, ep := range config.DestructiveCHAOSEndpoints {
+		want[zdnsutil.Canonical(config.DefaultProjectName+"."+ep)] = true
+	}
+	if len(registry) != len(want) {
+		t.Errorf("registry holds %d endpoints, advertised list names %d — a registry entry lost its advertised rule or vice versa", len(registry), len(want))
+	}
+	for name := range registry {
+		if !want[name] {
+			t.Errorf("registry endpoint %q is not in the advertised names — its zone rule was dropped from config/chaos.go", name)
+		}
+	}
+	for name := range want {
+		if _, ok := registry[name]; !ok {
+			t.Errorf("advertised endpoint %q has no registry entry", name)
+		}
+	}
+}

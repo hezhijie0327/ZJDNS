@@ -179,6 +179,9 @@ func (m *Mux) startTCPGroup(g *TCPGroup) error {
 				m.host.Go(func() error {
 					defer zdnsutil.HandlePanic("Shared DoH (TLCP) server")
 					if err := capturedTLCP.Serve(capturedTLCPln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+						if m.host.Ctx().Err() != nil {
+							return nil
+						}
 						log.Warnf("SERVER: shared-port DoH (TLCP) serve failed: %v", err)
 					}
 					return nil
@@ -272,6 +275,16 @@ func (m *Mux) startTCPGroup(g *TCPGroup) error {
 	return nil
 }
 
+// curvesToUint16 narrows the hello's curve IDs for the JA3 string (the
+// dedicated path's clientHelloJA3 does the same conversion).
+func curvesToUint16(curves []eTLS.CurveID) []uint16 {
+	out := make([]uint16, len(curves))
+	for i, c := range curves {
+		out[i] = uint16(c)
+	}
+	return out
+}
+
 // sharedTLSConfigForClient returns a GetConfigForClient callback for the
 // shared-port TLS side.  It mirrors the TLS server's getConfigForClient
 // pattern: clone the base config, scope NextProtos, and log the handshake.
@@ -296,6 +309,11 @@ func sharedTLSConfigForClient(baseCfg *eTLS.Config, nextProtos []string) func(*e
 					Cipher:     eTLS.CipherSuiteName(cs.CipherSuite),
 					Group:      cs.CurveID.String(),
 					Resumed:    cs.DidResume,
+					// The hello's lists are still in hand here — the JA3
+					// string reads a client's TLS library off the wire order
+					// (same field the dedicated path logs).
+					JA3: zdnsutil.JA3(zdnsutil.MaxUint16(info.SupportedVersions), info.CipherSuites, info.Extensions,
+						curvesToUint16(info.SupportedCurves), info.SupportedPoints),
 				})
 			}
 			return nil

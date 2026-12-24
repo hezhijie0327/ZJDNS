@@ -24,6 +24,10 @@ import (
 type dtlcpAddrKey struct {
 	ip   [16]byte
 	port uint16
+	// zone is the IPv6 zone index — link-local peers on different
+	// interfaces (fe80::1%eth0 vs fe80::1%eth1) are distinct dispatch
+	// identities; one key for both would cross-deliver datagrams.
+	zone string
 }
 
 // dtlcpListener implements net.Listener over UDP.  The accept loop reads
@@ -85,8 +89,8 @@ func noteDTLCPAdmissionDrop() {
 	}
 }
 
-// newDTLCPAddrKey normalises an IPv4 address into its v4-mapped v6 form so
-// the same peer always produces the same key.
+// newDTLCPAddrKey normalises an IPv4 address into its v4-mapped v6 form and
+// carries the IPv6 zone, so the same peer always produces the same key.
 func newDTLCPAddrKey(a *net.UDPAddr) dtlcpAddrKey {
 	var k dtlcpAddrKey
 	k.port = uint16(a.Port) //nolint:gosec // G115: UDP port always fits uint16
@@ -95,6 +99,7 @@ func newDTLCPAddrKey(a *net.UDPAddr) dtlcpAddrKey {
 	} else {
 		copy(k.ip[:], a.IP)
 	}
+	k.zone = a.Zone
 	return k
 }
 

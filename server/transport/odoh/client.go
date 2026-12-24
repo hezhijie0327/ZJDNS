@@ -48,8 +48,6 @@ type Endpoint struct {
 	postURL  *url.URL
 	postName string
 	ETLSCfg  *eTLS.Config
-	// transport carries the ODoH HTTP hops (target config discovery, POSTs)
-	// for this upstream.  For HTTP/3 it owns the stdlib TLS config and its
 	// hop carries the ODoH HTTP hops (target config discovery, POSTs) for
 	// this upstream.  For HTTP/3 it owns the stdlib TLS config and its
 	// verify closure — building it here, once, keeps them off the query path.
