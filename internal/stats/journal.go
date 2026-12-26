@@ -52,7 +52,7 @@ type StatsResult struct {
 
 // counters holds every aggregation dimension of the query stats.
 //
-// Dimensions are packed into two combo-indexed counter arrays instead of one
+// Dimensions are packed into combo-indexed counter arrays instead of one
 // atomic.Int64 per metric: Record adds once per combo array, so a query pays
 // four atomic adds (elapsed + histogram bucket + result×protocol +
 // rcode×dnssec×poisoned) instead of ten — total was the single most
@@ -62,13 +62,13 @@ type StatsResult struct {
 // StatsResult shape is unchanged.  A single packed 64-bit word per query is
 // NOT possible: counts accumulated in bit-fields carry across dimension
 // boundaries, corrupting the per-dimension totals.
-type counters struct {
-	resultProto       [resultCount * protoCount]atomic.Int64
-	rcodeDnssecPoison [rcodeCount * dnssecCount * poisonCount]atomic.Int64
-	totalElapsedUS    atomic.Int64
-	latency           [latencyBucketCount]atomic.Int64
-}
-
+//
+// Every dimension array is additionally SHARDED (counterShards): under
+// multi-core load every hot-query goroutine adds to the same combo slot
+// (all cache hits land in the hit×udp slot), so that one line serialises
+// the whole server — the shard pick spreads the adds across cache lines
+// while Snapshot sums them back (the pick only trades contention, never
+// accuracy: every add lands in exactly one shard).
 // rcodeJournal tracks per-RCODE domain counts. Each RCODE owns a bounded
 // topk.Map so the memory footprint stays bounded while the highest-count
 // domains survive eviction.
@@ -80,6 +80,20 @@ type rcodeJournal struct {
 	byRcode map[int]*topk.Map[string]
 }
 
+// counters holds every aggregation dimension of the query stats as
+// SHARDED counter arrays: under multi-core load every hot-query goroutine
+// adds to the same combo slot (all cache hits land in the hit×udp slot),
+// so that one line serialises the whole server — the shard pick spreads
+// the adds across cache lines while Snapshot sums them back (the pick
+// only trades contention, never accuracy: every add lands in exactly one
+// shard).
+type counters struct {
+	resultProto       [cntShards][resultCount * protoCount]atomic.Int64
+	rcodeDnssecPoison [cntShards][rcodeCount * dnssecCount * poisonCount]atomic.Int64
+	totalElapsedUS    [cntShards]atomic.Int64
+	latency           [cntShards][latencyBucketCount]atomic.Int64
+}
+
 // Journal combines the atomic counters and the per-RCODE journal. It is the
 // single entry point for the cache package's stats hot path.
 type Journal struct {
@@ -87,6 +101,12 @@ type Journal struct {
 	journal *rcodeJournal
 	created time.Time // uptime anchor (FormatLines' uptime= field)
 }
+
+// cntShards is the counter shard count: each combo slot's adds spread over
+// this many cache lines; a power of two so the pick is a mask. Shards
+// beyond the core count buy nothing, and Snapshot walks every slot of
+// every shard.
+const cntShards = 16
 
 // Result classes — the outcome classification the middleware sets on
 // qctx.Result and resultIndex maps to its bucket.  One source of truth:
@@ -238,11 +258,19 @@ func NewJournal(journalCapacity int) *Journal {
 // owned by the cache and dies with it).
 func (m *Journal) Record(r *RequestRecord) {
 	c := &m.cnt
-	us := r.Elapsed.Microseconds()
-	c.totalElapsedUS.Add(us)
-	c.latency[latencyBucket(us)].Add(1)
-	c.resultProto[resultIndex(r.Result)*protoCount+protocolIndex(r.Protocol)].Add(1)
-	c.rcodeDnssecPoison[rcodeIndex(r.Rcode)*(dnssecCount*poisonCount)+
+	elapsed := r.Elapsed
+	us := elapsed.Microseconds()
+	// Shard pick: the elapsed NANOsecond low bits — sub-microsecond queries
+	// (the whole cache-hit path) carry us==0, so a microsecond pick would
+	// funnel every fast query into shard 0; the nanosecond bits vary
+	// per-core (each core reads its own counter) and distribute.  The pick
+	// only trades contention, never accuracy: every add lands in exactly
+	// one shard, Snapshot sums them back.
+	sh := uint(elapsed.Nanoseconds()) & (cntShards - 1) //nolint:gosec // G115: only the low 4 bits feed the shard mask
+	c.totalElapsedUS[sh].Add(us)
+	c.latency[sh][latencyBucket(us)].Add(1)
+	c.resultProto[sh][resultIndex(r.Result)*protoCount+protocolIndex(r.Protocol)].Add(1)
+	c.rcodeDnssecPoison[sh][rcodeIndex(r.Rcode)*(dnssecCount*poisonCount)+
 		dnssecIndex(r.DNSSECStatus)*poisonCount+boolIndex(r.Poisoned)].Add(1)
 
 	if r.Result != ResultHit {
@@ -361,16 +389,24 @@ func boolIndex(b bool) int {
 func (m *Journal) ResetCounters() int64 {
 	c := &m.cnt
 	var total int64
-	for i := range c.resultProto {
-		total += c.resultProto[i].Swap(0)
+	for sh := range cntShards {
+		for j := range c.resultProto[sh] {
+			total += c.resultProto[sh][j].Swap(0)
+		}
 	}
-	for i := range c.rcodeDnssecPoison {
-		c.rcodeDnssecPoison[i].Store(0)
+	for sh := range cntShards {
+		for j := range c.rcodeDnssecPoison[sh] {
+			c.rcodeDnssecPoison[sh][j].Store(0)
+		}
 	}
-	for i := range c.latency {
-		c.latency[i].Store(0)
+	for sh := range cntShards {
+		for j := range c.latency[sh] {
+			c.latency[sh][j].Store(0)
+		}
 	}
-	c.totalElapsedUS.Store(0)
+	for sh := range cntShards {
+		c.totalElapsedUS[sh].Store(0)
+	}
 	return total
 }
 
@@ -400,12 +436,15 @@ func (m *Journal) Snapshot(entryCount int64) *StatsResult {
 		Uptime:     time.Since(m.created),
 	}
 	c := &m.cnt
-	for i := range c.resultProto {
-		v := c.resultProto[i].Load()
+	for idx := range resultCount * protoCount {
+		v := int64(0)
+		for sh := range cntShards {
+			v += c.resultProto[sh][idx].Load()
+		}
 		if v == 0 {
 			continue
 		}
-		result, proto := i/protoCount, i%protoCount
+		result, proto := idx/protoCount, idx%protoCount
 		s.Total += v
 		switch result {
 		case idxResultHit:
@@ -468,12 +507,15 @@ func (m *Journal) Snapshot(entryCount int64) *StatsResult {
 			s.OtherProto += v
 		}
 	}
-	for i := range c.rcodeDnssecPoison {
-		v := c.rcodeDnssecPoison[i].Load()
+	for idx := range rcodeCount * dnssecCount * poisonCount {
+		v := int64(0)
+		for sh := range cntShards {
+			v += c.rcodeDnssecPoison[sh][idx].Load()
+		}
 		if v == 0 {
 			continue
 		}
-		rc, rem := i/(dnssecCount*poisonCount), i%(dnssecCount*poisonCount)
+		rc, rem := idx/(dnssecCount*poisonCount), idx%(dnssecCount*poisonCount)
 		dnssec, poison := rem/poisonCount, rem%poisonCount
 		switch rc {
 		case 0:
@@ -503,9 +545,17 @@ func (m *Journal) Snapshot(entryCount int64) *StatsResult {
 			s.Poisoned += v
 		}
 	}
-	for i := range c.latency {
-		s.Latency[i] = c.latency[i].Load()
+	for i := range latencyBucketCount {
+		var t int64
+		for sh := range cntShards {
+			t += c.latency[sh][i].Load()
+		}
+		s.Latency[i] = t
 	}
-	s.TotalElapsedUS = c.totalElapsedUS.Load()
+	var totalUS int64
+	for sh := range cntShards {
+		totalUS += c.totalElapsedUS[sh].Load()
+	}
+	s.TotalElapsedUS = totalUS
 	return s
 }

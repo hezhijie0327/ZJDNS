@@ -32,8 +32,16 @@ type lruEntry[K comparable, V any] struct {
 // A Map created via NewSharded dispatches every method to the shard owning
 // the key — mu/head/tail are unused in that case.
 type Map[K comparable, V any] struct {
-	mu   sync.RWMutex
-	m    map[K]*lruEntry[K, V]
+	mu sync.RWMutex
+	m  map[K]*lruEntry[K, V]
+	// read is the lock-free read index (key → *lruEntry), maintained in
+	// lockstep with m under mu.  Every Get consults read FIRST: a hot
+	// domain's queries all land on one shard, and their RLock/RUnlock pairs
+	// were the cache-hit path's largest CPU cost (two atomic RMWs on one
+	// cache line per hit) — read.Load runs without touching mu, so hot-key
+	// readers never serialise.  The RWMutex path below remains the fallback
+	// for keys not yet in read and for every mutation.
+	read sync.Map
 	head *lruEntry[K, V] // sentinel: most-recent side
 	tail *lruEntry[K, V] // sentinel: least-recent side
 	len  int
@@ -49,8 +57,11 @@ type Map[K comparable, V any] struct {
 
 	// Sharding (NewSharded): non-empty ⇒ every method dispatches to the
 	// shard owning the key. Set before the map is published; read-only after.
-	shards  []*Map[K, V]
-	hashKey func(K) uint64
+	// slotShards is a value slice so every shard's mutex sits on its own
+	// cache line (see shardSlot) — a pointer slice would let the allocator
+	// place consecutive shards' mutexes on one line.
+	slotShards []shardSlot[K, V]
+	hashKey    func(K) uint64
 
 	// OnEvict, if set, is called with the key and value of an entry that
 	// leaves the map: capacity eviction, Delete, Clear, CompareAndDelete.
@@ -82,9 +93,9 @@ func New[K comparable, V any](capacity int) *Map[K, V] {
 // under the map mutex so it cannot race a concurrent eviction read.  On a
 // sharded map the callback is propagated to every shard.
 func (m *Map[K, V]) SetOnEvict(fn func(K, V)) {
-	if len(m.shards) > 0 {
-		for _, s := range m.shards {
-			s.SetOnEvict(fn)
+	if len(m.slotShards) > 0 {
+		for i := range m.slotShards {
+			m.slotShards[i].m.SetOnEvict(fn)
 		}
 		return
 	}
@@ -103,8 +114,24 @@ func (m *Map[K, V]) SetOnEvict(fn func(K, V)) {
 // preserved: the list tail is still the coldest region, and re-accessed
 // cold entries are re-promoted exactly.
 func (m *Map[K, V]) Get(key K) (V, bool) {
-	if len(m.shards) > 0 {
+	if len(m.slotShards) > 0 {
 		return m.shardFor(key).Get(key)
+	}
+	if ef, ok := m.read.Load(key); ok {
+		e := ef.(*lruEntry[K, V])
+		v := e.val
+		if m.clock.Load()-e.seen.Load() < uint64(m.cap) { //nolint:gosec // G115: cap is positive (New clamps <= 0 to 64)
+			return v, true
+		}
+		// Fell out of the working-set window — promote under the write
+		// lock (identity re-checked there; see the RWMutex path below).
+		m.mu.Lock()
+		if cur, ok2 := m.m[key]; ok2 && cur == e {
+			m.moveToFront(e)
+			e.seen.Store(m.clock.Add(1))
+		}
+		m.mu.Unlock()
+		return v, true
 	}
 	m.mu.RLock()
 	e, ok := m.m[key]
@@ -140,15 +167,22 @@ func (m *Map[K, V]) Get(key K) (V, bool) {
 // in the map, and a spill-on-evict cache would otherwise write the
 // superseded value to disk once per refresh.
 func (m *Map[K, V]) Set(key K, val V) {
-	if len(m.shards) > 0 {
+	if len(m.slotShards) > 0 {
 		m.shardFor(key).Set(key, val)
 		return
 	}
 	m.mu.Lock()
 	if e, ok := m.m[key]; ok {
-		e.val = val
-		m.moveToFront(e)
-		e.seen.Store(m.clock.Add(1))
+		// Update = replace: the lock-free read index hands out entries
+		// without holding mu, so an in-place val write would race a
+		// concurrent reader mid-value.  A fresh entry freezes the old one —
+		// every reader sees either entry with a stable val.
+		m.remove(e)
+		ne := &lruEntry[K, V]{key: key, val: val}
+		ne.seen.Store(m.clock.Add(1))
+		m.m[key] = ne
+		m.read.Store(key, ne)
+		m.pushFront(ne)
 		m.mu.Unlock()
 		return
 	}
@@ -158,6 +192,7 @@ func (m *Map[K, V]) Set(key K, val V) {
 	e := &lruEntry[K, V]{key: key, val: val}
 	e.seen.Store(m.clock.Add(1))
 	m.m[key] = e
+	m.read.Store(key, e)
 	m.pushFront(e)
 	m.len++
 	m.mu.Unlock()
@@ -168,7 +203,7 @@ func (m *Map[K, V]) Set(key K, val V) {
 // The loaded result is true if the key was already present, false if
 // the value was freshly stored.
 func (m *Map[K, V]) LoadOrStore(key K, val V) (V, bool) {
-	if len(m.shards) > 0 {
+	if len(m.slotShards) > 0 {
 		return m.shardFor(key).LoadOrStore(key, val)
 	}
 	m.mu.Lock()
@@ -184,6 +219,7 @@ func (m *Map[K, V]) LoadOrStore(key K, val V) (V, bool) {
 	e := &lruEntry[K, V]{key: key, val: val}
 	e.seen.Store(m.clock.Add(1))
 	m.m[key] = e
+	m.read.Store(key, e)
 	m.pushFront(e)
 	m.len++
 	return val, false
@@ -191,10 +227,10 @@ func (m *Map[K, V]) LoadOrStore(key K, val V) (V, bool) {
 
 // Len returns the current number of entries.
 func (m *Map[K, V]) Len() int {
-	if len(m.shards) > 0 {
+	if len(m.slotShards) > 0 {
 		n := 0
-		for _, s := range m.shards {
-			n += s.Len()
+		for i := range m.slotShards {
+			n += m.slotShards[i].m.Len()
 		}
 		return n
 	}
@@ -209,7 +245,7 @@ func (m *Map[K, V]) Len() int {
 // entry, mirroring capacity eviction — resource-holding values (dialers,
 // clients, sessions) are released on every exit path.
 func (m *Map[K, V]) Delete(key K) {
-	if len(m.shards) > 0 {
+	if len(m.slotShards) > 0 {
 		m.shardFor(key).Delete(key)
 		return
 	}
@@ -217,6 +253,7 @@ func (m *Map[K, V]) Delete(key K) {
 	if e, ok := m.m[key]; ok {
 		m.remove(e)
 		delete(m.m, key)
+		m.read.Delete(key)
 		m.len--
 		if m.OnEvict != nil {
 			m.OnEvict(e.key, e.val)
@@ -229,7 +266,7 @@ func (m *Map[K, V]) Delete(key K) {
 // persisted copy is already gone or known corrupt, where the evict callback
 // would re-persist exactly what the delete is discarding.
 func (m *Map[K, V]) DeleteNoEvict(key K) {
-	if len(m.shards) > 0 {
+	if len(m.slotShards) > 0 {
 		m.shardFor(key).DeleteNoEvict(key)
 		return
 	}
@@ -237,6 +274,7 @@ func (m *Map[K, V]) DeleteNoEvict(key K) {
 	if e, ok := m.m[key]; ok {
 		m.remove(e)
 		delete(m.m, key)
+		m.read.Delete(key)
 		m.len--
 	}
 	m.mu.Unlock()
@@ -245,9 +283,9 @@ func (m *Map[K, V]) DeleteNoEvict(key K) {
 // Clear removes all entries from the map.
 // OnEvict is called for each evicted entry.
 func (m *Map[K, V]) Clear() {
-	if len(m.shards) > 0 {
-		for _, s := range m.shards {
-			s.Clear()
+	if len(m.slotShards) > 0 {
+		for i := range m.slotShards {
+			m.slotShards[i].m.Clear()
 		}
 		return
 	}
@@ -259,6 +297,7 @@ func (m *Map[K, V]) Clear() {
 		}
 	}
 	m.m = make(map[K]*lruEntry[K, V], m.cap)
+	m.read = sync.Map{}
 	m.head.next = m.tail
 	m.tail.prev = m.head
 	m.len = 0
@@ -269,7 +308,7 @@ func (m *Map[K, V]) Clear() {
 // would panic here). It reports whether the entry was removed; a concurrent
 // Set installing a different value for the same key is preserved.
 func (m *Map[K, V]) CompareAndDelete(key K, val V) bool {
-	if len(m.shards) > 0 {
+	if len(m.slotShards) > 0 {
 		return m.shardFor(key).CompareAndDelete(key, val)
 	}
 	m.mu.Lock()
@@ -277,6 +316,7 @@ func (m *Map[K, V]) CompareAndDelete(key K, val V) bool {
 	if e, ok := m.m[key]; ok && any(e.val) == any(val) {
 		m.remove(e)
 		delete(m.m, key)
+		m.read.Delete(key)
 		m.len--
 		if m.OnEvict != nil {
 			m.OnEvict(e.key, e.val)
@@ -292,9 +332,9 @@ func (m *Map[K, V]) CompareAndDelete(key K, val V) bool {
 // remaining shards too.  Holds only the read lock: the list pointers mutate
 // exclusively under the write lock.
 func (m *Map[K, V]) Range(fn func(K, V) bool) {
-	if len(m.shards) > 0 {
-		for _, s := range m.shards {
-			if !s.rangeShard(fn) {
+	if len(m.slotShards) > 0 {
+		for i := range m.slotShards {
+			if !m.slotShards[i].m.rangeShard(fn) {
 				return
 			}
 		}
@@ -353,6 +393,7 @@ func (m *Map[K, V]) evictLocked() {
 	if e := m.tail.prev; e != m.head {
 		m.remove(e)
 		delete(m.m, e.key)
+		m.read.Delete(e.key)
 		m.len--
 		if m.OnEvict != nil {
 			m.OnEvict(e.key, e.val)

@@ -8,8 +8,8 @@ import (
 
 func TestShardedBasics(t *testing.T) {
 	m := NewSharded[string, int](10000) // above degenerate threshold → sharded
-	if len(m.shards) != defaultShards {
-		t.Fatalf("shards = %d, want %d", len(m.shards), defaultShards)
+	if len(m.slotShards) != defaultShards {
+		t.Fatalf("shards = %d, want %d", len(m.slotShards), defaultShards)
 	}
 	if _, ok := m.Get("a"); ok {
 		t.Fatal("fresh map must miss")

@@ -52,10 +52,21 @@ type shard[K comparable] struct {
 	capacity int
 }
 
+// paddedShard keeps neighbouring shards off each other's cache lines. The
+// shards live in one contiguous array and the shard struct is ~48 bytes, so
+// on a 128-byte-line CPU several mutexes share a line and concurrent Inc
+// calls on DIFFERENT shards flip the line between cores — the dominant cost
+// of the per-query stats path under load. The pad makes one shard span
+// multiple lines; capacity (int) stays readable without dereference.
+type paddedShard[K comparable] struct {
+	shard[K]
+	_ [64]byte
+}
+
 // Map is a bounded counter map with lowest-count eviction.
 // The zero value is not usable; use New to create one.
 type Map[K comparable] struct {
-	shards  [shardCount]shard[K]
+	shards  [shardCount]paddedShard[K]
 	hashKey func(K) uint64 // nil for non-string keys → a single shard
 }
 
@@ -146,7 +157,7 @@ func (m *Map[K]) Inc(key K) {
 // serves the next batch of newcomers: under a flood of one-off keys — every
 // entry at the same count — a full shard spends one O(N) scan per batch
 // instead of one per key.  Caller holds s.mu (write).
-func (m *Map[K]) evictMinLocked(s *shard[K]) {
+func (m *Map[K]) evictMinLocked(s *paddedShard[K]) {
 	minCount := ^uint64(0)
 	for _, e := range s.m {
 		minCount = min(minCount, e.n.Load())

@@ -7,6 +7,18 @@ package lrumap
 
 import "hash/maphash"
 
+// shardSlot pads one shard so adjacent shards never share a cache line.
+// The shard mutex is the per-hit touchpoint (RWMutex.RLock does two atomic
+// RMWs on it), and the allocator places consecutive shard structs side by
+// side: on a 128-byte-line CPU two adjacent shards' mutexes share the line,
+// and every concurrent Get pair flips ownership between the cores even
+// though they touch different shards. The pad makes sizeof(slot) ≥ 2 lines,
+// so neighbouring mutexes always land on distinct lines.
+type shardSlot[K comparable, V any] struct {
+	m   Map[K, V]
+	pad [64]byte //nolint:unused // deliberately read-free padding — keeps neighbouring shards' mutexes on distinct cache lines
+}
+
 const (
 	// defaultShards caps the shard count; a power of two so the shard pick
 	// is a mask.
@@ -51,7 +63,7 @@ func NewShardedWithHash[K comparable, V any](capacity int, hash func(K) uint64) 
 		m.hashKey = func(k K) uint64 { return maphash.Comparable(seed, k) }
 	}
 	for range shards {
-		m.shards = append(m.shards, newShardMap[K, V](perShard))
+		m.slotShards = append(m.slotShards, shardSlot[K, V]{m: *newShardMap[K, V](perShard)})
 	}
 	return m
 }
@@ -62,10 +74,10 @@ func newShardMap[K comparable, V any](capacity int) *Map[K, V] {
 }
 
 // shardFor returns the shard owning key (shard 0 when no hash function).
-// Must only be called on a sharded map (len(m.shards) > 0).
+// Must only be called on a sharded map (len(m.slotShards) > 0).
 func (m *Map[K, V]) shardFor(key K) *Map[K, V] {
 	if m.hashKey == nil {
-		return m.shards[0]
+		return &m.slotShards[0].m
 	}
-	return m.shards[m.hashKey(key)%uint64(len(m.shards))]
+	return &m.slotShards[m.hashKey(key)%uint64(len(m.slotShards))].m
 }
