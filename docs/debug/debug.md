@@ -1659,3 +1659,82 @@ dig @127.0.0.1 -p 55454 www.baidu.com A +short
 ./zjdns -config <(echo '{"server":{"listeners":[{"proto":"udp","port":"55454"}]},"upstreams":[{"address":"127.0.0.1:8542","proto":"dtlcp","server_name":"dtlcp.local","privacy_profile":"opportunistic","skip_tls_verify":true}]}') &
 dig @127.0.0.1 -p 55454 www.baidu.com A +short
 ```
+
+## Post-Quantum DNSSEC Tests (dnstest.dev)
+
+Live verification domains for the ML-DSA-44 DNSSEC validator (algorithm 18),
+the ML-DSA-MTL verifier (algorithm 19, no public zone yet — unit-tested only,
+see `server/resolver/dnssec/algo_mtl_test.go`), and the §8.2 downgrade guard.
+Source: [dnstest.dev/post-quantum](https://dnstest.dev/post-quantum/) — ML-DSA-44
+signatures are 2,420 bytes, so every signed response exceeds the 1232-byte EDNS
+budget and a UDP truncation followed by a TCP retry is the expected transport.
+
+```text
+# Recursive mode — full local validation from the root, fail-closed
+./zjdns -config <(echo '{"server":{"features":{"cache":{}},"listeners":[{"port":"12745","proto":"udp"},{"port":"12745","proto":"tcp"}],"log_level":"debug"},"upstreams":[{"proto":"recursive","dnssec_enforce":true}]}') &
+
+# Forward mode — CD=1 upstreams, validated locally (enforce)
+./zjdns -config <(echo '{"server":{"features":{"cache":{}},"listeners":[{"port":"12746","proto":"udp"},{"port":"12746","proto":"tcp"}],"log_level":"debug"},"upstreams":[{"address":"1.1.1.1:53","proto":"udp","dnssec_enforce":true},{"address":"8.8.8.8:53","proto":"udp","dnssec_enforce":true}]}') &
+```
+
+| Domain | Tests | Expected (both modes) |
+|--------|-------|-----------------------|
+| `valid.alg18.dnstest.dev` | Valid ML-DSA-44 signatures only; parent DS is algorithm 18 | NOERROR + **ad** |
+| `invalid.alg18.dnstest.dev` | Deliberately invalid ML-DSA-44 signature | SERVFAIL (fail-closed) |
+| `downgrade.alg18.dnstest.dev` | DS advertises 18+13; ML-DSA-44 path broken, P-256 valid | SERVFAIL — §8.2 downgrade guard rejects the weaker-path verdict |
+| `upgrade.alg18.dnstest.dev` | Both advertised; only the ML-DSA-44 path validates | NOERROR + **ad** via the algorithm-18 path |
+| `invalid.alg13.dnstest.dev` | Control: broken P-256, no PQ fallback | SERVFAIL (any validating resolver) |
+
+```text
+# Per domain (both instances):
+dig @127.0.0.1 -p 12745 valid.alg18.dnstest.dev A +dnssec
+dig @127.0.0.1 -p 12746 downgrade.alg18.dnstest.dev A +dnssec
+
+# Reference: Cloudflare 1.1.1.1 implements the same matrix (PQ validation +
+# downgrade protection) — our five results must match its five.
+```
+
+Log evidence to check (log_level debug):
+
+```text
+# Truncation → TCP fallback on the walk (2420-byte signatures):
+DEBUG UPSTREAM: udp response truncated for valid.alg18.dnstest.dev., falling back to tcp
+DEBUG UPSTREAM: udp fallback succeeded for valid.alg18.dnstest.dev. via tcp
+
+# Downgrade guard rejection (all three funnels log the same tag):
+DEBUG SECURITY: ml-dsa downgrade guard rejected downgrade.alg18.dnstest.dev.: ml-dsa-44 downgrade: ...
+```
+
+Verified 2026-12-26: recursive and forward modes, five domains, results aligned
+with 1.1.1.1. Regression units: `downgrade_test.go`, `crypto_mtl_test.go`,
+`algo_test.go` (`TestVerifyRRset_MLDSA44`, `TestSupportedAlgorithms`).
+
+## RFC 8509 Root-Key Sentinel Tests
+
+Trust-anchor sentinels let anyone probe which root KSKs the resolver trusts —
+the detection mechanism for the October 2026 root rollover (KSK-2017 tag
+20326 → KSK-2024 tag 38696).  ZJDNS embeds all three anchors (19036, 20326,
+38696 — `server/resolver/dnssec/testdata/root-anchors.xml`) and implements the
+sentinel labels (RFC 8509 §2: the flip happens after a Secure validation
+verdict; CD=1, non-A/AAAA and non-QUERY bypass it; the tag is exactly five
+zero-padded digits).
+
+```bash
+# Recursive+enforce instance (see the PQ section above for the config)
+# We trust {19036, 20326, 38696} — expected pattern:
+dig @127.0.0.1 -p 12745 root-key-sentinel-is-ta-20326.dnstest.dev A +dnssec   # NOERROR+ad  (trusted)
+dig @127.0.0.1 -p 12745 root-key-sentinel-is-ta-38696.dnstest.dev A +dnssec   # NOERROR+ad  (trusted — rollover ready)
+dig @127.0.0.1 -p 12745 root-key-sentinel-not-ta-20326.dnstest.dev A +dnssec  # SERVFAIL    (we DO trust it)
+dig @127.0.0.1 -p 12745 root-key-sentinel-not-ta-38696.dnstest.dev A +dnssec  # SERVFAIL    (we DO trust it)
+dig @127.0.0.1 -p 12745 root-key-sentinel-is-ta-00042.dnstest.dev A +dnssec   # SERVFAIL    (42 not trusted)
+
+# The browser test on dnstest.dev showing "all three sentinel names
+# resolved" is exactly the no-sentinel behavior — a pre-implementation
+# ZJDNS answers every sentinel name with the ordinary answer.
+```
+
+Implementation: `server/handler/sentinel.go` (`ApplyRootKeySentinel`, wired in
+the cache hit/miss/synthesized response builders — every validated answer
+passes through one of them); trust check `CryptoValidator.IsTrustedRootKeyTag`
+(anchor tracker state + embedded anchors).  Units: `sentinel_test.go`.
+Verified 2026-12-26 (recursive mode): the reachable/SERVFAIL pattern above.
