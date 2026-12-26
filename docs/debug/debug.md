@@ -1738,3 +1738,25 @@ the cache hit/miss/synthesized response builders — every validated answer
 passes through one of them); trust check `CryptoValidator.IsTrustedRootKeyTag`
 (anchor tracker state + embedded anchors).  Units: `sentinel_test.go`.
 Verified 2026-12-26 (recursive mode): the reachable/SERVFAIL pattern above.
+
+### DNSSEC Algorithms Matrix (dnstest.dev/dnssec-algorithms)
+
+Live results 2026-12-26, recursive+enforce instance — all 37 queries matched
+expectations exactly (valid → NOERROR+ad, everything else → SERVFAIL):
+
+| Algorithm (IANA status) | valid | invalid | expired | invalid-dnskey | expired-dnskey |
+|-------------------------|-------|---------|---------|----------------|----------------|
+| 8 RSA/SHA-256 (required) | ad | SERVFAIL | SERVFAIL | SERVFAIL | SERVFAIL |
+| 10 RSA/SHA-512 (required) | ad | SERVFAIL | SERVFAIL | SERVFAIL | SERVFAIL |
+| 13 ECDSA P-256 (required, control) | ad | SERVFAIL | SERVFAIL | SERVFAIL | SERVFAIL |
+| 14 ECDSA P-384 (recommended) | ad | SERVFAIL | SERVFAIL | SERVFAIL | SERVFAIL |
+| 15 Ed25519 (recommended) | ad | SERVFAIL | SERVFAIL | SERVFAIL | SERVFAIL |
+| 16 Ed448 (recommended) | ad | SERVFAIL | SERVFAIL | SERVFAIL | SERVFAIL |
+| 18 ML-DSA-44 (optional, PQ) | ad | SERVFAIL | SERVFAIL | SERVFAIL | SERVFAIL |
+
+The dnssec-algorithms page's verdict: green requires the three required
+algorithms (8/10/13) — we validate all seven, required, recommended and
+optional.  The expired/invalid-dnskey/expired-dnskey columns exercise the
+validity-window enforcement paths (RRSIG expiry, zone-key chain break,
+DNSKEY-signature expiry) that no unit test covers live; all 21 SERVFAIL
+under dnssec_enforce.
