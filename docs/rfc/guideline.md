@@ -2441,11 +2441,11 @@ Verify: 按 issuer+serial 在证书集合找 signer
 - §6 "KeyTrap 式 DoS 对策"：验证工作预算（`workBudget`：lookup/crypto 开销配额，超限报验证器上限而非 Bogus）正是该类对策
 - 保守类：MTL 见下条；Falcon/XMSS/LMS 未实现（无 IANA 号或无部署区，无可互操作对象）
 
-## draft-kaizer-dnsop-ml-dsa-mtl-dnssec-05 — ML-DSA-MTL 用于 DNSSEC [Internet-Draft, rev 05; IANA 已分配算法号 19] ⚪
+## draft-kaizer-dnsop-ml-dsa-mtl-dnssec-05 — ML-DSA-MTL 用于 DNSSEC [Internet-Draft, rev 05; IANA 已分配算法号 19] ✅⚠️
 
 **概述**：ML-DSA-44 + SHAKE-128 以 **Merkle Tree Ladder（MTL）** 模式用于 DNSSEC：一个全签名覆盖一条梯（一簇 RRset 的 Merkle 树），其余 RRSIG 用浓缩签名（Merkle 包含证明）——把 ML-DSA 的 2420B 签名摊薄到多 RRset，缓解 PQC 签名对 UDP 的冲击。DNSKEY/DS/RRSIG 用新算法号 **MLDSA44MTLSHAKE128（TBD，未分配）**；建议验证器可选缓存已验证的梯（§7.3）。
 
-**我们的实现**：未实现——IANA 注册表已分配算法号 **19**（2026-12，注册表行 MAY×4、[informational]，引用 rev 05），但 MAY 级、无部署区，尚无可互操作对象；实现前置条件只余真实测试区，届时作为验证器侧新 RRSIG 格式实现（梯解析 + ML-DSA 全签名验证 + 包含证明 + 可选梯缓存）。策略定位见 sheth 条目（保守兜底类）。
+**我们的实现**：✅ 验证器侧已实现（2026-12-26）——`server/resolver/dnssec/algo_mtl.go`：RRSIG 签名字段 = MTL-Type(0x01 full) ‖ 压缩签名（flags/SID/randomizer/leaf_index/目标梯级/兄弟哈希路径）‖ 签名梯（flags/SID/rung_count/rungs/底层 ML-DSA-44 签名）；叶子哈希 cSHAKE128("MTLLEAF")、内部节点 cSHAKE128("MTLINT")（draft §5.2，stdlib `crypto/sha3.NewCSHAKE128`）；二进制梯级策略下叶子→梯级的认证路径攀爬（兄弟序 leaf-upward——draft 未定文本序，实现与测试签名器共同 pin 此约定）；底层 ML-DSA-44 签名验证走 stdlib `crypto/mldsa`（DNSKEY 编码同 westerbaan，算法号 19）。接线：`delegatedVerified`/`verifyDelegated`（fork 的 RRSIG.Verify default 分支交 VerifyFunc），DAU 谓词派生自动含 19（`TestSupportedAlgorithms` 契约）。测试：单消息/六消息双梯级/12 项结构负例矩阵（逐项 `errors.Is` 精确哨兵）+ 底层签名篡改 + `VerifyRRset` 管道集成（`TestVerifyRRset_MLDSA44MTL`）。⚠️ 仍是 I-D 非 RFC；draft 无互操作测试向量/参考实现链接——签名器侧为测试 helper（Appendix B 步骤），跨实现的兄弟序等约定待有真实部署区后对照。策略定位见 sheth 条目（保守兜底类）。
 
 ## 已知偏离与设计权衡
 

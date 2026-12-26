@@ -84,7 +84,7 @@ func nativelyVerified(alg uint8) bool {
 // the EDE classification of every DNSSEC algorithm number.
 func delegatedVerified(alg uint8) bool {
 	switch alg {
-	case dns.SM2SM3, dns.ED448, dns.ECCGOST12:
+	case dns.SM2SM3, dns.ED448, dns.ECCGOST12, algMTLMLDSA44:
 		return true
 	}
 	return false
@@ -93,9 +93,12 @@ func delegatedVerified(alg uint8) bool {
 // verifyDelegated routes the algorithms miekg/dns cannot verify natively to
 // their validators: SM2SM3 (RFC 9563, via gmsm), ED448 (RFC 8080, via
 // circl — the library's own VerifyFunc documentation sketches exactly this
-// hook for Ed448) and ECC-GOST12 (RFC 9558, via go-gostcrypto).  Every
-// other algorithm returns false and surfaces as EDE 1 (Unsupported DNSKEY
-// Algorithm).
+// hook for Ed448), ECC-GOST12 (RFC 9558, via go-gostcrypto) and ML-DSA-MTL
+// (algorithm 19, draft-kaizer-dnsop-ml-dsa-mtl-dnssec-05 — the Merkle-tree
+// ladder wrapper over ML-DSA-44, via stdlib crypto/mldsa; the fork's
+// RRSIG.Verify default branch hands any unknown algorithm to VerifyFunc).
+// Every other algorithm returns false and surfaces as EDE 1 (Unsupported
+// DNSKEY Algorithm).
 func verifyDelegated(k *dns.DNSKEY, message, sig []byte) bool {
 	switch k.Algorithm {
 	case dns.SM2SM3:
@@ -104,6 +107,8 @@ func verifyDelegated(k *dns.DNSKEY, message, sig []byte) bool {
 		return verifyED448(k, message, sig)
 	case dns.ECCGOST12:
 		return verifyGOST2012(k, message, sig)
+	case algMTLMLDSA44:
+		return verifyMTLMLDSA44(k, message, sig)
 	}
 	return false
 }

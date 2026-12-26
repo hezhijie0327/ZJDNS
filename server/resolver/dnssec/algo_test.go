@@ -32,8 +32,9 @@ func TestSupportedAlgorithms(t *testing.T) {
 
 	want := struct{ dau, dhu, n3u []byte }{
 		// RSASHA1, RSASHA1-NSEC3-SHA1, RSASHA256, RSASHA512, ECDSAP256SHA256,
-		// ECDSAP384SHA384, ED25519, ED448, SM2SM3, ML-DSA-44, ECC-GOST12.
-		dau: []byte{5, 7, 8, 10, 13, 14, 15, 16, 17, 18, 23},
+		// ECDSAP384SHA384, ED25519, ED448, SM2SM3, ML-DSA-44, ML-DSA-MTL,
+		// ECC-GOST12.
+		dau: []byte{5, 7, 8, 10, 13, 14, 15, 16, 17, 18, 19, 23},
 		// SHA-1, SHA-256, GOST R 34.11-2012, SHA-384, SM3.
 		dhu: []byte{1, 2, 4, 5, 6},
 		n3u: []byte{dns.SHA1},
