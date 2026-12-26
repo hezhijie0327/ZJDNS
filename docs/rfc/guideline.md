@@ -765,13 +765,13 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ---
 
-## RFC 6725 — DNSKEY Algorithm IANA Registry Updates  `[RFC 6725: Proposed Standard]`  ⚪
+## RFC 6725 — DNSKEY Algorithm IANA Registry Updates  `[RFC 6725: Proposed Standard; 后续由 RFC 8624 → RFC 9905 接替]`  ⚪
 
 **DNSKEY 算法注册表状态整理（划分 MUST/MAY 支持等）。**
 
 ### 我们的实现
 
-- ⚪ 参考：算法支持状态与验证器一致
+- ⚪ 参考：算法支持状态与验证器一致。接替链：RFC 8624（MUST-verify: RSASHA256/ECDSAP256）→ **RFC 9905**（2026：RSASHA1/RSASHA1NSEC3/RSASHA512 的 Use-for-Validation 升为 RECOMMENDED、Implement-Validation 升为 MUST——遗留区验证现实；DS digest 的 SHA-1 同升 Implement-Validation MUST、Use-Delegation MUST NOT；RFC 9906 将 GOST-2001 算法 12 与 GOST-94 digest 3 转 Historic）。我们的支持集覆盖 9905 全部 MUST（5/7/8/10/13 验证 + digest 1 验证），MUST NOT 行全部不支持——谓词派生的 DAU/DHU 清单自动对齐
 
 ---
 
@@ -2423,13 +2423,13 @@ Verify: 按 issuer+serial 在证书集合找 signer
 
 **合规验证（2026-11-14）**：raw-packet 探针 14 用例实测 14/14 PASS（BADVERS 扩展 rcode、NOTIMP、QR=1 丢弃、QDCOUNT≠1 FORMERR/丢弃、未知 EDNS option 忽略、UDP size 通告合规）。验证中修复未知 TYPE 转发整体失效（SetQuestion 对未知类型返回 nil 被忽略 → 出站 QDCOUNT=0 被上游丢弃；`dnsutil.SetQuestionAny` 以 RFC3597 问题节修复）。报告：docs/audit/2026-11-round6-audit/13-rfc8906-conformance.md。
 
-## draft-westerbaan-dnssec-mldsa-04 — ML-DSA 用于 DNSSEC [Internet-Draft, rev 04, expires 2027-02-12] ✅⚠️
+## draft-westerbaan-dnssec-mldsa-05 — ML-DSA 用于 DNSSEC [Internet-Draft, rev 05, 2026-12-21; IANA 已分配算法号 18] ✅⚠️
 
 **概述**：定义 ML-DSA-44（算法号 18）的 DNSKEY 公钥、RRSIG 签名与 DS（SHA-384 摘要）编码——DNSSEC 的后量子签名套件。
 
 **关键常量**：DNSKEY alg=18；DS 摘要类型 SHA-384；公钥/签名长度按 ML-DSA-44 参数（FIPS 204）。
 
-**我们的实现**：`server/resolver/dnssec` 的 `nativelyVerified` 接受 `dns.MLDSA44`（algo.go），`TestVerifyRRset_MLDSA44` 覆盖链路；RFC 6975 DAU 列表由谓词派生自动包含 18。⚠️ 仍是 I-D 非 RFC：出版正式 RFC 后需替换本存档并复核算法号/编码是否变动。
+**我们的实现**：`server/resolver/dnssec` 的 `nativelyVerified` 接受 `dns.MLDSA44`（algo.go），`TestVerifyRRset_MLDSA44` 覆盖链路；RFC 6975 DAU 列表由谓词派生自动包含 18。⚠️ 仍是 I-D 非 RFC：rev 05 确认算法号 18 稳定（IANA 注册表引用 rev 03——码点指派版本——并注明后续版本逐比特兼容）；出版正式 RFC 后需替换本存档并复核编码是否变动。
 
 ## draft-sheth-pqc-dnssec-strategy-02 — DNSSEC 后量子密码策略 [Internet-Draft, rev 02, expires 2027-04-19, Informational] ⚪
 
@@ -2441,11 +2441,11 @@ Verify: 按 issuer+serial 在证书集合找 signer
 - §6 "KeyTrap 式 DoS 对策"：验证工作预算（`workBudget`：lookup/crypto 开销配额，超限报验证器上限而非 Bogus）正是该类对策
 - 保守类：MTL 见下条；Falcon/XMSS/LMS 未实现（无 IANA 号或无部署区，无可互操作对象）
 
-## draft-kaizer-dnsop-ml-dsa-mtl-dnssec-03 — ML-DSA-MTL 用于 DNSSEC [Internet-Draft, rev 03, expires 2027-04-22] ⚪
+## draft-kaizer-dnsop-ml-dsa-mtl-dnssec-05 — ML-DSA-MTL 用于 DNSSEC [Internet-Draft, rev 05; IANA 已分配算法号 19] ⚪
 
 **概述**：ML-DSA-44 + SHAKE-128 以 **Merkle Tree Ladder（MTL）** 模式用于 DNSSEC：一个全签名覆盖一条梯（一簇 RRset 的 Merkle 树），其余 RRSIG 用浓缩签名（Merkle 包含证明）——把 ML-DSA 的 2420B 签名摊薄到多 RRset，缓解 PQC 签名对 UDP 的冲击。DNSKEY/DS/RRSIG 用新算法号 **MLDSA44MTLSHAKE128（TBD，未分配）**；建议验证器可选缓存已验证的梯（§7.3）。
 
-**我们的实现**：未实现——算法号 TBD、无部署区，尚无可互操作对象；待号码分配且有真实测试区后，作为验证器侧新 RRSIG 格式实现（梯解析 + ML-DSA 全签名验证 + 包含证明 + 可选梯缓存）。策略定位见 sheth 条目（保守兜底类）。
+**我们的实现**：未实现——IANA 注册表已分配算法号 **19**（2026-12，注册表行 MAY×4、[informational]，引用 rev 05），但 MAY 级、无部署区，尚无可互操作对象；实现前置条件只余真实测试区，届时作为验证器侧新 RRSIG 格式实现（梯解析 + ML-DSA 全签名验证 + 包含证明 + 可选梯缓存）。策略定位见 sheth 条目（保守兜底类）。
 
 ## 已知偏离与设计权衡
 

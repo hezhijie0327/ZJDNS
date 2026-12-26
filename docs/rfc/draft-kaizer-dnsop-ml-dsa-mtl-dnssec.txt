@@ -5,14 +5,14 @@
 DNSOP Working Group                                            A. Kaizer
 Internet-Draft                                                 J. Harvey
 Intended status: Standards Track                              B. Kaliski
-Expires: 22 April 2027                                          S. Sheth
+Expires: 23 May 2027                                            S. Sheth
                                                            Verisign Labs
-                                                         19 October 2026
+                                                        19 November 2026
 
 
  Module-Lattice-Based Signatures with Merkle Tree Ladders (ML-DSA-MTL)
                                for DNSSEC
-                draft-kaizer-dnsop-ml-dsa-mtl-dnssec-03
+                draft-kaizer-dnsop-ml-dsa-mtl-dnssec-05
 
 Abstract
 
@@ -39,7 +39,7 @@ Status of This Memo
    time.  It is inappropriate to use Internet-Drafts as reference
    material or to cite them other than as "work in progress."
 
-   This Internet-Draft will expire on 22 April 2027.
+   This Internet-Draft will expire on 23 May 2027.
 
 Copyright Notice
 
@@ -53,9 +53,9 @@ Copyright Notice
 
 
 
-Kaizer, et al.            Expires 22 April 2027                 [Page 1]
+Kaizer, et al.             Expires 23 May 2027                  [Page 1]
 
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
 
 
    and restrictions with respect to this document.  Code Components
@@ -87,16 +87,16 @@ Table of Contents
      7.3.  Client Optimizations with Signed Ladders  . . . . . . . .  13
    8.  IANA Considerations . . . . . . . . . . . . . . . . . . . . .  14
      8.1.  DNSSEC Algorithm Number . . . . . . . . . . . . . . . . .  14
-     8.2.  MTL Type Registry . . . . . . . . . . . . . . . . . . . .  14
+     8.2.  MTL Type Registry . . . . . . . . . . . . . . . . . . . .  15
    9.  Implementation Status . . . . . . . . . . . . . . . . . . . .  15
    10. Security Considerations . . . . . . . . . . . . . . . . . . .  16
    11. Acknowledgements  . . . . . . . . . . . . . . . . . . . . . .  17
    12. References  . . . . . . . . . . . . . . . . . . . . . . . . .  17
      12.1.  Normative References . . . . . . . . . . . . . . . . . .  17
      12.2.  Informative References . . . . . . . . . . . . . . . . .  18
-   Appendix A.  Change Log . . . . . . . . . . . . . . . . . . . . .  19
-   Appendix B.  Signer Steps . . . . . . . . . . . . . . . . . . . .  19
-   Appendix C.  Verifier Steps . . . . . . . . . . . . . . . . . . .  20
+   Appendix A.  Change Log . . . . . . . . . . . . . . . . . . . . .  20
+   Appendix B.  Signer Steps . . . . . . . . . . . . . . . . . . . .  20
+   Appendix C.  Verifier Steps . . . . . . . . . . . . . . . . . . .  21
    Authors' Addresses  . . . . . . . . . . . . . . . . . . . . . . .  21
 
 1.  Introduction
@@ -109,9 +109,9 @@ Table of Contents
 
 
 
-Kaizer, et al.            Expires 22 April 2027                 [Page 2]
+Kaizer, et al.             Expires 23 May 2027                  [Page 2]
 
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
 
 
    This document describes the application of Merkle Tree Ladders (MTL)
@@ -165,9 +165,9 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
 
 
 
-Kaizer, et al.            Expires 22 April 2027                 [Page 3]
+Kaizer, et al.             Expires 23 May 2027                  [Page 3]
 
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
 
 
 1.2.  Definitions
@@ -221,9 +221,9 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
 
 
 
-Kaizer, et al.            Expires 22 April 2027                 [Page 4]
+Kaizer, et al.             Expires 23 May 2027                  [Page 4]
 
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
 
 
    The following figure shows a node set with 14 leaf nodes based on
@@ -277,9 +277,9 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
 
 
 
-Kaizer, et al.            Expires 22 April 2027                 [Page 5]
+Kaizer, et al.             Expires 23 May 2027                  [Page 5]
 
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
 
 
              Number of Messages    |      Ladder Rungs
@@ -333,9 +333,9 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
 
 
 
-Kaizer, et al.            Expires 22 April 2027                 [Page 6]
+Kaizer, et al.             Expires 23 May 2027                  [Page 6]
 
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
 
 
 2.  Conventions Used in This Document
@@ -389,9 +389,9 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
 
 
 
-Kaizer, et al.            Expires 22 April 2027                 [Page 7]
+Kaizer, et al.             Expires 23 May 2027                  [Page 7]
 
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
 
 
 5.  MTL Implementation Details
@@ -445,9 +445,9 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
 
 
 
-Kaizer, et al.            Expires 22 April 2027                 [Page 8]
+Kaizer, et al.             Expires 23 May 2027                  [Page 8]
 
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
 
 
                             1 1 1 1 1 1
@@ -501,9 +501,9 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
 
 
 
-Kaizer, et al.            Expires 22 April 2027                 [Page 9]
+Kaizer, et al.             Expires 23 May 2027                  [Page 9]
 
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
 
 
    *  sibling_hash_count, the number of sibling hash values in the
@@ -557,9 +557,9 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
 
 
 
-Kaizer, et al.            Expires 22 April 2027                [Page 10]
+Kaizer, et al.             Expires 23 May 2027                 [Page 10]
 
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
 
 
    The format of the sig MUST be the same as in
@@ -613,9 +613,9 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
 
 
 
-Kaizer, et al.            Expires 22 April 2027                [Page 11]
+Kaizer, et al.             Expires 23 May 2027                 [Page 11]
 
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
 
 
    *  ctx_msg, variable length byte array
@@ -669,9 +669,9 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
 
 
 
-Kaizer, et al.            Expires 22 April 2027                [Page 12]
+Kaizer, et al.             Expires 23 May 2027                 [Page 12]
 
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
 
 
    A condensed signature does not provide a signature using sign(...)
@@ -725,9 +725,9 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
 
 
 
-Kaizer, et al.            Expires 22 April 2027                [Page 13]
+Kaizer, et al.             Expires 23 May 2027                 [Page 13]
 
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
 
 
    the RRSIG with a reference to the cached ladder so the same signed
@@ -746,17 +746,45 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
    dns-sec-alg-numbers.xhtml).  The following entries are requested to
    be added to the registry subject to the Number update:
 
-   +--------------+--------------------------------+
-   | Number       | TBD                            |
-   | Description  | ML-DSA-44-MTL-SHAKE-128        |
-   | Mnemonic     | MLDSA44MTLSHAKE128             |
-   | Zone Signing | Y                              |
-   | Trans. Sec.  | *                              |
-   | Reference    | This specification             |
-   +--------------+--------------------------------+
+   +===========================+======================================+
+   | Field                     | Value                                |
+   +===========================+======================================+
+   | Number                    | TBD                                  |
+   +---------------------------+--------------------------------------+
+   | Description               | MTL-ML-DSA-44                        |
+   +---------------------------+--------------------------------------+
+   | Mnemonic                  | MTLMLDSA44                           |
+   +---------------------------+--------------------------------------+
+   | Zone Signing              | Y                                    |
+   +---------------------------+--------------------------------------+
+   | Trans.  Sec.              | *                                    |
+   +---------------------------+--------------------------------------+
+   | Use for DNSSEC Signing    | MAY                                  |
+   +---------------------------+--------------------------------------+
+   | Use for DNSSEC Validation | MAY                                  |
+   +---------------------------+--------------------------------------+
+   | Implement for DNSSEC      | MAY                                  |
+   | Signing                   |                                      |
+   +---------------------------+--------------------------------------+
+   | Implement for DNSSEC      | MAY                                  |
+   | Validation                |                                      |
+   +---------------------------+--------------------------------------+
+   | Reference                 | draft-kaizer-dnsop-ml-dsa-mtl-dnssec |
+   +---------------------------+--------------------------------------+
+
+                Table 1: New DNSSEC Algorithm Number entry
 
    *  There has been no determination of standardization of the use of
       these algorithms with Transaction Security.
+
+
+
+
+
+Kaizer, et al.             Expires 23 May 2027                 [Page 14]
+
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
+
 
 8.2.  MTL Type Registry
 
@@ -765,26 +793,6 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
 
    Registry Name: DNSSEC MTL Type Parameters Registration Procedure:
    Specification Required Reference: [this document]
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Kaizer, et al.            Expires 22 April 2027                [Page 14]
-
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
-
 
         +===========+================+==========+=================+
         | Value     | Description    | Mnemonic | Reference       |
@@ -800,7 +808,7 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
         | 0xFF      | Reserved       |          | [this document] |
         +-----------+----------------+----------+-----------------+
 
-                Table 1: DNSSEC MTL Type Parameters Registry
+                Table 2: DNSSEC MTL Type Parameters Registry
 
    Designated experts reviewing requests for new MTL Type value should
    verify that the referenced specification clearly defines the encoding
@@ -816,6 +824,24 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
    NOTE: Please remove this section and the reference to RFC 7942 prior
    to publication as an RFC.
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+Kaizer, et al.             Expires 23 May 2027                 [Page 15]
+
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
+
+
    This section records the status of known implementations of the
    protocol defined by this specification at the time of posting of this
    Internet-Draft, and is based on a proposal described in RFC 7942.
@@ -828,19 +854,6 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
    be construed to be, a catalog of available implementations or their
    features.  Readers are advised to note that other implementations may
    exist.
-
-
-
-
-
-
-
-
-
-Kaizer, et al.            Expires 22 April 2027                [Page 15]
-
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
-
 
    According to RFC 7942, "this will allow reviewers and working groups
    to assign due consideration to documents that have the benefit of
@@ -876,6 +889,15 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
    (algorithm 13).  Future documents may describe ML-DSA-65 or ML-DSA-87
    if stronger security levels are needed.
 
+
+
+
+
+Kaizer, et al.             Expires 23 May 2027                 [Page 16]
+
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
+
+
    A private key used for DNSSEC MUST NOT be used for other purposes.
    Otherwise, cross-protocol or cross-application attacks are possible.
 
@@ -890,13 +912,6 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
    profiles.  Accounting for such factors will help mitigate potential
    resource exhaustion attacks.  The following highlights such factors
    as it relates to ML-DSA in MTL:
-
-
-
-Kaizer, et al.            Expires 22 April 2027                [Page 16]
-
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
-
 
    *  ML-DSA signatures will require more space to store in both
       authoritative and caching resolvers; while condensed signatures
@@ -930,6 +945,15 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
               PUB 204, DOI 10.6028/NIST.FIPS.204, 13 August 2024,
               <https://doi.org/10.6028/NIST.FIPS.204>.
 
+
+
+
+
+Kaizer, et al.             Expires 23 May 2027                 [Page 17]
+
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
+
+
    [I-D.westerbaan-dnssec-mldsa]
               Westerbaan, B. and S. Schmieg, "Module-Lattice Digital
               Signature Algorithm for DNSSEC", Work in Progress,
@@ -946,13 +970,6 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
               Rose, "DNS Security Introduction and Requirements",
               RFC 4033, DOI 10.17487/RFC4033, March 2005,
               <https://www.rfc-editor.org/info/rfc4033>.
-
-
-
-Kaizer, et al.            Expires 22 April 2027                [Page 17]
-
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
-
 
    [RFC4035]  Arends, R., Austein, R., Larson, M., Massey, D., and S.
               Rose, "Protocol Modifications for the DNS Security
@@ -983,6 +1000,16 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
               DOI 10.6028/NIST.SP.800-185, 22 December 2016,
               <https://doi.org/10.6028/NIST.SP.800-185>.
 
+
+
+
+
+
+Kaizer, et al.             Expires 23 May 2027                 [Page 18]
+
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
+
+
    [CTRSAMTL] Kaliski, B., Fregly, A.M., Harvey, J., and S. Sheth,
               "Merkle Tree Ladder Mode: Reducing the Size Impact of NIST
               PQC Signature Algorithms in Practice", 2023.
@@ -999,16 +1026,6 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
               Internet-Draft, draft-sheth-pqc-dnssec-strategy-02, 16
               October 2026, <https://datatracker.ietf.org/doc/html/
               draft-sheth-pqc-dnssec-strategy-02>.
-
-
-
-
-
-
-Kaizer, et al.            Expires 22 April 2027                [Page 18]
-
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
-
 
    [MERKLE_MOUNTAIN]
               Todd, P., "Merkle Mountain Ranges",
@@ -1042,6 +1059,13 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
               DOI 10.17487/RFC4086, June 2005,
               <https://www.rfc-editor.org/info/rfc4086>.
 
+
+
+Kaizer, et al.             Expires 23 May 2027                 [Page 19]
+
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
+
+
 Appendix A.  Change Log
 
       00: Initial draft of the document.
@@ -1052,19 +1076,13 @@ Appendix A.  Change Log
       02: Updated document track, added IANA registry for MTL Types
       03: Added client optimization consideration, re-ordered appendix
       steps to optimize order
+      04: Updated IANA registry with relevant fields
+      05: Updating IANA registry description, mnemonic
 
 Appendix B.  Signer Steps
 
    A signer, e.g., an authoritative server, performs the following set
    of operations to sign messages in MTL.
-
-
-
-
-Kaizer, et al.            Expires 22 April 2027                [Page 19]
-
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
-
 
    The first step is performed once per key pair:
 
@@ -1095,6 +1113,15 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
 
    6.  Sign the ladder using the ML-DSA-44 private key generated in (1).
 
+
+
+
+
+Kaizer, et al.             Expires 23 May 2027                 [Page 20]
+
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
+
+
    The seventh step is performed whenever the signer wants to provide a
    full signature to a requester, e.g., upon receiving a DNS query.
 
@@ -1114,13 +1141,6 @@ Appendix C.  Verifier Steps
 
    A verifier, e.g., a DNSSEC-aware resolver, performs the following to
    verify signatures in MTL:
-
-
-
-Kaizer, et al.            Expires 22 April 2027                [Page 20]
-
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
-
 
    1.  Obtain the signer's public key, e.g., from appropriate DNSKEY
        records.
@@ -1150,6 +1170,14 @@ Authors' Addresses
    12061 Bluemont Way
    Reston, VA 20190
    United States of America
+
+
+
+Kaizer, et al.             Expires 23 May 2027                 [Page 21]
+
+Internet-Draft              ML-DSA-MTL-DNSSEC              November 2026
+
+
    Email: akaizer@verisign.com
    URI:   https://www.verisignlabs.com/
 
@@ -1170,12 +1198,6 @@ Authors' Addresses
    United States of America
    Email: bkaliski@verisign.com
    URI:   https://www.verisignlabs.com/
-
-
-
-Kaizer, et al.            Expires 22 April 2027                [Page 21]
-
-Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
 
 
    S. Sheth
@@ -1207,26 +1229,4 @@ Internet-Draft              ML-DSA-MTL-DNSSEC               October 2026
 
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Kaizer, et al.            Expires 22 April 2027                [Page 22]
+Kaizer, et al.             Expires 23 May 2027                 [Page 22]

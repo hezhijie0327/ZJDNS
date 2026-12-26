@@ -5,12 +5,14 @@
 Domain Name System Operations                           B. E. Westerbaan
 Internet-Draft                                                Cloudflare
 Intended status: Standards Track                              S. Schmieg
-Expires: 12 February 2027                                         Google
-                                                          11 August 2026
+Expires: 24 June 2027                                             Google
+                                                              P. Hoffman
+                                                                   ICANN
+                                                        21 December 2026
 
 
          Module-Lattice Digital Signature Algorithm for DNSSEC
-                    draft-westerbaan-dnssec-mldsa-04
+                    draft-westerbaan-dnssec-mldsa-05
 
 Abstract
 
@@ -51,11 +53,9 @@ Status of This Memo
 
 
 
-
-
-Westerbaan & Schmieg    Expires 12 February 2027                [Page 1]
+Westerbaan, et al.        Expires 24 June 2027                  [Page 1]
 
-Internet-Draft              ML-DSA for DNSSEC                August 2026
+Internet-Draft              ML-DSA for DNSSEC              December 2026
 
 
    Internet-Drafts are draft documents valid for a maximum of six months
@@ -63,7 +63,7 @@ Internet-Draft              ML-DSA for DNSSEC                August 2026
    time.  It is inappropriate to use Internet-Drafts as reference
    material or to cite them other than as "work in progress."
 
-   This Internet-Draft will expire on 12 February 2027.
+   This Internet-Draft will expire on 24 June 2027.
 
 Copyright Notice
 
@@ -84,19 +84,20 @@ Table of Contents
    1.  Introduction  . . . . . . . . . . . . . . . . . . . . . . . .   2
    2.  Conventions and Definitions . . . . . . . . . . . . . . . . .   3
    3.  DNSKEY Resource Records . . . . . . . . . . . . . . . . . . .   3
-   4.  RRSIG Resource Records  . . . . . . . . . . . . . . . . . . .   3
+   4.  RRSIG Resource Records  . . . . . . . . . . . . . . . . . . .   4
    5.  Algorithm Number for DS, DNSKEY, and RRSIG Resource
            Records . . . . . . . . . . . . . . . . . . . . . . . . .   4
-   6.  Examples  . . . . . . . . . . . . . . . . . . . . . . . . . .   4
-   7.  Security Considerations . . . . . . . . . . . . . . . . . . .   6
-     7.1.  ML-DSA  . . . . . . . . . . . . . . . . . . . . . . . . .   6
-     7.2.  Downgrades  . . . . . . . . . . . . . . . . . . . . . . .   6
-   8.  IANA Considerations . . . . . . . . . . . . . . . . . . . . .   7
-   9.  References  . . . . . . . . . . . . . . . . . . . . . . . . .   7
-     9.1.  Normative References  . . . . . . . . . . . . . . . . . .   7
-     9.2.  Informative References  . . . . . . . . . . . . . . . . .   8
-   Acknowledgments . . . . . . . . . . . . . . . . . . . . . . . . .   8
-   Authors' Addresses  . . . . . . . . . . . . . . . . . . . . . . .   8
+   6.  Private key format  . . . . . . . . . . . . . . . . . . . . .   4
+   7.  Examples  . . . . . . . . . . . . . . . . . . . . . . . . . .   4
+   8.  Security Considerations . . . . . . . . . . . . . . . . . . .   7
+     8.1.  ML-DSA  . . . . . . . . . . . . . . . . . . . . . . . . .   7
+     8.2.  Multisigned zones and downgrades  . . . . . . . . . . . .   7
+   9.  IANA Considerations . . . . . . . . . . . . . . . . . . . . .   7
+   10. References  . . . . . . . . . . . . . . . . . . . . . . . . .   8
+     10.1.  Normative References . . . . . . . . . . . . . . . . . .   8
+     10.2.  Informative References . . . . . . . . . . . . . . . . .   9
+   Acknowledgments . . . . . . . . . . . . . . . . . . . . . . . . .   9
+   Authors' Addresses  . . . . . . . . . . . . . . . . . . . . . . .   9
 
 1.  Introduction
 
@@ -108,10 +109,9 @@ Table of Contents
 
 
 
-
-Westerbaan & Schmieg    Expires 12 February 2027                [Page 2]
+Westerbaan, et al.        Expires 24 June 2027                  [Page 2]
 
-Internet-Draft              ML-DSA for DNSSEC                August 2026
+Internet-Draft              ML-DSA for DNSSEC              December 2026
 
 
    All currently specified algorithms rely for their security on the
@@ -135,9 +135,13 @@ Internet-Draft              ML-DSA for DNSSEC                August 2026
    signatures of the three ML-DSA parameter sets, which makes it the
    most suitable for use in the DNS.
 
-      |  _Note_: The codepoint assigned by IANA refers to version 03 of
-      |  this document.  The present version of the document is
-      |  compatible: it defines the same codepoint.
+   The codepoint assigned by IANA refers to version 03 of this document.
+   The present version of the document is bit-for-bit compatible with
+   that version: it defines the same codepoint.
+
+   The DNSKEY and RRSIG resource records associated with this algorithm
+   are large enough to cause most or all DNS responses that include
+   those records to require transport over TCP.
 
 2.  Conventions and Definitions
 
@@ -155,6 +159,17 @@ Internet-Draft              ML-DSA for DNSSEC                August 2026
    resource record as a simple bit string, using the byte encoding of
    the public key described in Section 7.2 of [FIPS204].
 
+
+
+
+
+
+
+Westerbaan, et al.        Expires 24 June 2027                  [Page 3]
+
+Internet-Draft              ML-DSA for DNSSEC              December 2026
+
+
 4.  RRSIG Resource Records
 
    An ML-DSA-44 signature consists of a 2420-octet value as produced by
@@ -162,13 +177,6 @@ Internet-Draft              ML-DSA for DNSSEC                August 2026
    [FIPS204].  It is encoded into the Signature field of an RRSIG
    resource record as a simple bit string, using the byte encoding of
    the signature described in Section 7.2 of [FIPS204].
-
-
-
-Westerbaan & Schmieg    Expires 12 February 2027                [Page 3]
-
-Internet-Draft              ML-DSA for DNSSEC                August 2026
-
 
    Signatures are generated and verified using the "pure" ML-DSA variant
    (i.e., not the pre-hash variant HashML-DSA) with an empty context
@@ -182,16 +190,41 @@ Internet-Draft              ML-DSA for DNSSEC                August 2026
    DNSKEY, and RRSIG resource records is 18.  This registration is fully
    defined in the IANA Considerations section.
 
-6.  Examples
+6.  Private key format
+
+   [FIPS204] allows two formats for the private key: an expanded
+   2560-octet private key and a 32-octet seed.  The example below,
+   Section 7, uses the seed format.  The expanded keypair is computed by
+   passing the seed to the ML-DSA.KeyGen_internal function of [FIPS204].
+   See also Section 8.1 of [RFC9881] for more context.
+
+7.  Examples
 
    The following example, in the style of Section 6 of [RFC6605], shows
    an ML-DSA-44 DNSKEY, its corresponding DS record, and an RRSIG over
    an MX RRset.  The key was generated deterministically from the
    32-octet seed shown in the PrivateKey field, and the signature was
    produced using the deterministic variant of ML-DSA (rnd set to all
-   zeroes) so that the example is byte-for-byte reproducible.  Because
-   of the size of ML-DSA-44 keys and signatures, the base64-encoded
-   values are wrapped.
+   zeroes) so that the example is byte-for-byte reproducible.  As noted
+   in Section 8, signer implementations may choose to not use the
+   deterministic variant.  Because of the size of ML-DSA-44 keys and
+   signatures, the base64-encoded values are wrapped.
+
+   (Note that the format of this section and of Section 6.1 of [RFC6605]
+   are not standardized.)
+
+
+
+
+
+
+
+
+
+Westerbaan, et al.        Expires 24 June 2027                  [Page 4]
+
+Internet-Draft              ML-DSA for DNSSEC              December 2026
+
 
 Private-key-format: v1.3
 Algorithm: 18 (MLDSA44)
@@ -218,14 +251,6 @@ example.com. 3600 IN DNSKEY 257 3 18 (
              be/XNq06NwLUmwiYRJAKYYMzl7xEGbMNepegs4fBkRR0xNQbU+Mql3rLbw6n
              XbZbs55Z5wHnaVfe9vLURVnDGncSK1IE47XCGfFoixTtC8C4AbPm6C3NQ+nA
              6fQXRM2YFb0byIINi7Ej8E+s0bG2hd1aKxuNu/PtkzZw8JWhgLTxktCLELj6
-
-
-
-Westerbaan & Schmieg    Expires 12 February 2027                [Page 4]
-
-Internet-Draft              ML-DSA for DNSSEC                August 2026
-
-
              u9/MKyRRjjLuoKXgyQTKhEeACD87DNLQuLavZ7w1W5SUAl3HsKePqA46Lb/r
              UTKIUdYHgZjpSTZRrnh+wCUfkiujDp9R32Km1yeEzz3SBTkxdt+jJKUSvZSX
              CjbdNKUUqGeR8Os28BRbCatkZRtKAxOymWEaKhxIiRYnWYdooxFAYLpEQ0ht
@@ -249,6 +274,14 @@ example.com. 3600 IN RRSIG MX 18 2 3600 (
              ZqTjzbf1A/bShg4qZpYlnfqXN8uqFWF9GEEJOgte1CFdF4GC05gEBU88Kryf
              nGAcpXKafw9htDxZrqmqVSWN+1guW7HyUUFo1IuWTnZKuhZptDJkq+Ml+5ZH
              y4p+2Tdwk8MH7tJlTYk/UVaM1wIXPB2YgJ++kD0zhys5c38rztcaOmMXt6ej
+
+
+
+Westerbaan, et al.        Expires 24 June 2027                  [Page 5]
+
+Internet-Draft              ML-DSA for DNSSEC              December 2026
+
+
              yAEY37Dc1Z/KsrRQZWv+XZ/CTliuh+dGJHoGuTm5KwS0us884ukWNC/wIU/S
              dlGoBDVXsT163Tr6lTf8pJ4xixcKIN8nsKSFxP9j+AbaN5SofIAvp4LGIFLg
              MKsRV/cqeYo8PegVD2EhAQ2/HVTO3uO8vlqLK7nWVVK2+2aYKIL2EqzjhRYK
@@ -274,14 +307,6 @@ example.com. 3600 IN RRSIG MX 18 2 3600 (
              G50Oly1tRp9UoLjwTDtlIjh71Lz9lajbAabV4WtIvd7cwaREO0kFAtzIgfJR
              VMasWvUo6e93qQBThzvkCNs8ngsa0jXJL1HrERP+qkiULCDMr19FVimWmIzL
              CkR9pg9WWjruY5krgdVbINUqjsyyGriPEhy2JneNWdOdFoAwkWtGbIpQhHs2
-
-
-
-Westerbaan & Schmieg    Expires 12 February 2027                [Page 5]
-
-Internet-Draft              ML-DSA for DNSSEC                August 2026
-
-
              bLHpG9xPPF+ElqLmjNa76BhXv4caurHYn7K0m4NMVgDywGXoh0OGe/PoXQ4g
              Ht7EbHgbCQO9V8+/1+MWw9ZrU6btOGJ2JVXeyRXYyJarn+cnPL1nWOlq7bMD
              3mazOTNZPc5UENSvDL51hmd3WD71i2u9btqIzjnmSxggPHRsVcOaGXHM3aUJ
@@ -305,94 +330,102 @@ Internet-Draft              ML-DSA for DNSSEC                August 2026
              PK3KE+7phfn5YmGSjVCp8o1t2QxpwJ1ZPBuTrUWy15gruIP8e415f0UPUZjF
              G+p6JqsUzaBzgZvAg9nY/vHEC0sXuC7lnqmDxr8LU9JMD77XrBccXMP199d/
              10bJW8TH+yzqE4syjdUPEalQnwP/fh9us92eSdv50vr0/KPhzfWzcRwWFxof
+
+
+
+Westerbaan, et al.        Expires 24 June 2027                  [Page 6]
+
+Internet-Draft              ML-DSA for DNSSEC              December 2026
+
+
              S15zlJe3xNj+BAURHCApKjBkh5emuLy+w9zn6vn6/QsbXWp6hZWcoLO6ytLf
              6/H+DhguNzs/VFVbg5SXo62wztPoAAAAAAAAAAAAAA0jNEY= )
 
-7.  Security Considerations
+8.  Security Considerations
 
-7.1.  ML-DSA
+8.1.  ML-DSA
 
    The security considerations of [FIPS204] apply.
 
    In particular sections 3.4 and 3.6 of [FIPS204] discuss additional
    considerations for implementing ML-DSA, including guidance on the
-   choice of hedged vs deterministic variants.  These considerations
+   choice of hedged vs. deterministic variants.  These considerations
    apply when ML-DSA is used for DNSSEC and especially during online
    signing.
 
-7.2.  Downgrades
+8.2.  Multisigned zones and downgrades
 
    Section 5.11 of [RFC6840] recommends validators to accept any single
    valid path.  Such lenient validators are vulnerable to a downgrade
-   attack: if a zone is signed by ML-DSA-44 and a quantum-vulnerable
-   algorithm, then a quantum attacker can strip the ML-DSA-44
-   signatures, and have the lenient validator accept the forged quantum-
-   vulnerable signature.
-
-
-
-
-
-Westerbaan & Schmieg    Expires 12 February 2027                [Page 6]
-
-Internet-Draft              ML-DSA for DNSSEC                August 2026
-
+   attack when validating a zone that is signed by both an ML-DSA-44 and
+   a vulnerable algorithm, as an attacker can strip the ML-DSA-44
+   signatures, and have the lenient validator accept the forged
+   signatures.
 
    This does not apply if the lenient validator does not accept any
-   quantum-vulnerable algorithms or if the zone is only signed by ML-
-   DSA-44.  A validator that insists on the presence of a valid ML-
-   DSA-44 RRSIG when the availability is advertised in the zones DS,
-   also evades the downgrade.
+   vulnerable algorithms or if the zone is only signed by secure
+   algorithms.  A validator that insists on the presence of a valid ML-
+   DSA-44 RRSIG when the availability is advertised in the zones DS
+   RRset, also evades the downgrade.
 
-8.  IANA Considerations
+9.  IANA Considerations
 
-   IANA has added the following entry to the "Domain Name System
-   Security (DNSSEC) Algorithm Numbers" registry.
+   IANA has assigned algorithm number 18 from the "Domain Name System
+   Security (DNSSEC) Algorithm Numbers" registry to an earlier version
+   of this docment.  The present version of the document is bit-for-bit
+   compatible with that version: it defines the same codepoint.
 
-    +==============================+==================================+
-    | Field                        | Value                            |
-    +==============================+==================================+
-    | Number                       | 18                               |
-    +------------------------------+----------------------------------+
-    | Description                  | ML-DSA-44                        |
-    +------------------------------+----------------------------------+
-    | Mnemonic                     | MLDSA44                          |
-    +------------------------------+----------------------------------+
-    | Zone Signing                 | Y                                |
-    +------------------------------+----------------------------------+
-    | Trans.  Sec.                 | *                                |
-    +------------------------------+----------------------------------+
-    | Use for DNSSEC Signing       | MAY                              |
-    +------------------------------+----------------------------------+
-    | Use for DNSSEC Validation    | MAY                              |
-    +------------------------------+----------------------------------+
-    | Implement for DNSSEC Signing | MAY                              |
-    +------------------------------+----------------------------------+
-    | Implement for DNSSEC         | MAY                              |
-    | Validation                   |                                  |
-    +------------------------------+----------------------------------+
-    | Reference                    | draft-westerbaan-dnssec-mldsa-03 |
-    +------------------------------+----------------------------------+
+   When this document is accepted as a standards-track document to be
+   published as an RFC, IANA should change the entry in the "Domain Name
+   System Security (DNSSEC) Algorithm Numbers" registry to the
+   following.
+
+
+
+
+
+
+
+
+
+
+Westerbaan, et al.        Expires 24 June 2027                  [Page 7]
+
+Internet-Draft              ML-DSA for DNSSEC              December 2026
+
+
+            +=================================+===============+
+            | Field                           | Value         |
+            +=================================+===============+
+            | Number                          | 18            |
+            +---------------------------------+---------------+
+            | Description                     | ML-DSA-44     |
+            +---------------------------------+---------------+
+            | Mnemonic                        | MLDSA44       |
+            +---------------------------------+---------------+
+            | Zone Signing                    | Y             |
+            +---------------------------------+---------------+
+            | Trans.  Sec.                    | *             |
+            +---------------------------------+---------------+
+            | Use for DNSSEC Signing          | RECOMMENDED   |
+            +---------------------------------+---------------+
+            | Use for DNSSEC Validation       | RECOMMENDED   |
+            +---------------------------------+---------------+
+            | Implement for DNSSEC Signing    | RECOMMENDED   |
+            +---------------------------------+---------------+
+            | Implement for DNSSEC Validation | RECOMMENDED   |
+            +---------------------------------+---------------+
+            | Reference                       | This document |
+            +---------------------------------+---------------+
 
                  Table 1: New DNSSEC Algorithm Number entry
 
    * There has been no determination of standardization of the use of
    this algorithm with Transaction Security.
 
-9.  References
+10.  References
 
-9.1.  Normative References
-
-
-
-
-
-
-
-Westerbaan & Schmieg    Expires 12 February 2027                [Page 7]
-
-Internet-Draft              ML-DSA for DNSSEC                August 2026
-
+10.1.  Normative References
 
    [FIPS204]  National Institute of Standards and Technology (NIST),
               "Module-Lattice-Based Digital Signature Standard",
@@ -409,6 +442,14 @@ Internet-Draft              ML-DSA for DNSSEC                August 2026
               RFC 4033, DOI 10.17487/RFC4033, March 2005,
               <https://www.rfc-editor.org/rfc/rfc4033>.
 
+
+
+
+Westerbaan, et al.        Expires 24 June 2027                  [Page 8]
+
+Internet-Draft              ML-DSA for DNSSEC              December 2026
+
+
    [RFC4034]  Arends, R., Austein, R., Larson, M., Massey, D., and S.
               Rose, "Resource Records for the DNS Security Extensions",
               RFC 4034, DOI 10.17487/RFC4034, March 2005,
@@ -423,7 +464,7 @@ Internet-Draft              ML-DSA for DNSSEC                August 2026
               2119 Key Words", BCP 14, RFC 8174, DOI 10.17487/RFC8174,
               May 2017, <https://www.rfc-editor.org/rfc/rfc8174>.
 
-9.2.  Informative References
+10.2.  Informative References
 
    [RFC6605]  Hoffman, P. and W.C.A. Wijngaards, "Elliptic Curve Digital
               Signature Algorithm (DSA) for DNSSEC", RFC 6605,
@@ -435,20 +476,20 @@ Internet-Draft              ML-DSA for DNSSEC                August 2026
               DOI 10.17487/RFC6840, February 2013,
               <https://www.rfc-editor.org/rfc/rfc6840>.
 
+   [RFC9881]  Massimo, J., Kampanakis, P., Turner, S., and B. E.
+              Westerbaan, "Internet X.509 Public Key Infrastructure --
+              Algorithm Identifiers for the Module-Lattice-Based Digital
+              Signature Algorithm (ML-DSA)", RFC 9881,
+              DOI 10.17487/RFC9881, October 2025,
+              <https://www.rfc-editor.org/rfc/rfc9881>.
+
 Acknowledgments
 
-   TODO
+   The authors appreciate the comments received about this document in
+   various fora, including the PQ-DNSSEC mailing list and the DNSOP
+   Working Group in the IETF, as well as many offline discussions.
 
 Authors' Addresses
-
-
-
-
-
-Westerbaan & Schmieg    Expires 12 February 2027                [Page 8]
-
-Internet-Draft              ML-DSA for DNSSEC                August 2026
-
 
    Bas Westerbaan
    Cloudflare
@@ -457,9 +498,20 @@ Internet-Draft              ML-DSA for DNSSEC                August 2026
 
    Sophie Schmieg
    Google
+
+
+
+Westerbaan, et al.        Expires 24 June 2027                  [Page 9]
+
+Internet-Draft              ML-DSA for DNSSEC              December 2026
+
+
    Email: sschmieg@google.com
 
 
+   Paul Hoffman
+   ICANN
+   Email: paul.hoffman@icann.org
 
 
 
@@ -501,4 +553,8 @@ Internet-Draft              ML-DSA for DNSSEC                August 2026
 
 
 
-Westerbaan & Schmieg    Expires 12 February 2027                [Page 9]
+
+
+
+
+Westerbaan, et al.        Expires 24 June 2027                 [Page 10]
