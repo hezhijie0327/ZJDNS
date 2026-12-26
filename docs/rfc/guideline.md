@@ -2036,6 +2036,25 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ---
 
+## RFC 10032 — The AEGIS Authenticated Encryption Algorithms  `[RFC 10032: Informational (IRTF/CFRG), 2026-09]`  ✅
+
+**AEGIS-128L / AEGIS-256（以及并行变体 AEGIS-128X / AEGIS-256X）AES 化 AEAD 正式标准化：高吞吐应用的记录保护原语，另定义 stream cipher 与 MAC 用法。** eTLS 的两个 AEGIS TLS 1.3 套件（`TLS_AEGIS_128L_SHA256`、`TLS_AEGIS_256_SHA512`）的底层 AEAD 即为本 RFC 的算法，经 `github.com/ericlagergren/aegis` 实现。
+
+### 关键常量
+
+| 变体 | Key | Nonce | Tag |
+|------|-----|-------|-----|
+| AEGIS-128L | 128 | 128 | 128 |
+| AEGIS-256 | 256 | 256 | 128 |
+
+### 我们的实现
+
+- eTLS（构建时补丁，`.patched/etls/cipher_suites.go`）：`TLS_AEGIS_128L_SHA256`（16B key）/ `TLS_AEGIS_256_SHA512`（32B key），`aeadAEGISTLS13` 记录保护 ✓
+- 依赖侧对齐（2026-12-26 float）：ericlagergren/aegis 修正长度限制并更新 RFC 10032 测试向量——线格式不变，仅实现对 RFC 形式约束与向量的对齐；DoT/DoH/ODoH 的 eTLS 线路自动继承
+- ⚪ 记录：AEGIS 套件仅在 `tls_fingerprint: "all"` 的 ClientHello 中提供（浏览器 preset 不含 AEGIS，见 `server/transport/tls/fingerprint.go`）
+
+---
+
 ## DELEG RR (draft-dnsop-deleg-00)
 
 **提议的新委托 RR 类型（Provisional 65432/65433），在 NS 之外携带委托子域的能力与额外信息（可扩展）。**
