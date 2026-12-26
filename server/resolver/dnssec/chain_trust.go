@@ -78,6 +78,12 @@ func (v *chainValidation) findZone(name string, prefetch bool) (zone string, key
 		if len(ds) == 0 {
 			continue // not a zone cut
 		}
+		// Draft §8.2 downgrade guard bookkeeping: the authenticated DS
+		// advertising ML-DSA-44 makes a valid algorithm-18 RRSIG mandatory
+		// for anything this zone signs.
+		if DSHasMLDSA44(ds) {
+			v.dsAlg18[child] = true
+		}
 		zone = child
 		if keys, err = v.childZoneKeys(zone, ds, keysInFlight); err != nil {
 			return "", nil, err

@@ -315,9 +315,23 @@ func (r *Recursive) resolveZoneCut(ctx context.Context, response *dns.Msg, names
 	// validated=false here misclassified the answer as RRSIGsMissing
 	// (EDE 10, uncacheable, enforce-mode SERVFAIL) although the crypto
 	// succeeded.
-	validated, adSuppressed, _, valErr := crypto.IsResponseValid(response, dnskeyRecords)
+	validated, adSuppressed, _, verifiedSigs, valErr := crypto.IsResponseValidWithSigs(response, dnskeyRecords)
 	if adSuppressed {
 		chain.adSuppressed = true
+	}
+	// Draft §8.2 downgrade guard: the DS just verified for this cut is the
+	// authenticated advertisement — a leaf answering through a weaker
+	// algorithm alone (broken or stripped ML-DSA-44 RRSIG) is the downgrade
+	// shape, not a secure answer.
+	if validated {
+		if gerr := dnssec.CheckMLDSADowngrade(chain.childDS, verifiedSigs); gerr != nil {
+			if log.IsDebug() {
+				log.Debugf("SECURITY: ml-dsa downgrade guard rejected %s: %v", childZone, gerr)
+			}
+			chain.lastEDECode = dns.ExtendedErrorDNSBogus
+			chain.lastSigner, chain.lastKeyTag = dnssecFailureIdentity(response, question, childZone)
+			return false, nil
+		}
 	}
 	if valErr != nil {
 		if log.IsDebug() {

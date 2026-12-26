@@ -2431,6 +2431,16 @@ Verify: 按 issuer+serial 在证书集合找 signer
 
 **我们的实现**：`server/resolver/dnssec` 的 `nativelyVerified` 接受 `dns.MLDSA44`（algo.go），`TestVerifyRRset_MLDSA44` 覆盖链路；RFC 6975 DAU 列表由谓词派生自动包含 18。⚠️ 仍是 I-D 非 RFC：rev 05 确认算法号 18 稳定（IANA 注册表引用 rev 03——码点指派版本——并注明后续版本逐比特兼容）；出版正式 RFC 后需替换本存档并复核编码是否变动。
 
+### §8.2 降级保护（2026-12-26 实现，dnstest.dev 真测校准）
+
+多算法区经认证 DS 广告 ML-DSA-44 时，答案必须携带**有效的 alg-18 RRSIG**——宽松的 any-valid-path 验证器（RFC 6840 §5.11）会被攻击者剥离 ML-DSA-44 签名后用伪造的经典算法答案通过。三个验证漏斗全部接线：
+
+- **forward chain**（`chain.go`）：`findZone` 记账每级 DS 的 alg-18 广告（`dsAlg18`）+ `cachedDS` 兜底；`verifyRRset` 命中弱算法成功且 DS 广告 18 时拒绝（`ErrMLDSADowngrade`），且弱算法成功后若存在 alg-18 RRSIG 会先尝试一次 PQ 验证（升级判定或暴露降级）
+- **walk zone-cut**（`zonecut.go`）：跨切后用刚验证的 DS（`chain.childDS`）对答案执行 `CheckMLDSADowngrade`
+- **walk memo 漏斗**（`dnssec_chain.go` `verifyResponseOnce`）：经 `IsResponseValidWithSigs`（新增，返回实际验证过的签名集）拿到 verifiedSigs 后同样检查
+
+**真测校准**（dnstest.dev/post-quantum 五域矩阵，递归+forward 双模式，对照 1.1.1.1）：valid/upgrade → NOERROR+AD、invalid.alg18/alarm13 → SERVFAIL、**downgrade → SERVFAIL**（实现前为 NOERROR+AD，与 1.1.1.1 不符；实现后五域全对齐）；2420B ML-DSA 签名路径的 UDP 截断 → TCP 回退在日志中实测确认。单元回归 `downgrade_test.go`。
+
 ## draft-sheth-pqc-dnssec-strategy-02 — DNSSEC 后量子密码策略 [Internet-Draft, rev 02, expires 2027-04-19, Informational] ⚪
 
 **概述**：PQC 迁移的**策略建议**（非规范）：双算法组合——保守兜底类（MTL 模式的 ML-DSA、Falcon、XMSS、LMS，大签名经模式化解）+ 低冲击直插类（ML-DSA、MAYO、SNOVA 等 NIST onramp 候选），兼顾日常性能与迁移期韧性。无 MUST 级验证器要求。

@@ -33,8 +33,15 @@ import (
 // answer; when the question's own QTYPE RRset (or the chain-step CNAME at
 // the qname) is one of them, the level fails outright.
 func (c *CryptoValidator) IsResponseValid(response *dns.Msg, verifiedDNSKEYs []*dns.DNSKEY) (validated, adSuppressed bool, proof []dns.RR, err error) {
+	v, s, p, _, err := c.IsResponseValidWithSigs(response, verifiedDNSKEYs)
+	return v, s, p, err
+}
+
+// IsResponseValidWithSigs is IsResponseValid with the signature set that
+// actually verified — the ML-DSA-44 downgrade guard's input (draft §8.2).
+func (c *CryptoValidator) IsResponseValidWithSigs(response *dns.Msg, verifiedDNSKEYs []*dns.DNSKEY) (validated, adSuppressed bool, proof []dns.RR, verifiedSigs []*dns.RRSIG, err error) {
 	if response == nil || len(verifiedDNSKEYs) == 0 {
-		return false, false, nil, nil
+		return false, false, nil, nil, nil
 	}
 
 	budget := newWorkBudget()
@@ -42,7 +49,7 @@ func (c *CryptoValidator) IsResponseValid(response *dns.Msg, verifiedDNSKEYs []*
 	if rcode == dns.RcodeSuccess && len(response.Answer) > 0 {
 		skipped, v, s, verifiedSigs, err := c.isAnswerSectionValidWithBudget(response.Answer, response.Extra, verifiedDNSKEYs, budget)
 		if !v {
-			return v, s, nil, err
+			return v, s, nil, verifiedSigs, err
 		}
 		if len(skipped) > 0 {
 			// RFC 4035 §5.5: every RRset in a signed zone's answer must be
@@ -56,7 +63,7 @@ func (c *CryptoValidator) IsResponseValid(response *dns.Msg, verifiedDNSKEYs []*
 					qname = response.Question[0].Header().Name
 					qtype = dns.RRToType(response.Question[0])
 				}
-				return false, false, nil, fmt.Errorf("%w: answer RRset %s/%s cannot be verified with the zone's keys (signer outside the verified set)",
+				return false, false, nil, verifiedSigs, fmt.Errorf("%w: answer RRset %s/%s cannot be verified with the zone's keys (signer outside the verified set)",
 					ErrBogusSignature, qname, dns.TypeToString[qtype])
 			}
 			response.Answer = stripSkippedAnswerRRsets(response.Answer, skipped)
@@ -76,15 +83,15 @@ func (c *CryptoValidator) IsResponseValid(response *dns.Msg, verifiedDNSKEYs []*
 			optOut, ok := provesWildcardExpansion(sig, verifiedNSEC, verifiedNSEC3, budget)
 			if !ok {
 				if budget.cryptoOps <= 0 {
-					return false, false, nil, ErrLimitExceeded
+					return false, false, nil, verifiedSigs, ErrLimitExceeded
 				}
-				return false, false, nil, fmt.Errorf("%w: %s", ErrWildcardUnproven, sig.Header().Name)
+				return false, false, nil, verifiedSigs, fmt.Errorf("%w: %s", ErrWildcardUnproven, sig.Header().Name)
 			}
 			if optOut {
 				s = true
 			}
 		}
-		return v, s, mergeProofRRs(verifiedNSEC, verifiedNSEC3), err
+		return v, s, mergeProofRRs(verifiedNSEC, verifiedNSEC3), verifiedSigs, err
 	}
 
 	// Extract the queried name and type for denial-of-existence validation.
@@ -97,15 +104,29 @@ func (c *CryptoValidator) IsResponseValid(response *dns.Msg, verifiedDNSKEYs []*
 	}
 
 	if rcode == dns.RcodeNameError {
-		return c.isDenialOfExistenceValid(response, qname, qtype, verifiedDNSKEYs, "NXDOMAIN", budget)
+		v, s, proof, err := c.isDenialOfExistenceValid(response, qname, qtype, verifiedDNSKEYs, "NXDOMAIN", budget)
+		return v, s, proof, denialSigs(proof), err
 	}
 
 	// NODATA (NOERROR with no answer and NSEC)
 	if rcode == dns.RcodeSuccess && len(response.Answer) == 0 {
-		return c.isDenialOfExistenceValid(response, qname, qtype, verifiedDNSKEYs, "NODATA", budget)
+		v, s, proof, err := c.isDenialOfExistenceValid(response, qname, qtype, verifiedDNSKEYs, "NODATA", budget)
+		return v, s, proof, denialSigs(proof), err
 	}
 
-	return false, false, nil, nil
+	return false, false, nil, nil, nil
+}
+
+// denialSigs extracts the RRSIGs from a validated denial proof — the proof
+// carries the RRSIGs that authenticated the NSEC/NSEC3 records.
+func denialSigs(proof []dns.RR) []*dns.RRSIG {
+	var out []*dns.RRSIG
+	for _, rr := range proof {
+		if sig, ok := rr.(*dns.RRSIG); ok {
+			out = append(out, sig)
+		}
+	}
+	return out
 }
 
 func (c *CryptoValidator) isAnswerSectionValidWithBudget(answer, extra []dns.RR, verifiedDNSKEYs []*dns.DNSKEY, budget *workBudget) (skipped []rrsetKey, validated, adSuppressed bool, verifiedSigs []*dns.RRSIG, err error) {

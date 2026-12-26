@@ -288,8 +288,19 @@ func (r *Recursive) verifyResponseOnce(chain *dnssecChain, response *dns.Msg, cu
 	if m := chain.verifyMemo; m.response == response && sameKeySlice(m.keys, keys) {
 		return m.valid, m.adSuppressed, m.err
 	}
-	cryptoValid, cryptoADSuppressed, _, cryptoErr := r.resolver.validator.Crypto.IsResponseValid(response, keys)
+	cryptoValid, cryptoADSuppressed, _, verifiedSigs, cryptoErr := r.resolver.validator.Crypto.IsResponseValidWithSigs(response, keys)
 	valid, adSuppressed, err = cryptoValid, cryptoADSuppressed, cryptoErr
+	// Draft §8.2 downgrade guard: a zone whose authenticated DS advertises
+	// ML-DSA-44 must not be authenticated through a weaker algorithm alone
+	// — an attacker strips the ML-DSA-44 signatures to force exactly this.
+	if cryptoValid {
+		if gerr := dnssec.CheckMLDSADowngrade(chain.childDS, verifiedSigs); gerr != nil {
+			if log.IsDebug() {
+				log.Debugf("SECURITY: ml-dsa downgrade guard rejected %s: %v", currentDomain, gerr)
+			}
+			valid, err = false, gerr
+		}
+	}
 	// RFC 5155 §9.2 / RFC 4035 §3.2.3: adSuppressed leaves valid true — the
 	// proof verified; only the AD bit is ineligible (the response builder's
 	// gate owns that via QueryResult.DNSSECADSuppressed).  Folding it into

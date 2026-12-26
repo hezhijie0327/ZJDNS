@@ -42,6 +42,7 @@ type chainValidation struct {
 	nsSigs   map[rrsetKey][]*dns.RRSIG
 	signers  map[rrsetKey]string
 	noDS     map[string]bool
+	dsAlg18  map[string]bool // zones whose authenticated DS advertises ML-DSA-44 (draft §8.2)
 
 	lastSigner string
 	lastKeyTag uint16
@@ -140,6 +141,7 @@ func (c *CryptoValidator) ValidateResponse(ctx context.Context, resp *dns.Msg, s
 		nsRRsets: nsRRsets,
 		nsSigs:   nsSigs,
 		noDS:     make(map[string]bool),
+		dsAlg18:  make(map[string]bool),
 	}
 
 	ansRRsets, ansSigs := groupSection(resp.Answer)
@@ -255,6 +257,8 @@ func (v *chainValidation) verifyRRset(rrset []dns.RR, sigs []*dns.RRSIG) (*dns.R
 	}
 	owner := dnsutil.Canonical(rrset[0].Header().Name)
 	lastErr := ErrNoRRSIG
+	var firstValid *dns.RRSIG
+	var firstValidSigner string
 	for _, sig := range sigs {
 		if sig == nil {
 			continue
@@ -281,9 +285,76 @@ func (v *chainValidation) verifyRRset(rrset []dns.RR, sigs []*dns.RRSIG) (*dns.R
 			}
 			continue
 		}
-		return sig, nil
+		if sig.Algorithm == dns.MLDSA44 {
+			// The strongest advertised path — nothing to trade down for.
+			return sig, nil
+		}
+		// A weaker algorithm verified: keep scanning for an ML-DSA-44
+		// signature before accepting it — draft §8.2 downgrade protection
+		// prefers the advertised PQ path when both are offered.
+		if firstValid == nil {
+			firstValid, firstValidSigner = sig, signer
+		}
+	}
+	if mldsaCandidateExists(sigs) && firstValid != nil {
+		// Trying the ML-DSA-44 RRSIG costs one PQ verification but either
+		// upgrades the verdict or exposes the downgrade.
+		for _, sig := range sigs {
+			if sig == nil || sig.Algorithm != dns.MLDSA44 {
+				continue
+			}
+			signer := dnsutil.Canonical(sig.SignerName)
+			keys, err := v.buildChainOfTrust(signer)
+			if err != nil {
+				if errors.Is(err, ErrLimitExceeded) {
+					return nil, err
+				}
+				break
+			}
+			if err := v.verifyRRSIG(sig, keys, rrset); err == nil {
+				return sig, nil
+			} else if errors.Is(err, ErrLimitExceeded) {
+				return nil, err
+			}
+			break // one ML-DSA-44 attempt decides the guard either way
+		}
+	}
+	if firstValid != nil {
+		// Draft §8.2: the DS advertising ML-DSA-44 while a weaker signature
+		// carries the data is the downgrade shape — reject instead of the
+		// RFC 6840 §5.11 any-valid-path acceptance.
+		if v.mldsaAdvertised(firstValidSigner) {
+			return nil, fmt.Errorf("%w: %s", ErrMLDSADowngrade, firstValidSigner)
+		}
+		return firstValid, nil
 	}
 	return nil, lastErr
+}
+
+// mldsaCandidateExists reports whether the RRset's RRSIG list carries an
+// ML-DSA-44 signature (worth one PQ verification attempt before accepting
+// a weaker path).
+func mldsaCandidateExists(sigs []*dns.RRSIG) bool {
+	for _, sig := range sigs {
+		if sig != nil && sig.Algorithm == dns.MLDSA44 {
+			return true
+		}
+	}
+	return false
+}
+
+// mldsaAdvertised reports whether the zone's authenticated DS (fetched
+// during this validation, or memoized from a previous one) advertises
+// ML-DSA-44 — draft §8.2's "availability is advertised in the zone's DS
+// RRset".
+func (v *chainValidation) mldsaAdvertised(zone string) bool {
+	if v.dsAlg18[zone] {
+		return true
+	}
+	if e, ok := v.cv.cachedDS(zone); ok && DSHasMLDSA44(e.ds) {
+		return true
+	}
+	return false
 }
 
 func (v *chainValidation) fetchRaw(ctx context.Context, name string, qtype uint16) (rrset []dns.RR, sigs []*dns.RRSIG, ns []dns.RR, err error) {
