@@ -11,6 +11,7 @@ package resolver
 
 import (
 	"sync"
+	"sync/atomic"
 	"zjdns/config"
 	"zjdns/internal/log"
 )
@@ -29,6 +30,15 @@ type upstreamLatchState struct {
 type upstreamLatch struct {
 	mu    sync.Mutex
 	state map[string]*upstreamLatchState
+	// entries counts the strike records in state — the lock-free fast path
+	// of cooling(): a fleet with no failures (the steady state) reads zero
+	// and skips the mutex.  The fan-out calls cooling() once per server
+	// before every launch, so under multi-core miss load the shared mutex
+	// was the first contention point of the forward path.  Record/Success
+	// maintain it under mu; a concurrent cooling() that races a first
+	// failure may take the locked path unnecessarily (harmless) — the
+	// reverse (missing a cooldown for one launch) heals on the next query.
+	entries atomic.Int32
 }
 
 func newUpstreamLatch() *upstreamLatch {
@@ -59,6 +69,7 @@ func (l *upstreamLatch) recordFailure(server *config.UpstreamServer) {
 	if s == nil {
 		s = &upstreamLatchState{}
 		l.state[key] = s
+		l.entries.Add(1)
 	}
 	s.strikes++
 	if s.strikes >= config.DefaultUpstreamFailureThreshold && s.cooledUntil <= log.NowUnix() {
@@ -75,13 +86,20 @@ func (l *upstreamLatch) recordSuccess(server *config.UpstreamServer) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.state, latchKey(server))
+	key := latchKey(server)
+	if _, ok := l.state[key]; ok {
+		delete(l.state, key)
+		l.entries.Add(-1)
+	}
 }
 
 // cooling reports whether the server is inside its failure cooldown.
 func (l *upstreamLatch) cooling(server *config.UpstreamServer) bool {
 	if l == nil {
 		return false
+	}
+	if l.entries.Load() == 0 {
+		return false // no strike records — nothing can be cooling
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()

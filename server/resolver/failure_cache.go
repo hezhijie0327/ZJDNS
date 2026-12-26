@@ -77,9 +77,11 @@ func (e *failureEntry) fresh() bool {
 }
 
 // newFailureLRU builds the bounded failure LRU (RFC 9520 §5: fixed capacity
-// bounds the memory devoted to failure caching).
+// bounds the memory devoted to failure caching).  Sharded: the cache sits on
+// every query's entry and exit (lookup / record / reset), so a single mutex
+// would serialise the miss path across cores.
 func newFailureLRU() *lrumap.Map[failureKey, *failureEntry] {
-	return lrumap.New[failureKey, *failureEntry](config.DefaultResolutionFailureCache)
+	return lrumap.NewSharded[failureKey, *failureEntry](config.DefaultResolutionFailureCache)
 }
 
 // failureContextMatches reports whether a DNSSEC failure identity recorded

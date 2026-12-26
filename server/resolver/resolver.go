@@ -239,7 +239,7 @@ func New(cfg *Config) (*Resolver, error) {
 		resolver:      r,
 		cache:         cfg.Cache,
 		delegations:   lrumap.NewSharded[string, *delegationEntry](delegationMax),
-		nsAddrFmt:     lrumap.New[string, *nsAddrFmtEntry](config.DefaultNSAddrFmtCacheSize),
+		nsAddrFmt:     lrumap.NewSharded[string, *nsAddrFmtEntry](config.DefaultNSAddrFmtCacheSize),
 		dnames:        newDNAMECache(),
 		ctx:           cfg.Ctx,
 		addressFamily: cfg.AddressFamily,
