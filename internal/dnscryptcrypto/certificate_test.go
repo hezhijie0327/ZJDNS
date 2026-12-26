@@ -103,3 +103,31 @@ func TestUnmarshalBinaryMinorVersion(t *testing.T) {
 		}
 	}
 }
+
+// TestUnmarshalBinaryClassicalExactLength pins the exact-shape rule (RFC
+// draft-denis-dprive-dnscrypt §10.2): a CLASSICAL certificate is exactly
+// CertByteLength (124) bytes — the 1320-byte length is defined only for PQ
+// certs, so a 1320-byte classical-shaped buffer is a malformed PQ cert, not
+// a padded classical one.  The classical branch previously read the first
+// 124 bytes and silently ignored the trailing 1196, so the accepted parse
+// re-marshalled to a different length (the consumer-visible round-trip
+// contract; found by FuzzCertificateUnmarshal).
+func TestUnmarshalBinaryClassicalExactLength(t *testing.T) {
+	var pk [KeySize]byte
+	classical := &Certificate{ESVersion: XChacha20Poly1305, ResolverPk: pk, Serial: 7, NotBefore: 100, NotAfter: 200}
+	copy(classical.ClientMagic[:], pk[:ClientMagicSize])
+	blob, err := classical.MarshalBinary()
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if len(blob) != CertByteLength {
+		t.Fatalf("setup: classical cert = %d bytes", len(blob))
+	}
+
+	padded := append([]byte(nil), blob...)
+	padded = append(padded, make([]byte, PQCertByteLength-CertByteLength)...)
+	var c Certificate
+	if err := c.UnmarshalBinary(padded); !errors.Is(err, ErrCertTooShort) {
+		t.Fatalf("1320-byte classical-shaped cert = %v, want ErrCertTooShort", err)
+	}
+}

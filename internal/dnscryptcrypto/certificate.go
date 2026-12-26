@@ -237,6 +237,15 @@ func (c *Certificate) UnmarshalBinary(b []byte) (err error) {
 
 	var magic [ClientMagicSize]byte
 	copy(magic[:], b[CertClassicalMagicOff:CertClassicalMagicOff+ClientMagicSize])
+	// Exact shape: the 1320-byte length is defined only for PQ certs, so a
+	// classical-shaped buffer must be exactly CertByteLength — anything
+	// longer is a malformed PQ cert (wrong es-version, wrong extension),
+	// never a padded classical one (the classical branch would otherwise
+	// silently ignore the trailing bytes and re-marshal to a different
+	// length; found by FuzzCertificateUnmarshal).
+	if len(b) != CertByteLength {
+		return ErrCertTooShort
+	}
 	if err := ValidateClientMagic(magic); err != nil {
 		return err
 	}
