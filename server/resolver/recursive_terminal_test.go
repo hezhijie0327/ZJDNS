@@ -122,7 +122,7 @@ func TestWalkTerminalsCarryPoisonSeen(t *testing.T) {
 // the clean referral — the terminal must carry Poisoned so the CNAME
 // resolver keeps forcing TCP for later hops.
 func TestResolvePoisonedLevelTerminalCarriesPoisoned(t *testing.T) {
-	rootHintsLoaded = true
+	rootHintsLoaded.Store(true)
 	oldHints := rootHints
 	rootHints = map[string][]string{
 		"a.root-servers.test.": {"10.9.0.1:53", "10.9.0.3:53"},

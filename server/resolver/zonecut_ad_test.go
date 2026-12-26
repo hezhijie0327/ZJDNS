@@ -24,7 +24,7 @@ import (
 func TestProcessAnswerWithDNSSEC_ZoneCutCrossZoneStrippedStaysValidated(t *testing.T) {
 	// Hermetic NS-address resolution: the child NS name resolves through the
 	// root-hints walk, so point the hints at the scripted parent server.
-	rootHintsLoaded = true
+	rootHintsLoaded.Store(true)
 	oldHints := rootHints
 	rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 	t.Cleanup(func() { rootHints = oldHints })
@@ -121,7 +121,7 @@ func TestProcessAnswerWithDNSSEC_ZoneCutCrossZoneStrippedStaysValidated(t *testi
 // synthesis persistently.  Only the child-verified DNAME may enter the
 // cache; the injected one must synthesize nothing.
 func TestProcessAnswerWithDNSSEC_ZoneCutHarvestsOnlyVerifiedDNAMEs(t *testing.T) {
-	rootHintsLoaded = true
+	rootHintsLoaded.Store(true)
 	oldHints := rootHints
 	rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 	t.Cleanup(func() { rootHints = oldHints })

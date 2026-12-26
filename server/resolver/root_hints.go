@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"zjdns/config"
 	"zjdns/internal/log"
 
@@ -28,10 +29,13 @@ var errNoRootHints = errors.New("no root servers found")
 // rootHintsLoaded false so the next walk retries, instead of a transient
 // first-load failure (a slow first-run download, a not-yet-resolvable data
 // dir) permanently bricking recursive resolution until restart.
+// After the load succeeds the map never changes again, so every walk after
+// the first reads it through the loaded flag without the mutex (the store
+// to the flag happens-after the map write; Load()==true publishes it).
 var (
 	rootHints       map[string][]string
 	rootHintsMu     sync.Mutex
-	rootHintsLoaded bool
+	rootHintsLoaded atomic.Bool
 	rootHintsWarned bool // one Warn per failure streak (AGENTS.md Warn sampling)
 )
 
@@ -45,9 +49,12 @@ func LoadRootHints() {
 // access — retried on the next walk after a failure.  Returns an empty map
 // while the load keeps failing.
 func loadHints() map[string][]string {
+	if rootHintsLoaded.Load() {
+		return rootHints // lock-free: the map is frozen once loaded
+	}
 	rootHintsMu.Lock()
 	defer rootHintsMu.Unlock()
-	if !rootHintsLoaded {
+	if !rootHintsLoaded.Load() {
 		path := zdnsutil.ResolveDataFile(rootHintsFileName, rootHintsURL)
 		if path == "" {
 			rootHintsLoadFailed("root hints path determination failed")
@@ -59,7 +66,7 @@ func loadHints() map[string][]string {
 			return rootHints
 		}
 		rootHints = hints
-		rootHintsLoaded = true
+		rootHintsLoaded.Store(true)
 		rootHintsWarned = false
 		log.Infof("RECURSION: loaded %d root server(s) from %s", len(hints), path)
 	}

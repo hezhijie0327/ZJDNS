@@ -50,7 +50,7 @@ func TestResolve_TCPWalkQueriesDNSKEYOverTCP(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			rootHintsLoaded = true
+			rootHintsLoaded.Store(true)
 			oldHints := rootHints
 			rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 			t.Cleanup(func() { rootHints = oldHints })

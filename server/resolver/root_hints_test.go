@@ -82,9 +82,9 @@ func TestLoadHints_RetriesAfterFailure(t *testing.T) {
 	dir := t.TempDir()
 	zdnsutil.SetRootFilesDir(dir)
 	t.Cleanup(func() { zdnsutil.SetRootFilesDir("") })
-	rootHintsLoaded = false
+	rootHintsLoaded.Store(false)
 	rootHints = nil
-	t.Cleanup(func() { rootHintsLoaded = false; rootHints = nil })
+	t.Cleanup(func() { rootHintsLoaded.Store(false); rootHints = nil })
 
 	// Corrupt hints file — parses but carries no root NS records.
 	if err := os.WriteFile(filepath.Join(dir, rootHintsFileName), []byte("; no root NS here\n"), 0o600); err != nil {

@@ -161,7 +161,7 @@ func TestFindChainStep_DNAMESynthesis(t *testing.T) {
 // dropped en route): the client-visible chain must contain the synthesized
 // CNAME plus the followed target's answer.
 func TestResolveInner_BareDNAMESynthesizesCNAME(t *testing.T) {
-	rootHintsLoaded = true
+	rootHintsLoaded.Store(true)
 	oldHints := rootHints
 	rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 	t.Cleanup(func() { rootHints = oldHints })
@@ -271,7 +271,7 @@ func TestResolveInner_BareDNAMESynthesizesCNAME(t *testing.T) {
 func TestResolveInner_DNAMEOverflowYXDOMAIN(t *testing.T) {
 	// 253 string bytes + the "a." prefix → 256 wire octets, one past the limit.
 	longTarget := strings.Repeat("t", 63) + "." + strings.Repeat("u", 62) + "." + strings.Repeat("v", 62) + "." + strings.Repeat("w", 62) + "."
-	rootHintsLoaded = true
+	rootHintsLoaded.Store(true)
 	oldHints := rootHints
 	rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 	t.Cleanup(func() { rootHints = oldHints })

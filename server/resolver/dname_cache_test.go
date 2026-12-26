@@ -158,7 +158,7 @@ func TestSynthesizeFromDNAME_Overflow(t *testing.T) {
 // pre-seeded validated DNAME cache (RFC 6672 §3.4.1 step 1) and complete at
 // the target.
 func TestResolveInner_CachedDNAMEAloneSynthesizes(t *testing.T) {
-	rootHintsLoaded = true
+	rootHintsLoaded.Store(true)
 	oldHints := rootHints
 	rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 	t.Cleanup(func() { rootHints = oldHints })
@@ -261,7 +261,7 @@ func TestResolveInner_CachedDNAMEAloneSynthesizes(t *testing.T) {
 // the cached path: two cached DNAMEs redirecting into each other must trip
 // the chain's visited-name detection, not spin.
 func TestResolveInner_CachedDNAMELoopDetected(t *testing.T) {
-	rootHintsLoaded = true
+	rootHintsLoaded.Store(true)
 	oldHints := rootHints
 	rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 	t.Cleanup(func() { rootHints = oldHints })
@@ -316,7 +316,7 @@ func TestResolveInner_CachedDNAMELoopDetected(t *testing.T) {
 // chain with YXDOMAIN, carrying the cached DNAME + RRSIGs as the proof.
 func TestResolveInner_CachedDNAMEOverflowYXDOMAIN(t *testing.T) {
 	longTarget := strings.Repeat("t", 63) + "." + strings.Repeat("u", 62) + "." + strings.Repeat("v", 62) + "." + strings.Repeat("w", 62) + "."
-	rootHintsLoaded = true
+	rootHintsLoaded.Store(true)
 	oldHints := rootHints
 	rootHints = map[string][]string{"a.root-servers.test.": {"10.9.0.1:53"}}
 	t.Cleanup(func() { rootHints = oldHints })
