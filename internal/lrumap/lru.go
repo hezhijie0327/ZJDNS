@@ -297,7 +297,14 @@ func (m *Map[K, V]) Clear() {
 		}
 	}
 	m.m = make(map[K]*lruEntry[K, V], m.cap)
-	m.read = sync.Map{}
+	// Drain the read index entry by entry instead of swapping the field:
+	// concurrent Gets load the field without the lock, so a field write
+	// here is a data race (caught by -race: Get vs Clear).  Holding mu
+	// while deleting keeps the swap-free invariant — the field is only
+	// ever written at construction.
+	for e := m.head.next; e != m.tail; e = e.next {
+		m.read.Delete(e.key)
+	}
 	m.head.next = m.tail
 	m.tail.prev = m.head
 	m.len = 0
