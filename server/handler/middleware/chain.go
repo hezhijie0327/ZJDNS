@@ -133,11 +133,12 @@ func AssembleChain(deps *Dependencies) handler.QueryHandler {
 		// machinery (prefetch, stale strategies, background updates) is
 		// delegated to the coordinator.
 		&CacheLookup{
-			store:          deps.Cache,
-			refresh:        newRefreshCoordinator(deps),
-			preferStale:    deps.Config.Server.Features.Cache.Entries.PreferStale,
-			aggressiveNSEC: deps.Config.Server.Features.Cache.AggressiveNSECEnabled(),
-			dns64:          deps.DNS64 != nil,
+			store:             deps.Cache,
+			refresh:           newRefreshCoordinator(deps),
+			preferStale:       deps.Config.Server.Features.Cache.Entries.PreferStale,
+			aggressiveNSEC:    deps.Config.Server.Features.Cache.AggressiveNSECEnabled(),
+			dns64:             deps.DNS64 != nil,
+			trustedRootKeyTag: deps.Resolver.IsTrustedRootKeyTag,
 		},
 	)
 	// DNS64: a post-resolution transform — between CacheLookup and

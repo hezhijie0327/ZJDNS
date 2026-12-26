@@ -321,6 +321,13 @@ func (r *Resolver) TrustedAnchorKeyTags() []uint16 {
 	return r.validator.Crypto.TrustedRootKeyTags()
 }
 
+// IsTrustedRootKeyTag implements the handler.Resolver sentinel check: true
+// when the validator's trust-anchor store (embedded anchors + RFC 5011
+// tracker state) currently holds an active root KSK with this key tag.
+func (r *Resolver) IsTrustedRootKeyTag(tag uint16) bool {
+	return r.validator != nil && r.validator.Crypto != nil && r.validator.Crypto.IsTrustedRootKeyTag(tag)
+}
+
 // Query resolves a DNS question by querying upstream servers.  Recursive
 // resolution is never implicit: it only runs when a `protocol: recursive`
 // upstream is explicitly configured — an empty upstream list resolves to

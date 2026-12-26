@@ -52,7 +52,7 @@ func TestCacheStore_MissEchoAuthoritativeScope(t *testing.T) {
 		},
 	}))
 
-	buildFreshResponse(qctx, qctx.ResolutionResult, store, nil)
+	buildFreshResponse(qctx, qctx.ResolutionResult, store, nil, nil)
 
 	if qctx.ECSOpt == nil || qctx.ECSOpt.ScopePrefix != 24 {
 		t.Fatalf("miss-path echo scope = %v, want the authoritative's 24", qctx.ECSOpt)
@@ -91,7 +91,7 @@ func TestCacheStore_MissEchoSilentScope0(t *testing.T) {
 		},
 	}))
 
-	buildFreshResponse(qctx, qctx.ResolutionResult, store, nil)
+	buildFreshResponse(qctx, qctx.ResolutionResult, store, nil, nil)
 
 	if qctx.ECSOpt == nil || qctx.ECSOpt.ScopePrefix != 0 {
 		t.Fatalf("silent-authoritative echo scope = %v, want 0", qctx.ECSOpt)
@@ -131,7 +131,7 @@ func TestCacheStore_MissEchoNoClientECS(t *testing.T) {
 		},
 	}))
 
-	buildFreshResponse(qctx, qctx.ResolutionResult, store, nil)
+	buildFreshResponse(qctx, qctx.ResolutionResult, store, nil, nil)
 
 	if qctx.ECSOpt != defaultECS {
 		t.Fatal("ECS-less query must keep the injected option untouched (no echo clone)")

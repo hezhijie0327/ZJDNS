@@ -2423,6 +2423,24 @@ Verify: 按 issuer+serial 在证书集合找 signer
 
 **合规验证（2026-11-14）**：raw-packet 探针 14 用例实测 14/14 PASS（BADVERS 扩展 rcode、NOTIMP、QR=1 丢弃、QDCOUNT≠1 FORMERR/丢弃、未知 EDNS option 忽略、UDP size 通告合规）。验证中修复未知 TYPE 转发整体失效（SetQuestion 对未知类型返回 nil 被忽略 → 出站 QDCOUNT=0 被上游丢弃；`dnsutil.SetQuestionAny` 以 RFC3597 问题节修复）。报告：docs/audit/2026-11-round6-audit/13-rfc8906-conformance.md。
 
+## RFC 8509 — DNSSEC Trusted Key Sentinel  `[RFC 8509: Proposed Standard]`  ✅
+
+**根 KSK 信任哨兵**：`root-key-sentinel-is-ta-<tag>` / `root-key-sentinel-not-ta-<tag>` 左标签使任何客户端可探测验证器当前信任的根 KSK——2026-10-11 根轮换（KSK-2017 20326 → KSK-2024 38696）的就绪检测机制。
+
+### 规则（§2）
+
+- 前置条件全部满足才生效：响应验证 Secure、查询无 CD、QTYPE 为 A/AAAA、OPCODE 为 QUERY、左标签精确匹配（tag **严格五位零填充**）
+- 匹配后按表翻转：is-ta+信任 → 原答案；is-ta+不信任 → SERVFAIL（空答案）；not-ta 相反
+- 不满足前置条件的查询 MUST NOT 改动响应
+
+### 我们的实现
+
+- `server/handler/sentinel.go`：`ApplyRootKeySentinel`（§2.2 翻转矩阵）+ `RootKeySentinelLabel`（严格解析）；接线于缓存命中/未命中/合成三个响应构建点——所有验证过的答案必经其一
+- 信任判定：`CryptoValidator.IsTrustedRootKeyTag`（内嵌锚 19036/20326/38696 + RFC 5011 tracker 状态）
+- 回归 `sentinel_test.go`；真测 2026-12-26 递归模式五名模式正确（见 `docs/debug/debug.md` RFC 8509 节）
+
+---
+
 ## draft-westerbaan-dnssec-mldsa-05 — ML-DSA 用于 DNSSEC [Internet-Draft, rev 05, 2026-12-21; IANA 已分配算法号 18] ✅⚠️
 
 **概述**：定义 ML-DSA-44（算法号 18）的 DNSKEY 公钥、RRSIG 签名与 DS（SHA-384 摘要）编码——DNSSEC 的后量子签名套件。

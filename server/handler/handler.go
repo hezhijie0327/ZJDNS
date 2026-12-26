@@ -27,6 +27,10 @@ type Question = resolver.Question
 type Resolver interface {
 	Query(ctx context.Context, question Question, ecs *edns.ECSOption) *resolver.QueryResult
 	UpstreamServers() []*config.UpstreamServer
+	// IsTrustedRootKeyTag reports whether the key tag belongs to an active
+	// root KSK the resolver currently trusts — the RFC 8509 §2.2 sentinel
+	// check (root-key-sentinel-is/not-ta-<tag> labels).
+	IsTrustedRootKeyTag(tag uint16) bool
 }
 
 // LatencyProber is the interface for latency-probing cache entries.

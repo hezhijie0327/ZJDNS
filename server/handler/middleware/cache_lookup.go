@@ -30,6 +30,11 @@ type CacheLookup struct {
 	// a synthesized AAAA-NODATA would bypass the DNS64 middleware's A-based
 	// synthesis (RFC 6147 §5.1.2).
 	dns64 bool
+	// trustedRootKeyTag reports whether a key tag belongs to an active root
+	// KSK the resolver trusts — the RFC 8509 sentinel check on validated
+	// answers.  Wired from the resolver; nil in tests (the sentinel then
+	// never applies).
+	trustedRootKeyTag func(uint16) bool
 }
 
 // Wrap implements Wrapper.
@@ -57,7 +62,7 @@ func (m *CacheLookup) Wrap(next handler.QueryHandler) handler.QueryHandler {
 				m.refresh.startThrottled(qname, qtype, qclass, ecsOpt) {
 				m.refresh.spawnPrefetch("prefetch fresh-hit", qname, qtype, qclass, ecsOpt)
 			}
-			qctx.Res = buildCacheResponse(qctx, entry, false)
+			qctx.Res = buildCacheResponse(qctx, entry, false, m.trustedRootKeyTag)
 			qctx.Result = stats.ResultHit // journal rcode comes from the served response (negative-cache NXDOMAIN → 3)
 			return nil
 		}
@@ -66,7 +71,7 @@ func (m *CacheLookup) Wrap(next handler.QueryHandler) handler.QueryHandler {
 
 		// Can serve stale.
 		if entry.CanServeExpired(config.DefaultStaleMaxAge) {
-			qctx.Res = buildCacheResponse(qctx, entry, true)
+			qctx.Res = buildCacheResponse(qctx, entry, true, m.trustedRootKeyTag)
 
 			// PreferStale: return stale immediately, refresh in background.
 			// The cooldown applies here too: a key whose refreshes fail must
@@ -179,7 +184,7 @@ func (m *CacheLookup) serveSynthesized(ctx context.Context, qctx *handler.QueryC
 	m.store.Set(qctx.Qname, qctx.Qtype, qctx.Qclass, qctx.ECSOpt,
 		answer, authority, nil, validated, rcode)
 	if entry, found, expired := m.store.Get(qctx.Qname, qctx.Qtype, qctx.Qclass, qctx.ECSOpt); found && !expired {
-		qctx.Res = buildCacheResponse(qctx, entry, false)
+		qctx.Res = buildCacheResponse(qctx, entry, false, m.trustedRootKeyTag)
 		qctx.Result = stats.ResultHit
 		return nil
 	} else if found {
@@ -197,7 +202,7 @@ func (m *CacheLookup) serveSynthesized(ctx context.Context, qctx *handler.QueryC
 // CacheLookup and CacheStore.  It is the entry's last reader: the response
 // moves the wire, so the entry shell returns to the pool here — callers must
 // not touch the entry after this call.
-func buildCacheResponse(qctx *handler.QueryContext, entry *cache.Entry, isExpired bool) *dns.Msg {
+func buildCacheResponse(qctx *handler.QueryContext, entry *cache.Entry, isExpired bool, trustedRootKeyTag func(uint16) bool) *dns.Msg {
 	qctx.ResHasDNSSEC = entry.HasDNSSEC
 	msg := handler.BuildPrePackedResponse(qctx.Req, entry, isExpired)
 
@@ -224,6 +229,11 @@ func buildCacheResponse(qctx *handler.QueryContext, entry *cache.Entry, isExpire
 
 	if isExpired {
 		qctx.EDE = &dns.EDE{InfoCode: dns.ExtendedErrorStaleAnswer, ExtraText: ""}
+	}
+	// RFC 8509 §2.2: the entry validated Secure — flip to SERVFAIL when the
+	// leftmost sentinel label's tag check demands it.
+	if trustedRootKeyTag != nil {
+		msg = handler.ApplyRootKeySentinel(msg, qctx.Req, qctx.Qname, qctx.Qtype, qctx.Req.CheckingDisabled, entry.Validated, trustedRootKeyTag)
 	}
 	cache.ReleaseEntry(entry)
 	return msg

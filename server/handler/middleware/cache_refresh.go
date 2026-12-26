@@ -203,7 +203,7 @@ func (c *refreshCoordinator) serveExpiredWithRefresh(qctx *handler.QueryContext,
 			// background goroutine only runs when the refresh outlasts the
 			// serve-expired window — a fast refresh would otherwise leave
 			// the entry permanently stale.
-			qctx.Res = buildFreshResponse(qctx, qr, c.store, c.prober)
+			qctx.Res = buildFreshResponse(qctx, qr, c.store, c.prober, c.resolver.IsTrustedRootKeyTag)
 		} else {
 			// Refresh failed — serve stale response.
 			qctx.Result = stats.ResultStale

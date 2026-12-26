@@ -59,7 +59,7 @@ func (m *CacheStore) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			return err
 		}
 
-		qctx.Res = buildFreshResponse(qctx, qr, m.store, m.prober)
+		qctx.Res = buildFreshResponse(qctx, qr, m.store, m.prober, m.resolver.IsTrustedRootKeyTag)
 		return err
 	})
 }
@@ -73,7 +73,7 @@ func (m *CacheStore) Wrap(next handler.QueryHandler) handler.QueryHandler {
 // the latency probe, DNSSEC-aware record filtering, and the upstream EDE
 // pass-through.  Classifies the query as "miss" (or "error" on the ECS
 // mismatch branch).
-func buildFreshResponse(qctx *handler.QueryContext, qr *resolver.QueryResult, store cache.Store, prober handler.LatencyProber) *dns.Msg {
+func buildFreshResponse(qctx *handler.QueryContext, qr *resolver.QueryResult, store cache.Store, prober handler.LatencyProber, trustedRootKeyTag func(uint16) bool) *dns.Msg {
 	// Publish the result for the journal: the miss path's Resolution
 	// middleware already set this field; the stale-refresh fast path never
 	// runs Resolution, and without this assignment its refresh-completed
@@ -215,6 +215,12 @@ func buildFreshResponse(qctx *handler.QueryContext, qr *resolver.QueryResult, st
 		}
 	}
 
+	// RFC 8509 §2.2: the response validated Secure — flip to SERVFAIL when
+	// the leftmost sentinel label's key-tag check demands it.
+	if trustedRootKeyTag != nil {
+		msg = handler.ApplyRootKeySentinel(msg, qctx.Req, qname, qtype, qctx.Req.CheckingDisabled, validated, trustedRootKeyTag)
+	}
+
 	return msg
 }
 
@@ -254,7 +260,7 @@ func (m *CacheStore) buildError(qctx *handler.QueryContext) *dns.Msg {
 					log.Debugf("CACHE: serving cached result for %s, ttl_remaining=%d", qname, entry.RemainingTTL())
 				}
 				qctx.Result = stats.ResultError
-				return buildCacheResponse(qctx, entry, isExpired)
+				return buildCacheResponse(qctx, entry, isExpired, m.resolver.IsTrustedRootKeyTag)
 			}
 			// Entry cannot serve stale and is dropped — release the pooled
 			// TTL-offset slice and response wire (buildCacheResponse would

@@ -46,6 +46,8 @@ func (c *countingMQResolver) Query(_ context.Context, _ handler.Question, _ *edn
 
 func (c *countingMQResolver) UpstreamServers() []*config.UpstreamServer { return nil }
 
+func (c *countingMQResolver) IsTrustedRootKeyTag(uint16) bool { return false }
+
 func (b *blockingMQResolver) Query(ctx context.Context, _ handler.Question, _ *edns.ECSOption) *resolver.QueryResult {
 	<-ctx.Done()
 	return &resolver.QueryResult{Err: ctx.Err()}
@@ -54,6 +56,8 @@ func (b *blockingMQResolver) Query(ctx context.Context, _ handler.Question, _ *e
 func (b *blockingMQResolver) UpstreamServers() []*config.UpstreamServer {
 	return []*config.UpstreamServer{{Protocol: config.ProtoRecursive}}
 }
+
+func (b *blockingMQResolver) IsTrustedRootKeyTag(uint16) bool { return false }
 
 func (s *slowMQResolver) Query(ctx context.Context, q handler.Question, _ *edns.ECSOption) *resolver.QueryResult {
 	select {
@@ -67,6 +71,8 @@ func (s *slowMQResolver) Query(ctx context.Context, q handler.Question, _ *edns.
 func (s *slowMQResolver) UpstreamServers() []*config.UpstreamServer {
 	return []*config.UpstreamServer{{Protocol: config.ProtoRecursive}}
 }
+
+func (s *slowMQResolver) IsTrustedRootKeyTag(uint16) bool { return false }
 
 func (f *fakeMQResolver) Query(_ context.Context, q handler.Question, _ *edns.ECSOption) *resolver.QueryResult {
 	if r, ok := f.results[q.Qtype]; ok {
@@ -85,6 +91,8 @@ func (f *fakeMQResolver) UpstreamServers() []*config.UpstreamServer {
 	}
 	return out
 }
+
+func (f *fakeMQResolver) IsTrustedRootKeyTag(uint16) bool { return false }
 
 func mqTestStore(t *testing.T) cache.Store {
 	t.Helper()

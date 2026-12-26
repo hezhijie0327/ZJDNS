@@ -42,6 +42,8 @@ func (r *cdFakeResolver) Query(_ context.Context, question handler.Question, _ *
 
 func (r *cdFakeResolver) UpstreamServers() []*config.UpstreamServer { return nil }
 
+func (r *cdFakeResolver) IsTrustedRootKeyTag(uint16) bool { return false }
+
 // resolutionQctx builds the query context Resolution reads: canonical
 // question fields plus the client's DO (ClientRequestedDNSSEC) and CD
 // (Req.CheckingDisabled) bits.

@@ -25,6 +25,8 @@ func (r *algoCaptureResolver) Query(_ context.Context, question handler.Question
 
 func (r *algoCaptureResolver) UpstreamServers() []*config.UpstreamServer { return nil }
 
+func (r *algoCaptureResolver) IsTrustedRootKeyTag(uint16) bool { return false }
+
 // TestEDNSMiddleware_ParsesAlgoSignal verifies the request's RFC 6975
 // DAU/DHU/N3U options land on the query context, and the Resolution
 // middleware rides them onto the Question for the §4.2.2 non-validating

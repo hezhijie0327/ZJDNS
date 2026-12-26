@@ -30,12 +30,16 @@ func (c *cannedResolver) Query(context.Context, handler.Question, *edns.ECSOptio
 
 func (c *cannedResolver) UpstreamServers() []*config.UpstreamServer { return nil }
 
+func (c *cannedResolver) IsTrustedRootKeyTag(uint16) bool { return false }
+
 func (b *blockingResolver) Query(_ context.Context, _ handler.Question, _ *edns.ECSOption) *resolver.QueryResult {
 	<-b.release
 	return &resolver.QueryResult{Cacheable: true}
 }
 
 func (b *blockingResolver) UpstreamServers() []*config.UpstreamServer { return nil }
+
+func (b *blockingResolver) IsTrustedRootKeyTag(uint16) bool { return false }
 
 // TestRefreshCoordinator_StartThrottled_ReleasesGateOnCooldownRefusal locks
 // the gate-release discipline: when the cooldown refuses, the in-flight gate

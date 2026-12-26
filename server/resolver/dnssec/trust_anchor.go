@@ -368,3 +368,19 @@ func (c *CryptoValidator) MatchingRootKeys(dnskeys []*dns.DNSKEY) []*dns.DNSKEY 
 	}
 	return matched
 }
+
+// IsTrustedRootKeyTag reports whether the key tag belongs to an active root
+// KSK the validator currently trusts — the RFC 8509 §2.2 sentinel check.
+// Only sentinel-labeled queries reach this (the label parser gates it), so
+// the per-key KeyTag digest cost never lands on ordinary names.
+func (c *CryptoValidator) IsTrustedRootKeyTag(tag uint16) bool {
+	if c == nil {
+		return false
+	}
+	for _, k := range c.trustedRootKeys() {
+		if k.KeyTag() == tag {
+			return true
+		}
+	}
+	return false
+}

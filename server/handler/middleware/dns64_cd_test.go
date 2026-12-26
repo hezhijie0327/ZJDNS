@@ -39,6 +39,8 @@ func (r *aOnlyResolver) Query(_ context.Context, _ handler.Question, _ *edns.ECS
 
 func (r *aOnlyResolver) UpstreamServers() []*config.UpstreamServer { return nil }
 
+func (r *aOnlyResolver) IsTrustedRootKeyTag(uint16) bool { return false }
+
 // TestDNS64_CDGatesSynthesis pins RFC 6147 §5.5 step 3 (F2): a query with
 // the CD (and DO) bit set MUST NOT receive synthesized AAAA records — the
 // client validates and synthesizes on its own, and synthesized data would
