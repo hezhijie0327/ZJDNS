@@ -71,8 +71,22 @@ func FuzzParseConfigs(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if again := MarshalConfigs(configs); !bytes.Equal(again, b) {
-			t.Fatalf("round trip changed the configs: %d bytes in, %d out", len(b), len(again))
+		// Consumer-visible round trip (idempotence): RFC 9230 §5 makes the
+		// parser DROP entries it cannot use (unsupported version, unusable
+		// HPKE suite) — re-marshalling must not replay them, so byte
+		// identity with the input only holds when every entry survived.
+		// The property that always holds: re-parsing the re-marshal is
+		// stable (a second parse reads exactly what the first produced).
+		again := MarshalConfigs(configs)
+		if !bytes.Equal(again, b) {
+			t.Logf("input carried dropped entries (%d bytes in, %d out) — checking idempotence", len(b), len(again))
+		}
+		reconfigs, err := ParseConfigs(again)
+		if err != nil {
+			t.Fatalf("re-parse of the re-marshal failed: %v", err)
+		}
+		if !bytes.Equal(MarshalConfigs(reconfigs), again) {
+			t.Fatalf("parse∘marshal is not idempotent: %d bytes in, %d out", len(again), len(MarshalConfigs(reconfigs)))
 		}
 	})
 }
