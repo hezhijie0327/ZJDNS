@@ -117,3 +117,22 @@ func TestValidateResponse_ApexNSECProvesDSNODATA(t *testing.T) {
 		t.Fatalf("DS NODATA at a signed apex: status=%d err=%v, want ChainSecure", res.Status, res.Err)
 	}
 }
+
+// TestValidateResponse_InsecureDelegationDSNODATA pins the RFC 6840 §4.1 DS
+// exception on the chain side: a DS query for an insecure delegation is
+// proven by the delegation NSEC AT the qname (NS set, no SOA, no DS),
+// signed by the parent zone.  The walk-side matcher (nsecProvesNODATA)
+// accepts exactly this shape; the chain-side prefilter (bitmapCanDeny)
+// dropped owner==qname delegation records before the matcher saw them, so
+// the denial fell through to the DS lookup and a ChainInsecure verdict
+// where the walk side validates (RFC 4035 §5.2 — an authenticated no-DS
+// NODATA is a secure proof).
+func TestValidateResponse_InsecureDelegationDSNODATA(t *testing.T) {
+	env := newChainTestEnv(t)
+	nsec := env.child.signedNSEC(t, "insecure.child.", "zzz.insecure.child.",
+		dns.TypeNS, dns.TypeRRSIG, dns.TypeNSEC)
+	res := env.cv.ValidateResponse(context.Background(), makeResponse("insecure.child.", dns.TypeDS, dns.RcodeSuccess, nil, nsec), "u1", env.lookup)
+	if res.Status != ChainSecure {
+		t.Fatalf("insecure-delegation DS NODATA: status=%d err=%v, want ChainSecure", res.Status, res.Err)
+	}
+}

@@ -147,7 +147,12 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 		if len(chain.childDS) > 0 {
 			if matchedKey, err := verifyDNSKEYWithDS(crypto, chain.childDS, dnskeyRecords, dnskeyRRSIGs); err == nil && matchedKey != nil {
 				chain.zoneDNSKEYs = dnskeyRecords
-				crypto.CacheZoneKeys(currentDomain, dnskeyRecords, dnskeyRRSIGs)
+				// RFC 4035 §5.3.3 (four-part cap) + the parent-DS tightening
+				// the chain side applies: a key set proven by the delegation
+				// DS lives no longer than that DS's own TTL — after a DS
+				// removal the old keys must stop validating within the DS
+				// lifetime.
+				crypto.CacheZoneKeysWithCap(currentDomain, dnskeyRecords, dnskeyRRSIGs, dnssec.MinDSTTL(chain.childDS))
 				if log.IsDebug() {
 					log.Debugf("SECURITY: verified zone DNSKEY for %s via DS match (key_tag=%d)", currentDomain, matchedKey.KeyTag())
 				}

@@ -263,12 +263,20 @@ func bitmapHasType(bitmap []uint16, qtype uint16) bool {
 // (RFC 6840 §4.1, RFC 4035 §5.2).  The RFC 6840 §4.1 restriction covers only
 // ancestor-delegation NSECs (NS set, SOA clear) — an apex NSEC whose bitmap
 // lacks DS is a fully valid "no DS at this signed zone apex" proof (the
-// authoritative is the DS authority for its own apex, RFC 4035 §5.2).
+// authoritative is the DS authority for its own apex, RFC 4035 §5.2).  The
+// same holds for the insecure-delegation proof: a DS query answered by the
+// delegation NSEC AT the qname (NS set, no SOA, no DS) is authenticated
+// evidence that the delegation carries no DS — the walk-side matcher
+// (nsecProvesNODATA) accepts exactly that shape, so the chain-side
+// prefilter must keep the record for it instead of dropping it.
 func bitmapCanDeny(bitmap []uint16, owner, qname string, qtype uint16) bool {
 	apex := slices.Contains(bitmap, dns.TypeSOA)
 	delegation := slices.Contains(bitmap, dns.TypeNS) && !apex
 	if owner != qname {
 		return !delegation && !slices.Contains(bitmap, dns.TypeDNAME)
+	}
+	if delegation && qtype == dns.TypeDS && !slices.Contains(bitmap, dns.TypeDS) {
+		return true // the authenticated no-DS proof of an insecure delegation
 	}
 	return !delegation
 }

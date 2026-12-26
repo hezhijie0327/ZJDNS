@@ -302,7 +302,9 @@ func (r *Recursive) fetchZoneDNSKEYs(ctx context.Context, nameservers []string, 
 	if len(chain.childDS) > 0 {
 		if matchedKey, err := verifyDNSKEYWithDS(crypto, chain.childDS, dnskeyRecords, dnskeyRRSIGs); err == nil && matchedKey != nil {
 			chain.zoneDNSKEYs = dnskeyRecords
-			crypto.CacheZoneKeys(zone, dnskeyRecords, dnskeyRRSIGs)
+			// Same parent-DS TTL cap as the chain side (RFC 4035 §5.3.3): the
+			// walk's DS-proven key set expires with the delegation DS's TTL.
+			crypto.CacheZoneKeysWithCap(zone, dnskeyRecords, dnskeyRRSIGs, dnssec.MinDSTTL(chain.childDS))
 			if log.IsDebug() {
 				log.Debugf("SECURITY: verified zone DNSKEY for %s via DS match (key_tag=%d)", zone, matchedKey.KeyTag())
 			}

@@ -317,10 +317,14 @@ func (r *Resolver) processUpstreamResponse(execCtx context.Context, queryResult 
 
 		// RFC 9824 §5.1: restore NXDOMAIN from a compact NODATA carrying the
 		// NXNAME signal (under local validation, only when cryptographically
-		// authenticated, mirroring the recursive path).
+		// authenticated, mirroring the recursive path).  Compact NODATA is
+		// NOERROR with an EMPTY answer section — a positive answer with an
+		// authority NSEC bearing the NXNAME bit is not that shape (a broken
+		// authority mixing records), and rewriting it would deny an existing
+		// name and negative-cache the denial.
 		resRcode := uint16(dns.RcodeSuccess)
 		compactRestored := false
-		if dnssec.HasCompactNXNAME(queryResult.Response) && (!r.forwardDNSSECEnabled() || sec.validated) {
+		if len(queryResult.Response.Answer) == 0 && dnssec.HasCompactNXNAME(queryResult.Response) && (!r.forwardDNSSECEnabled() || sec.validated) {
 			if log.IsDebug() {
 				log.Debugf("UPSTREAM: compact NODATA with NXNAME signal for %s via %s — restoring NXDOMAIN", question.Name, server.Address)
 			}

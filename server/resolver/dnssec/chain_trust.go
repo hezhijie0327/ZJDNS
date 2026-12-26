@@ -186,7 +186,7 @@ func (v *chainValidation) childZoneKeys(zone string, ds []*dns.DS, keysInFlight 
 		if err != nil {
 			return nil, err
 		}
-		v.cv.CacheZoneKeysWithCap(zone, keys, res.fetch.sigs, minDSTTL(ds))
+		v.cv.CacheZoneKeysWithCap(zone, keys, res.fetch.sigs, MinDSTTL(ds))
 		return keys, nil
 	}
 	if err := v.budget.spendLookup(); err != nil {
@@ -205,7 +205,7 @@ func (v *chainValidation) childZoneKeys(zone string, ds []*dns.DS, keysInFlight 
 		if err != nil {
 			return nil, err
 		}
-		v.cv.CacheZoneKeysWithCap(zone, keys, sigs, minDSTTL(ds))
+		v.cv.CacheZoneKeysWithCap(zone, keys, sigs, MinDSTTL(ds))
 		return keys, nil
 	})
 	return keys, err
@@ -330,7 +330,10 @@ func extractUsableKeys(rrset []dns.RR) []*dns.DNSKEY {
 	return keys
 }
 
-func minDSTTL(ds []*dns.DS) uint32 {
+// MinDSTTL returns the smallest DS TTL in the set — the parent-DS tightening
+// of the RFC 4035 §5.3.3 zone-key cache cap, shared by the chain and walk
+// cache writers.
+func MinDSTTL(ds []*dns.DS) uint32 {
 	var ttl uint32 = math.MaxUint32
 	for _, d := range ds {
 		if d != nil && d.Hdr.TTL < ttl {

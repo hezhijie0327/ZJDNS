@@ -7,6 +7,7 @@ package resolver
 
 import (
 	"context"
+	"net/netip"
 	"testing"
 	"time"
 	"zjdns/config"
@@ -150,6 +151,41 @@ func TestQueryUpstream_CompactRestoredFlag(t *testing.T) {
 		}
 		if qr.CompactRestored {
 			t.Fatal("plain NODATA must not carry CompactRestored")
+		}
+	})
+
+	t.Run("POSITIVE answer with an NXNAME signal keeps NOERROR (RFC 9824 §5.1 shape gate)", func(t *testing.T) {
+		// §5.1 restoration applies to COMPACT NODATA — NOERROR with an EMPTY
+		// answer section.  A positive answer carrying an authority NSEC with
+		// the NXNAME bit (broken authority mixing records) is not that
+		// shape: rewriting it to NXDOMAIN would deny an existing, signed
+		// name and negative-cache the denial for the SOA TTL.
+		positiveHandler := func(ctx context.Context, msg *dns.Msg) *transport.Result {
+			res := nsReply(msg, dns.RcodeSuccess)
+			res.Response.Answer = append(res.Response.Answer, &dns.A{
+				Hdr:  dns.Header{Name: msg.Question[0].Header().Name, Class: dns.ClassINET, TTL: 300},
+				Addr: netip.MustParseAddr("192.0.2.55"),
+			})
+			res.Response.Ns = append(res.Response.Ns, &dns.NSEC{
+				Hdr:        dns.Header{Name: msg.Question[0].Header().Name, Class: dns.ClassINET, TTL: 300},
+				NextDomain: "example.com.",
+				TypeBitMap: []uint16{dns.TypeRRSIG, dns.TypeNSEC, dns.TypeNXNAME},
+			})
+			return res
+		}
+		r := newTestResolver(&fakeNSClient{handlers: map[string]nsScriptHandler{
+			"10.0.0.1:53": positiveHandler,
+		}})
+		r.ConfigureServers([]config.UpstreamServer{{Address: "10.0.0.1:53", Protocol: config.ProtoUDP}})
+		qr := r.Query(t.Context(), Question{Name: "exists.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil)
+		if qr.Err != nil {
+			t.Fatalf("unexpected error: %v", qr.Err)
+		}
+		if qr.Rcode != dns.RcodeSuccess {
+			t.Fatalf("positive answer with an NXNAME signal: rcode = %s, want untouched NOERROR", dns.RcodeToString[qr.Rcode])
+		}
+		if qr.CompactRestored {
+			t.Fatal("a positive answer must not carry CompactRestored")
 		}
 	})
 

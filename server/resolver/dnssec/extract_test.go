@@ -1,6 +1,9 @@
 package dnssec
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	"zjdns/cache"
@@ -111,5 +114,58 @@ func TestSigValidityCap_OrigTTLZeroCaps(t *testing.T) {
 	got := SigValidityCap([]*dns.RRSIG{{Expiration: future, OrigTTL: 0}})
 	if got != 0 {
 		t.Fatalf("SigValidityCap with OrigTTL=0 = %d, want 0", got)
+	}
+}
+
+// TestCacheZoneKeysWithCap_DSTightening pins the parent-DS cap semantics:
+// a key set whose own TTLs exceed the authenticating DS's TTL is stored
+// with the DS TTL — the RFC 4035 §5.3.3 four-part cap plus this resolver's
+// parent-DS tightening (AGENTS.md contract).  The walk-side DS branch and
+// the chain side must both use the capped writer; the source contract is
+// pinned by TestWalkDSBranchCapsZoneKeyCacheWithDSTTL.
+func TestCacheZoneKeysWithCap_DSTightening(t *testing.T) {
+	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	t.Cleanup(func() { _ = store.Close() })
+	c := NewCryptoValidator(store)
+
+	zone := "cap.example."
+	key, priv := genTestKey(zone, 257)
+	sig := signRRset([]dns.RR{key}, zone, priv, key.KeyTag(), key.Algorithm)
+	c.CacheZoneKeysWithCap(zone, []*dns.DNSKEY{key}, []*dns.RRSIG{sig}, 60)
+	// The cap applies to the STORED copy (TYPE65534 entry) — the in-memory
+	// memo keeps the originals for verification; expiry of the cached entry
+	// is what ends trust in the old keys after a DS removal.
+	entry, found, expired := store.Get(zone, cacheTypeZoneKeys, dns.ClassINET, nil)
+	if !found || expired {
+		t.Fatalf("internal key memo missing: found=%t expired=%t", found, expired)
+	}
+	defer entry.ReleaseOffsets()
+	if err := entry.Unpack(); err != nil {
+		t.Fatalf("unpack DNSKEY entry: %v", err)
+	}
+	cached := FindDNSKEYs(entry.Answer)
+	if len(cached) != 1 {
+		t.Fatalf("cached entry carries %d keys, want 1", len(cached))
+	}
+	if got := cached[0].Header().TTL; got != 60 {
+		t.Fatalf("stored TTL = %d, want capped at the DS TTL (60)", got)
+	}
+}
+
+// TestWalkDSBranchCapsZoneKeyCacheWithDSTTL pins the walk-side call shape:
+// the two DS-proven cache writers (dnssec_chain.go's ensureZoneDNSKEYs
+// branch and dnssec_trust.go's fetchZoneDNSKEYs branch) must use the capped
+// writer with the child DS's TTL — the uncapped CacheZoneKeys was the
+// pre-audit drift where a removed DS left the old keys validating past the
+// DS lifetime on the walk side while the chain side expired them.
+func TestWalkDSBranchCapsZoneKeyCacheWithDSTTL(t *testing.T) {
+	for _, f := range []string{"dnssec_chain.go", "dnssec_trust.go"} {
+		src, err := os.ReadFile(filepath.Join("..", f)) //nolint:gosec // G304: the file list is a fixed test-local literal
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(src), "CacheZoneKeysWithCap(") || !strings.Contains(string(src), "MinDSTTL(chain.childDS)") {
+			t.Fatalf("%s: the DS-proven zone-key cache writer lost the parent-DS TTL cap (want CacheZoneKeysWithCap(..., MinDSTTL(chain.childDS)))", f)
+		}
 	}
 }
