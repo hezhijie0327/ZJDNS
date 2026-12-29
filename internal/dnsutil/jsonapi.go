@@ -56,8 +56,9 @@ const jsonAPIMaxResponse = 2 * dns.MaxMsgSize
 
 // ExecuteJSONAPIRequest builds the Cloudflare-style GET (Accept:
 // application/dns-json, on whatever path the upstream URL carries),
-// enforces the HTTP envelope (200 + the JSON media type), and decodes the
-// document into the response message.  The method parameter lets the
+// enforces the HTTP envelope (200, plus a JSON media type when the header
+// is present), and decodes the document into the response message.  The
+// method parameter lets the
 // HTTP/3 line ride 0-RTT (http3.MethodGet0RTT) while the h2/h1.1 and TLCP
 // lines pass http.MethodGet; mediaType is the API's media type
 // (config.MimeTypeDNSJSON — dnsutil cannot import config, which already
@@ -180,13 +181,29 @@ func (d *jsonAPIDoc) message(req *dns.Msg) (*dns.Msg, error) {
 			// Cloudflare renders names without the trailing dot; the
 			// response question must be the FQDN the boundary check
 			// compares against the query.
-			if rr := questionRR(dnsutil.Fqdn(q.Name), q.Type); rr != nil {
+			// Cloudflare's echo is presentation text: decode the RFC 1035
+			// escapes like the record path does (the fork's names carry raw
+			// octets, and the boundary check compares raw against raw).
+			if rr := questionRR(unescapeName(dnsutil.Fqdn(q.Name)), q.Type); rr != nil {
 				resp.Question = append(resp.Question, rr)
 			}
 		}
 	}
 	if len(resp.Question) == 0 && len(req.Question) > 0 {
-		resp.Question = req.Question
+		// Rebuild — a slice copy would still alias the caller's question
+		// RRs, and a downstream mutation of the response would rewrite the
+		// caller's query message.
+		resp.Question = make([]dns.RR, 0, len(req.Question))
+		for _, rr := range req.Question {
+			if rr == nil {
+				continue
+			}
+			h := rr.Header()
+			if q := questionRR(h.Name, dns.RRToType(rr)); q != nil {
+				q.Header().Class = h.Class
+				resp.Question = append(resp.Question, q)
+			}
+		}
 	}
 	var err error
 	if resp.Answer, err = jsonAPIRecords(d.Answer); err != nil {
