@@ -25,13 +25,18 @@ func generateExampleConfig() (string, error) {
 	// TCP 853 (DoT+DoT/TLCP), UDP 443 (DoH3), UDP 853 (DoQ+DTLS+DTLCP).
 	// Each entry is one listener; the ODoH rider mounts on the two other
 	// HTTP-family listeners (the TLS family is served by the standalone
-	// odoh entry below — one TLS-family site), and the dnscrypt entry
-	// enables the Anonymized relay with its policy.  The odoh mount below
-	// carries EVERY ODoH tunable; paths{} and relay{} are the two policy
-	// groups.
+	// odoh entry below — one TLS-family site), the json rider mounts the
+	// JSON API (Google /resolve schema) on the DoH listener, and the
+	// dnscrypt entry enables the Anonymized relay with its policy.  The
+	// odoh mount below carries EVERY ODoH tunable; paths{} and relay{}
+	// are the two policy groups.
 	cfg.Server.Listeners = append(cfg.Server.Listeners,
 		config.ListenerConfig{
 			Proto: config.ProtoHTTPS, Port: config.DefaultHTTPSPort, Path: config.DefaultQueryPath,
+			// The DNS-over-HTTPS JSON API: GET {path}?name=…&type=… in,
+			// Google's /resolve document out; the Cloudflare form (the DoH
+			// path with Accept: application/dns-json) is served alongside.
+			Riders: []config.RiderMount{{Name: config.RiderJSON, Path: config.DefaultJSONPath}},
 		},
 		config.ListenerConfig{Proto: config.ProtoTLS, Port: config.DefaultTLSPort},
 		config.ListenerConfig{Proto: config.ProtoQUIC, Port: config.DefaultQUICPort},
@@ -68,6 +73,10 @@ func generateExampleConfig() (string, error) {
 			},
 		},
 		config.ListenerConfig{Proto: config.ProtoDTLS, Port: config.DefaultDTLSPort},
+		// Standalone JSON API site (dedicated port): the API without an
+		// https listener to ride — here at the Google default path, so the
+		// only tunable is the port.  It may serve beside the rider above.
+		config.ListenerConfig{Proto: config.ProtoJSON, Port: "10446", Path: config.DefaultJSONPath},
 		config.ListenerConfig{Proto: config.ProtoTLCP, Port: config.DefaultTLCPPort},
 		config.ListenerConfig{
 			Proto: config.ProtoHTTPTLCP, Port: config.DefaultHTTPTLCPPort, Path: config.DefaultQueryPath,

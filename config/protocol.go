@@ -16,8 +16,9 @@ import (
 //
 // A protocol may appear as a listener (server.listeners[].proto), as an
 // upstream transport (upstreams[].proto), or both — dnscrypt-tcp and the
-// odoh riders are transport-only, recursive is transport-only, odoh is both
-// (standalone listener or rider on an HTTP-family listener).
+// odoh3/odoh-tlcp client hops are transport-only, recursive is
+// transport-only, odoh and json are both (standalone listener or rider on
+// an HTTP-family listener).
 type ProtocolDescriptor struct {
 	// Name is the protocol string used in config and stamps.
 	Name string
@@ -108,7 +109,7 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 		// (Anchor of the TCP 443 demux group: the other members list only
 		// HTTPS — without a configured DoH listener no 443 group exists.)
 		DDRAlpn:       []string{"h2"},
-		AcceptsRiders: []string{"odoh"},
+		AcceptsRiders: []string{"odoh", "json"},
 		Owner:         "tls",
 	},
 	ProtoHTTP3: {
@@ -118,7 +119,7 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 		Shares:        map[string][]string{SocketUDP: {ProtoDTLS, ProtoDTLCP, ProtoDNSCrypt}},
 		Incompatible:  []string{ProtoQUIC},
 		DDRAlpn:       []string{"h3"},
-		AcceptsRiders: []string{"odoh"},
+		AcceptsRiders: []string{"odoh", "json"},
 		Owner:         "tls",
 	},
 	ProtoDTLS: {
@@ -149,7 +150,7 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 		IsListener: true, IsTransport: true, DefaultPort: DefaultHTTPTLCPPort,
 		NextProtos:    NextProtoHTTPTLCP,
 		Shares:        map[string][]string{SocketTCP: {ProtoHTTPS}},
-		AcceptsRiders: []string{"odoh"},
+		AcceptsRiders: []string{"odoh", "json"},
 		Owner:         "tlcp",
 	},
 	ProtoDTLCP: {
@@ -187,6 +188,18 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 		// port-equality ride).
 		Name: ProtoODoH, Sockets: []string{SocketTCP}, Secure: true, CertID: "tls",
 		IsListener: true, IsTransport: true, DefaultPort: DefaultHTTPSPort,
+		NextProtos: NextProtoDOH,
+		Owner:      "tls",
+	},
+	ProtoJSON: {
+		// The JSON API's standalone TLS listener: a dedicated port serving
+		// the API without an https listener to ride (the usual form is the
+		// `json` rider on an HTTP-family listener).  No demux partners — a
+		// standalone entry conflicts with any other listener on its port —
+		// and no DDR ALPN: RFC 9462 advertises RFC 8484 templates, not the
+		// JSON API.  Not an upstream transport.
+		Name: ProtoJSON, Sockets: []string{SocketTCP}, Secure: true, CertID: "tls",
+		IsListener: true, DefaultPort: DefaultHTTPSPort,
 		NextProtos: NextProtoDOH,
 		Owner:      "tls",
 	},

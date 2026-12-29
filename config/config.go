@@ -52,7 +52,8 @@ type ListenerConfig struct {
 	// protocol).
 	Port string `json:"port,omitzero"`
 	// Path is the HTTP query path for HTTP-family listeners (DoH, DoH3,
-	// HTTP-over-TLCP, standalone ODoH; default /dns-query).
+	// HTTP-over-TLCP, standalone ODoH; default /dns-query) and the API
+	// path of the standalone JSON API listener (default /resolve).
 	Path string `json:"path,omitzero"`
 	// Riders mounts rider services onto the listener (HTTP families only —
 	// see ProtocolDescriptor.AcceptsRiders).  Each mount carries its own
@@ -70,11 +71,15 @@ type ListenerConfig struct {
 }
 
 // RiderMount mounts one rider service on a listener.  Name selects the
-// rider ("odoh" and "anonymized" today); the settings blocks are
-// rider-specific and validated per name.
+// rider ("odoh", "anonymized" and "json" today); the settings blocks are
+// rider-specific, flattened policy structs validated per name.
 type RiderMount struct {
 	// Name is the rider key (ProtocolDescriptor.AcceptsRiders vocabulary).
 	Name string `json:"name"`
+
+	// JSONPolicy carries the json rider's serving settings (its API path)
+	// for this mount.
+	JSONPolicy `json:",omitzero"`
 
 	// ODoHPolicy carries the odoh rider's serving settings (mode + the
 	// three endpoint paths) for this mount.

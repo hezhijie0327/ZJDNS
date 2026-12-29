@@ -102,6 +102,7 @@ func TestFormatLines_SumToTotal(t *testing.T) {
 	protocols := []string{
 		"udp", "tcp", "tls", "quic", "https", "http3", "dtls",
 		"dnscrypt", "dnscrypt-tcp", "tlcp", "http-tlcp", "dtlcp", "odoh", "odoh3", "odoh-tlcp",
+		"json", "json3", "json-tlcp",
 		"mystery-proto",
 	}
 	for i, c := range classes {

@@ -139,7 +139,13 @@
       {
         "path": "/dns-query",
         "port": "443",
-        "proto": "https"
+        "proto": "https",
+        "riders": [
+          {
+            "name": "json",
+            "path": "/resolve"
+          }
+        ]
       },
       {
         "port": "853",
@@ -185,6 +191,11 @@
       {
         "port": "853",
         "proto": "dtls"
+      },
+      {
+        "path": "/resolve",
+        "port": "10446",
+        "proto": "json"
       },
       {
         "port": "853",

@@ -33,6 +33,7 @@ import (
 	zdnsutil "zjdns/internal/dnsutil"
 
 	serverdnscrypt "zjdns/server/protocol/dnscrypt"
+	jsonapisvc "zjdns/server/protocol/jsonapi"
 	serverplain "zjdns/server/protocol/plain"
 	servertlcp "zjdns/server/protocol/tlcp"
 )
@@ -67,8 +68,16 @@ type Server struct {
 	// families) and the HTTP-over-TLCP server (TLCP family middleware).
 	// odohStandalone is the TLS family's first-class listener for when it
 	// does not ride a DoH listener.
-	odoh            *odohsvc.Service
-	odohStandalone  *odohsvc.Standalone
+	odoh           *odohsvc.Service
+	odohStandalone *odohsvc.Standalone
+	// jsonapi is the DNS-over-HTTPS JSON API service (the `json` rider and
+	// the standalone `json` listener) — built once from the listeners
+	// table and registered in the rider registry; its middlewares ride the
+	// DoH, DoH3 and HTTP-over-TLCP handlers.  A family without the rider
+	// reports disabled.  jsonStandalone is the dedicated TLS listener
+	// (tls.StandaloneHTTPS) when a standalone entry is configured.
+	jsonapi         *jsonapisvc.Service
+	jsonStandalone  *tls.StandaloneHTTPS
 	dnscryptServer  *serverdnscrypt.Server
 	plain           *serverplain.Server
 	sharedManager   *shared.Mux

@@ -165,8 +165,21 @@ const (
 
 	RiderODoH       = "odoh"       // rider name: the ODoH family mounts
 	RiderAnonymized = "anonymized" // rider name: the Anonymized DNSCrypt relay role
+	RiderJSON       = "json"       // rider name: the DNS-over-HTTPS JSON API mounts (Google /resolve schema)
 	ProtoODoHTLCP   = "odoh-tlcp"  // ODoH over TLCP: the client hops ride the GB/T 38636 record layer
 	ProtoODoH3      = "odoh3"      // ODoH over HTTP/3: the client hops ride QUIC (named after http3)
+
+	// JSON API vocabulary: `json` names the rider on an HTTP-family listener
+	// AND its standalone TLS listener (the odoh precedent — one word, both
+	// forms); json3 / json-tlcp name only the DoH3 / HTTP-over-TLCP rider
+	// mounts, which have no standalone form.  All three are the journal
+	// labels the service puts on edns.RequestMeta.Protocol — each its own
+	// stats bucket beside the wire protocol's.  Only `json` has a
+	// descriptor entry; the JSON API is a format the HTTP family carries,
+	// never an upstream transport of its own.
+	ProtoJSON     = "json"      // the json rider on the https listener, or the standalone json listener
+	ProtoJSON3    = "json3"     // the json rider on the http3 listener
+	ProtoJSONTLCP = "json-tlcp" // the json rider on the http-tlcp listener
 
 	ProtoSOCKS5 = "socks5" // SOCKS5 proxy URL scheme (RFC 1928)
 )
@@ -218,6 +231,22 @@ const (
 	ODoHModeTarget = "target"
 	ODoHModeRelay  = "relay"
 	ODoHModeDual   = "dual"
+)
+
+// =============================================================================
+// DNS-over-HTTPS JSON API (the `json` rider) — endpoint path and media type.
+// =============================================================================
+
+const (
+	// DefaultJSONPath is the JSON API's query path on its listener — Google
+	// Public DNS's /resolve convention.  The Cloudflare convention (the DoH
+	// path itself, selected by Accept: application/dns-json) is served
+	// alongside, so both client forms work on every HTTP family.
+	DefaultJSONPath = "/resolve"
+	// MimeTypeDNSJSON is the JSON API's response media type — Cloudflare's
+	// Accept value.  The format has no RFC and no IANA registration; the
+	// name is the one both public resolvers document.
+	MimeTypeDNSJSON = "application/dns-json"
 )
 
 // DefaultODoHConfigTTL bounds how long the upstream client caches a target's

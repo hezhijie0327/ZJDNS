@@ -1,6 +1,6 @@
 # ZJDNS
 
-[![Version](https://img.shields.io/badge/Version-8.2.13-informational)](https://github.com/hezhijie0327/ZJDNS/releases)
+[![Version](https://img.shields.io/badge/Version-8.3.0-informational)](https://github.com/hezhijie0327/ZJDNS/releases)
 [![License](https://img.shields.io/badge/License-Apache%202.0--Commons%20Clause-blue)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go)](https://go.dev/)
 
@@ -40,7 +40,8 @@
 | DTLCP | 853 | UDP + SM2/SM3/SM4 | [GM/T 0128-2023](docs/rfc/gm-t-0128-2023.md) |
 
 - **端口共享**：同一端口多协议复用（如 TCP 443 = DoH + DoH-TLCP + DNSCrypt，UDP 853 = DoQ + DTLS + DTLCP），全部端口可配；合法共享组合静态判定，非法组合在配置校验时拒绝
-- **rider 挂载**：ODoH 与匿名 DNSCrypt relay 以 `riders[]` 显式挂载到宿主监听（`https` / `http3` / `http-tlcp` / `dnscrypt`），各站点独立控制启停与策略
+- **rider 挂载**：ODoH、DoH JSON API 与匿名 DNSCrypt relay 以 `riders[]` 显式挂载到宿主监听（`https` / `http3` / `http-tlcp` / `dnscrypt`），各站点独立控制启停与策略；ODoH 与 JSON API 另可作独立监听（`{ "proto": "odoh" }` / `{ "proto": "json" }`）。统计分角色入桶（`zjdns.stats`）：ODoH target `odoh`/`odoh3`/`odoh-tlcp` 与 relay `odoh-relay`/`odoh3-relay`/`odoh-tlcp-relay`、匿名 DNSCrypt relay `dnscrypt-relay`/`dnscrypt-tcp-relay`、JSON API `json`/`json3`/`json-tlcp`
+- **DoH JSON API**：Google `/resolve` 同构的 JSON 查询接口——`GET {path}?name=…&type=…` 返回 `Status`/`Question`/`Answer`… 文档（`type` 一律数字）；走 Cloudflare 风格：无论 `/resolve` 还是 `/dns-query` 都必须带 `Accept: application/dns-json`；参数 `name` / `type`（数字或助记符）/ `cd` / `do` / `edns_client_subnet` / `ct`，默认路径 `/resolve`，浏览器 `fetch` 可直接读（CORS `*`）
 - **TLS 特性**：TLS 1.3（[RFC 8446](docs/rfc/rfc8446.txt)）+ 国密 SM 套件（[RFC 8998](docs/rfc/rfc8998.txt)，标准客户端不受影响）；证书压缩 zlib/brotli/zstd（[RFC 8879](docs/rfc/rfc8879.txt)）；会话复用 / Ticket（[RFC 5077](docs/rfc/rfc5077.txt)）；KTLS 内核卸载（非 Linux 静默回退）；上游 ClientHello 指纹（`upstreams[].tls_fingerprint`，默认全能力集，可按上游选 Firefox / Chrome / Edge / Safari 浏览器指纹或 Go 标准库指纹；仅 eTLS 线路有效——tls / https / odoh，QUIC/HTTP3 走标准库握手，配置到其它协议会在校验期报错）；服务端 ServerHello 扩展顺序逐握手随机，握手日志记录对端 JA3
 - **TCP 管线化**（[RFC 7766](docs/rfc/rfc7766.txt)）：连接复用 + 管线化连接池；**TCP Keepalive**（[RFC 7828](docs/rfc/rfc7828.txt)）服务端协商 + 客户端空闲管理
 
@@ -122,8 +123,12 @@ go test -bench=. -short -benchmem ./...
 
 ```json
 { "proto": "https", "port": "443", "path": "/dns-query",
-  "riders": [ { "name": "odoh", "mode": "dual" } ] }
+  "riders": [ { "name": "odoh", "mode": "dual" },
+               { "name": "json", "path": "/resolve" } ] }
+{ "proto": "json", "port": "8443" }
 ```
+
+`json` 即 DoH JSON API：挂在 `https` / `http3` / `http-tlcp` 监听上（`path` 默认 `/resolve`），或以独立条目 `{ "proto": "json" }` 单开端口（此时 `path` 即 API 路径）。两种路径都按 Cloudflare 风格：必须声明 `Accept: application/dns-json`（不带则透传给 DoH handler）。`curl -k -H 'accept: application/dns-json' 'https://127.0.0.1:443/resolve?name=example.com&type=A'`；`curl -k -H 'accept: application/dns-json' 'https://127.0.0.1:443/dns-query?name=example.com&type=AAAA'`。
 
 ODoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）与匿名 DNSCrypt（`dnscrypt` listener 上的 `anonymized` rider，`mode: dual` 与解析并存 / `mode: relay` 纯 relay）共用同一 `relay{}` 目的策略，allow/deny 双列表与 ACL 同词同义：`ports: {allow, deny}`（端口或 `"1000-2000"` 范围）与 `addresses: {allow, deny}`（CIDR/IP）。**allow 恒优先**；两表均未命中时保持 fail-closed 默认（公网单播 + 仅 443）。语义细节见 [AGENTS.md](AGENTS.md)。
 
@@ -161,11 +166,12 @@ ODoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）�
       { "proto": "tls", "port": "853" },
       { "proto": "quic", "port": "853" },
       { "proto": "https", "port": "443", "path": "/dns-query",
-        "riders": [ { "name": "odoh", "mode": "dual" } ] },
+        "riders": [ { "name": "odoh", "mode": "dual" }, { "name": "json" } ] },
       { "proto": "http3", "port": "443", "path": "/dns-query",
         "riders": [ { "name": "odoh", "mode": "dual" } ] },
       { "proto": "http-tlcp", "port": "443", "path": "/dns-query",
         "riders": [ { "name": "odoh", "mode": "dual" } ] },
+      { "proto": "json", "port": "10446" },
       { "proto": "dtls", "port": "853" },
       { "proto": "tlcp", "port": "853" },
       { "proto": "dtlcp", "port": "853" },

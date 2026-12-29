@@ -34,6 +34,9 @@ func TestCountersEveryDimension(t *testing.T) {
 		{Qname: "p.com.", Result: ResultHit, Protocol: "odoh", Rcode: 0, Elapsed: 16 * time.Millisecond},
 		{Qname: "q.com.", Result: ResultHit, Protocol: "odoh3", Rcode: 0, Elapsed: 17 * time.Millisecond},
 		{Qname: "r.com.", Result: ResultHit, Protocol: "odoh-tlcp", Rcode: 0, Elapsed: 18 * time.Millisecond},
+		{Qname: "s.com.", Result: ResultHit, Protocol: "json", Rcode: 0, Elapsed: 19 * time.Millisecond},
+		{Qname: "t.com.", Result: ResultHit, Protocol: "json3", Rcode: 0, Elapsed: 20 * time.Millisecond},
+		{Qname: "u.com.", Result: ResultHit, Protocol: "json-tlcp", Rcode: 0, Elapsed: 21 * time.Millisecond},
 	}
 	for _, r := range recs {
 		m.Record(r)
@@ -43,10 +46,10 @@ func TestCountersEveryDimension(t *testing.T) {
 	if s.Entries != 42 {
 		t.Fatalf("Entries = %d, want 42", s.Entries)
 	}
-	if s.Total != 18 {
-		t.Fatalf("Total = %d, want 18", s.Total)
+	if s.Total != 21 {
+		t.Fatalf("Total = %d, want 21", s.Total)
 	}
-	if s.Hits != 8 || s.Misses != 2 || s.Stales != 1 || s.Zones != 1 ||
+	if s.Hits != 11 || s.Misses != 2 || s.Stales != 1 || s.Zones != 1 ||
 		s.Errors != 1 || s.Blocked != 1 || s.Badcookie != 1 ||
 		s.Special != 1 || s.Rejected != 1 || s.ACL != 1 {
 		t.Fatalf("result counters wrong: %+v", s)
@@ -54,10 +57,11 @@ func TestCountersEveryDimension(t *testing.T) {
 	if s.UDP != 4 || s.TCP != 1 || s.TLS != 1 || s.QUIC != 1 || s.HTTPS != 1 ||
 		s.HTTP3 != 1 || s.DTLS != 1 || s.DNSCrypt != 1 || s.DNSCryptTCP != 1 ||
 		s.TLCP != 1 || s.HTTPTLCP != 1 || s.DTLCP != 1 ||
-		s.ODoH != 1 || s.ODoH3 != 1 || s.ODoHTLCP != 1 {
+		s.ODoH != 1 || s.ODoH3 != 1 || s.ODoHTLCP != 1 ||
+		s.JSON != 1 || s.JSON3 != 1 || s.JSONTLCP != 1 {
 		t.Fatalf("protocol counters wrong: %+v", s)
 	}
-	if s.Noerror != 8 || s.Formerr != 2 || s.Servfail != 1 || s.NXDomain != 3 ||
+	if s.Noerror != 11 || s.Formerr != 2 || s.Servfail != 1 || s.NXDomain != 3 ||
 		s.Notimp != 1 || s.Refused != 2 || s.Other != 1 {
 		t.Fatalf("rcode counters wrong: %+v", s)
 	}
@@ -67,8 +71,8 @@ func TestCountersEveryDimension(t *testing.T) {
 	if s.Poisoned != 1 {
 		t.Fatalf("Poisoned = %d, want 1", s.Poisoned)
 	}
-	if s.TotalElapsedUS != int64((1+2+3+4+5+6+7+8+9+10+11+12+13+14+15+16+17+18)*1000) {
-		t.Fatalf("TotalElapsedUS = %d, want %d", s.TotalElapsedUS, 171000)
+	if s.TotalElapsedUS != int64((1+2+3+4+5+6+7+8+9+10+11+12+13+14+15+16+17+18+19+20+21)*1000) {
+		t.Fatalf("TotalElapsedUS = %d, want %d", s.TotalElapsedUS, 231000)
 	}
 }
 
@@ -154,10 +158,13 @@ func TestProtocolBucketsCoverInboundLabels(t *testing.T) {
 		}
 	}
 	// Transport-side labels that still arrive on RequestMeta.Protocol: the
-	// dnscrypt shared-port TCP demux and the ODoH riders.
+	// dnscrypt shared-port TCP demux, the ODoH riders and the JSON API rider.
 	labels[config.ProtoDNSCryptTCP] = true
 	labels[config.ProtoODoH3] = true
 	labels[config.ProtoODoHTLCP] = true
+	labels[config.ProtoJSON] = true
+	labels[config.ProtoJSON3] = true
+	labels[config.ProtoJSONTLCP] = true
 	for label := range labels {
 		if protocolIndex(label) == idxProtoOther {
 			t.Errorf("protocol label %q falls into Other — its traffic is counted but invisible", label)

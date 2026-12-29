@@ -1,0 +1,127 @@
+package config
+
+import (
+	"slices"
+	"testing"
+)
+
+// TestJSONRiderLegality pins which listeners accept the json rider (every
+// HTTP family) and which must not.
+func TestJSONRiderLegality(t *testing.T) {
+	for _, name := range []string{ProtoHTTPS, ProtoHTTP3, ProtoHTTPTLCP} {
+		p, ok := Protocol(name)
+		if !ok {
+			t.Fatalf("no descriptor for %s", name)
+		}
+		if !slices.Contains(p.AcceptsRiders, RiderJSON) {
+			t.Errorf("%s: AcceptsRiders = %v, want json", name, p.AcceptsRiders)
+		}
+	}
+	for _, name := range []string{ProtoUDP, ProtoTCP, ProtoTLS, ProtoQUIC, ProtoDNSCrypt, ProtoTLCP, ProtoODoH} {
+		p, _ := Protocol(name)
+		if slices.Contains(p.AcceptsRiders, RiderJSON) {
+			t.Errorf("%s: must not accept the json rider", name)
+		}
+	}
+}
+
+// TestJSONPath pins the rider path derivation: the default, the leading-slash
+// normalization, and an explicit path untouched.
+func TestJSONPath(t *testing.T) {
+	for _, tc := range []struct{ path, want string }{
+		{"", DefaultJSONPath},
+		{"resolve", "/resolve"},
+		{"/json", "/json"},
+	} {
+		if got := (&RiderMount{Name: RiderJSON, Path: tc.path}).JSONPath(); got != tc.want {
+			t.Errorf("JSONPath(%q) = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+}
+
+// TestValidateJSONRiderMounts pins the json rider's path-space rules: the
+// API path is matched ahead of the DoH handler, so it must differ from the
+// ridden listener's path and from the odoh rider's three paths on the same
+// listener; a setting that belongs to another rider is rejected instead of
+// ignored.
+func TestValidateJSONRiderMounts(t *testing.T) {
+	base := func() *ServerConfig {
+		cfg := NewDefaultServerConfig()
+		cfg.Server.Certificate.Domain = "test.example.com"
+		cfg.Server.Certificate.TLS = TLSCertificate{SelfSigned: true}
+		cfg.Server.Listeners = append(cfg.Server.Listeners,
+			ListenerConfig{Proto: ProtoHTTPS, Port: "443", Path: DefaultQueryPath})
+		return cfg
+	}
+	tests := []struct {
+		name   string
+		mutate func(cfg *ServerConfig)
+		wantOK bool
+	}{
+		{"default path", func(cfg *ServerConfig) {
+			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderJSON}}
+		}, true},
+		{"explicit path", func(cfg *ServerConfig) {
+			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderJSON, Path: "/json"}}
+		}, true},
+		{"path shadows the ridden path", func(cfg *ServerConfig) {
+			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderJSON, Path: DefaultQueryPath}}
+		}, false},
+		{"path shadows the ridden path without the slash", func(cfg *ServerConfig) {
+			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderJSON, Path: "dns-query"}}
+		}, false},
+		{"default path shadows a /resolve listener path", func(cfg *ServerConfig) {
+			cfg.Listener(ProtoHTTPS).Path = DefaultJSONPath
+			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderJSON}}
+		}, false},
+		{"collides with the odoh relay path", func(cfg *ServerConfig) {
+			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderODoH}, {Name: RiderJSON, Path: DefaultODoHRelayPath}}
+		}, false},
+		{"collides with the odoh configs path", func(cfg *ServerConfig) {
+			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderODoH}, {Name: RiderJSON, Path: DefaultODoHConfigsPath}}
+		}, false},
+		{"collides with the odoh target path", func(cfg *ServerConfig) {
+			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{
+				{Name: RiderODoH, Paths: &ODoHPaths{TargetPath: "/odoh"}},
+				{Name: RiderJSON, Path: "/odoh"},
+			}
+		}, false},
+		{"beside the odoh rider", func(cfg *ServerConfig) {
+			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderODoH}, {Name: RiderJSON}}
+		}, true},
+		{"on a non-HTTP listener", func(cfg *ServerConfig) {
+			cfg.Listener(ProtoUDP).Riders = []RiderMount{{Name: RiderJSON}}
+		}, false},
+		{"on the standalone odoh listener", func(cfg *ServerConfig) {
+			cfg.Server.Listeners = append(cfg.Server.Listeners,
+				ListenerConfig{Proto: ProtoODoH, Port: "8443", Riders: []RiderMount{{Name: RiderJSON}}})
+		}, false},
+		{"json rider with odoh settings", func(cfg *ServerConfig) {
+			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderJSON, Mode: ODoHModeDual}}
+		}, false},
+		{"odoh rider with a path", func(cfg *ServerConfig) {
+			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderODoH, Path: "/resolve"}}
+		}, false},
+		{"standalone json listener", func(cfg *ServerConfig) {
+			cfg.Server.Listeners = append(cfg.Server.Listeners, ListenerConfig{Proto: ProtoJSON, Port: "8443"})
+		}, true},
+		{"standalone json listener beside the rider", func(cfg *ServerConfig) {
+			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderJSON}}
+			cfg.Server.Listeners = append(cfg.Server.Listeners, ListenerConfig{Proto: ProtoJSON, Port: "8443", Path: "/api"})
+		}, true},
+		{"standalone json listener on an occupied port conflicts", func(cfg *ServerConfig) {
+			cfg.Server.Listeners = append(cfg.Server.Listeners, ListenerConfig{Proto: ProtoJSON, Port: "443"})
+		}, false},
+	}
+	for _, tc := range tests {
+		cfg := base()
+		tc.mutate(cfg)
+		err := validatePorts(cfg)
+		if err == nil {
+			err = validateListeners(cfg)
+		}
+		if tc.wantOK != (err == nil) {
+			t.Errorf("%s: validate = %v, want valid=%t", tc.name, err, tc.wantOK)
+		}
+	}
+}

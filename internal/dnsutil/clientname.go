@@ -51,6 +51,25 @@ func ClientNameFromSNI(sni, domain string) string {
 	return ParseClientName(sni[:sep])
 }
 
+// NormalizeHTTPPath applies an HTTP endpoint path's default and its leading
+// slash — the one form every endpoint path takes before it is matched
+// (ClientNameFromPath) or compared (config validation, the rider wiring).
+// The default is the caller's: config.DefaultQueryPath for the DoH listeners,
+// a rider's own default for its endpoints.  No path and no default is no
+// endpoint (""), never the root.
+func NormalizeHTTPPath(p, def string) string {
+	if p == "" {
+		p = def
+	}
+	if p == "" {
+		return ""
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return p
+}
+
 // ClientNameFromPath matches a DoH request path against the configured
 // endpoint.  Three outcomes:
 //

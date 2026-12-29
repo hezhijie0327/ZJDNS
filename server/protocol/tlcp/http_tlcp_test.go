@@ -13,6 +13,7 @@ import (
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnshttp"
 	"codeberg.org/miekg/dns/dnsutil"
+	"gitee.com/Trisia/gotlcp/tlcp"
 )
 
 // ipCaptureHandler records the client IP the pipeline entry received.
@@ -190,5 +191,31 @@ func TestODoHRoutesOnDOHTLCP(t *testing.T) {
 		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != dnshttp.MimeType {
 			t.Errorf("%s: DoH GET status %d content-type %q, want 200 dns-message", name, w.Code, w.Header().Get("Content-Type"))
 		}
+	}
+}
+
+// TestServerNameReadsStashedConn pins the exported SNI reader the riding
+// services use: no stashed conn, a non-TLCP conn, and an un-handshaked TLCP
+// conn all yield "" without panicking; the handshake-populated value is the
+// serveDOH path's existing behaviour.
+func TestServerNameReadsStashedConn(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+	if got := ServerName(r); got != "" {
+		t.Errorf("no stashed conn: ServerName = %q, want empty", got)
+	}
+	c1, c2 := net.Pipe()
+	t.Cleanup(func() {
+		_ = c1.Close()
+		_ = c2.Close()
+	})
+	plain := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+	plain = plain.WithContext(StashConn(plain.Context(), c1))
+	if got := ServerName(plain); got != "" {
+		t.Errorf("non-TLCP conn: ServerName = %q, want empty", got)
+	}
+	tlcpReq := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+	tlcpReq = tlcpReq.WithContext(StashConn(tlcpReq.Context(), tlcp.Server(c2, &tlcp.Config{})))
+	if got := ServerName(tlcpReq); got != "" {
+		t.Errorf("un-handshaked TLCP conn: ServerName = %q, want empty", got)
 	}
 }

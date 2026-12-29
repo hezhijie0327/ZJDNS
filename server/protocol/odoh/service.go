@@ -11,10 +11,10 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"strings"
 	"time"
 	"zjdns/config"
 	"zjdns/edns"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	odohcrypto "zjdns/internal/odoh"
 )
@@ -147,15 +147,7 @@ func resolveFamily(proto, name string, c *Family) (*familyState, error) {
 	default:
 		return nil, fmt.Errorf("invalid %s mode %q", name, c.Mode)
 	}
-	normalize := func(p, def string) string {
-		if p == "" {
-			p = def
-		}
-		if !strings.HasPrefix(p, "/") {
-			p = "/" + p
-		}
-		return p
-	}
+	normalize := zdnsutil.NormalizeHTTPPath
 	// The endpoint paths resolve from the grouped block (nil = defaults).
 	var targetPath, relayPath, configsPath string
 	if c.Paths != nil {

@@ -4,8 +4,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
-	"strings"
 	"time"
+	zdnsutil "zjdns/internal/dnsutil"
 )
 
 // validateRelayPolicy checks the shared relay forwarding policy: port
@@ -82,15 +82,7 @@ func validateODoHSite(field string, odoh *ODoHPolicy, riddenPath string) error {
 	default:
 		return fmt.Errorf("%s.mode must be one of \"target\", \"relay\", \"dual\", got %q", field, odoh.Mode)
 	}
-	normalize := func(p, def string) string {
-		if p == "" {
-			p = def
-		}
-		if !strings.HasPrefix(p, "/") {
-			p = "/" + p
-		}
-		return p
-	}
+	normalize := zdnsutil.NormalizeHTTPPath
 	target := normalize(odoh.targetPath(), "")
 	relay := normalize(odoh.relayPath(), "")
 	configs := normalize(odoh.configsPath(), "")

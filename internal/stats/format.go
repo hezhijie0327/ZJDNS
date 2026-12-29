@@ -113,7 +113,9 @@ func (m *Journal) FormatLines(entryCount int64) []string {
 		statsMetric{"dnscrypt-tcp", snap.DNSCryptTCP, pct(snap.DNSCryptTCP)}, statsMetric{"tlcp", snap.TLCP, pct(snap.TLCP)},
 		statsMetric{"http-tlcp", snap.HTTPTLCP, pct(snap.HTTPTLCP)}, statsMetric{"dtlcp", snap.DTLCP, pct(snap.DTLCP)},
 		statsMetric{"odoh", snap.ODoH, pct(snap.ODoH)}, statsMetric{"odoh3", snap.ODoH3, pct(snap.ODoH3)},
-		statsMetric{"odoh-tlcp", snap.ODoHTLCP, pct(snap.ODoHTLCP)}, statsMetric{"other", snap.OtherProto, pct(snap.OtherProto)},
+		statsMetric{"odoh-tlcp", snap.ODoHTLCP, pct(snap.ODoHTLCP)}, statsMetric{"json", snap.JSON, pct(snap.JSON)},
+		statsMetric{"json3", snap.JSON3, pct(snap.JSON3)}, statsMetric{"json-tlcp", snap.JSONTLCP, pct(snap.JSONTLCP)},
+		statsMetric{"other", snap.OtherProto, pct(snap.OtherProto)},
 	); s != "" {
 		out = append(out, s)
 	}

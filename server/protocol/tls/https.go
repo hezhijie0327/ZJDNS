@@ -97,20 +97,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	expectedPath := s.cfg.HTTPSEndpoint
-	if expectedPath == "" {
-		expectedPath = config.DefaultQueryPath
-	}
-	if !strings.HasPrefix(expectedPath, "/") {
-		expectedPath = "/" + expectedPath
-	}
-	expectedPath3 := s.cfg.HTTP3Endpoint
-	if expectedPath3 == "" {
-		expectedPath3 = config.DefaultQueryPath
-	}
-	if !strings.HasPrefix(expectedPath3, "/") {
-		expectedPath3 = "/" + expectedPath3
-	}
+	expectedPath := zdnsutil.NormalizeHTTPPath(s.cfg.HTTPSEndpoint, config.DefaultQueryPath)
+	expectedPath3 := zdnsutil.NormalizeHTTPPath(s.cfg.HTTP3Endpoint, config.DefaultQueryPath)
 
 	// Path forms: the endpoint itself, or "{endpoint}/{name}" carrying a
 	// client-name credential (NextDNS-style).  Unknown extra segments 404.

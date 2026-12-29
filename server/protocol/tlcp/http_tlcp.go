@@ -36,6 +36,22 @@ func StashConn(ctx context.Context, c net.Conn) context.Context {
 	return context.WithValue(ctx, connCtxKey{}, c)
 }
 
+// ServerName returns the SNI the client presented on the request's TLCP
+// connection ("" when the request did not arrive over a TLCP conn): the
+// "{name}.{domain}" client-name credential source for the services riding
+// this listener, which cannot read the stashed conn themselves.
+func ServerName(r *http.Request) string {
+	conn, ok := r.Context().Value(connCtxKey{}).(net.Conn)
+	if !ok {
+		return ""
+	}
+	tc, ok := conn.(*tlcp.Conn)
+	if !ok {
+		return ""
+	}
+	return tc.ConnectionState().ServerName
+}
+
 func (s *Server) startDOHServer() error {
 	addrs, err := zdnsutil.ResolveBindAddrs("tcp", s.dohPort)
 	if err != nil {
@@ -96,13 +112,7 @@ func (s *Server) serveDOH(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	endpoint := s.dohEndpoint
-	if endpoint == "" {
-		endpoint = config.DefaultQueryPath
-	}
-	if !strings.HasPrefix(endpoint, "/") {
-		endpoint = "/" + endpoint
-	}
+	endpoint := zdnsutil.NormalizeHTTPPath(s.dohEndpoint, config.DefaultQueryPath)
 
 	// Path forms: the endpoint itself, or "{endpoint}/{name}" carrying a
 	// client-name credential (mirrors tls/https.go).  Unknown extra
@@ -114,15 +124,11 @@ func (s *Server) serveDOH(w http.ResponseWriter, r *http.Request) {
 	}
 	// SNI fallback: "https://{name}.{domain}{endpoint}" (path form wins).
 	// r.TLS stays nil — net/http only populates it for *crypto/tls.Conn —
-	// so read the TLCP conn stashed by the ConnContext hook; the handshake
-	// has completed by the time the request is served, and ConnectionState()
-	// then reports the client's ServerName.
+	// so ServerName reads the TLCP conn stashed by the ConnContext hook;
+	// the handshake has completed by the time the request is served, and
+	// ConnectionState() then reports the client's ServerName.
 	if clientName == "" {
-		if conn, ok := r.Context().Value(connCtxKey{}).(net.Conn); ok {
-			if tc, ok := conn.(*tlcp.Conn); ok {
-				clientName = zdnsutil.ClientNameFromSNI(tc.ConnectionState().ServerName, s.domain)
-			}
-		}
+		clientName = zdnsutil.ClientNameFromSNI(ServerName(r), s.domain)
 	}
 
 	// Validate GET request size before delegation — gate on the base64url

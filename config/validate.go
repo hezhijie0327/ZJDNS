@@ -181,13 +181,17 @@ func validateListeners(cfg *ServerConfig) error {
 			if !slices.Contains(d.AcceptsRiders, rider.Name) {
 				return fmt.Errorf("listeners[%d] (%s): rider %q not supported here (accepted: %v)", i, l.Proto, rider.Name, d.AcceptsRiders)
 			}
+			field := fmt.Sprintf("listeners[%d] (%s) rider %s", i, l.Proto, rider.Name)
+			if err := validateRiderSettings(field, rider); err != nil {
+				return err
+			}
 			if rider.Name == RiderAnonymized {
 				// The anonymized rider adds the relay role; "target" is the
 				// riderless listener itself, so it is not a mount mode here.
 				switch rider.Mode {
 				case "", "relay", "dual":
 				default:
-					return fmt.Errorf("listeners[%d] (%s) rider anonymized: mode must be \"relay\" or \"dual\", got %q", i, l.Proto, rider.Mode)
+					return fmt.Errorf("%s: mode must be \"relay\" or \"dual\", got %q", field, rider.Mode)
 				}
 				if rider.Relay != nil {
 					if err := validateRelayPolicy(fmt.Sprintf("listeners[%d] (%s) rider anonymized relay", i, l.Proto), rider.Relay); err != nil {
@@ -201,13 +205,26 @@ func validateListeners(cfg *ServerConfig) error {
 				// HTTP-family mounts share the ridden listener's path space.
 				riddenPath = l.Path
 			}
-			if err := validateODoHSite(fmt.Sprintf("listeners[%d] (%s) rider %s", i, l.Proto, rider.Name), &rider.ODoHPolicy, riddenPath); err != nil {
+			if rider.Name == RiderJSON {
+				if err := validateJSONMount(field, rider, riddenPath); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := validateODoHSite(field, &rider.ODoHPolicy, riddenPath); err != nil {
 				return err
 			}
 			if rider.Name == RiderODoH && rider.Relay != nil {
 				if err := validateRelayPolicy(fmt.Sprintf("listeners[%d] (%s) rider odoh relay", i, l.Proto), rider.Relay); err != nil {
 					return err
 				}
+			}
+		}
+		// The json and odoh riders both match by path ahead of the DoH
+		// handler: their paths must stay disjoint on one listener.
+		if j, o := l.Rider(RiderJSON), l.Rider(RiderODoH); j != nil && o != nil {
+			if err := validateJSONRiderPaths(fmt.Sprintf("listeners[%d] (%s)", i, l.Proto), j, o); err != nil {
+				return err
 			}
 		}
 		if l.Relay != nil {

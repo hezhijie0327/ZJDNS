@@ -1,5 +1,5 @@
 // The rider assembly seam: a rider is a service mounted onto HTTP-family
-// listener stacks (ODoH today).  The wiring keeps a local name→Rider
+// listener stacks (ODoH and the JSON API today).  The wiring keeps a local name→Rider
 // registry, and every listener entry's riders[] mounts resolve through it —
 // the listener entries and the descriptor AcceptsRiders lists are the
 // config-side contract; this interface is the code-side one.

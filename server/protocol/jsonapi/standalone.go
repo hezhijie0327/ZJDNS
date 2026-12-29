@@ -1,0 +1,37 @@
+// The standalone site's handler: what the dedicated TLS listener
+// ({ "proto": "json" }) serves — the API path (and "{path}/{name}") with
+// Accept: application/dns-json on a GET, 404 for everything else (there is
+// no DoH handler behind it to pass through to).
+
+package jsonapi
+
+import (
+	"net/http"
+	zdnsutil "zjdns/internal/dnsutil"
+)
+
+// StandaloneHandler returns the handler for the dedicated TLS listener.
+// nil when no standalone entry is configured.
+func (s *Service) StandaloneHandler() http.Handler {
+	if s == nil || s.standalone == nil {
+		return nil
+	}
+	f := s.standalone
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Query().Get("dns") != "" {
+			http.NotFound(w, r)
+			return
+		}
+		clientName, ok := zdnsutil.ClientNameFromPath(r.URL.Path, f.path)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Vary", "Accept")
+		if !acceptsJSON(r.Header.Values("Accept")) {
+			http.NotFound(w, r)
+			return
+		}
+		s.serve(w, r, f, clientName)
+	})
+}

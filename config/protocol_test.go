@@ -11,7 +11,7 @@ import (
 func TestProtocolTableCoverage(t *testing.T) {
 	wantListeners := []string{
 		ProtoUDP, ProtoTCP, ProtoTLS, ProtoQUIC, ProtoHTTPS, ProtoHTTP3,
-		ProtoDTLS, ProtoTLCP, ProtoHTTPTLCP, ProtoDTLCP, ProtoDNSCrypt, ProtoODoH,
+		ProtoDTLS, ProtoTLCP, ProtoHTTPTLCP, ProtoDTLCP, ProtoDNSCrypt, ProtoODoH, ProtoJSON,
 	}
 	wantTransports := []string{
 		ProtoUDP, ProtoTCP, ProtoTLS, ProtoQUIC, ProtoHTTPS, ProtoHTTP3,

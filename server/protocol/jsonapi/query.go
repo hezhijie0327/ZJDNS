@@ -1,0 +1,170 @@
+// The request side: GET parameters → dns.Msg, one pipeline round trip.
+
+package jsonapi
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
+	"zjdns/edns"
+	zdnsutil "zjdns/internal/dnsutil"
+	"zjdns/internal/pool"
+
+	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/dnshttp"
+	"codeberg.org/miekg/dns/dnsutil"
+)
+
+// jsonQuery is one parsed API request: Google Public DNS's parameter set
+// (Cloudflare documents the name/type/do/cd subset).  Duplicate parameters
+// keep the first value (url.Values.Get), as Google documents.
+type jsonQuery struct {
+	name   string
+	qtype  uint16
+	cd     bool
+	do     bool
+	ecs    *dns.SUBNET // edns_client_subnet (nil = none)
+	binary bool        // ct=application/dns-message: the wire format instead of JSON
+}
+
+// serve handles one JSON API request (the router admits GETs only: the API
+// is GET-only, Google: "All API calls are HTTP GET requests"): parse the
+// parameters, resolve the query through the middleware chain, and hand the
+// answer to the renderer.
+func (s *Service) serve(w http.ResponseWriter, r *http.Request, f *familyState, clientName string) {
+	q, err := parseQuery(r.URL.Query())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// SNI fallback: "{name}.{domain}" names the client without a path
+	// segment (only when the path form carried none) — the DoH handlers'
+	// rule.
+	if clientName == "" {
+		clientName = zdnsutil.ClientNameFromSNI(f.serverName(r), s.domain)
+	}
+	clientIP := zdnsutil.ClientIPFromRequest(r.RemoteAddr, s.trustedProxies, r.Header)
+	req := q.message()
+	response := s.handler.ServeDNS(req, &edns.RequestMeta{ClientIP: clientIP, ClientName: clientName, IsSecure: true, Protocol: f.label})
+	if response == req { //nolint:revive // identity guard: ServeDNS must never return the request
+		response = nil
+	}
+	if response == nil {
+		writeError(w, http.StatusInternalServerError, "resolution failed")
+		return
+	}
+	defer pool.DefaultMessage.Put(response)
+	s.render(w, response, q, f)
+}
+
+// parseQuery reads the GET parameters.
+func parseQuery(values url.Values) (*jsonQuery, error) {
+	name := values.Get("name")
+	if name == "" {
+		return nil, errors.New(`missing "name" parameter`)
+	}
+	// Google: labels 1-63 bytes, the name up to 253 bytes, backslash-escaped
+	// labels accepted — the fork's IsName is that syntax check (the chain's
+	// Validation layer repeats it on the built query).
+	if !dnsutil.IsName(name) {
+		return nil, fmt.Errorf("invalid name %q", name)
+	}
+	qtype, err := parseType(values.Get("type"))
+	if err != nil {
+		return nil, err
+	}
+	cd, err := parseFlag("cd", values.Get("cd"))
+	if err != nil {
+		return nil, err
+	}
+	do, err := parseFlag("do", values.Get("do"))
+	if err != nil {
+		return nil, err
+	}
+	var ecs *dns.SUBNET
+	if v := values.Get("edns_client_subnet"); v != "" {
+		if ecs, err = parseECS(v); err != nil {
+			return nil, err
+		}
+	}
+	// ct selects the representation: the DNS wire format or JSON (the
+	// explicit application/x-javascript and every other value — Google
+	// ignores unknown content types).  random_padding is ignored by
+	// definition; it exists to size the request.
+	return &jsonQuery{
+		name:   dnsutil.Fqdn(name),
+		qtype:  qtype,
+		cd:     cd,
+		do:     do,
+		ecs:    ecs,
+		binary: strings.EqualFold(mediaType(values.Get("ct")), dnshttp.MimeType),
+	}, nil
+}
+
+// parseType reads the RR type as Google documents it: a number in
+// [1, 65535] or a case-insensitive mnemonic ("A", "aaaa"); the default is A.
+func parseType(v string) (uint16, error) {
+	if v == "" {
+		return dns.TypeA, nil
+	}
+	if n, err := strconv.ParseUint(v, 10, 16); err == nil {
+		if n > 0 {
+			return uint16(n), nil
+		}
+	} else if t, terr := dnsutil.StringToType(v); terr == nil && t > 0 {
+		return t, nil
+	}
+	return 0, fmt.Errorf("invalid type %q: expected a number in [1, 65535] or a type name such as A or AAAA", v)
+}
+
+// parseFlag reads a boolean parameter the Cloudflare way: empty, 0, false,
+// 1 or true; anything else is a client error.
+func parseFlag(param, v string) (bool, error) {
+	switch strings.ToLower(v) {
+	case "", "0", "false":
+		return false, nil
+	case "1", "true":
+		return true, nil
+	}
+	return false, fmt.Errorf("invalid %s flag %q: expected empty, 0, false, 1 or true", strings.ToUpper(param), v)
+}
+
+// parseECS reads edns_client_subnet — an IP address with a prefix length
+// ("1.2.3.4/24", "2001:700:300::/48"; Google's privacy form is
+// 0.0.0.0/0) — into the ECS option the pipeline then validates and clamps
+// (RFC 7871 §7.1.1).  The address is masked to the prefix (§6).
+func parseECS(v string) (*dns.SUBNET, error) {
+	p, err := netip.ParsePrefix(v)
+	if err != nil {
+		return nil, fmt.Errorf("invalid edns_client_subnet %q: expected an IP address with a prefix length, such as 1.2.3.4/24", v)
+	}
+	addr := p.Masked().Addr().Unmap()
+	family := uint16(dnsutil.IPv6Family)
+	if addr.Is4() {
+		family = dnsutil.IPv4Family
+	}
+	return &dns.SUBNET{
+		Family:  family,
+		Netmask: uint8(p.Bits()), //nolint:gosec // G115: a prefix length is at most 128
+		Address: addr,
+	}, nil
+}
+
+// message builds the DNS query: one IN question with RD set (the API is
+// recursive-only), CD and DO per the parameters, EDNS(0) advertised at the
+// standard buffer size, and the client's ECS option.
+func (q *jsonQuery) message() *dns.Msg {
+	req := new(dns.Msg)
+	zdnsutil.SetQuestionAny(req, q.name, q.qtype)
+	req.CheckingDisabled = q.cd
+	req.UDPSize = pool.UDPBufferSize
+	req.Security = q.do
+	if q.ecs != nil {
+		req.Pseudo = append(req.Pseudo, q.ecs)
+	}
+	return req
+}

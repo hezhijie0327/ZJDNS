@@ -11,6 +11,7 @@ import (
 	"zjdns/server/handler"
 	"zjdns/server/protocol"
 	serverdnscrypt "zjdns/server/protocol/dnscrypt"
+	jsonapisvc "zjdns/server/protocol/jsonapi"
 	"zjdns/server/protocol/odoh"
 	serverplain "zjdns/server/protocol/plain"
 	"zjdns/server/protocol/shared"
@@ -68,14 +69,19 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 		}
 	}
 
-	// Rider mounts resolve through the wiring's local rider registry — one
+	// The JSON API (the `json` rider) is built once from the listeners
+	// table — each HTTP-family mount carries its path and the ridden
+	// listener's DoH path — and registered beside the ODoH service.  Rider
+	// mounts resolve through the wiring's local rider registry — one
 	// entry per rider service; each HTTP-family listener entry's riders[]
 	// drives the family mounts (descriptor AcceptsRiders pre-validated the
 	// names, MountRiders rejects duplicates and unknowns).
+	s.jsonapi = jsonapisvc.New(h, trustedProxies, jsonAPIConfig(cfg))
 	riders := map[string]protocol.Rider{}
 	if s.odoh != nil {
 		riders[config.RiderODoH] = s.odoh.AsRider()
 	}
+	riders[config.RiderJSON] = s.jsonapi.AsRider()
 	mountRiders := func(l *config.ListenerConfig, family string) ([]func(http.Handler) http.Handler, error) {
 		if l == nil {
 			return nil, nil
@@ -132,6 +138,12 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 		if st := s.odoh.QUICStatus(); st.Enabled {
 			log.Infof("TLS: ODoH3 served on the DoH3 listener (port %s, mode %s, target %s)", st.Port, st.Mode, st.TargetPath)
 		}
+		if st := s.jsonapi.TLSStatus(); st.Enabled {
+			log.Infof("TLS: JSON API served on the DoH listener (port %s, path %s)", st.Port, st.Path)
+		}
+		if st := s.jsonapi.QUICStatus(); st.Enabled {
+			log.Infof("TLS: JSON API served on the DoH3 listener (port %s, path %s)", st.Port, st.Path)
+		}
 		tlsSrv, err := tls.New(h, &tlsCfg)
 		if err != nil {
 			return fmt.Errorf("TLS server init: %w", err)
@@ -139,9 +151,14 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 		s.tls = tlsSrv
 		// Standalone TLS-family site: a dedicated eTLS listener fed the
 		// service's handler — built after the tls server, whose config it
-		// clones.
+		// clones.  The JSON API's standalone listener is the same
+		// mechanics (tls.StandaloneHTTPS) with its own handler.
 		if st := s.odoh.TLSStatus(); st.Enabled && !st.ViaDOH {
 			s.odohStandalone = odoh.NewStandalone(st.Port, s.odoh.StandaloneHandler(), tlsSrv.ETLSConfigForDOH())
+		}
+		if st := s.jsonapi.StandaloneStatus(); st.Enabled {
+			s.jsonStandalone = tls.NewStandaloneHTTPS(config.ProtoJSON, "JSON API", st.Port, s.jsonapi.StandaloneHandler(), tlsSrv.ETLSConfigForDOH())
+			log.Infof("TLS: JSON API served on a standalone listener (port %s, path %s)", st.Port, st.Path)
 		}
 	}
 
@@ -150,6 +167,9 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 	if cfg.Server.Certificate.TLCP.IsEnabled() && (cfg.ListenerPort(config.ProtoTLCP) != "" || cfg.ListenerPort(config.ProtoHTTPTLCP) != "" || cfg.ListenerPort(config.ProtoDTLCP) != "") {
 		if st := s.odoh.TLCPStatus(); st.Enabled {
 			log.Infof("TLCP: ODoH served on the DoH-TLCP listener (port %s, mode %s, target %s)", st.Port, st.Mode, st.TargetPath)
+		}
+		if st := s.jsonapi.TLCPStatus(); st.Enabled {
+			log.Infof("TLCP: JSON API served on the DoH-TLCP listener (port %s, path %s)", st.Port, st.Path)
 		}
 		tlcpRiders, rerr := mountRiders(httpTLCP, config.ProtoHTTPTLCP)
 		if rerr != nil {
@@ -347,4 +367,37 @@ func listenerEndpoint(l *config.ListenerConfig) string {
 		return config.DefaultQueryPath
 	}
 	return l.Path
+}
+
+// jsonAPIConfig resolves the JSON API's sites from the listeners table: one
+// Family per HTTP-family listener carrying the `json` rider — its port, the
+// rider's path, and the ridden listener's DoH path (the Cloudflare-style
+// Accept dispatch site) — plus the standalone `json` entry, whose path is
+// the API path.  The TLCP family reads the SNI client-name credential off
+// its stashed conn (r.TLS stays nil on TLCP connections).
+func jsonAPIConfig(cfg *config.ServerConfig) *jsonapisvc.Config {
+	out := &jsonapisvc.Config{Domain: cfg.Server.Certificate.Domain}
+	for _, fam := range []struct {
+		proto string
+		dst   *jsonapisvc.Family
+	}{
+		{config.ProtoHTTPS, &out.TLS},
+		{config.ProtoHTTP3, &out.QUIC},
+		{config.ProtoHTTPTLCP, &out.TLCP},
+	} {
+		l := cfg.Listener(fam.proto)
+		if l == nil {
+			continue
+		}
+		if m := l.Rider(config.RiderJSON); m != nil {
+			fam.dst.Port = cfg.ListenerPort(fam.proto)
+			fam.dst.Path = m.JSONPath()
+			fam.dst.DOHPath = listenerEndpoint(l)
+		}
+	}
+	if l := cfg.Listener(config.ProtoJSON); l != nil {
+		out.Standalone = jsonapisvc.Family{Port: cfg.ListenerPort(config.ProtoJSON), Path: l.Path}
+	}
+	out.TLCP.ServerName = servertlcp.ServerName
+	return out
 }

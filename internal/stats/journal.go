@@ -26,7 +26,8 @@ type StatsResult struct {
 
 	// Protocol dimension — likewise sums to Total, OtherProto included.
 	UDP, TCP, TLS, QUIC, HTTPS, HTTP3, DTLS, DNSCrypt, DNSCryptTCP int64
-	TLCP, HTTPTLCP, DTLCP, ODoH, ODoH3, ODoHTLCP, OtherProto       int64
+	TLCP, HTTPTLCP, DTLCP, ODoH, ODoH3, ODoHTLCP                   int64
+	JSON, JSON3, JSONTLCP, OtherProto                              int64
 
 	// RCODE dimension: RFC 1035 §4.1.1 mnemonics 0-5 keep their own slots,
 	// everything else folds into Other.
@@ -171,6 +172,9 @@ const (
 	idxProtoODoH
 	idxProtoODoH3
 	idxProtoODoHTLCP
+	idxProtoJSON
+	idxProtoJSON3
+	idxProtoJSONTLCP
 	idxProtoOther
 )
 
@@ -345,6 +349,12 @@ func protocolIndex(protocol string) int {
 		return idxProtoODoH3
 	case "odoh-tlcp":
 		return idxProtoODoHTLCP
+	case "json":
+		return idxProtoJSON
+	case "json3":
+		return idxProtoJSON3
+	case "json-tlcp":
+		return idxProtoJSONTLCP
 	default:
 		return idxProtoOther
 	}
@@ -503,6 +513,12 @@ func (m *Journal) Snapshot(entryCount int64) *StatsResult {
 			s.ODoH3 += v
 		case idxProtoODoHTLCP:
 			s.ODoHTLCP += v
+		case idxProtoJSON:
+			s.JSON += v
+		case idxProtoJSON3:
+			s.JSON3 += v
+		case idxProtoJSONTLCP:
+			s.JSONTLCP += v
 		case idxProtoOther:
 			s.OtherProto += v
 		}

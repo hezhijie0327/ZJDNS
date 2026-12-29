@@ -785,6 +785,76 @@ dig @127.0.0.1 -p 10533 www.google.com A +short
 pkill -f "recursive-defense"
 ```
 
+## JSON API Tests (`json` rider / standalone `json` listener)
+
+The DNS-over-HTTPS JSON API: Google Public DNS's `/resolve` schema (GET
+parameters in, a JSON document out; no RFC — Cloudflare documents that it
+follows the same schema).  Dispatch is Cloudflare-style on every HTTP
+family: the JSON representation is selected by `Accept: application/dns-json`
+— on the API path (default `/resolve`) and the DoH path alike.
+
+```json
+{ "proto": "https", "port": "443", "path": "/dns-query",
+  "riders": [ { "name": "json", "path": "/resolve" } ] },
+{ "proto": "json", "port": "10446" }
+```
+
+The rider mounts on `https` / `http3` / `http-tlcp`; the standalone
+`{ "proto": "json" }` entry is a dedicated TLS listener (its `path` is the
+API path) and may serve beside the rider.  The API path must differ from the
+ridden listener's DoH path and from the odoh rider's paths on that listener.
+
+Cloudflare-style dispatch: `Accept: application/dns-json` is the one trigger,
+on the API path (`/resolve`) and the DoH path (`/dns-query`) alike.  A GET
+without the media type passes through to the DoH handler (404 on the API
+path, the wire handling on the DoH path); a wire GET (`?dns=…`) is never
+claimed.  The standalone listener serves the API path with the same
+requirement.
+
+```bash
+# Google path form — the API path, with the media type declared.
+curl -sk -H 'accept: application/dns-json' \
+     'https://127.0.0.1/resolve?name=example.com&type=A'
+# {"Status":0,"TC":false,"RD":true,"RA":true,"AD":true,"CD":false,
+#  "Question":[{"name":"example.com.","type":1}],
+#  "Answer":[{"name":"example.com.","type":1,"TTL":300,"data":"..."}]}
+
+# Cloudflare form — the DoH path with the same Accept header.
+curl -sk -H 'accept: application/dns-json' \
+     'https://127.0.0.1/dns-query?name=example.com&type=AAAA'
+
+# Without the Accept media type neither answers JSON: /resolve is the DoH
+# handler's 404, /dns-query its 400 (no dns parameter).
+curl -sk -o /dev/null -w '%{http_code}\n' 'https://127.0.0.1/resolve?name=example.com'
+
+# Parameters: type takes a number or a mnemonic (default A); cd / do take
+# empty, 0, false, 1, true; edns_client_subnet is IP/prefix (0.0.0.0/0 =
+# Google's privacy form); ct=application/dns-message returns the bare wire.
+curl -sk -H 'accept: application/dns-json' \
+     'https://127.0.0.1/resolve?name=example.com&type=aaaa&do=1'
+curl -sk -H 'accept: application/dns-json' \
+     'https://127.0.0.1/resolve?name=example.com&edns_client_subnet=1.2.3.4/24'
+curl -sk -H 'accept: application/dns-json' \
+     'https://127.0.0.1/resolve?name=example.com&ct=application/dns-message' | xxd | head
+
+# Standalone listener.
+curl -sk -H 'accept: application/dns-json' \
+     'https://127.0.0.1:10446/resolve?name=localhost&type=A'
+
+# Client errors: 400 with {"error": ...}.
+curl -sk -H 'accept: application/dns-json' 'https://127.0.0.1/resolve?type=A'
+curl -sk -H 'accept: application/dns-json' 'https://127.0.0.1/resolve?name=example.com&cd=2'
+```
+
+Expected headers on every API response: `Content-Type: application/dns-json`,
+`Vary: Accept`, `Access-Control-Allow-Origin: *` (the format exists for
+browser `fetch`), `Cache-Control: max-age=<smallest answer TTL>`
+(`private,`-prefixed when the answer's ECS scope is non-zero).  A DNS
+failure stays inside a 200 body (`"Status":2` / `3`); an EDE option on the
+answer renders as `Comment`.  Stats: `zjdns.stats` counts the API under its
+own protocol buckets — `json` (DoH or the standalone listener), `json3`
+(DoH3), `json-tlcp` (HTTP-over-TLCP).
+
 ## ODoH Tests (RFC 9230)
 
 Oblivious DoH: the client HPKE-encrypts every query under the target's

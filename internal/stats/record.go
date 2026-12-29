@@ -9,7 +9,7 @@ import (
 // counters; non-hit results also enter the per-RCODE top-N domain journal.
 type RequestRecord struct {
 	Qname        string        // normalized FQDN
-	Protocol     string        // 'udp','tcp','tls','quic','https','http3','dtls','dnscrypt','dnscrypt-tcp','tlcp','http-tlcp','dtlcp','odoh','odoh3','odoh-tlcp'
+	Protocol     string        // 'udp','tcp','tls','quic','https','http3','dtls','dnscrypt','dnscrypt-tcp','tlcp','http-tlcp','dtlcp','odoh','odoh3','odoh-tlcp','json','json3','json-tlcp'
 	Result       string        // the Result* classification
 	Elapsed      time.Duration // query elapsed time (monotonic clock)
 	Rcode        int           // DNS response code

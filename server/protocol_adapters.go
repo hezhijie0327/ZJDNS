@@ -40,7 +40,7 @@ type listenerAdapter struct {
 // after the TLS shutdown deadlocked the whole server whenever DNSCrypt
 // shared a UDP port with DoH3).
 var shutdownPriority = []string{
-	"plain", "shared", "tls", "odoh", "dnscrypt", "pprof", "tlcp",
+	"plain", "shared", "tls", "odoh", "json", "dnscrypt", "pprof", "tlcp",
 }
 
 func (l listenerAdapter) Name() string                       { return l.name }
@@ -49,9 +49,9 @@ func (l listenerAdapter) Shutdown(ctx context.Context) error { return l.shutdown
 
 // buildListeners assembles the listener set in start order.  s.tls /
 // s.tlcpServer / s.dnscryptServer / s.sharedManager / s.plain /
-// s.pprofServers / s.odohStandalone must already be built
-// (initProtocolListeners); dc is the dnscrypt demux participation decided
-// there.
+// s.pprofServers / s.odohStandalone / s.jsonStandalone must already be
+// built (initProtocolListeners); dc is the dnscrypt demux participation
+// decided there.
 func (s *Server) buildListeners(dc dnsCryptWiring) []protocol.Listener {
 	var listeners []protocol.Listener
 
@@ -125,6 +125,11 @@ func (s *Server) buildListeners(dc dnsCryptWiring) []protocol.Listener {
 	// ── odoh standalone (first-class TLS-family listener) ───────────────
 	if s.odohStandalone != nil {
 		listeners = append(listeners, s.odohStandalone)
+	}
+
+	// ── json standalone (the JSON API's dedicated TLS listener) ─────────
+	if s.jsonStandalone != nil {
+		listeners = append(listeners, s.jsonStandalone)
 	}
 
 	// ── dnscrypt (three states, decided once at assembly) ───────────────
