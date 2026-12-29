@@ -19,23 +19,28 @@ const EDEZJDNSValidationLimit uint16 = 65281
 
 // Common DNSSEC-related errors.
 var (
-	ErrNoRRSIG                    = errors.New("no RRSIG found for rrset")
-	ErrMissingRRSIG               = errors.New("answer RRset has no RRSIG")
-	ErrNoDNSKEY                   = errors.New("no DNSKEY found for zone")
-	ErrNoDS                       = errors.New("no DS found for delegation")
-	ErrDSMismatch                 = errors.New("DS digest does not match DNSKEY")
-	ErrBogusSignature             = errors.New("bogus DNSSEC signature")
-	ErrSignatureExpired           = errors.New("RRSIG signature has expired")
-	ErrSignatureNotYet            = errors.New("RRSIG signature is not yet valid")
-	ErrUnsupportedAlgorithm       = errors.New("unsupported DNSKEY algorithm")
-	ErrUnsupportedDigest          = errors.New("unsupported DS digest type")
-	ErrNoZoneKeyBit               = errors.New("DNSKEY lacks the Zone Key flag")
-	ErrMissingNSEC                = errors.New("no valid NSEC/NSEC3 denial-of-existence proof")
-	ErrInsecureDelegation         = errors.New("insecure delegation")
-	ErrSignerOutOfBailiwick       = errors.New("RRSIG signer name out of bailiwick")
-	ErrWildcardUnproven           = errors.New("wildcard expansion lacks closest-encloser proof")
-	ErrLimitExceeded              = errors.New("validation work limit exceeded")
-	ErrValidationDeadline         = errors.New("DNSSEC validation deadline exceeded")
+	ErrNoRRSIG              = errors.New("no RRSIG found for rrset")
+	ErrMissingRRSIG         = errors.New("answer RRset has no RRSIG")
+	ErrNoDNSKEY             = errors.New("no DNSKEY found for zone")
+	ErrNoDS                 = errors.New("no DS found for delegation")
+	ErrDSMismatch           = errors.New("DS digest does not match DNSKEY")
+	ErrBogusSignature       = errors.New("bogus DNSSEC signature")
+	ErrSignatureExpired     = errors.New("RRSIG signature has expired")
+	ErrSignatureNotYet      = errors.New("RRSIG signature is not yet valid")
+	ErrUnsupportedAlgorithm = errors.New("unsupported DNSKEY algorithm")
+	ErrUnsupportedDigest    = errors.New("unsupported DS digest type")
+	ErrNoZoneKeyBit         = errors.New("DNSKEY lacks the Zone Key flag")
+	ErrMissingNSEC          = errors.New("no valid NSEC/NSEC3 denial-of-existence proof")
+	ErrInsecureDelegation   = errors.New("insecure delegation")
+	ErrSignerOutOfBailiwick = errors.New("RRSIG signer name out of bailiwick")
+	ErrWildcardUnproven     = errors.New("wildcard expansion lacks closest-encloser proof")
+	ErrLimitExceeded        = errors.New("validation work limit exceeded")
+	ErrValidationDeadline   = errors.New("DNSSEC validation deadline exceeded")
+	// ErrLookupUnavailable wraps a validation sub-query's transport failure
+	// (connection refused, unreachable network): no evidence was obtained,
+	// so nothing can be said about the data — it maps to the private-use
+	// validation-limit EDE alongside the deadline, never to Bogus.
+	ErrLookupUnavailable          = errors.New("validation lookup unavailable")
 	ErrUnsupportedNSEC3Iterations = errors.New("NSEC3 iteration count above the validator cap (RFC 9276 §3.2)")
 	ErrNoTrustAnchor              = errors.New("no DNSSEC trust anchor configured")
 	// ErrTrustPointDeleted is the RFC 5011 §5 deleted-trust-point state:
@@ -68,11 +73,12 @@ func ErrorToEDE(err error) uint16 {
 		return dns.ExtendedErrorDNSKEYMissing
 	case errors.Is(err, ErrUnsupportedNSEC3Iterations):
 		return dns.ExtendedErrorUnsupportedNSEC3IterValue
-	case errors.Is(err, ErrLimitExceeded), errors.Is(err, ErrValidationDeadline):
-		// A validator resource limit — the work budget or the wall-clock
-		// deadline — says nothing about the data.  RFC 8914 has no assigned
-		// code for it and DNSSEC Bogus (6) would misreport a verdict the
-		// validator never reached, so the ZJDNS private-use range carries it
+	case errors.Is(err, ErrLimitExceeded), errors.Is(err, ErrValidationDeadline), errors.Is(err, ErrLookupUnavailable):
+		// A validator resource limit — the work budget, the wall-clock
+		// deadline, or an unreachable upstream for a sub-query — says
+		// nothing about the data.  RFC 8914 has no assigned code for it and
+		// DNSSEC Bogus (6) would misreport a verdict the validator never
+		// reached, so the ZJDNS private-use range carries it
 		// (EDEZJDNSValidationLimit, RFC 8914 §5.2).
 		return EDEZJDNSValidationLimit
 	default:

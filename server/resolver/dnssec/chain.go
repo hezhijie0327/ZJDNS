@@ -369,7 +369,10 @@ func (v *chainValidation) fetchRaw(ctx context.Context, name string, qtype uint1
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, nil, nil, ErrValidationDeadline
 		}
-		return nil, nil, nil, fmt.Errorf("lookup %s %s failed: %w", name, dns.TypeToString[qtype], err)
+		// Every other lookup failure is a transport problem — the evidence
+		// was never obtained, which condemns nothing: wrap the sentinel so
+		// ErrorToEDE maps it to the private-use limit code, never Bogus.
+		return nil, nil, nil, fmt.Errorf("lookup %s %s failed: %w", name, dns.TypeToString[qtype], errors.Join(ErrLookupUnavailable, err))
 	}
 	if resp == nil {
 		return nil, nil, nil, fmt.Errorf("lookup %s %s failed: empty response", name, dns.TypeToString[qtype])

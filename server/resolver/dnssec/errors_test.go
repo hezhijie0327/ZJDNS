@@ -1,6 +1,8 @@
 package dnssec
 
 import (
+	"errors"
+	"fmt"
 	"testing"
 
 	"codeberg.org/miekg/dns"
@@ -52,5 +54,19 @@ func TestValidationEDE(t *testing.T) {
 		if ValidationEDE(code) {
 			t.Errorf("ValidationEDE(%d) = true, want false", code)
 		}
+	}
+}
+
+// A validation sub-query that cannot reach its upstream at all (connection
+// refused on a TCP fallback, no route) obtains no evidence — it must map to
+// the private-use validation-limit EDE, never to Bogus: "bogus" is a
+// cryptographic verdict about data the validator never saw.  Live-shaped
+// red: a two-instance cascade (A validating over a UDP-only B) surfaced
+// "lookup . DNSKEY failed: tcp fallback ... connection refused" as EDE 6.
+func TestErrorToEDELookupUnavailable(t *testing.T) {
+	err := fmt.Errorf("lookup . DNSKEY failed: %w",
+		errors.Join(ErrLookupUnavailable, errors.New("tcp fallback after truncated response failed: dial tcp 127.0.0.1:10535: connect: connection refused")))
+	if code := ErrorToEDE(err); code != EDEZJDNSValidationLimit {
+		t.Fatalf("unreachable lookup EDE = %d, want %d (private-use limit, never Bogus 6)", code, EDEZJDNSValidationLimit)
 	}
 }
