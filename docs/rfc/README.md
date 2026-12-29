@@ -152,6 +152,9 @@ source PDF's `hcno` is recorded in each file's header.
 | rfc9853.txt | DTLS Return Routability Check (reference) |
 | rfc9853.txt | Return Routability Check for DTLS 1.2 and 1.3 |
 | rfc9859.txt | DNS Synchronization (DSYNC RR) |
+| rfc9904.txt | DNSSEC Cryptographic Algorithm Recommendation Update Process (obsoletes RFC 8624) |
+| rfc9905.txt | Deprecating the Use of SHA-1 in DNSSEC Signature Algorithms |
+| rfc9906.txt | Deprecate Usage of ECC-GOST within DNSSEC |
 | rfc5280.txt | Internet X.509 Public Key Infrastructure Certificate and CRL Profile |
 | rfc10029.txt | Multiple QTYPEs in a Single DNS Query (MQTYPE-Query/Response) |
 

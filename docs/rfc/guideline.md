@@ -765,13 +765,13 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ---
 
-## RFC 6725 — DNSKEY Algorithm IANA Registry Updates  `[RFC 6725: Proposed Standard; 后续由 RFC 8624 → RFC 9905 接替]`  ⚪
+## RFC 6725 — DNSKEY Algorithm IANA Registry Updates  `[RFC 6725: Proposed Standard; 后续由 RFC 8624 接替，RFC 8624 已被 RFC 9904 废止（9905/9906 同月更新其注册表条目）]`  ⚪
 
 **DNSKEY 算法注册表状态整理（划分 MUST/MAY 支持等）。**
 
 ### 我们的实现
 
-- ⚪ 参考：算法支持状态与验证器一致。接替链：RFC 8624（MUST-verify: RSASHA256/ECDSAP256）→ **RFC 9905**（2026：RSASHA1/RSASHA1NSEC3/RSASHA512 的 Use-for-Validation 升为 RECOMMENDED、Implement-Validation 升为 MUST——遗留区验证现实；DS digest 的 SHA-1 同升 Implement-Validation MUST、Use-Delegation MUST NOT；RFC 9906 将 GOST-2001 算法 12 与 GOST-94 digest 3 转 Historic）。我们的支持集覆盖 9905 全部 MUST（5/7/8/10/13 验证 + digest 1 验证），MUST NOT 行全部不支持——谓词派生的 DAU/DHU 清单自动对齐
+- ⚪ 参考：算法支持状态与验证器一致。接替链：RFC 8624（MUST-verify: RSASHA256/ECDSAP256）→ **RFC 9904**（2025-11 废止 8624：推荐级别权威源移入 IANA 注册表，新增 Use/Implement-for-Signing/Validation 四列，初值转录自 8624——Implement-Validation MUST：5/7/8/10/13；Use-Validation 列禁用 MUST（§2.2）故为 RECOMMENDED：5/7/10/14/15/16）→ **RFC 9905**（同月，updates 4034/5155：弃用 SHA-1 签名——DS 记录 alg 5/7 MUST 按 insecure 处理、无其他可用 DS 则子域 insecure；RRSIG 验证 MUST 继续支持；DS digest SHA-1 条目 Use-Delegation MUST NOT、Implement-Validation MUST）→ **RFC 9906**（同月：ECC-GOST 算法 12 与 GOST-94 digest 3 四列全 MUST NOT，RFC 5933 转 Historic）。我们的支持集覆盖全部 Implement-Validation MUST/RECOMMENDED（算法 5/7/8/10/13/14/15/16 + digest 1/2/4），MUST NOT 全部不支持（算法 1/3/6/12、digest 0/3）；`isSupportedDS` 按 9905 §2 拒绝 DS alg 5/7 作信任链而 RRSIG 验证保留；谓词派生的 DAU/DHU 清单自动对齐
 
 ---
 
