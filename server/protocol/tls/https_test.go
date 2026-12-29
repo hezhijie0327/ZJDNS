@@ -2,10 +2,14 @@ package tls
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +19,9 @@ import (
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
+
+	tls "crypto/tls"
+	eTLS "gitlab.com/go-extension/tls"
 )
 
 // ipCaptureHandler records the client IP the pipeline entry received.
@@ -191,5 +198,85 @@ func TestParseDOHRequestGETSizeGate(t *testing.T) {
 	msg, code := s.parseDOHRequest(r, httptest.NewRecorder())
 	if msg == nil || code != http.StatusOK {
 		t.Errorf("normal GET: got (%v, %d), want (msg, 200)", msg, code)
+	}
+}
+
+// StandaloneHTTPS lifecycle: Start binds every resolved address (a partial
+// bind failure must roll back the already-bound ones), a TLS client completes
+// a handshake and gets its handler response, and Shutdown stops serving —
+// the one runtime path the wiring tests never exercised (they stop at
+// "listener constructed").
+func TestStandaloneHTTPSStartServeShutdown(t *testing.T) {
+	cert, err := generateSelfSignedCert("standalone.test")
+	if err != nil {
+		t.Fatalf("self-signed cert: %v", err)
+	}
+	tlsCfg := &eTLS.Config{
+		Certificates: []eTLS.Certificate{cert},
+		NextProtos:   []string{"h2", "http/1.1"},
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("standalone-ok"))
+	})
+	// Pick a free port dynamically — ResolveBindAddrs probes every
+	// interface address and a fixed port can collide with anything the
+	// host runs.
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+	l := NewStandaloneHTTPS("test-standalone", "Test Standalone", strconv.Itoa(port), handler, tlsCfg)
+
+	// Start blocks until shutdown (it owns the accept loops), so it runs in
+	// its own goroutine — the wiring runs it the same way.
+	startErr := make(chan error, 1)
+	go func() { startErr <- l.Start(t.Context()) }()
+	// Wait for the bind to land before the client dials (Start races the
+	// caller when run in its own goroutine).
+	var dialErr error
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if probe, derr := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port)); derr == nil {
+			_ = probe.Close()
+			break
+		} else {
+			dialErr = derr
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("listener never bound: %v", dialErr)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	client := &http.Client{
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}, //nolint:gosec // G402: self-signed test listener
+		Timeout:   5 * time.Second,
+	}
+	resp, err := client.Get(fmt.Sprintf("https://127.0.0.1:%d/dns-query", port))
+	if err != nil {
+		t.Fatalf("GET after Start: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "standalone-ok" {
+		t.Fatalf("GET = %d %q, want 200 standalone-ok", resp.StatusCode, body)
+	}
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer shutdownCancel()
+	if err := l.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	// Start returns once Shutdown released its ctx select.
+	if err := <-startErr; err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	// The port refuses after Shutdown (connection reset or refused — both
+	// prove the listener closed).
+	if resp2, err := client.Get(fmt.Sprintf("https://127.0.0.1:%d/dns-query", port)); err == nil {
+		_ = resp2.Body.Close()
+		t.Fatal("GET after Shutdown succeeded — the listener is still serving")
 	}
 }

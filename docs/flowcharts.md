@@ -31,6 +31,7 @@
 - [DNSCrypt Encryption Flow](#dnscrypt-encryption-flow)
 - [Anonymized DNSCrypt Relay (RelayPolicy)](#anonymized-dnscrypt-relay-relaypolicy)
 - [ODoH (RFC 9230) — Target and Relay](#odoh-rfc-9230--target-and-relay)
+- [JSON API (Google /resolve schema)](#json-api-google-resolve-schema)
 - [Synchronous Statistics Recording](#synchronous-statistics-recording)
 
 ## Overall Architecture
@@ -1341,3 +1342,40 @@ graph LR
 > result (secure = validated, bogus = a validation-verdict EDE, insecure = no verdict). The clear endpoints
 > `zjdns.stats.clear` / `zjdns.querylog.clear` / `zjdns.cache.clear` / `zjdns.latency.clear` are loopback-only and
 > answer with the count each dropped.
+
+## JSON API (Google /resolve schema)
+
+```mermaid
+flowchart TD
+    G["GET /resolve?name=...&type=...<br/>or /dns-query?name=..."] --> H{"Accept:<br/>application/dns-json?"}
+    H -- "no (wildcard ≠ signal)" --> DOH["DoH wire handler<br/>(RFC 8484: dns param / POST)"]
+    H -- yes --> P["Parse parameters<br/>name (required, IsName)<br/>type (number or mnemonic)<br/>cd/do (empty/0/false/1/true)<br/>edns_client_subnet (IP/prefix,<br/>bare = host route)<br/>ct, random_padding ignored"]
+    P -- "invalid" --> E400["400 {"error": ...}"]
+    P --> Q["One IN question, RD+AD-understanding set<br/>EDNS(0), CD/DO per params"]
+    Q --> CHAIN["Middleware chain<br/>(ACL, zone, Special, cache —<br/>same path as every query)"]
+    CHAIN --> R["Render: Status/TC/RD/RA/AD/CD<br/>Question/Answer/Authority/Additional<br/>EDE options → Comment<br/>RD/CD from request, rest from response"]
+    R --> HDR["Content-Type: application/dns-json<br/>Vary: Accept<br/>Cache-Control (private, when ECS scope ≠ 0)<br/>Access-Control-Allow-Origin: *"]
+    DOH --> W["application/dns-message wire"]
+
+    subgraph sites["Serving sites (independent per family)"]
+        S1["https: rider (path opt-in)<br/>or standalone json listener"]
+        S2["http3: json3 rider"]
+        S3["http-tlcp: json-tlcp rider<br/>(SNI credential via tlcp.ServerName)"]
+    end
+    sites -.-> G
+```
+
+Notes:
+- The trigger is ONLY `Accept: application/dns-json` (Cloudflare's dispatch
+  contract); a wildcard `Accept` is not the signal, an RFC 8484 wire GET (a
+  `dns` parameter) is never claimed, and `Vary: Accept` rides responses both
+  ways (RFC 9111 §4.1).
+- A pre-packed cache hit is unpacked for rendering and keeps the AD bit the
+  pre-packed builder gated (RFC 6840 §5.8); the CHAOS/Special layer answers
+  `localhost` without an upstream.
+- A DNS failure stays inside a 200 body (`"Status": 2/3`); an API-level
+  failure is `{"error": ...}` under `application/dns-json` (400/500).
+- Upstream (`upstreams[].proto: "json"`): GET with the same parameters, the
+  document decoded back into a `*dns.Msg` — provider quirks (Google's
+  lowercase TypeCovered, raw TXT; Cloudflare's missing trailing dot, root
+  owner `""`) are normalized in `server/transport/tls/jsonapi.go`.

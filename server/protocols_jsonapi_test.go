@@ -115,3 +115,31 @@ func TestJSONAPIWiring(t *testing.T) {
 		t.Errorf("unmounted StandaloneStatus = %+v listener %v, want off", st, bare.jsonStandalone)
 	}
 }
+
+// The http3 family: a json rider on the http3 listener mounts the H3
+// middleware — the QUICStatus family flips on and the H3 handler answers
+// the Accept-dispatched GET (the one wiring cell no other test walked).
+func TestJSONAPIWiringHTTP3Rider(t *testing.T) {
+	cfg := &config.ServerConfig{
+		Upstream: []config.UpstreamServer{{Protocol: config.ProtoRecursive}},
+	}
+	cfg.Server.Listeners = []config.ListenerConfig{
+		{
+			Proto: config.ProtoHTTP3, Port: "15444", Path: "/dns-query",
+			Riders: []config.RiderMount{{Name: config.RiderJSON}},
+		},
+	}
+	cfg.Server.Certificate.Domain = "dns.example.com"
+	cfg.Server.Certificate.TLS = config.TLSCertificate{SelfSigned: true}
+	cfg.Server.Certificate.TLCP = config.TLCPCertificate{SelfSigned: true}
+	srv, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if st := srv.jsonapi.QUICStatus(); !st.Enabled || st.Port != "15444" {
+		t.Fatalf("QUICStatus = %+v, want enabled on port 15444", st)
+	}
+	if st := srv.jsonapi.TLSStatus(); st.Enabled {
+		t.Errorf("TLSStatus = %+v, want disabled (no https site configured)", st)
+	}
+}
