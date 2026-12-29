@@ -8,6 +8,7 @@ package odoh
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 	"zjdns/config"
@@ -69,6 +70,13 @@ func (t lineTransport) Exchange(ctx context.Context, q *transport.Query) (*trans
 		if provider, ok := t.deps.ODoHTLCPHop.(func(*config.UpstreamServer) func(host, name string) *http.Client); ok && provider != nil {
 			newClient = provider(q.Server)
 		}
+	}
+	if newClient == nil {
+		// Fail closed: a missing or mistyped hop provider would otherwise
+		// reach the exchange as a nil NewClient and panic every query on
+		// the line (the tls-family builders guard loudly at construction).
+		err := errors.New("odoh-tlcp transport: TLCP hop not wired")
+		return &transport.Response{Protocol: t.line, Error: err}, err
 	}
 	resp, err := t.c.ExecuteWith(ctx, q.Msg, q.Server, newClient)
 	return &transport.Response{Msg: resp, Protocol: t.line, Error: err}, err

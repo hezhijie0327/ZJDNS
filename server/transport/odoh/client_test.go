@@ -16,6 +16,7 @@ import (
 	"time"
 	"zjdns/config"
 	"zjdns/internal/odoh"
+	transportpkg "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnshttp"
@@ -589,5 +590,28 @@ func TestExecuteODoH3RoundTrip(t *testing.T) {
 	}
 	if out.ID != msg.ID {
 		t.Fatalf("response id %d, want %d", out.ID, msg.ID)
+	}
+}
+
+// TestExecuteODoHTLCPMissingHopErrors: an odoh-tlcp upstream whose wiring
+// never published the TLCP hop provider must fail the exchange with an
+// error — a nil NewClient previously reached a nil func call and panicked
+// every query on that line.
+func TestExecuteODoHTLCPMissingHopErrors(t *testing.T) {
+	stub := newODoHTargetStub(t)
+	srv := httptest.NewTLSServer(stub.mux())
+	t.Cleanup(srv.Close)
+
+	lt := lineTransport{c: newODoHTestClient(t), line: config.ProtoODoHTLCP, deps: &transportpkg.Deps{}}
+	msg := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
+	resp, err := lt.Exchange(context.Background(), &transportpkg.Query{
+		Msg:    msg,
+		Server: &config.UpstreamServer{Address: srv.URL, Protocol: config.ProtoODoHTLCP, SkipTLSVerify: true},
+	})
+	if err == nil {
+		t.Fatalf("Execute = %v, want a TLCP-hop-not-wired error", resp)
+	}
+	if !strings.Contains(err.Error(), "TLCP hop") {
+		t.Fatalf("err = %v, want it to name the missing TLCP hop", err)
 	}
 }

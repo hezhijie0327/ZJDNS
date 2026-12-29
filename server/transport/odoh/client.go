@@ -228,8 +228,10 @@ func (c *Client) executeODoH(ctx context.Context, msg *dns.Msg, server *config.U
 	}
 
 	// RFC 8484-style pack: Msg.Data carries the wire with a 2-byte length
-	// prefix — the ODoH payload is the bare message.  Repacked on every
-	// attempt so MQTYPE optionless retries see the current message.
+	// prefix — the ODoH payload is the bare message.  Packed once per
+	// executeODoH call: the higher-level MQTYPE optionless retry re-enters
+	// here (and sees the current message); the §8 key-rotation retry below
+	// reuses the packed wire.
 	if err := msg.Pack(); err != nil {
 		return nil, fmt.Errorf("pack: %w", err)
 	}
