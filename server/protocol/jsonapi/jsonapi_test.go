@@ -134,8 +134,8 @@ func TestServeJSONAPIQuery(t *testing.T) {
 
 	// The built query and the request metadata.
 	req := h.req
-	if !req.RecursionDesired || req.CheckingDisabled || req.Security || req.UDPSize != pool.UDPBufferSize {
-		t.Errorf("query flags: rd=%t cd=%t do=%t udpsize=%d", req.RecursionDesired, req.CheckingDisabled, req.Security, req.UDPSize)
+	if !req.RecursionDesired || req.CheckingDisabled || req.Security || !req.AuthenticatedData || req.UDPSize != pool.UDPBufferSize {
+		t.Errorf("query flags: rd=%t cd=%t do=%t ad=%t udpsize=%d", req.RecursionDesired, req.CheckingDisabled, req.Security, req.AuthenticatedData, req.UDPSize)
 	}
 	if z, qt := dnsutil.Question(req); z != "example.com." || qt != dns.TypeA {
 		t.Errorf("question = %s/%d, want example.com./1", z, qt)
@@ -339,6 +339,30 @@ func TestDispatch(t *testing.T) {
 				t.Errorf("client name = %q, want %q", h.meta.ClientName, tc.wantName)
 			}
 		})
+	}
+}
+
+// TestServeJSONAPIADWithoutDO pins the AD contract: the document reports the
+// validation result without do=1 — the built query carries the RFC 6840
+// §5.7 AD-understanding bit (the JSON schema always has an AD field, Google
+// and Cloudflare report it unconditionally) while DO (DNSSEC records) stays
+// opt-in via do=1.
+func TestServeJSONAPIADWithoutDO(t *testing.T) {
+	h := &stubHandler{build: func(req *dns.Msg) *dns.Msg {
+		resp := answer(req)
+		resp.AuthenticatedData = true
+		return resp
+	}}
+	s, f, next := newTestService(t, h)
+	rec := serve(t, s, f, next, jsonReq("/resolve?name=example.com"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	if h.req.Security {
+		t.Error("DO set without do=1")
+	}
+	if doc := decode(t, rec); doc["AD"] != true {
+		t.Errorf("AD = %v, want true (validation reported without do=1)", doc["AD"])
 	}
 }
 

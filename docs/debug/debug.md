@@ -865,7 +865,10 @@ Expected headers on every API response: `Content-Type: application/dns-json`,
 browser `fetch`), `Cache-Control: max-age=<smallest answer TTL>`
 (`private,`-prefixed when the answer's ECS scope is non-zero).  A DNS
 failure stays inside a 200 body (`"Status":2` / `3`); an EDE option on the
-answer renders as `Comment`.  Stats: `zjdns.stats` counts the API under its
+answer renders as `Comment`.  `AD` reports the validation result without
+`do=1` (the built query carries the AD-understanding bit, RFC 6840 §5.7 —
+Google and Cloudflare behave the same); `do=1` only adds the DNSSEC
+records (RRSIG/NSEC…) to the sections.  Stats: `zjdns.stats` counts the API under its
 own protocol buckets — `json` (DoH or the standalone listener), `json3`
 (DoH3), `json-tlcp` (HTTP-over-TLCP).
 

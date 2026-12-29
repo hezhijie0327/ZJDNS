@@ -156,11 +156,15 @@ func parseECS(v string) (*dns.SUBNET, error) {
 
 // message builds the DNS query: one IN question with RD set (the API is
 // recursive-only), CD and DO per the parameters, EDNS(0) advertised at the
-// standard buffer size, and the client's ECS option.
+// standard buffer size, and the client's ECS option.  The query carries the
+// AD-understanding bit (RFC 6840 §5.7): the JSON document always reports AD
+// — Google and Cloudflare do the same — while DNSSEC records still ride
+// only with do=1 (the DO bit).
 func (q *jsonQuery) message() *dns.Msg {
 	req := new(dns.Msg)
 	zdnsutil.SetQuestionAny(req, q.name, q.qtype)
 	req.CheckingDisabled = q.cd
+	req.AuthenticatedData = true
 	req.UDPSize = pool.UDPBufferSize
 	req.Security = q.do
 	if q.ecs != nil {
