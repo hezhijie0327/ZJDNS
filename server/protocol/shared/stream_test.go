@@ -381,3 +381,30 @@ func TestServeStream_ClientNameHook(t *testing.T) {
 		t.Fatalf("ClientName hook ran %d times, want once", got)
 	}
 }
+
+// A recovered handler panic must kill one query, not one of the sixteen
+// workers: the guard wraps the task body, so the worker survives and the
+// next frame is still served (a full frame of panics would otherwise park
+// the reader past its idle timeout with a full task buffer).
+func TestServeStreamWorkerSurvivesPanic(t *testing.T) {
+	var panicked atomic.Bool
+	handler := streamHandlerFunc(func(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
+		if panicked.CompareAndSwap(false, true) {
+			panic("first query blows up")
+		}
+		return zdnsutil.SetReply(new(dns.Msg), req)
+	})
+	conn := startStreamServer(t, handler, testStreamConfig())
+	// The first frame panics inside the handler; the second must still be
+	// answered by the SAME worker goroutine.
+	if _, err := conn.Write(streamQuery(t, 1, "www.bench.test.")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write(streamQuery(t, 2, "www.bench.test.")); err != nil {
+		t.Fatal(err)
+	}
+	resp := readStreamFrame(t, conn)
+	if resp.ID != 2 {
+		t.Fatalf("post-panic response ID = %d, want 2 (the surviving worker served the second frame)", resp.ID)
+	}
+}

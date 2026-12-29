@@ -146,11 +146,20 @@ func parseECS(v string) (*dns.SUBNET, error) {
 		if addrErr != nil {
 			return nil, fmt.Errorf("invalid edns_client_subnet %q: expected an IP address with a prefix length, such as 1.2.3.4/24", v)
 		}
+		// Unmap BEFORE picking the family: an IPv4-mapped literal is a v4
+		// host route (/32) — PrefixFrom(v6, 128) over an unmapped v4 address
+		// is invalid and would carry a garbage prefix length downstream.  A
+		// zoned address names no network, and a plain prefix form is
+		// rejected by ParsePrefix already, so both fall to the 400.
+		addr = addr.Unmap()
+		if !addr.IsValid() || addr.Zone() != "" {
+			return nil, fmt.Errorf("invalid edns_client_subnet %q: expected an IP address with a prefix length, such as 1.2.3.4/24", v)
+		}
 		bits := 32
 		if addr.Is6() {
 			bits = 128
 		}
-		p = netip.PrefixFrom(addr.Unmap(), bits)
+		p = netip.PrefixFrom(addr, bits)
 	}
 	addr := p.Masked().Addr().Unmap()
 	family := uint16(dnsutil.IPv6Family)
