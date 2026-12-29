@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
+	odohclient "zjdns/server/transport/odoh"
 
 	"codeberg.org/miekg/dns"
 )
@@ -27,14 +28,31 @@ func (c *Client) ExecuteJSONTLCP(ctx context.Context, msg *dns.Msg, server *conf
 		return nil, errors.New("nil server config")
 	}
 
-	ep, err := c.dohEndpointFor(server)
-	if err != nil {
-		return nil, err
+	ep, epErr := c.dohEndpointFor(server)
+	if epErr != nil {
+		return nil, epErr
 	}
 	name := server.ServerName
 	if name == "" {
 		name = ep.url.Hostname()
 	}
-	httpClient := c.dohClientFor(ep.key, name, server)
-	return zdnsutil.ExecuteJSONAPIRequest(ctx, msg, ep.url, httpClient, http.MethodGet, config.MimeTypeDNSJSON)
+	var resp *dns.Msg
+	var err error
+	for attempt := 0; ; attempt++ {
+		httpClient := c.dohClientFor(ep.key, name, server)
+		resp, err = zdnsutil.ExecuteJSONAPIRequest(ctx, msg, ep.url, httpClient, http.MethodGet, config.MimeTypeDNSJSON)
+		if err == nil {
+			return resp, nil
+		}
+		// Transient transport failures retry with a rebuilt client — the
+		// same policy the json and json3 lines get from doHTTPSWithRetry
+		// and doH3WithRetry; decode-class answers and caller-side budgets
+		// fail the exchange.  CompareAndDelete evicts only if the cached
+		// client is still ours; the map's on-evict hook closes its idle
+		// TLCP connections.
+		if attempt >= config.DefaultSecureTransportRetries || !odohclient.ShouldRetryHTTP(err) {
+			return nil, err
+		}
+		c.httpClient.CompareAndDelete(ep.key, httpClient)
+	}
 }

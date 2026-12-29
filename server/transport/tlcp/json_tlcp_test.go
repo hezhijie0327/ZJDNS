@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 	"zjdns/config"
@@ -20,11 +21,39 @@ import (
 	"codeberg.org/miekg/dns/dnsutil"
 )
 
+// resetOnceListener resets (SO_LINGER 0 → RST) the FIRST accepted
+// connection before any byte is read — a transient transport failure the
+// line must survive — then passes every later connection through.
+type resetOnceListener struct {
+	net.Listener
+	once sync.Once
+}
+
+func (l *resetOnceListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.once.Do(func() {
+		if tc, ok := c.(*net.TCPConn); ok {
+			_ = tc.SetLinger(0)
+		}
+		_ = c.Close()
+	})
+	return c, nil
+}
+
 // newJSONTLCPTestServer serves the JSON API over HTTP-on-TLCP on a
 // loopback port with a freshly minted self-signed SM2 certificate pair
 // (the GB/T 38636 dual-certificate profile: signing + encryption), the
 // same minting shape as server/protocol/tlcp's certs.go.
 func newJSONTLCPTestServer(t *testing.T, h http.Handler) string {
+	return newJSONTLCPTestServerOn(t, h, nil)
+}
+
+// newJSONTLCPTestServerOn is newJSONTLCPTestServer with a caller-supplied
+// listener (nil = a fresh loopback listener) — the reset-once test wraps it.
+func newJSONTLCPTestServerOn(t *testing.T, h http.Handler, ln net.Listener) string {
 	t.Helper()
 	caKey, err := sm2.GenerateKey(rand.Reader)
 	if err != nil {
@@ -74,9 +103,12 @@ func newJSONTLCPTestServer(t *testing.T, h http.Handler) string {
 	signCert := tlcp.Certificate{Certificate: [][]byte{mint(signKey, 2, smx509.KeyUsageDigitalSignature)}, PrivateKey: signKey}
 	encCert := tlcp.Certificate{Certificate: [][]byte{mint(encKey, 3, smx509.KeyUsageKeyEncipherment|smx509.KeyUsageDataEncipherment)}, PrivateKey: encKey}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	fresh, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if ln == nil {
+		ln = fresh
 	}
 	tlcpCfg := &tlcp.Config{
 		Certificates: []tlcp.Certificate{signCert, encCert},
@@ -128,5 +160,33 @@ func TestExecuteJSONTLCP(t *testing.T) {
 	a, ok := resp.Answer[0].(*dns.A)
 	if !ok || a.Addr.String() != "192.0.2.1" || a.Header().TTL != 120 {
 		t.Errorf("A record = %#v", resp.Answer[0])
+	}
+}
+
+// TestExecuteJSONTLCPRetriesTransientReset: the json-tlcp line retries a
+// transient transport failure with a rebuilt client, like its json and
+// json3 siblings (doHTTPSWithRetry / doH3WithRetry) — the TLCP handshake
+// is retransmission-heavy, so a single reset must not fail the query.
+func TestExecuteJSONTLCPRetriesTransientReset(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := newJSONTLCPTestServerOn(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", config.MimeTypeDNSJSON)
+		_, _ = w.Write([]byte(`{"Status":0,"TC":false,"RD":true,"RA":true,"AD":false,"CD":false,` +
+			`"Question":[{"name":"example.com.","type":1}],` +
+			`"Answer":[{"name":"example.com.","type":1,"TTL":120,"data":"192.0.2.1"}]}`))
+	}), &resetOnceListener{Listener: ln})
+
+	c := New(func(*config.UpstreamServer) proxy.Dialer { return nil }, 5*time.Second)
+	msg := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
+	resp, err := c.ExecuteJSONTLCP(context.Background(), msg,
+		&config.UpstreamServer{Address: "https://" + addr + "/dns-query", Protocol: config.ProtoJSONTLCP, SkipTLSVerify: true})
+	if err != nil {
+		t.Fatalf("ExecuteJSONTLCP: %v — a transient reset must be retried, not surfaced", err)
+	}
+	if resp.Rcode != dns.RcodeSuccess || len(resp.Answer) != 1 {
+		t.Fatalf("resp rcode=%d answers=%d, want success with one A", resp.Rcode, len(resp.Answer))
 	}
 }
