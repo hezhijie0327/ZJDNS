@@ -214,7 +214,20 @@ func TestServeJSONAPIParameters(t *testing.T) {
 				t.Errorf("ecs = %+v, want family 2 /48", sn)
 			}
 		}},
-		{"ecs without a prefix", "name=example.com&edns_client_subnet=1.2.3.4", "edns_client_subnet", nil},
+		// A bare address is the host route — dns.google accepts it live
+		// (2026-12 interop), so the API must too.
+		{"ecs bare ipv4 host route", "name=example.com&edns_client_subnet=1.2.3.4", "", func(t *testing.T, h *stubHandler, _ *httptest.ResponseRecorder) {
+			sn := h.req.Pseudo[0].(*dns.SUBNET)
+			if sn.Netmask != 32 || sn.Address.String() != "1.2.3.4" {
+				t.Errorf("SUBNET = %s/%d, want 1.2.3.4/32", sn.Address, sn.Netmask)
+			}
+		}},
+		{"ecs bare ipv6 host route", "name=example.com&edns_client_subnet=2001:db8::1", "", func(t *testing.T, h *stubHandler, _ *httptest.ResponseRecorder) {
+			sn := h.req.Pseudo[0].(*dns.SUBNET)
+			if sn.Family != dnsutil.IPv6Family || sn.Netmask != 128 {
+				t.Errorf("SUBNET = %+v, want family 2 /128", sn)
+			}
+		}},
 		{"ecs not an address", "name=example.com&edns_client_subnet=example.com/24", "edns_client_subnet", nil},
 		{"no ecs, no pseudo section", "name=example.com", "", func(t *testing.T, h *stubHandler, _ *httptest.ResponseRecorder) {
 			if len(h.req.Pseudo) != 0 {
@@ -597,9 +610,9 @@ func TestRiderMount(t *testing.T) {
 
 // TestStandaloneHandler pins the dedicated listener's handler: the API path
 // and "{path}/{name}" are served (the SNI credential read off r.TLS),
-// everything else is 404 — the Cloudflare-form Accept dispatch has no DoH
-// path to act on there — and a non-GET is 405.  Without a standalone entry
-// the handler is nil.
+// everything else — a wrong method included — is 404: the standalone site
+// has no DoH handler to fall through to and the JSON API dispatch only
+// knows GET.  Without a standalone entry the handler is nil.
 func TestStandaloneHandler(t *testing.T) {
 	h := &stubHandler{build: answer}
 	s := New(h, nil, &Config{

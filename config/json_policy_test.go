@@ -113,6 +113,24 @@ func TestValidateJSONRiderMounts(t *testing.T) {
 		{"standalone json listener on an occupied port conflicts", func(cfg *ServerConfig) {
 			cfg.Server.Listeners = append(cfg.Server.Listeners, ListenerConfig{Proto: ProtoJSON, Port: "443"})
 		}, false},
+		// The standalone json entry has no relay role: ODoH-only settings
+		// must fail loudly, not sit silently ignored (the rider's own
+		// validation enforces the same rule in the other direction).
+		{"standalone json listener with ODoH mode", func(cfg *ServerConfig) {
+			cfg.Server.Listeners = append(cfg.Server.Listeners, ListenerConfig{Proto: ProtoJSON, Port: "8444", Mode: "relay"})
+		}, false},
+		{"standalone json listener with ODoH paths", func(cfg *ServerConfig) {
+			cfg.Server.Listeners = append(cfg.Server.Listeners, ListenerConfig{
+				Proto: ProtoJSON, Port: "8444",
+				Paths: &ODoHPaths{TargetPath: "/dns-query", RelayPath: "/proxy"},
+			})
+		}, false},
+		{"standalone json listener with a relay policy", func(cfg *ServerConfig) {
+			cfg.Server.Listeners = append(cfg.Server.Listeners, ListenerConfig{
+				Proto: ProtoJSON, Port: "8444",
+				Relay: &RelayPolicy{Ports: &RelayPorts{Allow: []RelayPort{{Lo: 443, Hi: 443}}}},
+			})
+		}, false},
 	}
 	for _, tc := range tests {
 		cfg := base()

@@ -136,11 +136,21 @@ func parseFlag(param, v string) (bool, error) {
 // parseECS reads edns_client_subnet — an IP address with a prefix length
 // ("1.2.3.4/24", "2001:700:300::/48"; Google's privacy form is
 // 0.0.0.0/0) — into the ECS option the pipeline then validates and clamps
-// (RFC 7871 §7.1.1).  The address is masked to the prefix (§6).
+// (RFC 7871 §7.1.1).  The address is masked to the prefix (§6).  A bare
+// address without a prefix is accepted as the host route (/32, /128),
+// matching dns.google's live behaviour; anything else is a 400.
 func parseECS(v string) (*dns.SUBNET, error) {
 	p, err := netip.ParsePrefix(v)
 	if err != nil {
-		return nil, fmt.Errorf("invalid edns_client_subnet %q: expected an IP address with a prefix length, such as 1.2.3.4/24", v)
+		addr, addrErr := netip.ParseAddr(v)
+		if addrErr != nil {
+			return nil, fmt.Errorf("invalid edns_client_subnet %q: expected an IP address with a prefix length, such as 1.2.3.4/24", v)
+		}
+		bits := 32
+		if addr.Is6() {
+			bits = 128
+		}
+		p = netip.PrefixFrom(addr.Unmap(), bits)
 	}
 	addr := p.Masked().Addr().Unmap()
 	family := uint16(dnsutil.IPv6Family)

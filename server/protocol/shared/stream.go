@@ -51,6 +51,15 @@ type writeTask struct {
 	pooled bool
 }
 
+// streamTask is one frame handed from the reader to a fixed query worker —
+// the pooled frame buffer rides along; ownership transfers with the task.
+// (The test file's streamQuery helper builds wire frames — different thing.)
+type streamTask struct {
+	query     *dns.Msg
+	meta      *edns.RequestMeta
+	pooledBuf []byte
+}
+
 const (
 	// streamReadBufferSize is the connection reader's buffer size.
 	streamReadBufferSize = 4096
@@ -83,7 +92,22 @@ func ServeStream(conn net.Conn, parent context.Context, handler edns.DNSHandler,
 		writeFrames(conn, writeCh, prefix, remote, connCancel)
 	}()
 
+	// Fixed per-connection query workers off a buffered channel: the
+	// buffered send keeps the reader parked (TCP backpressure) exactly like
+	// the old workerCap acquire, minus a goroutine create/destroy per frame
+	// (~1-3 us each — the same cost plain UDP shed with its fixed pool).
+	// Frames still complete out of order (RFC 7766 §6.2.1.1), as before.
+	tasks := make(chan streamTask, config.DefaultMaxPipe)
 	var wg sync.WaitGroup
+	for range config.DefaultMaxPipe {
+		wg.Go(func() {
+			defer zdnsutil.HandlePanic(workerLabel)
+			for t := range tasks {
+				serveStreamQuery(handler, t, writeCh, connCtx, prefix)
+			}
+		})
+	}
+
 	// readClean marks a client half-close (io.EOF after complete frames):
 	// responses to already-received queries must still flush, so the
 	// workers' writeCh sends are not raced against connCancel.  A non-clean
@@ -94,6 +118,7 @@ func ServeStream(conn net.Conn, parent context.Context, handler edns.DNSHandler,
 		if !readClean {
 			connCancel() // broken connection — abort in-flight workers first
 		}
+		close(tasks) // park the reader-side select; workers drain and exit
 		wg.Wait()    // wait for workers to finish
 		connCancel() // workers done — release any residual Done selects
 
@@ -116,8 +141,6 @@ func ServeStream(conn net.Conn, parent context.Context, handler edns.DNSHandler,
 		close(writeCh) // now close writer channel
 		<-writerDone   // wait for writer to drain
 	}()
-
-	workerCap := make(chan struct{}, config.DefaultMaxPipe)
 
 	var lengthBuf [zdnsutil.DNSFramePrefixLen]byte
 	firstRead := true
@@ -216,11 +239,9 @@ func ServeStream(conn net.Conn, parent context.Context, handler edns.DNSHandler,
 		}
 		// pooledBuf must NOT be returned to the pool here: req.Data points
 		// into it and the query worker re-reads it during processing.
-		// Ownership transfers to the worker goroutine.
-		isPooled := pooledBuf != nil
-
+		// Ownership transfers to the worker.
 		select {
-		case workerCap <- struct{}{}:
+		case tasks <- streamTask{query: req, meta: meta, pooledBuf: pooledBuf}:
 		case <-connCtx.Done():
 			pool.DefaultMessage.Put(req)
 			if pooledBuf != nil {
@@ -228,67 +249,6 @@ func ServeStream(conn net.Conn, parent context.Context, handler edns.DNSHandler,
 			}
 			return
 		}
-
-		wg.Add(1)
-		go func(query *dns.Msg, meta *edns.RequestMeta, pooledBuf []byte, isPooled bool) {
-			defer func() { <-workerCap }()
-			defer zdnsutil.HandlePanic(workerLabel)
-			defer wg.Done()
-			defer pool.DefaultMessage.Put(query)
-			defer func() {
-				if isPooled {
-					pool.DefaultBuffer.Put(pooledBuf)
-				}
-			}()
-
-			response := handler.ServeDNS(query, meta)
-			if response == query { //nolint:revive // identity guard: ServeDNS must never return the request
-				response = nil
-			}
-			if response == nil {
-				return
-			}
-			defer pool.DefaultMessage.Put(response)
-
-			// Build the framed wire: pack straight into the frame's spare
-			// capacity, or copy a pre-packed cache-hit wire verbatim (Pack
-			// would re-serialize its nil RR sections into a header-only
-			// frame).  A pooled frame is released exactly once — after the
-			// writer's writev (Message.Put's ReleaseWire skips cleared Data).
-			frameBuf := pool.DefaultBuffer.Get()
-			writeBuf, pooled, ok := zdnsutil.PackStreamFrame(frameBuf, response)
-			if !ok {
-				if log.IsDebug() {
-					log.Debugf("%s: stream response pack/size failed", prefix)
-				}
-				pool.DefaultBuffer.Put(frameBuf)
-				return
-			}
-			if !pooled {
-				pool.DefaultBuffer.Put(frameBuf) // response outgrew the frame — heap frame in use
-			}
-
-			select {
-			case writeCh <- writeTask{data: writeBuf, pooled: pooled}:
-			case <-connCtx.Done():
-				// Abnormal in every normal flow (idle closes happen after
-				// writes flush): the connection's context died with a
-				// response in hand — e.g. a server errgroup cancellation (a
-				// startup error elsewhere tears down this ctx).
-				if log.IsDebug() {
-					if len(query.Question) > 0 {
-						log.Debugf("%s: stream response for %s discarded — connection context cancelled", prefix, query.Question[0].Header().Name)
-					} else {
-						log.Debugf("%s: stream response discarded — connection context cancelled", prefix)
-					}
-				}
-				if pooled {
-					pool.DefaultBuffer.Put(writeBuf)
-				}
-				// else: the frame was already returned, and writeBuf is a
-				// separately allocated slice that will be GC'd.
-			}
-		}(req, meta, pooledBuf, isPooled)
 	}
 }
 
@@ -371,4 +331,61 @@ func FormErrFrame(data []byte) []byte {
 		copy(h[dns.MsgHeaderSize:], question)
 	}
 	return frame
+}
+
+// serveStreamQuery resolves one streamed query and hands the framed response
+// to the connection's writer — the per-frame body the fixed worker pool runs.
+func serveStreamQuery(handler edns.DNSHandler, t streamTask, writeCh chan<- writeTask, connCtx context.Context, prefix string) {
+	defer pool.DefaultMessage.Put(t.query)
+	if t.pooledBuf != nil {
+		defer pool.DefaultBuffer.Put(t.pooledBuf)
+	}
+
+	response := handler.ServeDNS(t.query, t.meta)
+	if response == t.query { //nolint:revive // identity guard: ServeDNS must never return the request
+		response = nil
+	}
+	if response == nil {
+		return
+	}
+	defer pool.DefaultMessage.Put(response)
+
+	// Build the framed wire: pack straight into the frame's spare
+	// capacity, or copy a pre-packed cache-hit wire verbatim (Pack
+	// would re-serialize its nil RR sections into a header-only
+	// frame).  A pooled frame is released exactly once — after the
+	// writer's writev (Message.Put's ReleaseWire skips cleared Data).
+	frameBuf := pool.DefaultBuffer.Get()
+	writeBuf, pooled, ok := zdnsutil.PackStreamFrame(frameBuf, response)
+	if !ok {
+		if log.IsDebug() {
+			log.Debugf("%s: stream response pack/size failed", prefix)
+		}
+		pool.DefaultBuffer.Put(frameBuf)
+		return
+	}
+	if !pooled {
+		pool.DefaultBuffer.Put(frameBuf) // response outgrew the frame — heap frame in use
+	}
+
+	select {
+	case writeCh <- writeTask{data: writeBuf, pooled: pooled}:
+	case <-connCtx.Done():
+		// Abnormal in every normal flow (idle closes happen after
+		// writes flush): the connection's context died with a
+		// response in hand — e.g. a server errgroup cancellation (a
+		// startup error elsewhere tears down this ctx).
+		if log.IsDebug() {
+			if len(t.query.Question) > 0 {
+				log.Debugf("%s: stream response for %s discarded — connection context cancelled", prefix, t.query.Question[0].Header().Name)
+			} else {
+				log.Debugf("%s: stream response discarded — connection context cancelled", prefix)
+			}
+		}
+		if pooled {
+			pool.DefaultBuffer.Put(writeBuf)
+		}
+		// else: the frame was already returned, and writeBuf is a
+		// separately allocated slice that will be GC'd.
+	}
 }

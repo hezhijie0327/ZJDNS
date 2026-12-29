@@ -235,6 +235,14 @@ func validateListeners(cfg *ServerConfig) error {
 				return err
 			}
 		}
+		// Standalone json listener: it carries no mode and no relay role.
+		// A silently ignored block is a misconfiguration the operator never
+		// sees (the same rule the json rider's own validation enforces).
+		if l.Proto == ProtoJSON {
+			if l.Mode != "" || l.Paths != nil || l.Relay != nil {
+				return fmt.Errorf("listeners[%d] (json): mode, paths and relay are ODoH rider settings — the JSON API has no relay role and always runs in target mode", i)
+			}
+		}
 	}
 	// The ODoH TLS family has ONE serving site: a standalone odoh entry and
 	// an odoh rider on the DoH listener are mutually exclusive (the QUIC and

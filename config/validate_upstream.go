@@ -323,8 +323,8 @@ func validateTLSFingerprint(server *UpstreamServer) error {
 		return fmt.Errorf("tls_fingerprint: unknown profile %q", server.TLSFingerprint)
 	}
 	if !tlsFingerprintProtocols[server.Protocol] {
-		return fmt.Errorf("tls_fingerprint is only valid for %s/%s/%s upstreams (protocol %q sends the stdlib or its own handshake)",
-			ProtoTLS, ProtoHTTPS, ProtoODoH, server.Protocol)
+		return fmt.Errorf("tls_fingerprint is only valid for %s/%s/%s/%s upstreams (protocol %q sends the stdlib or its own handshake)",
+			ProtoTLS, ProtoHTTPS, ProtoJSON, ProtoODoH, server.Protocol)
 	}
 	return nil
 }
