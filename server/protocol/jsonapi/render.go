@@ -111,7 +111,12 @@ func document(response *dns.Msg, q *jsonQuery) (*jsonMessage, error) {
 	doc.Authority = records(response.Ns)
 	doc.Additional = records(response.Extra)
 	doc.Comment = comments(response.Pseudo)
-	doc.ECS = clientSubnet(response.Pseudo)
+	// RFC 7871 §7.3: the document renders edns_client_subnet only when the
+	// query carried one — a response option without a query option has no
+	// §7.3.2 scope echo to report.
+	if q.ecs != nil {
+		doc.ECS = clientSubnet(response.Pseudo)
+	}
 	return doc, nil
 }
 
@@ -241,7 +246,9 @@ func writeWire(w http.ResponseWriter, response *dns.Msg, f *familyState) {
 	}
 	h := w.Header()
 	h.Set("Content-Type", dnshttp.MimeType)
-	h.Set("Cache-Control", zdnsutil.DOHCacheControl(response))
+	// The same RFC 8484 §5.1 rule as the JSON form, private, prefix
+	// included (RFC 7871 §7.3) — cacheControl owns it for both forms.
+	h.Set("Cache-Control", cacheControl(response))
 	// RFC 8484 body = bare DNS message — strip Msg.Data's length prefix.
 	_, _ = w.Write(response.Data[dns.MsgPrefixSize:]) //nolint:gosec // G705: DNS wire format, not user-facing HTML
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
+	"zjdns/internal/log"
 	"zjdns/internal/pool"
 
 	"codeberg.org/miekg/dns"
@@ -54,6 +55,9 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request, f *familyState, 
 		response = nil
 	}
 	if response == nil {
+		if log.IsDebug() {
+			log.Debugf("%s: JSON API (%s) resolution failed", f.logPrefix, f.name)
+		}
 		writeError(w, http.StatusInternalServerError, "resolution failed")
 		return
 	}
@@ -164,6 +168,14 @@ func parseECS(v string) (*dns.SUBNET, error) {
 			bits = 128
 		}
 		p = netip.PrefixFrom(addr, bits)
+	} else if p.Addr().Is4In6() {
+		// A v4-mapped literal WITH a prefix length names an ambiguous
+		// network: the family derives from the unmapped address (IPv4), so
+		// a v6-form length overruns it (::ffff:1.2.3.4/128 → a family-1
+		// /128 option, invalid per RFC 7871 §6), and masking below /32
+		// zeroes the embedded v4 octets (::ffff:1.2.3.4/24 → ::).  A bare
+		// mapped address stays the unambiguous host route above.
+		return nil, fmt.Errorf("invalid edns_client_subnet %q: expected an IP address with a prefix length, such as 1.2.3.4/24", v)
 	}
 	addr := p.Masked().Addr().Unmap()
 	family := uint16(dnsutil.IPv6Family)

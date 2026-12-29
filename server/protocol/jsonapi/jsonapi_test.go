@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -449,7 +450,7 @@ func TestDocument(t *testing.T) {
 				"data": "ns1.example.com. hostmaster.example.com. 1 7200 3600 1209600 60",
 			}},
 		}, "max-age=60"},
-		{"ede comment and scoped ecs", func(req *dns.Msg) *dns.Msg {
+		{"ede comment and response scope", func(req *dns.Msg) *dns.Msg {
 			resp := answer(req)
 			resp.Pseudo = []dns.RR{
 				&dns.EDE{InfoCode: dns.ExtendedErrorDNSBogus, ExtraText: "signature expired"},
@@ -462,8 +463,10 @@ func TestDocument(t *testing.T) {
 			"Answer": []any{map[string]any{
 				"name": "example.com.", "type": float64(1), "TTL": float64(300), "data": "192.0.2.1",
 			}},
-			"Comment":            "DNSSEC Bogus: signature expired",
-			"edns_client_subnet": "198.51.100.0/24",
+			"Comment": "DNSSEC Bogus: signature expired",
+			// RFC 7871 §7.3: the echo renders only for a query that carried
+			// the option — this query sends none; the Cache-Control stays
+			// private (the response's scope drives it).
 		}, "private, max-age=300"},
 		{"txt quotes and generic rdata", func(req *dns.Msg) *dns.Msg {
 			resp := answer(req)
@@ -691,5 +694,67 @@ func TestEnsureParsed(t *testing.T) {
 	}
 	if resp.Answer[0] != rr {
 		t.Errorf("a packed message with its question was re-parsed")
+	}
+}
+
+// ecsResponse answers with a scope-limited ECS option riding the response's
+// pseudo section (§7.3.2 scope echo shape).
+func ecsResponse(req *dns.Msg) *dns.Msg {
+	resp := answer(req)
+	resp.Pseudo = []dns.RR{&dns.SUBNET{
+		Family: dnsutil.IPv4Family, Netmask: 24, Scope: 24,
+		Address: netip.MustParseAddr("198.51.100.0").Unmap(),
+	}}
+	return resp
+}
+
+// TestServeJSONAPIWirePrivateCacheControl: the wire representation carries
+// the same RFC 7871 §7.3 "private, " Cache-Control the JSON representation
+// applies — a scope-limited answer must not advertise shared-cacheable.
+func TestServeJSONAPIWirePrivateCacheControl(t *testing.T) {
+	h := &stubHandler{build: ecsResponse}
+	s, f, next := newTestService(t, h)
+	r := jsonReq("/resolve?name=example.com&type=A&ct=application%2Fdns-message&edns_client_subnet=198.51.100.0%2F24")
+	rec := serve(t, s, f, next, r)
+	if got := rec.Header().Get("Cache-Control"); !strings.HasPrefix(got, "private, ") {
+		t.Fatalf("wire Cache-Control = %q, want the private, prefix", got)
+	}
+}
+
+// TestServeJSONAPIJSONPrivateCacheControl pins the JSON path twin of the
+// same rule (the wire path was fixed against this test).
+func TestServeJSONAPIJSONPrivateCacheControl(t *testing.T) {
+	h := &stubHandler{build: ecsResponse}
+	s, f, next := newTestService(t, h)
+	r := jsonReq("/resolve?name=example.com&type=A&edns_client_subnet=198.51.100.0%2F24")
+	rec := serve(t, s, f, next, r)
+	if got := rec.Header().Get("Cache-Control"); !strings.HasPrefix(got, "private, ") {
+		t.Fatalf("json Cache-Control = %q, want the private, prefix", got)
+	}
+	if doc := decode(t, rec); doc["edns_client_subnet"] != "198.51.100.0/24" {
+		t.Fatalf("edns_client_subnet = %v, want the scope echo", doc["edns_client_subnet"])
+	}
+}
+
+// TestServeJSONAPINoECSRenderWithoutQueryECS: the document renders
+// edns_client_subnet only when the query carried one (RFC 7871 §7.3 —
+// the comment on clientSubnet states the rule the code must follow).
+func TestServeJSONAPINoECSRenderWithoutQueryECS(t *testing.T) {
+	h := &stubHandler{build: ecsResponse}
+	s, f, next := newTestService(t, h)
+	r := jsonReq("/resolve?name=example.com&type=A")
+	rec := serve(t, s, f, next, r)
+	if doc := decode(t, rec); doc["edns_client_subnet"] != nil {
+		t.Fatalf("edns_client_subnet = %v with no query ECS — the response's option must not render", doc["edns_client_subnet"])
+	}
+}
+
+// TestParseECSMappedPrefixRejected: a v4-mapped v6 literal with a v6-form
+// prefix length (::ffff:1.2.3.4/128) must be a 400 — unmapped it is IPv4,
+// and an RFC 7871 §6 family-1 option with source prefix 128 is invalid.
+func TestParseECSMappedPrefixRejected(t *testing.T) {
+	v := url.Values{"name": []string{"example.com"}, "edns_client_subnet": []string{"::ffff:1.2.3.4/128"}}
+	if _, err := parseQuery(v); err == nil {
+		t.Fatalf("parseQuery accepted ::ffff:1.2.3.4/128 — a family-1 /128 option must be rejected")
 	}
 }
