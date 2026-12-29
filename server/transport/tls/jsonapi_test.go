@@ -125,6 +125,55 @@ func TestExecuteJSONAPI(t *testing.T) {
 	}
 }
 
+// TestExecuteJSONAPIAgeHeader pins the Age→TTL arithmetic (the RFC 8484 §5.1
+// analogue in ExecuteJSONAPI): the subtraction clamps at zero, and a value
+// outside the uint32 DNS-TTL domain is a malformed header the client ignores
+// — never a silently truncated modulus (2^32+100 must not act as 100).
+func TestExecuteJSONAPIAgeHeader(t *testing.T) {
+	tests := []struct {
+		name     string
+		age      string
+		wantTTLs []uint32
+	}{
+		{"reduces and clamps", "50", []uint32{250, 10, 0}},
+		{"zero is a no-op", "0", []uint32{300, 60, 30}},
+		{"negative rejected", "-5", []uint32{300, 60, 30}},
+		{"out of uint32 range rejected", "4294967396", []uint32{300, 60, 30}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", config.MimeTypeDNSJSON)
+				if tc.age != "" {
+					w.Header().Set("Age", tc.age)
+				}
+				_, _ = w.Write([]byte(`{"Status":0,"TC":false,"RD":true,"RA":true,"AD":false,"CD":false,` +
+					`"Question":[{"name":"example.com.","type":1}],` +
+					`"Answer":[` +
+					`{"name":"example.com.","type":1,"TTL":300,"data":"192.0.2.1"},` +
+					`{"name":"example.com.","type":16,"TTL":60,"data":"\"v=spf1 -all\""},` +
+					`{"name":"example.com.","type":65534,"TTL":30,"data":"\\# 4 c0000201"}]}`))
+			}))
+			defer upstream.Close()
+			base := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{ForceAttemptHTTP2: true}}
+			c := New(base, base, nil, nil, nil, nil, nil, nil, 5*time.Second)
+			resp, err := c.ExecuteJSONAPI(context.Background(), dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA),
+				&config.UpstreamServer{Address: upstream.URL + "/dns-query", Protocol: config.ProtoJSON, SkipTLSVerify: true})
+			if err != nil {
+				t.Fatalf("ExecuteJSONAPI: %v", err)
+			}
+			if len(resp.Answer) != len(tc.wantTTLs) {
+				t.Fatalf("answer records = %d, want %d", len(resp.Answer), len(tc.wantTTLs))
+			}
+			for i, want := range tc.wantTTLs {
+				if got := resp.Answer[i].Header().TTL; got != want {
+					t.Errorf("Age %q: answer[%d] TTL = %d, want %d", tc.age, i, got, want)
+				}
+			}
+		})
+	}
+}
+
 // TestExecuteJSONAPILowercaseTypeMnemonics pins the real-provider quirk:
 // Google answers RRSIG with a lowercase TypeCovered ("a 13 2 …") and the
 // fork's parser wants uppercase — the record still decodes, the signature

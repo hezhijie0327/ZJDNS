@@ -104,3 +104,39 @@ func TestExecuteDoHRequestAgeTTL(t *testing.T) {
 		t.Error("DO bit (message-level Security) lost — Age handling must not touch EDNS metadata")
 	}
 }
+
+// TestExecuteDoHRequestAgeOutOfRange pins the malformed-header boundary: an
+// Age value outside the uint32 DNS-TTL domain is ignored — TTLs untouched —
+// never silently truncated (2^32+100 must not act as 100).
+func TestExecuteDoHRequestAgeOutOfRange(t *testing.T) {
+	resp := new(dns.Msg)
+	SetReply(resp, new(dns.Msg))
+	resp.Answer = []dns.RR{
+		&dns.A{Hdr: dns.Header{Name: "cached.example.com.", Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("192.0.2.1")},
+	}
+	if err := resp.Pack(); err != nil {
+		t.Fatal(err)
+	}
+	wire := append([]byte(nil), resp.Data...)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", dnshttp.MimeType)
+		w.Header().Set("Age", "4294967396")
+		_, _ = w.Write(wire[dns.MsgPrefixSize:])
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := new(dns.Msg)
+	dnsutil.SetQuestion(q, "cached.example.com.", dns.TypeA)
+	got, err := ExecuteDoHRequest(context.Background(), q, u, srv.Client(), http.MethodGet)
+	if err != nil {
+		t.Fatalf("ExecuteDoHRequest: %v", err)
+	}
+	if ttl := got.Answer[0].Header().TTL; ttl != 300 {
+		t.Errorf("answer TTL after out-of-range Age = %d, want 300 (header ignored)", ttl)
+	}
+}

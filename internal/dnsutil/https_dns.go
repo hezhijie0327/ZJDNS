@@ -91,9 +91,12 @@ func ExecuteDoHRequest(ctx context.Context, msg *dns.Msg, u *url.URL, httpClient
 	// RFC 8484 §5.1: subtract Age header from DNS TTLs. This fork's Unpack
 	// strips the OPT RR from Extra and promotes its flags to message fields
 	// (Security/Rcode/UDPSize), so no section TTL can corrupt EDNS metadata.
+	// ParseUint's 32-bit bound keeps the uint32 conversion lossless — an
+	// out-of-range value is a malformed header, ignored (TTLs untouched),
+	// never silently truncated.
 	if ageStr := httpResp.Header.Get("Age"); ageStr != "" {
-		if age, err := strconv.Atoi(ageStr); err == nil && age > 0 {
-			age32 := uint32(age) //nolint:gosec // G115: Age header — HTTP protocol value
+		if age, err := strconv.ParseUint(ageStr, 10, 32); err == nil && age > 0 {
+			age32 := uint32(age)
 			for _, section := range [][]dns.RR{response.Answer, response.Ns, response.Extra} {
 				for _, rr := range section {
 					if rr == nil {
