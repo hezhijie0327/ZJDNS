@@ -152,6 +152,12 @@ func (c *Client) WarmUp(ctx context.Context, server *config.UpstreamServer) {
 // worth recreating the client and retrying (timeouts, connection reset and
 // friends) — the one policy the DoH, DoH3, and ODoH hop transports share.
 func ShouldRetryHTTP(err error) bool {
+	// Caller-side budgets never retry: a *url.Error wrapping a context
+	// error reports Timeout() true, and a retry re-seals and fails
+	// instantly on the same dead context.
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
 	netErr, ok := errors.AsType[net.Error](err)
 	if ok && netErr.Timeout() {
 		return true

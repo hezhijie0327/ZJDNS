@@ -75,30 +75,19 @@ func (c *Client) doHTTPSWithRetry(ctx context.Context, server *config.UpstreamSe
 		}
 	}
 
-	// Evict the transport only on transport-level failures, not on
-	// caller-side timeouts or cancelled contexts — a healthy connection pool
-	// must survive a slow upstream (http3.go applies the same distinction).
+	// Evict the transport only on transport-level failures — the retry
+	// predicate's class — never on decode-class answers or caller-side
+	// timeouts and cancelled contexts; a healthy connection pool must
+	// survive a slow or lying upstream (http3.go applies the same
+	// distinction with its own predicate).
 	// err is non-nil here: both err==nil paths returned above.
-	if !isCallerSideTimeout(err) && c.dohTransports != nil && c.dohTransports.CompareAndDelete(ep.key, client) {
+	if shouldRetryHTTP(err) && c.dohTransports != nil && c.dohTransports.CompareAndDelete(ep.key, client) {
 		if tr, ok := client.Transport.(*http.Transport); ok {
 			tr.CloseIdleConnections()
 		}
 	}
 
 	return resp, err
-}
-
-// isCallerSideTimeout reports whether err is a client-side deadline or
-// cancellation rather than a transport failure.
-func isCallerSideTimeout(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return true
-	}
-	netErr, ok := errors.AsType[net.Error](err)
-	return ok && netErr.Timeout()
 }
 
 // transportKey builds a cache key for transport-level connection pools
