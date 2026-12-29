@@ -1,0 +1,26 @@
+{
+  "server": {
+    "features": {
+      "cache": {}
+    },
+    "listeners": [
+      {
+        "port": "11653",
+        "proto": "udp"
+      },
+      {
+        "port": "11653",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug"
+  },
+  "upstreams": [
+    {
+      "address": "https://dns.google/resolve",
+      "proto": "json",
+      "server_name": "dns.google",
+      "proxy": "socks5://10.192.7.1:7890"
+    }
+  ]
+}

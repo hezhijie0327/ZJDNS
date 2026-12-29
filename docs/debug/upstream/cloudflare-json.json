@@ -1,0 +1,26 @@
+{
+  "server": {
+    "features": {
+      "cache": {}
+    },
+    "listeners": [
+      {
+        "port": "11654",
+        "proto": "udp"
+      },
+      {
+        "port": "11654",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug"
+  },
+  "upstreams": [
+    {
+      "address": "https://1.1.1.1/dns-query",
+      "proto": "json",
+      "server_name": "cloudflare-dns.com",
+      "proxy": "socks5://10.192.7.1:7890"
+    }
+  ]
+}

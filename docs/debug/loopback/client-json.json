@@ -1,0 +1,24 @@
+{
+  "server": {
+    "listeners": [
+      {
+        "port": "11853",
+        "proto": "udp"
+      },
+      {
+        "port": "11853",
+        "proto": "tcp"
+      }
+    ],
+    "log_level": "debug"
+  },
+  "upstreams": [
+    {
+      "address": "https://127.0.0.1:10480/dns-query",
+      "proto": "json",
+      "server_name": "zjdns-test.local",
+      "privacy_profile": "opportunistic",
+      "skip_tls_verify": true
+    }
+  ]
+}

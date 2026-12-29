@@ -206,6 +206,7 @@ client) — point `client-mqtype.json` at it via `sed 's/10533/13733/'`.
 | `client-tcp.json` | 10653 | TCP | 10533 |
 | `client-tls.json` | 10753 | DoT | 10853 |
 | `client-https.json` | 11853 | DoH | 10443 |
+| `client-json.json` | 11853 | JSON API upstream line → the standalone json listener | 10480 |
 | `client-http3.json` | 13953 | DoH3 | 10444 |
 | `client-odoh.json` | 12953 | ODoH (target) | 10445 |
 | `client-odoh-relay.json` | 12954 | ODoH via relay | 10446 (/proxy) → 10445 |
@@ -831,8 +832,12 @@ curl -sk -H 'accept: application/dns-json' \
 curl -sk -o /dev/null -w '%{http_code}\n' 'https://127.0.0.1/dns-query?name=example.com'
 
 # Parameters: type takes a number or a mnemonic (default A); cd / do take
-# empty, 0, false, 1, true; edns_client_subnet is IP/prefix (0.0.0.0/0 =
-# Google's privacy form); ct=application/dns-message returns the bare wire.
+# empty, 0, false, 1, true; edns_client_subnet is IP/prefix, a bare address
+# is the host route (/32, /128 — dns.google accepts it live), 0.0.0.0/0 =
+# Google's privacy form; ct=application/dns-message returns the bare wire.
+# A POST is NOT the JSON API (Google's docs say GET-only and the dispatch
+# follows the strict form: wire POSTs belong to RFC 8484, the standalone
+# site has no DoH handler so it 404s).
 curl -sk -H 'accept: application/dns-json' \
      'https://127.0.0.1/dns-query?name=example.com&type=aaaa&do=1'
 curl -sk -H 'accept: application/dns-json' \
@@ -1396,6 +1401,34 @@ pkill -f "alidns-quic"
 /tmp/zjdns -config docs/debug/upstream/alidns-http3.json &
 dig @127.0.0.1 -p 13653 www.baidu.com A +short
 pkill -f "alidns-http3"
+```
+
+### JSON API upstream interop (Google / Cloudflare, 2026-12-29 live run)
+
+The two upstream fixtures query the reference JSON API providers through
+the SOCKS proxy (10.192.7.1:7890 — this host's only egress).  Both answer
+A/AAAA/NXDOMAIN end to end; the DNSSEC matrix over the Google upstream:
+signed domain → AD, tampered (`dnssec-failed.org`) → NOERROR + EDE 6 with
+`dnssec_enforce` unset (the forwarding default, RFC 6840 §5.9 outbound
+CD=1 lets ZJDNS validate locally) and SERVFAIL with it set, CD=1
+passthrough.  ZJDNS↔ZJDNS: `client-json.json` (the json upstream line)
+against the loopback server's standalone json listener (10480) and its
+`/resolve` rider (10443) resolves through the full chain.
+
+```bash
+/tmp/zjdns -config docs/debug/upstream/google-json.json &     # 11653
+dig @127.0.0.1 -p 11653 example.com A +short
+pkill -f "google-json"
+
+/tmp/zjdns -config docs/debug/upstream/cloudflare-json.json & # 11654
+dig @127.0.0.1 -p 11654 example.com A +short
+pkill -f "cloudflare-json"
+
+# Client line → standalone listener (three-hop: dig → client → server → Google)
+/tmp/zjdns -config docs/debug/loopback/server.json &
+/tmp/zjdns -config docs/debug/loopback/client-json.json &     # 11853
+dig @127.0.0.1 -p 11853 example.com A +short
+pkill -f "client-json"; pkill -f "loopback/server"
 ```
 
 ## TLCP / DTLCP (GuoMi / ShangMi) Tests

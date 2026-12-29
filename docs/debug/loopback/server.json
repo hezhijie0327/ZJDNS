@@ -52,7 +52,18 @@
       {
         "path": "/dns-query",
         "port": "10443",
-        "proto": "https"
+        "proto": "https",
+        "riders": [
+          {
+            "name": "json",
+            "path": "/resolve"
+          }
+        ]
+      },
+      {
+        "path": "/dns-query",
+        "port": "10480",
+        "proto": "json"
       },
       {
         "path": "/dns-query",
