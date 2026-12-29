@@ -50,15 +50,17 @@ mkdir -p /tmp/zjdns-bench && cat > /tmp/zjdns-bench/server.json << 'EOF'
       { "proto": "tcp", "port": "10533" },
       { "proto": "tls", "port": "10853" },
       { "proto": "quic", "port": "10784" },
-      { "proto": "https", "port": "10443", "path": "/dns-query" },
+      { "proto": "https", "port": "10443", "path": "/dns-query",
+        "riders": [ { "name": "json" } ] },
       { "proto": "http3", "port": "10444", "path": "/dns-query",
-        "riders": [ { "name": "odoh", "mode": "dual" } ] },
+        "riders": [ { "name": "odoh", "mode": "dual" }, { "name": "json" } ] },
       { "proto": "odoh", "port": "10445", "path": "/dns-query" },
+      { "proto": "json", "port": "10446", "path": "/dns-query" },
       { "proto": "dtls", "port": "10434" },
       { "proto": "dnscrypt", "port": "12443" },
       { "proto": "tlcp", "port": "10850" },
       { "proto": "http-tlcp", "port": "10440", "path": "/dns-query",
-        "riders": [ { "name": "odoh", "mode": "dual" } ] },
+        "riders": [ { "name": "odoh", "mode": "dual" }, { "name": "json" } ] },
       { "proto": "dtlcp", "port": "8542" }
     ],
     "certificate": {
@@ -86,6 +88,46 @@ nohup /tmp/zjdns-server -config /tmp/zjdns-bench/server.json > /tmp/zjdns-bench/
 dig @127.0.0.1 -p 10533 www.bench.test A +short   # should print 1.2.3.4
 ```
 
+The anonymized DNSCrypt relay is a SECOND instance (one listener entry per
+protocol — the config validator rejects a second `dnscrypt` block), sharing
+the same DNSCrypt identity keys so both mint the same provider certificate:
+
+```bash
+cat > /tmp/zjdns-bench/server-relay.json << 'EOF'
+{
+  "server": {
+    "pprof": "",
+    "listeners": [
+      { "proto": "dnscrypt", "port": "12444",
+        "riders": [ { "name": "anonymized", "mode": "dual",
+          "relay": { "ports": { "allow": [ "1-65535" ] },
+                     "addresses": { "allow": [ "127.0.0.0/8", "::1" ] } } } ] }
+    ],
+    "certificate": {
+      "domain": "zjdns-test.local",
+      "tls": { "self_signed": true },
+      "tlcp": { "self_signed": true },
+      "dnscrypt": {
+        "private_key": "BC1F1237E602BAF1F302329495008EC8A662AC33444A191E3CC4A8B44583D3BE1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53",
+        "public_key": "1498ACC39ABEA9A0102FA655DA6BE74084CEF4AFC9992E43FDAE364ED156DE53"
+      }
+    }
+  },
+  "upstreams": [{ "address": "223.5.5.5:53", "proto": "udp" }],
+  "zone": [
+    { "name": "www.bench.test", "answer": [ { "type": 1, "ttl": 3600, "content": "1.2.3.4" } ] }
+  ]
+}
+EOF
+chmod 600 /tmp/zjdns-bench/server-relay.json
+nohup /tmp/zjdns-server -config /tmp/zjdns-bench/server-relay.json > /tmp/zjdns-bench/server-relay.log 2>&1 &
+```
+
+The wide `ports.allow` + loopback `addresses.allow` posture is the
+single-host loopback shape (`docs/debug/dnscrypt/relay-server.json` uses the
+same policy): the relay targets `127.0.0.1:12443`, which the fail-closed
+default posture (public unicast, 443 only) would refuse.
+
 > **Note**: `log_level: "error"` minimizes logging overhead during load tests. Switch to `"debug"` when troubleshooting.
 
 > **Port conflicts**: before starting, confirm the ports are not held by another instance (`lsof -i :10533`).
@@ -104,13 +146,14 @@ dig @127.0.0.1 -p 10533 www.bench.test A +short   # should print 1.2.3.4
 
 ```text
 Usage:
-  -proto string      Protocol: udp tcp tls quic https http3 odoh odoh-tlcp odoh3 dtls tlcp http-tlcp dtlcp dnscrypt dnscrypt-tcp
-  -addr string       Server address (full URL for https/http3/odoh*/http-tlcp)
+  -proto string      Protocol: udp tcp tls quic https json json3 http3 odoh odoh3 odoh-tlcp dtls tlcp http-tlcp json-tlcp dtlcp dnscrypt dnscrypt-tcp
+  -addr string       Server address (full URL for https/json*/http3/odoh*/http-tlcp)
   -servername string TLS ServerName (provider name for DNSCrypt)
   -public-key string DNSCrypt provider public key (hex)
-  -odoh-relay string ODoH relay URI template for the odoh protocols, e.g.
-                     https://127.0.0.1:11446/proxy{?targethost,targetpath}
-                     (empty = direct to target)
+  -relay string      Relay hop: an ODoH relay URI template for the odoh protocols,
+                     e.g. https://127.0.0.1:11446/proxy{?targethost,targetpath},
+                     or the anonymized DNSCrypt relay address / sdns:// stamp for
+                     dnscrypt & dnscrypt-tcp (empty = direct to target)
   -workers int       Concurrency (default 32)
   -seconds int       Duration in seconds (default 30)
   -qname string      Query name (default www.bench.test., must match a zone rule)
@@ -128,14 +171,20 @@ Per-protocol address reference (matching the server config above):
 | TLS | `tls` | `127.0.0.1:10853` | `-servername zjdns-test.local` |
 | QUIC | `quic` | `127.0.0.1:10784` | |
 | HTTPS | `https` | `https://127.0.0.1:10443/dns-query` | |
+| JSON | `json` | `https://127.0.0.1:10446/dns-query` | The `/resolve` JSON API; the standalone `json` entry of the sample config (a `json` rider also rides the https/http3/http-tlcp listeners) |
+| JSON/3 | `json3` | `https://127.0.0.1:10444/dns-query` | The `json` rider on the `http3` listener |
 | HTTP3 | `http3` | `https://127.0.0.1:10444/dns-query` | |
-| ODoH | `odoh` | `https://127.0.0.1:10445/dns-query` | RFC 9230; the standalone `odoh` entry of the sample config. `-odoh-relay` needs a relay instance — see [ODoH over TLCP / HTTP/3](#odoh-over-tlcp--http3-and-the-shared-web-port) |
+| ODoH | `odoh` | `https://127.0.0.1:10445/dns-query` | RFC 9230; the standalone `odoh` entry of the sample config. `-relay` needs a relay instance — see [ODoH over TLCP / HTTP/3](#odoh-over-tlcp--http3-and-the-shared-web-port) |
+| ODoH/3 | `odoh3` | `https://127.0.0.1:10444/dns-query` | The `odoh` rider on the `http3` listener |
+| ODoH/TLCP | `odoh-tlcp` | `https://127.0.0.1:10440/dns-query` | The `odoh` rider on the `http-tlcp` listener |
 | DTLS | `dtls` | `127.0.0.1:10434` | |
 | TLCP | `tlcp` | `127.0.0.1:10850` | |
 | HTTP-TLCP | `http-tlcp` | `https://127.0.0.1:10440/dns-query` | |
+| JSON/TLCP | `json-tlcp` | `https://127.0.0.1:10440/dns-query` | The `json` rider on the `http-tlcp` listener |
 | DTLCP | `dtlcp` | `127.0.0.1:8542` | |
 | DNSCrypt | `dnscrypt` | `127.0.0.1:12443` | `-servername 2.dnscrypt-cert.zjdns-test.local` `-public-key 1498ACC3...` |
 | DNSCrypt-TCP | `dnscrypt-tcp` | `127.0.0.1:12443` | Same as DNSCrypt |
+| DNSCrypt relayed | `dnscrypt` | `127.0.0.1:12443` | Anonymized relay hop: add `-relay 127.0.0.1:12444` (the relay listener of the sample config; loopback targets allowed) — works for the TCP line too |
 
 Example (single protocol, 10 seconds, 32 workers, results to file):
 
@@ -154,23 +203,31 @@ SN="2.dnscrypt-cert.zjdns-test.local"
 # NOTE: explicit branches instead of `$args` variable expansion — zsh does not
 # word-split unquoted variables by default; `$args` would be treated as a single
 # argument, breaking flag parsing (usage output).
-for proto in udp tcp tls quic https http3 odoh dtls tlcp http-tlcp dtlcp dnscrypt dnscrypt-tcp; do
+for proto in udp tcp tls quic https json json3 http3 odoh odoh3 odoh-tlcp dtls tlcp http-tlcp json-tlcp dtlcp dnscrypt dnscrypt-tcp dnscrypt-relay dnscrypt-tcp-relay; do
   case "$proto" in
     udp|tcp) addr="127.0.0.1:10533" ;;
     tls)     addr="127.0.0.1:10853" ;;
     quic)    addr="127.0.0.1:10784" ;;
     https)   addr="https://127.0.0.1:10443/dns-query" ;;
-    http3)   addr="https://127.0.0.1:10444/dns-query" ;;
+    json)    addr="https://127.0.0.1:10446/dns-query" ;;
+    json3|http3) addr="https://127.0.0.1:10444/dns-query" ;;
     odoh)    addr="https://127.0.0.1:10445/dns-query" ;;
+    odoh-tlcp|http-tlcp|json-tlcp) addr="https://127.0.0.1:10440/dns-query" ;;
+    odoh3)   addr="https://127.0.0.1:10444/dns-query" ;;
     dtls)    addr="127.0.0.1:10434" ;;
     tlcp)    addr="127.0.0.1:10850" ;;
-    http-tlcp) addr="https://127.0.0.1:10440/dns-query" ;;
     dtlcp)   addr="127.0.0.1:8542" ;;
-    dnscrypt|dnscrypt-tcp) addr="127.0.0.1:12443" ;;
+    dnscrypt*) addr="127.0.0.1:12443" ;;
   esac
-  if [ "$proto" = "dnscrypt" ] || [ "$proto" = "dnscrypt-tcp" ]; then
-    /tmp/benchclient -proto "$proto" -addr "$addr" -workers 32 -seconds 5 \
-      -o docs/benchmark/loadtest-baseline.txt -public-key "$PK" -servername "$SN"
+  relay=""
+  case "$proto" in
+    dnscrypt-relay|dnscrypt-tcp-relay) relay="127.0.0.1:12444" ;;
+  esac
+  base_proto="${proto%-relay}"
+  if [ "$base_proto" = "dnscrypt" ] || [ "$base_proto" = "dnscrypt-tcp" ]; then
+    # shellcheck disable=SC2086
+    /tmp/benchclient -proto "$base_proto" -addr "$addr" -workers 32 -seconds 5 \
+      -o docs/benchmark/loadtest-baseline.txt -public-key "$PK" -servername "$SN" $relay
   else
     /tmp/benchclient -proto "$proto" -addr "$addr" -workers 32 -seconds 5 \
       -o docs/benchmark/loadtest-baseline.txt

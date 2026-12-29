@@ -2,8 +2,8 @@
 //
 // It reuses the production transport.Stack — the same code path real
 // forwarding/recursive traffic uses — and can drive every protocol the
-// server listens on (UDP, TCP, TLS, QUIC, HTTPS, HTTP3, DTLS, TLCP,
-// HTTP-TLCP, DTLCP, DNSCrypt).  It exposes its own pprof endpoint so
+// server listens on (UDP, TCP, TLS, QUIC, HTTPS, HTTP3, the JSON API,
+// DTLS, TLCP, HTTP-TLCP, DTLCP, DNSCrypt).  It exposes its own pprof endpoint so
 // client-side profiles (CPU, memory, goroutines, blocking) can be
 // captured while the server is profiled on its own endpoint.
 //
@@ -54,11 +54,11 @@ type counters struct {
 func (c *counters) init() { c.latMin.Store(1 << 62) }
 
 func main() {
-	proto := flag.String("proto", "udp", "protocol: udp tcp tls quic https http3 odoh odoh3 odoh-tlcp dtls tlcp http-tlcp dtlcp dnscrypt dnscrypt-tcp")
+	proto := flag.String("proto", "udp", "protocol: udp tcp tls quic https json http3 odoh odoh3 odoh-tlcp dtls tlcp http-tlcp dtlcp dnscrypt dnscrypt-tcp")
 	addr := flag.String("addr", "127.0.0.1:10533", "server address (full URL for https/http3/odoh*/http-tlcp)")
 	serverName := flag.String("servername", "zjdns-test.local", "TLS ServerName (DNSCrypt: provider name)")
 	publicKey := flag.String("public-key", "", "DNSCrypt provider public key (hex)")
-	odohRelay := flag.String("odoh-relay", "", "ODoH relay URI template for the odoh protocols, e.g. https://127.0.0.1:11446/proxy{?targethost,targetpath} (empty = direct to target)")
+	relay := flag.String("relay", "", "relay hop: an ODoH URI template for odoh/odoh3/odoh-tlcp (e.g. https://127.0.0.1:11446/proxy{?targethost,targetpath}) or the anonymized DNSCrypt relay address/sdns:// stamp for dnscrypt/dnscrypt-tcp (empty = direct to target)")
 	workers := flag.Int("workers", 32, "concurrency")
 	seconds := flag.Int("seconds", 30, "duration")
 	qname := flag.String("qname", "www.bench.test.", "query name (must match a zone rule)")
@@ -127,7 +127,7 @@ func main() {
 		ServerName:    *serverName,
 		SkipTLSVerify: true, // self-signed test certificates
 		PublicKey:     *publicKey,
-		Relay:         *odohRelay,
+		Relay:         *relay,
 	}
 
 	testStart := time.Now()
@@ -184,8 +184,14 @@ func main() {
 	// early Ctrl-C exit must not understate QPS by dividing by the full
 	// configured seconds.
 	elapsed := time.Since(testStart).Seconds()
+	// A relayed row gets its own baseline label — dnscrypt and dnscrypt-relay
+	// are different code paths (the anonymized hop) and must not share a row.
+	label := *proto
+	if *relay != "" {
+		label += "-relay"
+	}
 	line := fmt.Sprintf("proto=%-10s ok=%-8d fail=%-6d qps=%-10.1f avg=%-8.2fms min=%-8.2fms max=%-8.2fms\n",
-		*proto, ok, fail, float64(ok)/elapsed,
+		label, ok, fail, float64(ok)/elapsed,
 		float64(c.latSum.Load())/float64(max(ok, 1))/1000.0,
 		float64(c.latMin.Load())/1000.0, float64(c.latMax.Load())/1000.0)
 	fmt.Print(line)

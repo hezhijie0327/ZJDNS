@@ -8,17 +8,31 @@
 # udp reflects the UDP dispatch fan-out scaled to runtime.NumCPU (capped 32):
 # 122.9K vs 119.9K on the previous 4-shard build.
 # All rows fail=0.
+# 2026-12-30: +8 rows to the full client-line set — the JSON trio (json standalone,
+# json3 rider, json-tlcp rider), the ODoH trio (standalone odoh, odoh3/odoh-tlcp
+# riders) and the anonymized-relayed dnscrypt pair (-relay 127.0.0.1:12444, the
+# second-instance relay of loadtest.md). dnscrypt-tcp-relay runs at 16 workers on
+# a 4s window — the same client-side ephemeral-port exhaustion shape as
+# dnscrypt-tcp (8s still overran on this host); valid only at fail=0.
 proto=udp          ok=1844431  fail=0     qps=122960.1  avg=0.26 ms
 proto=tcp          ok=2123851  fail=0     qps=141588.1  avg=0.22 ms
 proto=tls          ok=2216237  fail=0     qps=147747.0  avg=0.22 ms
 proto=quic         ok=1331878  fail=0     qps=88789.2   avg=0.36 ms
 proto=https        ok=1041707  fail=0     qps=69445.8   avg=0.46 ms
+proto=json        ok=954341   fail=0     qps=63621.9    avg=0.50 ms
 proto=http3        ok=1071422  fail=0     qps=71426.4   avg=0.44 ms
+proto=json3       ok=1024233  fail=0     qps=68280.1    avg=0.46 ms
+proto=odoh        ok=465836   fail=0     qps=31053.9    avg=1.03 ms
+proto=odoh3       ok=532213   fail=0     qps=35479.7    avg=0.90 ms
 proto=dtls         ok=1117779  fail=0     qps=74516.9   avg=0.43 ms
 proto=tlcp         ok=2162831  fail=0     qps=144184.8  avg=0.22 ms
 proto=http-tlcp    ok=1138556  fail=0     qps=75901.1   avg=0.42 ms
+proto=json-tlcp   ok=1087911  fail=0     qps=72525.6    avg=0.44 ms
+proto=odoh-tlcp   ok=479185   fail=0     qps=31944.6    avg=1.00 ms
 proto=dnscrypt     ok=1526051  fail=0     qps=101734.9  avg=0.31 ms
 proto=dnscrypt-tcp ok=245225   fail=0     qps=30652.1  avg=0.52 ms   # 16 workers, 8s window, standalone fully-cooled run
+proto=dnscrypt-relay ok=962172 fail=0     qps=64142.9    avg=0.50 ms
+proto=dnscrypt-tcp-relay ok=92355 fail=0  qps=23055.6    avg=0.69 ms   # 16 workers, 4s window, standalone fully-cooled run
 proto=dtlcp        ok=1223192  fail=0     qps=81544.4   avg=0.39 ms
 #
 # dnscrypt-tcp ephemeral-port note: the client's dial-per-query shape opens one TCP
