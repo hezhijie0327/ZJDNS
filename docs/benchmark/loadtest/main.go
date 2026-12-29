@@ -145,6 +145,15 @@ func main() {
 					qn = qnameList[int(qc.Add(1))%len(qnameList)]
 				}
 				ok, lat, qerr := queryOnce(ctx, client, server, qn)
+				if lat < 0 {
+					// A panicked iteration carries no latency sample — it
+					// counts as a failure only.
+					c.fail.Add(1)
+					if c.fail.Load() <= 3 {
+						fmt.Printf("  ERR: %v\n", qerr)
+					}
+					continue
+				}
 				c.latSum.Add(lat)
 				for {
 					cur := c.latMax.Load()
@@ -210,6 +219,7 @@ func queryOnce(ctx context.Context, client *transport.Stack, server *config.Upst
 		if rec := recover(); rec != nil {
 			zdnsutil.LogPanic("loadtest query", rec)
 			answered, qerr = false, fmt.Errorf("query iteration panicked: %v", rec)
+			latUs = -1 // negative: the worker skips the min/avg accounting — a zero would poison both
 		}
 	}()
 	msg := new(dns.Msg)
