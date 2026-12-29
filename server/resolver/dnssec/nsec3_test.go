@@ -307,3 +307,39 @@ func TestFindClosestEncloser_NoCE(t *testing.T) {
 		t.Error("no CE match should fail")
 	}
 }
+
+// The lazy hash cache must actually materialize: a nil table would leave
+// the CVE-2023-50387 cryptoOps spend accounting dead (the hash path would
+// escape the budget) and re-hash every owner/wildcard/next-closer name
+// within one validation — the exact regression 5407b7fa shipped and the
+// round-3 re-check caught.  Pins three properties: the table builds on the
+// first hash, the memo answers the second lookup without a second spend,
+// and spendCrypto draws from the same budget as signature work.
+func TestNSEC3HashBudgetLazyCache(t *testing.T) {
+	b := newWorkBudget()
+	salt := ""
+	name := "example.com."
+	h1 := nsec3HashNameWithBudget(name, 1, 2, salt, b)
+	if h1 == "" {
+		t.Fatal("no hash returned (budget exhausted at first call?)")
+	}
+	opsAfterFirst := b.cryptoOps
+	h2 := nsec3HashNameWithBudget(name, 1, 2, salt, b)
+	if h2 != h1 {
+		t.Fatalf("memo mismatch: %q vs %q", h2, h1)
+	}
+	if b.cryptoOps != opsAfterFirst {
+		t.Fatalf("second lookup spent again: cryptoOps %d -> %d (the memo is dead)", opsAfterFirst, b.cryptoOps)
+	}
+	if b.hashes == nil {
+		t.Fatal("hash table never materialized")
+	}
+	// A different name spends: the budget accounts each distinct hash.
+	before := b.cryptoOps
+	if nsec3HashNameWithBudget("other.example.com.", 1, 2, salt, b) == "" {
+		t.Fatal("second distinct hash refused")
+	}
+	if b.cryptoOps != before-1 {
+		t.Fatalf("distinct hash did not spend: cryptoOps %d -> %d", before, b.cryptoOps)
+	}
+}

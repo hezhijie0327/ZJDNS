@@ -229,6 +229,11 @@ func TestServeJSONAPIParameters(t *testing.T) {
 			}
 		}},
 		{"ecs not an address", "name=example.com&edns_client_subnet=example.com/24", "edns_client_subnet", nil},
+		// Zoned addresses name no network — both spellings are 400s.  The
+		// v4-mapped form is the discriminating case: Unmap silently strips
+		// its zone, so the check must run BEFORE the unmap.
+		{"ecs v4-mapped with zone", "name=example.com&edns_client_subnet=::ffff:1.2.3.4%25eth0", "edns_client_subnet", nil},
+		{"ecs plain v6 with zone", "name=example.com&edns_client_subnet=fe80::1%25eth0", "edns_client_subnet", nil},
 		{"no ecs, no pseudo section", "name=example.com", "", func(t *testing.T, h *stubHandler, _ *httptest.ResponseRecorder) {
 			if len(h.req.Pseudo) != 0 {
 				t.Errorf("pseudo = %v, want none", h.req.Pseudo)

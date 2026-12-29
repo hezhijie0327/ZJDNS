@@ -285,7 +285,16 @@ func nsec3HashNameWithBudget(name string, hashAlg uint8, iterations uint16, salt
 		return ""
 	}
 	canon := dnsutil.Canonical(name)
-	if budget != nil && budget.hashes != nil {
+	if budget != nil {
+		// Materialize the cache lazily (newWorkBudget leaves it nil — most
+		// responses carry no NSEC3) so the hash lands in the cryptoOps
+		// budget AND the per-validation memo both stay live.  A nil table
+		// here would silently drop the CVE-2023-50387 spend accounting and
+		// re-hash every owner/wildcard/next-closer name.  The budget is
+		// per-validation (never shared across goroutines), so no lock.
+		if budget.hashes == nil {
+			budget.hashes = make(map[nsec3HashKey]string)
+		}
 		key := nsec3HashKey{name: canon, salt: salt, iterations: iterations}
 		if cached, ok := budget.hashes[key]; ok {
 			return cached
