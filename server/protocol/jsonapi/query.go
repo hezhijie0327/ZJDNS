@@ -73,8 +73,11 @@ func parseQuery(values url.Values) (*jsonQuery, error) {
 	}
 	// Google: labels 1-63 bytes, the name up to 253 bytes, backslash-escaped
 	// labels accepted — the fork's IsName is that syntax check (the chain's
-	// Validation layer repeats it on the built query).
-	if !dnsutil.IsName(name) {
+	// Validation layer repeats it on the built query).  The FQDN form is
+	// validated too: IsName's label loop breaks on a dot-less name, so a
+	// >63-byte label passes undotted and only the dotted form carries the
+	// label-length check the packer enforces (FuzzJSONAPIQueryParams seed).
+	if !dnsutil.IsName(name) || !dnsutil.IsName(dnsutil.Fqdn(name)) {
 		return nil, fmt.Errorf("invalid name %q", name)
 	}
 	qtype, err := parseType(values.Get("type"))
