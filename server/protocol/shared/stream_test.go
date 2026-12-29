@@ -387,26 +387,32 @@ func TestServeStream_ClientNameHook(t *testing.T) {
 // next frame is still served (a full frame of panics would otherwise park
 // the reader past its idle timeout with a full task buffer).
 func TestServeStreamWorkerSurvivesPanic(t *testing.T) {
-	// Panic on the frame's ID, not on "the first handler call": sixteen
-	// workers race the two frames and either one may reach the handler
-	// first — a call-order CAS turns the test into a coin flip (observed:
-	// the ID-2 worker won the CAS and the ID-1 frame got served).
+	// Sixteen frames panic — one per worker.  With the guard on the task
+	// body every worker survives and the seventeenth (clean) frame is
+	// answered; with the guard on the worker frame (the round-1 defect)
+	// every worker retires and that frame is never served.  Two frames
+	// cannot tell the shapes apart — a spare worker covers either.
 	handler := streamHandlerFunc(func(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
-		if req.ID == 1 {
-			panic("the first frame blows up")
+		if req.ID <= config.DefaultMaxPipe {
+			panic("frames 1..16 blow up, one per worker")
 		}
 		return zdnsutil.SetReply(new(dns.Msg), req)
 	})
 	conn := startStreamServer(t, handler, testStreamConfig())
-	// Frame 1 panics inside the handler; frame 2 must still be answered.
-	if _, err := conn.Write(streamQuery(t, 1, "www.bench.test.")); err != nil {
+	for id := 1; id <= config.DefaultMaxPipe; id++ {
+		if _, err := conn.Write(streamQuery(t, uint16(id), "www.bench.test.")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := conn.Write(streamQuery(t, config.DefaultMaxPipe+1, "www.bench.test.")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Write(streamQuery(t, 2, "www.bench.test.")); err != nil {
-		t.Fatal(err)
-	}
+	// The framing test cannot rely on scheduler timing — read up to the
+	// panic frames' (non-)responses is impossible, so read exactly one
+	// frame with a hard deadline: only the clean frame ever answers.
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	resp := readStreamFrame(t, conn)
-	if resp.ID != 2 {
-		t.Fatalf("post-panic response ID = %d, want 2 (the surviving worker served the second frame)", resp.ID)
+	if resp.ID != config.DefaultMaxPipe+1 {
+		t.Fatalf("post-panic response ID = %d, want %d (only the clean frame answers)", resp.ID, config.DefaultMaxPipe+1)
 	}
 }

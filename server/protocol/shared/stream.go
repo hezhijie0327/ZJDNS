@@ -101,9 +101,16 @@ func ServeStream(conn net.Conn, parent context.Context, handler edns.DNSHandler,
 	var wg sync.WaitGroup
 	for range config.DefaultMaxPipe {
 		wg.Go(func() {
-			defer zdnsutil.HandlePanic(workerLabel)
 			for t := range tasks {
-				serveStreamQuery(handler, t, writeCh, connCtx, prefix)
+				// The panic guard wraps the task, not the loop: a recovered
+				// panic returns the enclosing FUNCTION, so a guard on this
+				// frame would retire one worker per handler panic (sixteen
+				// of those park the reader past its idle-timeout safety
+				// net).  One panic kills one query.
+				func() {
+					defer zdnsutil.HandlePanic(workerLabel)
+					serveStreamQuery(handler, t, writeCh, connCtx, prefix)
+				}()
 			}
 		})
 	}
