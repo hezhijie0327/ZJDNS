@@ -25,11 +25,11 @@ func TestJSONRiderLegality(t *testing.T) {
 	}
 }
 
-// TestJSONPath pins the rider path derivation: the default, the leading-slash
-// normalization, and an explicit path untouched.
+// TestJSONPath pins the extra-path derivation: unset is no extra path (the
+// DoH path serves), the leading slash is normalized, an explicit path stays.
 func TestJSONPath(t *testing.T) {
 	for _, tc := range []struct{ path, want string }{
-		{"", DefaultJSONPath},
+		{"", ""},
 		{"resolve", "/resolve"},
 		{"/json", "/json"},
 	} {
@@ -39,11 +39,12 @@ func TestJSONPath(t *testing.T) {
 	}
 }
 
-// TestValidateJSONRiderMounts pins the json rider's path-space rules: the
-// API path is matched ahead of the DoH handler, so it must differ from the
-// ridden listener's path and from the odoh rider's three paths on the same
-// listener; a setting that belongs to another rider is rejected instead of
-// ignored.
+// TestValidateJSONRiderMounts pins the json rider's path rules: the mount
+// needs no path (the ridden listener's DoH path serves the JSON form with
+// Accept: application/dns-json); an extra path must differ from the ridden
+// listener's own path (redundant — that path already serves) and from the
+// odoh rider's three paths on the same listener; a setting that belongs to
+// another rider is rejected instead of ignored.
 func TestValidateJSONRiderMounts(t *testing.T) {
 	base := func() *ServerConfig {
 		cfg := NewDefaultServerConfig()
@@ -58,22 +59,22 @@ func TestValidateJSONRiderMounts(t *testing.T) {
 		mutate func(cfg *ServerConfig)
 		wantOK bool
 	}{
-		{"default path", func(cfg *ServerConfig) {
+		{"no path (DoH path only)", func(cfg *ServerConfig) {
 			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderJSON}}
 		}, true},
 		{"explicit path", func(cfg *ServerConfig) {
 			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderJSON, Path: "/json"}}
 		}, true},
-		{"path shadows the ridden path", func(cfg *ServerConfig) {
+		{"path equals the ridden path", func(cfg *ServerConfig) {
 			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderJSON, Path: DefaultQueryPath}}
 		}, false},
-		{"path shadows the ridden path without the slash", func(cfg *ServerConfig) {
+		{"path equals the ridden path without the slash", func(cfg *ServerConfig) {
 			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderJSON, Path: "dns-query"}}
 		}, false},
-		{"default path shadows a /resolve listener path", func(cfg *ServerConfig) {
+		{"no extra path beside a /resolve listener path", func(cfg *ServerConfig) {
 			cfg.Listener(ProtoHTTPS).Path = DefaultJSONPath
 			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderJSON}}
-		}, false},
+		}, true},
 		{"collides with the odoh relay path", func(cfg *ServerConfig) {
 			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderODoH}, {Name: RiderJSON, Path: DefaultODoHRelayPath}}
 		}, false},

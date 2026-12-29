@@ -39,16 +39,16 @@ func (s *Service) middleware(f *familyState) func(http.Handler) http.Handler {
 	}
 }
 
-// endpointClientName matches path against family f's two endpoints — the
-// API path and the ridden listener's DoH path (the standalone site has only
-// the API path) — and returns the client-name credential the path carried
-// ("{endpoint}/{name}").
+// endpointClientName matches path against family f's endpoints — the DoH
+// path (always, on a rider mount) and the optional extra API path (the
+// standalone site has only its API path) — and returns the client-name
+// credential the path carried ("{endpoint}/{name}").
 func endpointClientName(path string, f *familyState) (clientName string, ok bool) {
-	if name, ok := zdnsutil.ClientNameFromPath(path, f.path); ok {
-		return name, true
-	}
-	if f.dohPath != "" {
-		if name, ok := zdnsutil.ClientNameFromPath(path, f.dohPath); ok {
+	for _, endpoint := range []string{f.path, f.dohPath} {
+		if endpoint == "" {
+			continue
+		}
+		if name, ok := zdnsutil.ClientNameFromPath(path, endpoint); ok {
 			return name, true
 		}
 	}

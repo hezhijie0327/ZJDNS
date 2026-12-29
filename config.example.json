@@ -142,8 +142,7 @@
         "proto": "https",
         "riders": [
           {
-            "name": "json",
-            "path": "/resolve"
+            "name": "json"
           }
         ]
       },
@@ -193,7 +192,7 @@
         "proto": "dtls"
       },
       {
-        "path": "/resolve",
+        "path": "/dns-query",
         "port": "10446",
         "proto": "json"
       },

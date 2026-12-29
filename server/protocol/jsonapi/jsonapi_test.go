@@ -61,7 +61,7 @@ func newTestService(t *testing.T, h *stubHandler) (*Service, *familyState, *next
 	t.Helper()
 	s := New(h, nil, &Config{
 		Domain: "dns.example.com",
-		TLS:    Family{Port: "443", Path: config.DefaultJSONPath, DOHPath: config.DefaultQueryPath},
+		TLS:    Family{Port: "443", Path: "/resolve", DOHPath: config.DefaultQueryPath},
 	})
 	f := s.families[config.ProtoHTTPS]
 	if f == nil {
@@ -526,7 +526,7 @@ func TestServeJSONAPIHandlerFailure(t *testing.T) {
 func TestRiderMount(t *testing.T) {
 	s := New(&stubHandler{build: answer}, nil, &Config{
 		TLS:  Family{Port: "443", Path: "resolve", DOHPath: "dns-query"},
-		TLCP: Family{Port: "8443"},
+		TLCP: Family{Port: "8443", DOHPath: "dns-query"},
 	})
 	r := s.AsRider()
 	for _, family := range []string{config.ProtoHTTPS, config.ProtoHTTPTLCP} {
@@ -540,10 +540,24 @@ func TestRiderMount(t *testing.T) {
 		}
 	}
 	if st := s.TLSStatus(); !st.Enabled || st.Port != "443" || st.Path != "/resolve" {
-		t.Errorf("TLSStatus = %+v, want port 443 path /resolve (default and slash applied)", st)
+		t.Errorf("TLSStatus = %+v, want port 443 path /resolve (extra path, slash applied)", st)
 	}
-	if st := s.TLCPStatus(); !st.Enabled || st.Port != "8443" || st.Path != "/resolve" {
-		t.Errorf("TLCPStatus = %+v", st)
+	if st := s.TLCPStatus(); !st.Enabled || st.Port != "8443" || st.Path != "/dns-query" {
+		t.Errorf("TLCPStatus = %+v, want the DoH path as the served path when no extra path is set", st)
+	}
+	// A rider with no extra path serves on the DoH path alone: /dns-query
+	// answers the JSON form with Accept, /resolve is not an endpoint.
+	h := &stubHandler{build: answer}
+	bare := New(h, nil, &Config{Domain: "dns.example.com", TLS: Family{Port: "443", DOHPath: config.DefaultQueryPath}})
+	if st := bare.TLSStatus(); !st.Enabled || st.Path != "/dns-query" || config.DefaultJSONPath != "/dns-query" {
+		t.Errorf("bare TLSStatus = %+v (DefaultJSONPath %q), want the default /dns-query path", st, config.DefaultJSONPath)
+	}
+	next := &nextRecorder{}
+	if rec := serve(t, bare, bare.families[config.ProtoHTTPS], next, jsonReq("/dns-query?name=example.com")); rec.Code != http.StatusOK || next.hits != 0 {
+		t.Errorf("DoH path with Accept: status %d, pass-through %d; want the JSON form served", rec.Code, next.hits)
+	}
+	if rec := serve(t, bare, bare.families[config.ProtoHTTPS], next, jsonReq("/resolve?name=example.com")); next.hits != 1 {
+		t.Errorf("/resolve with Accept and no configured path: pass-through %d (status %d), want it passed through", next.hits, rec.Code)
 	}
 	if st := s.QUICStatus(); st.Enabled {
 		t.Errorf("QUICStatus = %+v, want disabled", st)
@@ -603,6 +617,9 @@ func TestStandaloneHandler(t *testing.T) {
 	}
 	if New(h, nil, &Config{}).StandaloneHandler() != nil {
 		t.Errorf("StandaloneHandler without a standalone entry = non-nil")
+	}
+	if st := New(h, nil, &Config{Standalone: Family{Port: "8443"}}).StandaloneStatus(); !st.Enabled || st.Path != config.DefaultJSONPath {
+		t.Errorf("default standalone status = %+v, want path %s", st, config.DefaultJSONPath)
 	}
 	var none *Service
 	if none.StandaloneHandler() != nil || none.StandaloneStatus().Enabled {

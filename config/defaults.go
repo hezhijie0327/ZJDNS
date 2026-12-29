@@ -245,18 +245,24 @@ const (
 )
 
 // =============================================================================
-// DNS-over-HTTPS JSON API (the `json` rider) — endpoint path and media type.
+// DNS-over-HTTPS JSON API (the `json` rider) — default path and media type.
 // =============================================================================
 
 const (
-	// DefaultJSONPath is the JSON API's query path on its listener — Google
-	// Public DNS's /resolve convention.  The Cloudflare convention (the DoH
-	// path itself, selected by Accept: application/dns-json) is served
-	// alongside, so both client forms work on every HTTP family.
-	DefaultJSONPath = "/resolve"
+	// DefaultJSONPath is the JSON API's default path on a listener: the
+	// HTTP family's own query path (DefaultQueryPath, /dns-query) — the
+	// JSON form rides the DoH path, selected by Accept: application/dns-json.
+	// The standalone `json` listener defaults its path to it; a `json` rider
+	// needs no path at all (the ridden listener's path serves), and an extra
+	// path (e.g. /resolve for Google-style clients) is opt-in through
+	// JSONPolicy.Path.
+	DefaultJSONPath = DefaultQueryPath
 	// MimeTypeDNSJSON is the JSON API's response media type — Cloudflare's
 	// Accept value.  The format has no RFC and no IANA registration; the
-	// name is the one both public resolvers document.
+	// name is the one both public resolvers document.  It is also the API's
+	// only dispatcher: the JSON representation is served on the HTTP-family
+	// listener's own path and on the rider's optional extra path when the
+	// request declares Accept: application/dns-json.
 	MimeTypeDNSJSON = "application/dns-json"
 )
 

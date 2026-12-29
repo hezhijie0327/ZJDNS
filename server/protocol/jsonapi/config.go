@@ -16,8 +16,11 @@ type Family struct {
 	// Port is the family's enable switch (non-empty = the rider is mounted
 	// on that family's listener) and its log identity.
 	Port string
-	// Path is the API path (config.RiderMount.JSONPath — the default
-	// /resolve applied): path-dispatched, the Google Public DNS form.
+	// Path is the extra API path on the ridden listener (config.RiderMount
+	// JSONPolicy.Path — "" = none; the ridden listener's DoH path always
+	// serves the JSON form on Accept: application/dns-json).  On the
+	// standalone site it is the API path (the listener's path, default
+	// /dns-query).
 	Path string
 	// DOHPath is the ridden listener's RFC 8484 path: a GET there carrying
 	// Accept: application/dns-json is answered in JSON (the Cloudflare

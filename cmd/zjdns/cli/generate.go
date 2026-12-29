@@ -33,10 +33,12 @@ func generateExampleConfig() (string, error) {
 	cfg.Server.Listeners = append(cfg.Server.Listeners,
 		config.ListenerConfig{
 			Proto: config.ProtoHTTPS, Port: config.DefaultHTTPSPort, Path: config.DefaultQueryPath,
-			// The DNS-over-HTTPS JSON API: GET {path}?name=…&type=… in,
-			// Google's /resolve document out; the Cloudflare form (the DoH
-			// path with Accept: application/dns-json) is served alongside.
-			Riders: []config.RiderMount{{Name: config.RiderJSON, Path: config.DefaultJSONPath}},
+			// The DNS-over-HTTPS JSON API: Cloudflare-style — the JSON form
+			// is served on this listener's own path (/dns-query) whenever
+			// the request declares Accept: application/dns-json.  An extra
+			// path (e.g. "/resolve" for Google-style clients) is opt-in
+			// through the mount's path.
+			Riders: []config.RiderMount{{Name: config.RiderJSON}},
 		},
 		config.ListenerConfig{Proto: config.ProtoTLS, Port: config.DefaultTLSPort},
 		config.ListenerConfig{Proto: config.ProtoQUIC, Port: config.DefaultQUICPort},
@@ -74,8 +76,9 @@ func generateExampleConfig() (string, error) {
 		},
 		config.ListenerConfig{Proto: config.ProtoDTLS, Port: config.DefaultDTLSPort},
 		// Standalone JSON API site (dedicated port): the API without an
-		// https listener to ride — here at the Google default path, so the
-		// only tunable is the port.  It may serve beside the rider above.
+		// https listener to ride — its path is the listener's own (default
+		// /dns-query), Accept: application/dns-json still required.  It may
+		// serve beside the rider above.
 		config.ListenerConfig{Proto: config.ProtoJSON, Port: "10446", Path: config.DefaultJSONPath},
 		config.ListenerConfig{Proto: config.ProtoTLCP, Port: config.DefaultTLCPPort},
 		config.ListenerConfig{

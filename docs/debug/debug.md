@@ -791,59 +791,61 @@ The DNS-over-HTTPS JSON API: Google Public DNS's `/resolve` schema (GET
 parameters in, a JSON document out; no RFC — Cloudflare documents that it
 follows the same schema).  Dispatch is Cloudflare-style on every HTTP
 family: the JSON representation is selected by `Accept: application/dns-json`
-— on the API path (default `/resolve`) and the DoH path alike.
+on the ridden listener's DoH path (default `/dns-query`), with no mount
+settings needed; an extra path (e.g. `/resolve`) is opt-in through the
+mount's `path`.
 
 ```json
 { "proto": "https", "port": "443", "path": "/dns-query",
-  "riders": [ { "name": "json", "path": "/resolve" } ] },
+  "riders": [ { "name": "json" } ] },
 { "proto": "json", "port": "10446" }
 ```
 
 The rider mounts on `https` / `http3` / `http-tlcp`; the standalone
 `{ "proto": "json" }` entry is a dedicated TLS listener (its `path` is the
-API path) and may serve beside the rider.  The API path must differ from the
-ridden listener's DoH path and from the odoh rider's paths on that listener.
+API path, default `/dns-query`) and may serve beside the rider.  An extra
+path must differ from the ridden listener's DoH path and from the odoh
+rider's paths on that listener.
 
 Cloudflare-style dispatch: `Accept: application/dns-json` is the one trigger,
-on the API path (`/resolve`) and the DoH path (`/dns-query`) alike.  A GET
-without the media type passes through to the DoH handler (404 on the API
-path, the wire handling on the DoH path); a wire GET (`?dns=…`) is never
-claimed.  The standalone listener serves the API path with the same
-requirement.
+on the DoH path and on a configured extra path (`/resolve`) alike.  A GET
+without the media type reaches the DoH handler (400 without a `dns`
+parameter); a wire GET (`?dns=…`) is never claimed.  The standalone listener
+serves its API path with the same requirement.
 
 ```bash
-# Google path form — the API path, with the media type declared.
+# The DoH path with Accept: application/dns-json (default — no path needed).
 curl -sk -H 'accept: application/dns-json' \
-     'https://127.0.0.1/resolve?name=example.com&type=A'
+     'https://127.0.0.1/dns-query?name=example.com&type=A'
 # {"Status":0,"TC":false,"RD":true,"RA":true,"AD":true,"CD":false,
 #  "Question":[{"name":"example.com.","type":1}],
 #  "Answer":[{"name":"example.com.","type":1,"TTL":300,"data":"..."}]}
 
-# Cloudflare form — the DoH path with the same Accept header.
+# An extra path, when the mount sets "path": "/resolve" — same media type.
 curl -sk -H 'accept: application/dns-json' \
-     'https://127.0.0.1/dns-query?name=example.com&type=AAAA'
+     'https://127.0.0.1/resolve?name=example.com&type=AAAA'
 
-# Without the Accept media type neither answers JSON: /resolve is the DoH
-# handler's 404, /dns-query its 400 (no dns parameter).
-curl -sk -o /dev/null -w '%{http_code}\n' 'https://127.0.0.1/resolve?name=example.com'
+# Without the Accept media type /dns-query reaches the DoH handler (400:
+# no dns parameter); an unconfigured /resolve is its 404.
+curl -sk -o /dev/null -w '%{http_code}\n' 'https://127.0.0.1/dns-query?name=example.com'
 
 # Parameters: type takes a number or a mnemonic (default A); cd / do take
 # empty, 0, false, 1, true; edns_client_subnet is IP/prefix (0.0.0.0/0 =
 # Google's privacy form); ct=application/dns-message returns the bare wire.
 curl -sk -H 'accept: application/dns-json' \
-     'https://127.0.0.1/resolve?name=example.com&type=aaaa&do=1'
+     'https://127.0.0.1/dns-query?name=example.com&type=aaaa&do=1'
 curl -sk -H 'accept: application/dns-json' \
-     'https://127.0.0.1/resolve?name=example.com&edns_client_subnet=1.2.3.4/24'
+     'https://127.0.0.1/dns-query?name=example.com&edns_client_subnet=1.2.3.4/24'
 curl -sk -H 'accept: application/dns-json' \
-     'https://127.0.0.1/resolve?name=example.com&ct=application/dns-message' | xxd | head
+     'https://127.0.0.1/dns-query?name=example.com&ct=application/dns-message' | xxd | head
 
 # Standalone listener.
 curl -sk -H 'accept: application/dns-json' \
-     'https://127.0.0.1:10446/resolve?name=localhost&type=A'
+     'https://127.0.0.1:10446/dns-query?name=localhost&type=A'
 
 # Client errors: 400 with {"error": ...}.
-curl -sk -H 'accept: application/dns-json' 'https://127.0.0.1/resolve?type=A'
-curl -sk -H 'accept: application/dns-json' 'https://127.0.0.1/resolve?name=example.com&cd=2'
+curl -sk -H 'accept: application/dns-json' 'https://127.0.0.1/dns-query?type=A'
+curl -sk -H 'accept: application/dns-json' 'https://127.0.0.1/dns-query?name=example.com&cd=2'
 ```
 
 Expected headers on every API response: `Content-Type: application/dns-json`,

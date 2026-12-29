@@ -5,29 +5,32 @@ import (
 	zdnsutil "zjdns/internal/dnsutil"
 )
 
-// validateJSONMount checks one json rider mount.  The API path is matched
-// before the ridden listener's DoH handler runs, so it must not equal that
-// listener's own path (the rider would swallow every wire query there); the
-// Cloudflare-style Accept dispatch on the DoH path needs no path of its own
-// and is unaffected.  riddenPath is "" for a listener with no HTTP path of
+// validateJSONMount checks one json rider mount.  The ridden listener's DoH
+// path already serves the JSON form (Accept: application/dns-json is the one
+// dispatcher), so an extra path equal to it is a redundant setting — reject
+// it — and any other collision with the DoH path space is already the
+// DoH endpoint's own.  riddenPath is "" for a listener with no HTTP path of
 // its own.
 func validateJSONMount(field string, m *RiderMount, riddenPath string) error {
-	if riddenPath == "" {
+	p := m.JSONPath()
+	if p == "" || riddenPath == "" {
 		return nil
 	}
-	p, doh := m.JSONPath(), zdnsutil.NormalizeHTTPPath(riddenPath, DefaultQueryPath)
-	if p == doh {
-		return fmt.Errorf("%s: path %q must differ from the ridden listener path %q", field, p, doh)
+	if doh := zdnsutil.NormalizeHTTPPath(riddenPath, DefaultQueryPath); p == doh {
+		return fmt.Errorf("%s: path %q equals the ridden listener path (the DoH path already serves the JSON form)", field, p)
 	}
 	return nil
 }
 
-// validateJSONRiderPaths checks the json rider's path against the odoh
-// rider's three endpoint paths on the same listener: both riders match by
-// path ahead of the DoH handler, so a collision makes the shadowed endpoint
-// unreachable.
+// validateJSONRiderPaths checks the json rider's extra path against the odoh
+// rider's three endpoint paths on the same listener: the odoh relay and
+// configs endpoints are matched by path ahead of the DoH handler, so a
+// collision makes the shadowed endpoint unreachable.
 func validateJSONRiderPaths(field string, json, odoh *RiderMount) error {
 	p := json.JSONPath()
+	if p == "" {
+		return nil
+	}
 	for _, o := range []struct{ path, name string }{
 		{zdnsutil.NormalizeHTTPPath(odoh.targetPath(), ""), "paths.target"},
 		{zdnsutil.NormalizeHTTPPath(odoh.relayPath(), ""), "paths.relay"},

@@ -53,7 +53,7 @@ type ListenerConfig struct {
 	Port string `json:"port,omitzero"`
 	// Path is the HTTP query path for HTTP-family listeners (DoH, DoH3,
 	// HTTP-over-TLCP, standalone ODoH; default /dns-query) and the API
-	// path of the standalone JSON API listener (default /resolve).
+	// path of the standalone JSON API listener (default /dns-query).
 	Path string `json:"path,omitzero"`
 	// Riders mounts rider services onto the listener (HTTP families only —
 	// see ProtocolDescriptor.AcceptsRiders).  Each mount carries its own

@@ -61,16 +61,23 @@ func New(handler edns.DNSHandler, trustedProxies []*net.IPNet, cfg *Config) *Ser
 		if fam.f.Port == "" {
 			continue // not mounted on this family
 		}
-		s.families[fam.proto] = newFamilyState(fam.proto, fam.label, fam.name, fam.log, fam.f)
+		// A rider mount needs no extra path: the ridden listener's DoH
+		// path serves the JSON form.
+		s.families[fam.proto] = newFamilyState(fam.proto, fam.label, fam.name, fam.log, "", fam.f)
 	}
 	if cfg.Standalone.Port != "" {
-		s.standalone = newFamilyState("", config.ProtoJSON, "standalone", "TLS", cfg.Standalone)
+		// The standalone site's path is the listener's own HTTP path — the
+		// JSON API's default path (DefaultJSONPath = /dns-query) applies.
+		s.standalone = newFamilyState("", config.ProtoJSON, "standalone", "TLS", config.DefaultJSONPath, cfg.Standalone)
 	}
 	return s
 }
 
-// newFamilyState resolves one site's Family into its serving state.
-func newFamilyState(proto, label, name, log string, f Family) *familyState {
+// newFamilyState resolves one site's Family into its serving state.  defPath
+// is the site's path default: "" for a rider (an extra path is opt-in; the
+// DoH path is always an endpoint), the listener path default for the
+// standalone site.
+func newFamilyState(proto, label, name, log, defPath string, f Family) *familyState {
 	serverName := f.ServerName
 	if serverName == nil {
 		serverName = stdlibServerName
@@ -81,7 +88,7 @@ func newFamilyState(proto, label, name, log string, f Family) *familyState {
 		name:       name,
 		logPrefix:  log,
 		port:       f.Port,
-		path:       zdnsutil.NormalizeHTTPPath(f.Path, config.DefaultJSONPath),
+		path:       zdnsutil.NormalizeHTTPPath(f.Path, defPath),
 		dohPath:    zdnsutil.NormalizeHTTPPath(f.DOHPath, ""),
 		serverName: serverName,
 	}
@@ -134,5 +141,9 @@ func (s *Service) status(f *familyState) FamilyStatus {
 	if s == nil || f == nil {
 		return FamilyStatus{}
 	}
-	return FamilyStatus{Enabled: true, Port: f.port, Path: f.path}
+	path := f.path
+	if path == "" {
+		path = f.dohPath // a rider with no extra path serves on the DoH path
+	}
+	return FamilyStatus{Enabled: true, Port: f.port, Path: path}
 }
