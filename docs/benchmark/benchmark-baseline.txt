@@ -117,7 +117,7 @@ BenchmarkSealQueryPrepared-16    	   13951	     42972 ns/op	   1.00 MB/s	   1049
 BenchmarkSealResponse-16         	  476642	      1282 ns/op	  33.54 MB/s	    3528 B/op	      36 allocs/op
 BenchmarkServeDatagrams-16          	   19210	     28331 ns/op	    2515 B/op	      17 allocs/op
 BenchmarkServeStream-16             	   26378	     22763 ns/op	     990 B/op	      17 allocs/op
-BenchmarkServerCacheHit-16                    	 4484494	       133.6 ns/op	      64 B/op	       2 allocs/op
+BenchmarkServerZoneHit-16                    	 4484494	       133.6 ns/op	      64 B/op	       2 allocs/op
 BenchmarkServerDNSRequest_MultipleTypes-16    	 2262721	       264.6 ns/op	     288 B/op	       4 allocs/op
 BenchmarkServerProcessQuery-16                	 4391565	       136.6 ns/op	   7322945 qps	     272 B/op	       3 allocs/op
 BenchmarkServerProcessQuery_Cold-16           	 4434532	       132.2 ns/op	   7562320 qps	     272 B/op	       3 allocs/op

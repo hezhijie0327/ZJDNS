@@ -43,7 +43,7 @@ func oversizedResponse(b *testing.B, n int) (msg *dns.Msg, wire []byte) {
 // BenchmarkServerCacheLookupHit measures the true cache-HIT path through the
 // full middleware chain: the entry is seeded directly into the cacheStore
 // (no zone rule, no upstream), so the query travels Stats → … → CacheLookup
-// → short-circuit.  cmd/zjdns's BenchmarkServerCacheHit cannot measure this
+// → short-circuit.  cmd/zjdns's BenchmarkServerZoneHit cannot measure this
 // path: its query name matches a zone rule and Zone (mounted before
 // CacheLookup) short-circuits every iteration — the numbers it reports are
 // the zone-synthesis path's.
