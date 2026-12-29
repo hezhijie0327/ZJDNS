@@ -217,12 +217,14 @@ func (c *CryptoValidator) VerifyRRset(rrset []dns.RR, rrsig *dns.RRSIG, dnskey *
 	}
 
 	// Verify the cryptographic signature.  Legacy SHA-1 (RRSIG algorithms
-	// 5/7, DS digest 1) is deliberately accepted for VERIFICATION: RFC 8624
-	// §3.1 deprecates SHA-1 for signers, not validators — existing zones
-	// signed before the transition must still validate.  SM2SM3 (RFC 9563),
-	// ED448 (RFC 8080) and ECC-GOST12 (RFC 9558) have no native path in
-	// miekg/dns — SignOption.VerifyFunc delegates them to verifyDelegated
-	// below.
+	// 5/7, DS digest 1) is deliberately accepted for VERIFICATION: RFC 9905
+	// §2 keeps validator support mandatory ("MUST continue to support
+	// validation") while deprecating the algorithms for signers — existing
+	// zones signed before the transition must still validate.  The DS role
+	// is the exception: isSupportedDS rejects DS records naming algorithms
+	// 5/7, per the same section.  SM2SM3 (RFC 9563), ED448 (RFC 8080) and
+	// ECC-GOST12 (RFC 9558) have no native path in miekg/dns —
+	// SignOption.VerifyFunc delegates them to verifyDelegated below.
 	if err := rrsig.Verify(dnskey, rrset, &dns.SignOption{Pooler: sigBufPool, VerifyFunc: verifyDelegated}); err != nil {
 		if errors.Is(err, dns.ErrAlg) ||
 			(errors.Is(err, dns.ErrSig) && !nativelyVerified(rrsig.Algorithm) && !delegatedVerified(rrsig.Algorithm)) {

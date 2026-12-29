@@ -32,9 +32,16 @@ var SupportedAlgorithms = edns.AlgoSignal{
 }
 
 // isSupportedDS reports whether this validator supports both the digest type
-// and the DNSKEY algorithm referenced by ds (RFC 4035 §5.2).
+// and the DNSKEY algorithm referenced by ds (RFC 4035 §5.2), with the RFC
+// 9905 §2 exception: DS records naming an RSASHA1-family key (algorithms
+// 5/7) MUST be treated as insecure — a DS with such an Algorithm field is
+// never a trust link, although RRSIGs of those algorithms still validate
+// (isVerifiedAlgorithm stays true for them).
 func isSupportedDS(ds *dns.DS) bool {
 	if ds == nil {
+		return false
+	}
+	if ds.Algorithm == dns.RSASHA1 || ds.Algorithm == dns.RSASHA1NSEC3SHA1 {
 		return false
 	}
 	return isSupportedDSDigest(ds.DigestType) && isVerifiedAlgorithm(ds.Algorithm)

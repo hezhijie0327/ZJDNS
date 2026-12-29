@@ -127,9 +127,10 @@ func TestVerifyRRsetSM2SM3DNSKEYSelfSignature(t *testing.T) {
 
 // TestVerifyRRsetUnsupportedAlgorithmPreserved guards the EDE 1
 // classification: with VerifyFunc wired, algorithms the validator cannot
-// verify (ECC-GOST 12 here — RFC 8624 §3.1 lists it MUST NOT for
-// validation) must still surface ErrUnsupportedAlgorithm, not a generic
-// bogus.
+// verify (ECC-GOST 12 here — RFC 9906 §2 deprecates it: validators MUST
+// treat its RRSIGs as unsupported algorithms; RFC 8624's MAY-for-validation
+// level it replaces) must still surface ErrUnsupportedAlgorithm, not a
+// generic bogus.
 func TestVerifyRRsetUnsupportedAlgorithmPreserved(t *testing.T) {
 	cv := NewCryptoValidator(nil)
 	zone := "gost.example.com"

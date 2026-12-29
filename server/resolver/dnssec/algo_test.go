@@ -49,6 +49,30 @@ func bytesEqual(a, b []byte) bool {
 	return slices.Equal(a, b)
 }
 
+// TestIsSupportedDS_SHA1Algorithm pins the RFC 9905 §2 role split: a DS
+// record naming an RSASHA1-family key (algorithms 5/7) is never a trust
+// link, while those algorithms stay verifiable for RRSIGs and a
+// supported-algorithm DS with the same digest is accepted.
+func TestIsSupportedDS_SHA1Algorithm(t *testing.T) {
+	for _, alg := range []uint8{dns.RSASHA1, dns.RSASHA1NSEC3SHA1} {
+		if isSupportedDS(&dns.DS{Algorithm: alg, DigestType: dns.SHA256}) {
+			t.Errorf("DS with algorithm %d accepted; RFC 9905 §2 requires insecure treatment", alg)
+		}
+		if !isVerifiedAlgorithm(alg) {
+			t.Errorf("algorithm %d not verifiable; RFC 9905 §2 keeps RRSIG validation mandatory", alg)
+		}
+	}
+	if !isSupportedDS(&dns.DS{Algorithm: dns.RSASHA256, DigestType: dns.SHA256}) {
+		t.Error("DS with algorithm 8 (RSASHA256, digest SHA-256) rejected")
+	}
+	if isSupportedDS(&dns.DS{Algorithm: dns.RSASHA256, DigestType: 9}) {
+		t.Error("DS with unsupported digest type 9 accepted")
+	}
+	if isSupportedDS(nil) {
+		t.Error("nil DS accepted")
+	}
+}
+
 func TestVerifyRRset_UnsupportedAlgorithm(t *testing.T) {
 	cv := NewCryptoValidator(nil)
 	zone := "example.com"
