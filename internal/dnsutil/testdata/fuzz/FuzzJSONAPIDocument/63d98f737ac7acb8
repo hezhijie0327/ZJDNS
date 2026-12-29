@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"000000\":0,\"Question\":[{\"nAme\":\".0\",\"tYpe\":1}]}")

@@ -181,10 +181,17 @@ func (d *jsonAPIDoc) message(req *dns.Msg) (*dns.Msg, error) {
 			// Cloudflare renders names without the trailing dot; the
 			// response question must be the FQDN the boundary check
 			// compares against the query.
-			// Cloudflare's echo is presentation text: decode the RFC 1035
-			// escapes like the record path does (the fork's names carry raw
-			// octets, and the boundary check compares raw against raw).
-			if rr := questionRR(unescapeName(dnsutil.Fqdn(q.Name)), q.Type); rr != nil {
+			// The echo is presentation text: decode the RFC 1035 escapes
+			// like the record path does (the fork's names carry raw
+			// octets), then validate — a name the fork cannot pack (a
+			// leading dot or an empty label: FuzzJSONAPIDocument's `.0`
+			// seed) must fall through to the caller's own question, never
+			// ride into the response and fail it at the pack.
+			name := unescapeName(dnsutil.Fqdn(q.Name))
+			if !dnsutil.IsName(name) {
+				continue
+			}
+			if rr := questionRR(name, q.Type); rr != nil {
 				resp.Question = append(resp.Question, rr)
 			}
 		}
