@@ -160,3 +160,35 @@ func TestAcquireWireNegative(t *testing.T) {
 		t.Fatalf("AcquireWire(-1) = %v, want nil", b)
 	}
 }
+
+// Release-side allocation contract: putting a buffer back must not allocate.
+// The slot-pointer helper (putSlice) recycles *[]byte headers — taking the
+// address of a local slice would escape it (24 B heap alloc per release,
+// paid on every cache-hit serve).  noinline wrappers keep the probe on the
+// real call path (AUDIT §3.1: allocation probes need escape).
+//
+//go:noinline
+func poolReleaseWireProbe(b []byte) { ReleaseWire(b) }
+
+//go:noinline
+func poolReleasePackBufProbe(b []byte) { ReleasePackBuf(b) }
+
+func TestPoolReleaseZeroAlloc(t *testing.T) {
+	// Each probe runs a matched Acquire/Release pair — releasing one buffer
+	// twice would double-Put it (and a stale Get would measure pool warm-up).
+	if wire := AcquireWire(64); wire == nil {
+		t.Fatal("AcquireWire(64) = nil")
+	}
+	if n := testing.AllocsPerRun(100, func() { poolReleaseWireProbe(AcquireWire(64)) }); n != 0 {
+		t.Errorf("AcquireWire+ReleaseWire allocs = %v, want 0", n)
+	}
+
+	if n := testing.AllocsPerRun(100, func() { poolReleasePackBufProbe(AcquirePackBuf()) }); n != 0 {
+		t.Errorf("AcquirePackBuf+ReleasePackBuf allocs = %v, want 0", n)
+	}
+
+	// Buffer keeps its recorded release-side escape (runtime-valued size
+	// cannot use the array-pointer pool shape — NewBuffer's doc comment);
+	// no allocs-per-run pin: the number varies with probe shape across
+	// platforms, and a loose bound would never catch a real regression.
+}

@@ -19,25 +19,30 @@ var decompressBufPool = sync.Pool{
 }
 
 // ttloOffsetsPool reuses the per-hit TTL-offset slice (2 bytes per RR).
-// Stored as *[]uint16 to avoid interface boxing (SA6002).
-var ttloOffsetsPool = sync.Pool{New: func() any { s := make([]uint16, 0, 8); return &s }}
+// The pool stores *[maxTTLOffsets]uint16: the array pointer IS the pooled
+// currency — AcquireTTLOffsets slices it and ReleaseTTLOffsets converts the
+// returned buffer straight back, both boxing an existing pointer (zero heap
+// traffic).  A slice-valued pool would need the release side to take the
+// address of a local slice header, which escapes (a heap allocation on
+// every cache-hit release).
+var ttloOffsetsPool = sync.Pool{New: func() any { return new([maxTTLOffsets]uint16) }}
 
 // AcquireTTLOffsets returns a slice of length n from the pool.  The pool
 // entries are NOT zeroed on reuse — callers must overwrite every element
 // before use (Get writes all n offsets before serving).
 func AcquireTTLOffsets(n int) []uint16 {
-	s := *ttloOffsetsPool.Get().(*[]uint16)
-	if cap(s) < n {
+	if n > maxTTLOffsets {
 		return make([]uint16, n)
 	}
-	return s[:n]
+	arr := ttloOffsetsPool.Get().(*[maxTTLOffsets]uint16)
+	return arr[:n]
 }
 
 // ReleaseTTLOffsets returns a pooled offset slice.  Slices grown beyond the
 // pool cap are dropped rather than grown in place.
 func ReleaseTTLOffsets(s []uint16) {
-	if cap(s) <= maxTTLOffsets {
-		ttloOffsetsPool.Put(&s)
+	if cap(s) == maxTTLOffsets {
+		ttloOffsetsPool.Put((*[maxTTLOffsets]uint16)(s[:maxTTLOffsets]))
 	}
 }
 
