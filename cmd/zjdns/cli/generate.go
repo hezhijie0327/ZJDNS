@@ -216,6 +216,10 @@ func generateExampleConfig() (string, error) {
 		// tls_fingerprint: read as a browser to this upstream instead of the
 		// full eTLS capability set (the default; the other entries).
 		{Address: "https://203.0.113.1:443/dns-query", Protocol: config.ProtoHTTPS, ServerName: "dns.example.net", Match: []string{"corp-net"}, TLSFingerprint: config.TLSFingerprintFirefox},
+		// The DoH JSON API upstream: the Cloudflare-style GET (Accept:
+		// application/dns-json) on the address URL's path — the same eTLS
+		// client stack as https (proxy, fingerprint, pins).
+		{Address: "https://dns.google/resolve", Protocol: config.ProtoJSON, ServerName: "dns.google"},
 		{Address: "https://203.0.113.2:443/dns-query", Protocol: config.ProtoHTTP3, ServerName: "dns.example.net", Match: []string{"!corp-net"}},
 		// DNS stamps — protocol auto-detected by normalizeStamps
 		{Address: "sdns://AQAAAAAAAAAAETIwMy4wLjExMy4xMDo4NDQzIBSYrMOavqmgEC-mVdpr50CEzvSvyZkuQ_2uNk7RVt5TGzIuZG5zY3J5cHQtY2VydC5leGFtcGxlLmNvbQ"},

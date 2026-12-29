@@ -30,17 +30,27 @@ func (c *Client) ExecuteHTTPS(ctx context.Context, msg *dns.Msg, server *config.
 	if err != nil {
 		return nil, fmt.Errorf("parse URL: %w", err)
 	}
-	parsedURL := ep.url
+	return c.doHTTPSWithRetry(ctx, server, ep, func(client *http.Client) (*dns.Msg, error) {
+		return zdnsutil.ExecuteDoHRequest(ctx, msg, ep.url, client, http.MethodGet)
+	})
+}
 
+// doHTTPSWithRetry runs one HTTPS attempt against the server's pooled client
+// with the shared retry and eviction policy — ExecuteHTTPS (the RFC 8484
+// exchange) and ExecuteJSONAPI (the JSON API exchange) share it.  Fresh
+// (uncached) clients retry too: first-use failures (TLS handshake races,
+// 0-RTT rejection) strike new transports exactly as cached ones —
+// ExecuteHTTP3 applies the same policy.
+func (c *Client) doHTTPSWithRetry(ctx context.Context, server *config.UpstreamServer, ep *dohEndpoint, attempt func(*http.Client) (*dns.Msg, error)) (*dns.Msg, error) {
 	var client *http.Client
 	if c.dohTransports != nil { // Close() never nils the map (tls/client.go) — guarded for symmetry
 		client, _ = c.dohTransports.Get(ep.key)
 	}
 	if client == nil {
-		client = c.createDOHClient(parsedURL.Host, server.ServerName, server.SkipTLSVerify, server.Proxy, ep.eTLSCfg)
+		client = c.createDOHClient(ep.url.Host, server.ServerName, server.SkipTLSVerify, server.Proxy, ep.eTLSCfg)
 	}
 
-	resp, err := zdnsutil.ExecuteDoHRequest(ctx, msg, parsedURL, client, http.MethodGet)
+	resp, err := attempt(client)
 	if err == nil {
 		return resp, nil
 	}
@@ -58,8 +68,8 @@ func (c *Client) ExecuteHTTPS(ctx context.Context, msg *dns.Msg, server *config.
 			}
 		}
 
-		client = c.createDOHClient(parsedURL.Host, server.ServerName, server.SkipTLSVerify, server.Proxy, ep.eTLSCfg)
-		resp, err = zdnsutil.ExecuteDoHRequest(ctx, msg, parsedURL, client, http.MethodGet)
+		client = c.createDOHClient(ep.url.Host, server.ServerName, server.SkipTLSVerify, server.Proxy, ep.eTLSCfg)
+		resp, err = attempt(client)
 		if err == nil {
 			return resp, nil
 		}

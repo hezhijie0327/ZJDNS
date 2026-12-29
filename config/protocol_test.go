@@ -15,6 +15,7 @@ func TestProtocolTableCoverage(t *testing.T) {
 	}
 	wantTransports := []string{
 		ProtoUDP, ProtoTCP, ProtoTLS, ProtoQUIC, ProtoHTTPS, ProtoHTTP3,
+		ProtoJSON,
 		ProtoDTLS, ProtoTLCP, ProtoHTTPTLCP, ProtoDTLCP,
 		ProtoDNSCrypt, ProtoDNSCryptTCP, ProtoODoH, ProtoODoH3, ProtoODoHTLCP,
 		ProtoRecursive,

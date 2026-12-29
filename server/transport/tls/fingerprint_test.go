@@ -151,7 +151,7 @@ func TestFingerprintBrowserMatchesPreset(t *testing.T) {
 // mainstream one — and an explicit value overrides it.
 func TestFingerprintPolicyDefault(t *testing.T) {
 	c := fingerprintTestClient()
-	for _, proto := range []string{config.ProtoTLS, config.ProtoHTTPS, config.ProtoODoH} {
+	for _, proto := range []string{config.ProtoTLS, config.ProtoHTTPS, config.ProtoJSON, config.ProtoODoH} {
 		hello := emitClientHello(t, c.eTLSClientConfig(&config.UpstreamServer{Protocol: proto, Address: "1.1.1.1:853"}))
 		if ciphers, _ := clientHelloProfile(t, hello); !slices.Contains(ciphers, eTLS.TLS_SM4_GCM_SM3) {
 			t.Errorf("a %s upstream without tls_fingerprint must keep the RFC 8998 suites", proto)

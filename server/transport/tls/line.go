@@ -70,6 +70,8 @@ func (t lineTransport) Exchange(ctx context.Context, q *transport.Query) (*trans
 		resp, err = t.c.ExecuteQUIC(ctx, q.Msg, q.Server)
 	case config.ProtoHTTPS:
 		resp, err = t.c.ExecuteHTTPS(ctx, q.Msg, q.Server)
+	case config.ProtoJSON:
+		resp, err = t.c.ExecuteJSONAPI(ctx, q.Msg, q.Server)
 	case config.ProtoHTTP3:
 		resp, err = t.c.ExecuteHTTP3(ctx, q.Msg, q.Server)
 	case config.ProtoDTLS:
@@ -88,7 +90,7 @@ func (t lineTransport) WarmUp(ctx context.Context, server *config.UpstreamServer
 	switch t.line {
 	case config.ProtoQUIC:
 		t.c.WarmUpQUIC(ctx, server)
-	case config.ProtoHTTPS:
+	case config.ProtoHTTPS, config.ProtoJSON:
 		t.c.WarmUpHTTPS(ctx, server)
 	case config.ProtoHTTP3:
 		t.c.WarmUpHTTP3(ctx, server)
@@ -100,7 +102,7 @@ func (t lineTransport) WarmUp(ctx context.Context, server *config.UpstreamServer
 }
 
 func init() {
-	for _, line := range []string{config.ProtoTLS, config.ProtoQUIC, config.ProtoHTTPS, config.ProtoHTTP3, config.ProtoDTLS} {
+	for _, line := range []string{config.ProtoTLS, config.ProtoQUIC, config.ProtoHTTPS, config.ProtoJSON, config.ProtoHTTP3, config.ProtoDTLS} {
 		transport.Register(line, func(deps *transport.Deps) (transport.Transport, error) {
 			return lineTransport{c: clientFor(deps), line: line}, nil
 		})

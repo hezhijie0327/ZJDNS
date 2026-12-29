@@ -42,7 +42,7 @@
 - **端口共享**：同一端口多协议复用（如 TCP 443 = DoH + DoH-TLCP + DNSCrypt，UDP 853 = DoQ + DTLS + DTLCP），全部端口可配；合法共享组合静态判定，非法组合在配置校验时拒绝
 - **rider 挂载**：ODoH、DoH JSON API 与匿名 DNSCrypt relay 以 `riders[]` 显式挂载到宿主监听（`https` / `http3` / `http-tlcp` / `dnscrypt`），各站点独立控制启停与策略；ODoH 与 JSON API 另可作独立监听（`{ "proto": "odoh" }` / `{ "proto": "json" }`）。统计分角色入桶（`zjdns.stats`）：ODoH target `odoh`/`odoh3`/`odoh-tlcp` 与 relay `odoh-relay`/`odoh3-relay`/`odoh-tlcp-relay`、匿名 DNSCrypt relay `dnscrypt-relay`/`dnscrypt-tcp-relay`、JSON API `json`/`json3`/`json-tlcp`
 - **DoH JSON API**：Google `/resolve` 同构的 JSON 查询接口——`GET {path}?name=…&type=…` 返回 `Status`/`Question`/`Answer`… 文档（`type` 一律数字）；Cloudflare 风格：默认就在宿主监听的 DoH 路径（`/dns-query`）上服务，任何路径都要求 `Accept: application/dns-json`（`riders[].path` 可加额外别名，如 `/resolve`）；参数 `name` / `type`（数字或助记符）/ `cd` / `do` / `edns_client_subnet` / `ct`，浏览器 `fetch` 可直接读（CORS `*`）
-- **TLS 特性**：TLS 1.3（[RFC 8446](docs/rfc/rfc8446.txt)）+ 国密 SM 套件（[RFC 8998](docs/rfc/rfc8998.txt)，标准客户端不受影响）；证书压缩 zlib/brotli/zstd（[RFC 8879](docs/rfc/rfc8879.txt)）；会话复用 / Ticket（[RFC 5077](docs/rfc/rfc5077.txt)）；KTLS 内核卸载（非 Linux 静默回退）；上游 ClientHello 指纹（`upstreams[].tls_fingerprint`，默认全能力集，可按上游选 Firefox / Chrome / Edge / Safari 浏览器指纹或 Go 标准库指纹；仅 eTLS 线路有效——tls / https / odoh，QUIC/HTTP3 走标准库握手，配置到其它协议会在校验期报错）；服务端 ServerHello 扩展顺序逐握手随机，握手日志记录对端 JA3
+- **TLS 特性**：TLS 1.3（[RFC 8446](docs/rfc/rfc8446.txt)）+ 国密 SM 套件（[RFC 8998](docs/rfc/rfc8998.txt)，标准客户端不受影响）；证书压缩 zlib/brotli/zstd（[RFC 8879](docs/rfc/rfc8879.txt)）；会话复用 / Ticket（[RFC 5077](docs/rfc/rfc5077.txt)）；KTLS 内核卸载（非 Linux 静默回退）；上游 ClientHello 指纹（`upstreams[].tls_fingerprint`，默认全能力集，可按上游选 Firefox / Chrome / Edge / Safari 浏览器指纹或 Go 标准库指纹；仅 eTLS 线路有效——tls / https / json / odoh，QUIC/HTTP3 走标准库握手，配置到其它协议会在校验期报错）；服务端 ServerHello 扩展顺序逐握手随机，握手日志记录对端 JA3
 - **TCP 管线化**（[RFC 7766](docs/rfc/rfc7766.txt)）：连接复用 + 管线化连接池；**TCP Keepalive**（[RFC 7828](docs/rfc/rfc7828.txt)）服务端协商 + 客户端空闲管理
 
 ### DNSSEC
@@ -135,9 +135,10 @@ ODoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）�
 
 ```json
 { "address": "223.5.5.5:853", "proto": "tls", "server_name": "dns.alidns.com" }
+{ "address": "https://dns.google/resolve", "proto": "json", "server_name": "dns.google" }
 ```
 
-`proto`：`udp` `tcp` `tls` `quic` `https` `http3` `odoh` `odoh3` `odoh-tlcp` `dtls` `tlcp` `http-tlcp` `dtlcp` `dnscrypt` `dnscrypt-tcp` `recursive`；`sdns://` 地址自动推导协议、`server_name`、DNSCrypt 公钥与证书哈希，两段式 `sdns://<relay>/<target>` 同时填好 `relay`。
+`proto`：`udp` `tcp` `tls` `quic` `https` `json` `http3` `odoh` `odoh3` `odoh-tlcp` `dtls` `tlcp` `http-tlcp` `dtlcp` `dnscrypt` `dnscrypt-tcp` `recursive`；`sdns://` 地址自动推导协议、`server_name`、DNSCrypt 公钥与证书哈希，两段式 `sdns://<relay>/<target>` 同时填好 `relay`。`json` 为 DoH JSON API 上游（Cloudflare 风格：`GET {URL}?name=…&type=…` + `Accept: application/dns-json`；地址给 https URL，如 `https://dns.google/resolve` 或 `https://cloudflare-dns.com/dns-query`，与 `https` 共用 eTLS 客户端栈——proxy / `tls_fingerprint` / 连接池）。
 
 | 字段 | 说明 |
 |------|------|

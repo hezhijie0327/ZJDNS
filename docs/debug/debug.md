@@ -848,6 +848,17 @@ curl -sk -H 'accept: application/dns-json' 'https://127.0.0.1/dns-query?type=A'
 curl -sk -H 'accept: application/dns-json' 'https://127.0.0.1/dns-query?name=example.com&cd=2'
 ```
 
+As an upstream (`upstreams[].proto: "json"`) the same client stack queries a
+JSON API endpoint: the address is an https URL whose path is the endpoint
+(e.g. `https://dns.google/resolve`, or a Cloudflare-style `/dns-query`),
+with `server_name` and the other secure-upstream keys (`proxy`,
+`tls_fingerprint`, `skip_tls_verify` under `privacy_profile: opportunistic`).
+
+```json
+{ "address": "https://dns.google/resolve", "proto": "json", "server_name": "dns.google" }
+{ "address": "https://127.0.0.1:14443/dns-query", "proto": "json", "server_name": "dns.example.com", "privacy_profile": "opportunistic", "skip_tls_verify": true }
+```
+
 Expected headers on every API response: `Content-Type: application/dns-json`,
 `Vary: Accept`, `Access-Control-Allow-Origin: *` (the format exists for
 browser `fetch`), `Cache-Control: max-age=<smallest answer TTL>`

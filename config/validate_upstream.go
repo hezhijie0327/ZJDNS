@@ -30,6 +30,7 @@ var odohProtocols = map[string]bool{ProtoODoH: true, ProtoODoHTLCP: true, ProtoO
 var tlsFingerprintProtocols = map[string]bool{
 	ProtoTLS:   true,
 	ProtoHTTPS: true,
+	ProtoJSON:  true,
 	ProtoODoH:  true,
 }
 
@@ -46,6 +47,7 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 		ProtoTLS:   true,
 		ProtoQUIC:  true,
 		ProtoHTTPS: true,
+		ProtoJSON:  true,
 		ProtoHTTP3: true,
 		ProtoDTLS:  true,
 		ProtoODoH:  true,
@@ -76,7 +78,7 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 			// sdns:// string is not a valid host:port or URL.
 			if !strings.HasPrefix(server.Address, "sdns://") {
 				switch protocol {
-				case ProtoHTTPS, ProtoHTTP3, ProtoHTTPTLCP, ProtoODoH, ProtoODoHTLCP, ProtoODoH3:
+				case ProtoHTTPS, ProtoJSON, ProtoHTTP3, ProtoHTTPTLCP, ProtoODoH, ProtoODoHTLCP, ProtoODoH3:
 					// URL-form addresses.  net.SplitHostPort is useless
 					// here (it happily splits "http://host/path" into host
 					// "http"), so parse the URL form directly: an https

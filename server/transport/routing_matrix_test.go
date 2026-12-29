@@ -108,6 +108,7 @@ func TestRoutingMatrix(t *testing.T) {
 		{config.ProtoTLS, ""},
 		{config.ProtoQUIC, ""},
 		{config.ProtoHTTPS, ""},
+		{config.ProtoJSON, ""},
 		{config.ProtoHTTP3, ""},
 		{config.ProtoDTLS, config.ProtoTLS},
 		{config.ProtoTLCP, ""},
@@ -119,8 +120,8 @@ func TestRoutingMatrix(t *testing.T) {
 		{config.ProtoODoH3, ""},
 		{config.ProtoODoHTLCP, ""},
 	}
-	if len(rows) != 15 {
-		t.Fatalf("matrix rows = %d, want the 15 network lines", len(rows))
+	if len(rows) != 16 {
+		t.Fatalf("matrix rows = %d, want the 16 network lines", len(rows))
 	}
 
 	for _, row := range rows {

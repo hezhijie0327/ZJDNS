@@ -60,7 +60,7 @@ type Stack struct {
 var lineOrder = []string{
 	config.ProtoDNSCrypt, config.ProtoDNSCryptTCP,
 	config.ProtoDTLS, config.ProtoDTLCP,
-	config.ProtoTLS, config.ProtoQUIC, config.ProtoHTTPS, config.ProtoHTTP3,
+	config.ProtoTLS, config.ProtoQUIC, config.ProtoHTTPS, config.ProtoJSON, config.ProtoHTTP3,
 	config.ProtoTLCP, config.ProtoHTTPTLCP,
 	config.ProtoODoH, config.ProtoODoH3, config.ProtoODoHTLCP,
 	config.ProtoUDP, config.ProtoTCP,

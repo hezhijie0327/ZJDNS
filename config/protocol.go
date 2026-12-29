@@ -192,14 +192,14 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 		Owner:      "tls",
 	},
 	ProtoJSON: {
-		// The JSON API's standalone TLS listener: a dedicated port serving
-		// the API without an https listener to ride (the usual form is the
-		// `json` rider on an HTTP-family listener).  No demux partners — a
-		// standalone entry conflicts with any other listener on its port —
-		// and no DDR ALPN: RFC 9462 advertises RFC 8484 templates, not the
-		// JSON API.  Not an upstream transport.
+		// The JSON API: a standalone TLS listener (a dedicated port serving
+		// the API without an https listener to ride) and an upstream
+		// transport (the JSON API client — an https URL, e.g.
+		// https://dns.google/resolve).  No demux partners — a standalone
+		// entry conflicts with any other listener on its port — and no DDR
+		// ALPN: RFC 9462 advertises RFC 8484 templates, not the JSON API.
 		Name: ProtoJSON, Sockets: []string{SocketTCP}, Secure: true, CertID: "tls",
-		IsListener: true, DefaultPort: DefaultHTTPSPort,
+		IsListener: true, IsTransport: true, DefaultPort: DefaultHTTPSPort,
 		NextProtos: NextProtoDOH,
 		Owner:      "tls",
 	},

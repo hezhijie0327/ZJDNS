@@ -275,6 +275,11 @@
       "tls_fingerprint": "firefox"
     },
     {
+      "address": "https://dns.google/resolve",
+      "proto": "json",
+      "server_name": "dns.google"
+    },
+    {
       "address": "https://203.0.113.2:443/dns-query",
       "match": [
         "!corp-net"
