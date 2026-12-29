@@ -483,8 +483,10 @@ func keyOfRR(rr dns.RR) rrsetKey {
 }
 
 func groupSection(section []dns.RR) (rrsets map[rrsetKey][]dns.RR, sigs map[rrsetKey][]*dns.RRSIG) {
-	rrsets = make(map[rrsetKey][]dns.RR)
-	sigs = make(map[rrsetKey][]*dns.RRSIG)
+	// Each RRset averages two members (the RRset plus its covering RRSIG),
+	// so section/2 sizes both maps past the rehash region.
+	rrsets = make(map[rrsetKey][]dns.RR, len(section)/2)
+	sigs = make(map[rrsetKey][]*dns.RRSIG, len(section)/2)
 	for _, rr := range section {
 		if rr == nil {
 			continue

@@ -128,10 +128,11 @@ func NewCryptoValidator(store cache.Store) *CryptoValidator {
 }
 
 func newWorkBudget() *workBudget {
+	// hashes stays nil until the first NSEC3 hash lands — most responses
+	// carry none, and a nil map is a valid read-only zero value.
 	return &workBudget{
 		lookups:   config.DefaultMaxDNSSECLookups,
 		cryptoOps: config.DefaultMaxDNSSECCryptoOps,
-		hashes:    make(map[nsec3HashKey]string),
 	}
 }
 
