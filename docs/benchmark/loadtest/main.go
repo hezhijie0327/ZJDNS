@@ -136,7 +136,6 @@ func main() {
 	var qc atomic.Int64 // round-robin index over qnameList
 	for range *workers {
 		wg.Go(func() {
-			defer zdnsutil.HandlePanic("loadtest worker")
 			for {
 				if ctx.Err() != nil || time.Now().After(deadline) {
 					return
@@ -145,13 +144,7 @@ func main() {
 				if len(qnameList) > 0 {
 					qn = qnameList[int(qc.Add(1))%len(qnameList)]
 				}
-				msg := new(dns.Msg)
-				dnsutil.SetQuestion(msg, dnsutil.Fqdn(qn), dns.TypeA)
-				msg.UDPSize = 1232
-
-				start := time.Now()
-				result := client.ExecuteQuery(ctx, msg, server)
-				lat := time.Since(start).Microseconds()
+				ok, lat, qerr := queryOnce(ctx, client, server, qn)
 				c.latSum.Add(lat)
 				for {
 					cur := c.latMax.Load()
@@ -165,12 +158,12 @@ func main() {
 						break
 					}
 				}
-				if result.Error == nil && result.Response != nil {
+				if ok {
 					c.ok.Add(1)
 				} else {
 					c.fail.Add(1)
 					if c.fail.Load() <= 3 {
-						fmt.Printf("  ERR: %v\n", result.Error)
+						fmt.Printf("  ERR: %v\n", qerr)
 					}
 				}
 			}
@@ -204,4 +197,31 @@ func main() {
 			_ = f.Close()
 		}
 	}
+}
+
+// queryOnce performs one load iteration: build the query, exchange it, and
+// measure the wall latency.
+func queryOnce(ctx context.Context, client *transport.Stack, server *config.UpstreamServer, qn string) (answered bool, latUs int64, qerr error) {
+	defer func() {
+		// The guard wraps THIS body: one iteration's panic is a failed
+		// iteration, never a retired worker lane (a guard on the loop frame
+		// would end the lane on the first panic and silently freeze its
+		// share of the counters).
+		if rec := recover(); rec != nil {
+			zdnsutil.LogPanic("loadtest query", rec)
+			answered, qerr = false, fmt.Errorf("query iteration panicked: %v", rec)
+		}
+	}()
+	msg := new(dns.Msg)
+	dnsutil.SetQuestion(msg, dnsutil.Fqdn(qn), dns.TypeA)
+	msg.UDPSize = 1232
+
+	start := time.Now()
+	result := client.ExecuteQuery(ctx, msg, server)
+	latUs = time.Since(start).Microseconds()
+	if result.Error == nil && result.Response != nil {
+		answered = true
+		return answered, latUs, nil
+	}
+	return answered, latUs, result.Error
 }
