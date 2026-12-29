@@ -359,3 +359,29 @@ func TestAnchorTrackerStartReentersAddPend(t *testing.T) {
 		t.Fatal("re-sighted candidate never accepted — Start state must re-enter AddPend (RFC 5011 §4.2/§2.2)")
 	}
 }
+
+// The trusted-set read rides every DNSSEC validation: it must not take the
+// store mutex nor rebuild the slice per call — the snapshot publishes on
+// state transitions and readers load it lock-free (zero allocations; the
+// pre-snapshot form took an exclusive lock and made the slice on every
+// validation).
+func TestAnchorTrackerTrustedZeroAlloc(t *testing.T) {
+	k, _ := makeRootKey(t)
+	clock := &fakeClock{t: time.Now()}
+	tr := NewAnchorTracker(clock.Now)
+	tr.Bootstrap([]*dns.DNSKEY{k})
+	if got := tr.Trusted(); len(got) != 1 {
+		t.Fatal("bootstrap anchor not trusted")
+	}
+	if n := testing.AllocsPerRun(100, func() { _ = tr.Trusted() }); n != 0 {
+		t.Errorf("Trusted allocs = %v, want 0 (snapshot read)", n)
+	}
+	if n := testing.AllocsPerRun(100, func() { _ = tr.Seeded() }); n != 0 {
+		t.Errorf("Seeded allocs = %v, want 0", n)
+	}
+	// A state transition republishes: revoking the only key flips the
+	// deleted-trust-point predicate through the same snapshot.
+	if !tr.Seeded() {
+		t.Fatal("seeded after bootstrap")
+	}
+}

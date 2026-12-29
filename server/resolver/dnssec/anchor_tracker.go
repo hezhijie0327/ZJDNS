@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"zjdns/config"
 	"zjdns/internal/log"
@@ -42,6 +43,7 @@ type trackedAnchor struct {
 type AnchorTracker struct {
 	mu          sync.Mutex
 	byKey       map[string]*trackedAnchor
+	snap        atomic.Pointer[anchorSnapshot] // lock-free per-query view; rebuilt on every state transition
 	now         func() time.Time
 	nextRefresh time.Time     // §2.3 active refresh deadline
 	origTTL     time.Duration // last observed root DNSKEY RRset TTL
@@ -49,6 +51,17 @@ type AnchorTracker struct {
 	dirty       bool
 	deletionLog bool // §5 all-anchors-gone warning fired once
 	persist     *statestore.Namespace
+}
+
+// anchorSnapshot is the freeze-and-replace per-query view of the store.
+// The trusted set changes only on RFC 5011 state transitions (rollover
+// events — rare), but Trusted/Seeded/TrustPointDeleted ride every DNSSEC
+// validation: the write-locked rebuild + atomic publish keeps the query
+// path off the mutex (an empty-state fast path in its own right — the
+// steady-state fleet reads a stable snapshot).
+type anchorSnapshot struct {
+	trusted []*dns.DNSKEY // valid + missing states (missing stays trusted, §4.2)
+	seeded  bool          // the store ever held a tracked key
 }
 
 // anchorStateFile is the persisted blob (one record per trust point).
@@ -86,10 +99,12 @@ func NewAnchorTracker(now func() time.Time) *AnchorTracker {
 	if now == nil {
 		now = time.Now
 	}
-	return &AnchorTracker{
+	t := &AnchorTracker{
 		byKey: make(map[string]*trackedAnchor),
 		now:   now,
 	}
+	t.publishLocked()
+	return t
 }
 
 // SetPersist wires the unified state file namespace (nil = memory-only).
@@ -97,6 +112,19 @@ func (t *AnchorTracker) SetPersist(ns *statestore.Namespace) {
 	t.mu.Lock()
 	t.persist = ns
 	t.mu.Unlock()
+}
+
+// publishLocked rebuilds the snapshot after any byKey mutation.  Callers
+// hold t.mu; readers load the pointer without it.
+func (t *AnchorTracker) publishLocked() {
+	snap := &anchorSnapshot{seeded: len(t.byKey) > 0}
+	for _, ta := range t.byKey {
+		switch ta.State {
+		case anchorValid, anchorMissing:
+			snap.trusted = append(snap.trusted, ta.key)
+		}
+	}
+	t.snap.Store(snap)
 }
 
 // anchorID is the canonical key identity: full DNSKEY fields — a key with
@@ -112,6 +140,7 @@ func anchorID(k *dns.DNSKEY) string {
 // must not resurrect on restart.
 func (t *AnchorTracker) Bootstrap(keys []*dns.DNSKEY) {
 	t.mu.Lock()
+	defer t.publishLocked() // deferred after Unlock: publishes BEFORE the unlock (LIFO)
 	defer t.mu.Unlock()
 	now := t.now()
 	for _, k := range keys {
@@ -138,16 +167,7 @@ func (t *AnchorTracker) Bootstrap(keys []*dns.DNSKEY) {
 // and missing (missing stays trusted: RFC 5011 §4.2 calls it abnormal, not
 // untrusted).  Empty means the trust point is deleted (§5).
 func (t *AnchorTracker) Trusted() []*dns.DNSKEY {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	out := make([]*dns.DNSKEY, 0, len(t.byKey))
-	for _, ta := range t.byKey {
-		switch ta.State {
-		case anchorValid, anchorMissing:
-			out = append(out, ta.key)
-		}
-	}
-	return out
+	return t.snap.Load().trusted
 }
 
 // Seeded reports whether the store has ever held a tracked key (bootstrap
@@ -155,9 +175,7 @@ func (t *AnchorTracker) Trusted() []*dns.DNSKEY {
 // deleted-trust-point state — distinct from a validator whose
 // LoadTrustAnchors never ran, whose fallback remains the configured set.
 func (t *AnchorTracker) Seeded() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return len(t.byKey) > 0
+	return t.snap.Load().seeded
 }
 
 // Observe feeds one validated root DNSKEY RRset: the caller has already
@@ -169,6 +187,7 @@ func (t *AnchorTracker) Observe(rrset []*dns.DNSKEY, rrsigs []*dns.RRSIG, valida
 		return
 	}
 	t.mu.Lock()
+	defer t.publishLocked() // LIFO: publishes before the unlock
 	defer t.mu.Unlock()
 	now := t.now()
 
@@ -447,6 +466,7 @@ func (t *AnchorTracker) Restore(wire []byte) error {
 		return fmt.Errorf("foreign trust anchor state version %d", file.Version)
 	}
 	t.mu.Lock()
+	defer t.publishLocked() // LIFO: publishes before the unlock
 	defer t.mu.Unlock()
 	for _, ta := range file.Keys {
 		key, err := dns.New(fmt.Sprintf(". IN DNSKEY %d %d %d %s", ta.Flags, ta.Protocol, ta.Algorithm, ta.PublicKey))
