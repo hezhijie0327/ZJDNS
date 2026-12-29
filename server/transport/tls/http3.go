@@ -69,8 +69,16 @@ func (c *Client) ExecuteHTTP3(ctx context.Context, msg *dns.Msg, server *config.
 	if err != nil {
 		return nil, fmt.Errorf("parse URL: %w", err)
 	}
-	tlsConfig := ep.stdTLSCfg
-	parsedURL := ep.url
+	return c.doH3WithRetry(ctx, server, ep, func(client *http.Client) (*dns.Msg, error) {
+		return zdnsutil.ExecuteDoHRequest(ctx, msg, ep.url, client, http3.MethodGet0RTT)
+	})
+}
+
+// doH3WithRetry runs one HTTP/3 exchange (DoH wire GET or JSON API GET)
+// over the shared cached-transport lifecycle: attempt, retry on
+// QUIC-level failure (0-RTT rejection resets the stale token store),
+// evict only on connection-level failures.
+func (c *Client) doH3WithRetry(ctx context.Context, server *config.UpstreamServer, ep *dohEndpoint, attempt func(*http.Client) (*dns.Msg, error)) (*dns.Msg, error) {
 	key := ep.key
 
 	var client *http.Client
@@ -79,14 +87,14 @@ func (c *Client) ExecuteHTTP3(ctx context.Context, msg *dns.Msg, server *config.
 		client, isCached = c.doh3Transports.Get(key)
 	}
 	if !isCached {
-		client = c.createDOH3Client(key, parsedURL.Host, server.Proxy, tlsConfig)
+		client = c.createDOH3Client(key, ep.url.Host, server.Proxy, ep.stdTLSCfg)
 	}
 
 	// All failures are retried below when isQUICRetryable — including the
 	// first request: 0-RTT rejection (token store stale across transport
 	// generations) can strike a freshly created client too, and only the
 	// retry resets it.
-	resp, err := zdnsutil.ExecuteDoHRequest(ctx, msg, parsedURL, client, http3.MethodGet0RTT)
+	resp, err := attempt(client)
 	if err == nil {
 		return resp, nil
 	}
@@ -109,8 +117,8 @@ func (c *Client) ExecuteHTTP3(ctx context.Context, msg *dns.Msg, server *config.
 			}
 		}
 
-		client = c.createDOH3Client(key, parsedURL.Host, server.Proxy, tlsConfig)
-		resp, err = zdnsutil.ExecuteDoHRequest(ctx, msg, parsedURL, client, http3.MethodGet0RTT)
+		client = c.createDOH3Client(key, ep.url.Host, server.Proxy, ep.stdTLSCfg)
+		resp, err = attempt(client)
 		if err == nil {
 			return resp, nil
 		}

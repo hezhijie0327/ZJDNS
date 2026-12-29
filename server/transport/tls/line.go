@@ -72,6 +72,8 @@ func (t lineTransport) Exchange(ctx context.Context, q *transport.Query) (*trans
 		resp, err = t.c.ExecuteHTTPS(ctx, q.Msg, q.Server)
 	case config.ProtoJSON:
 		resp, err = t.c.ExecuteJSONAPI(ctx, q.Msg, q.Server)
+	case config.ProtoJSON3:
+		resp, err = t.c.ExecuteJSONAPIHTTP3(ctx, q.Msg, q.Server)
 	case config.ProtoHTTP3:
 		resp, err = t.c.ExecuteHTTP3(ctx, q.Msg, q.Server)
 	case config.ProtoDTLS:
@@ -92,7 +94,7 @@ func (t lineTransport) WarmUp(ctx context.Context, server *config.UpstreamServer
 		t.c.WarmUpQUIC(ctx, server)
 	case config.ProtoHTTPS, config.ProtoJSON:
 		t.c.WarmUpHTTPS(ctx, server)
-	case config.ProtoHTTP3:
+	case config.ProtoHTTP3, config.ProtoJSON3:
 		t.c.WarmUpHTTP3(ctx, server)
 	case config.ProtoDTLS:
 		// No DTLS warmer (see the doc comment).
@@ -102,7 +104,7 @@ func (t lineTransport) WarmUp(ctx context.Context, server *config.UpstreamServer
 }
 
 func init() {
-	for _, line := range []string{config.ProtoTLS, config.ProtoQUIC, config.ProtoHTTPS, config.ProtoJSON, config.ProtoHTTP3, config.ProtoDTLS} {
+	for _, line := range []string{config.ProtoTLS, config.ProtoQUIC, config.ProtoHTTPS, config.ProtoJSON, config.ProtoJSON3, config.ProtoHTTP3, config.ProtoDTLS} {
 		transport.Register(line, func(deps *transport.Deps) (transport.Transport, error) {
 			return lineTransport{c: clientFor(deps), line: line}, nil
 		})

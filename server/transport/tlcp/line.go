@@ -48,6 +48,8 @@ func (t lineTransport) Exchange(ctx context.Context, q *transport.Query) (*trans
 	switch t.line {
 	case config.ProtoHTTPTLCP:
 		resp, err = t.c.ExecuteHTTPTLCP(ctx, q.Msg, q.Server)
+	case config.ProtoJSONTLCP:
+		resp, err = t.c.ExecuteJSONTLCP(ctx, q.Msg, q.Server)
 	case config.ProtoDTLCP:
 		resp, err = t.c.ExecuteDTLCP(ctx, q.Msg, q.Server)
 	default:
@@ -57,7 +59,7 @@ func (t lineTransport) Exchange(ctx context.Context, q *transport.Query) (*trans
 }
 
 func init() {
-	for _, line := range []string{config.ProtoTLCP, config.ProtoHTTPTLCP, config.ProtoDTLCP} {
+	for _, line := range []string{config.ProtoTLCP, config.ProtoHTTPTLCP, config.ProtoJSONTLCP, config.ProtoDTLCP} {
 		transport.Register(line, func(deps *transport.Deps) (transport.Transport, error) {
 			return lineTransport{c: clientFor(deps), line: line}, nil
 		})
