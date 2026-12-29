@@ -387,16 +387,18 @@ func TestServeStream_ClientNameHook(t *testing.T) {
 // next frame is still served (a full frame of panics would otherwise park
 // the reader past its idle timeout with a full task buffer).
 func TestServeStreamWorkerSurvivesPanic(t *testing.T) {
-	var panicked atomic.Bool
+	// Panic on the frame's ID, not on "the first handler call": sixteen
+	// workers race the two frames and either one may reach the handler
+	// first — a call-order CAS turns the test into a coin flip (observed:
+	// the ID-2 worker won the CAS and the ID-1 frame got served).
 	handler := streamHandlerFunc(func(req *dns.Msg, _ *edns.RequestMeta) *dns.Msg {
-		if panicked.CompareAndSwap(false, true) {
-			panic("first query blows up")
+		if req.ID == 1 {
+			panic("the first frame blows up")
 		}
 		return zdnsutil.SetReply(new(dns.Msg), req)
 	})
 	conn := startStreamServer(t, handler, testStreamConfig())
-	// The first frame panics inside the handler; the second must still be
-	// answered by the SAME worker goroutine.
+	// Frame 1 panics inside the handler; frame 2 must still be answered.
 	if _, err := conn.Write(streamQuery(t, 1, "www.bench.test.")); err != nil {
 		t.Fatal(err)
 	}
