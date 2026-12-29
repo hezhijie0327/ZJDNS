@@ -67,10 +67,10 @@ func TestValidateJSONRiderMounts(t *testing.T) {
 		}, true},
 		{"path equals the ridden path", func(cfg *ServerConfig) {
 			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderJSON, Path: DefaultQueryPath}}
-		}, false},
+		}, true},
 		{"path equals the ridden path without the slash", func(cfg *ServerConfig) {
 			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderJSON, Path: "dns-query"}}
-		}, false},
+		}, true},
 		{"no extra path beside a /resolve listener path", func(cfg *ServerConfig) {
 			cfg.Listener(ProtoHTTPS).Path = DefaultJSONPath
 			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderJSON}}
@@ -81,12 +81,12 @@ func TestValidateJSONRiderMounts(t *testing.T) {
 		{"collides with the odoh configs path", func(cfg *ServerConfig) {
 			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderODoH}, {Name: RiderJSON, Path: DefaultODoHConfigsPath}}
 		}, false},
-		{"collides with the odoh target path", func(cfg *ServerConfig) {
+		{"equals the odoh target path (media-type dispatched, no conflict)", func(cfg *ServerConfig) {
 			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{
 				{Name: RiderODoH, Paths: &ODoHPaths{TargetPath: "/odoh"}},
 				{Name: RiderJSON, Path: "/odoh"},
 			}
-		}, false},
+		}, true},
 		{"beside the odoh rider", func(cfg *ServerConfig) {
 			cfg.Listener(ProtoHTTPS).Riders = []RiderMount{{Name: RiderODoH}, {Name: RiderJSON}}
 		}, true},

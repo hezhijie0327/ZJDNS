@@ -206,9 +206,6 @@ func validateListeners(cfg *ServerConfig) error {
 				riddenPath = l.Path
 			}
 			if rider.Name == RiderJSON {
-				if err := validateJSONMount(field, rider, riddenPath); err != nil {
-					return err
-				}
 				continue
 			}
 			if err := validateODoHSite(field, &rider.ODoHPolicy, riddenPath); err != nil {

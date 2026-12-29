@@ -804,8 +804,9 @@ mount's `path`.
 The rider mounts on `https` / `http3` / `http-tlcp`; the standalone
 `{ "proto": "json" }` entry is a dedicated TLS listener (its `path` is the
 API path, default `/dns-query`) and may serve beside the rider.  An extra
-path must differ from the ridden listener's DoH path and from the odoh
-rider's paths on that listener.
+path needs no distinctness from the DoH path (equal is the same endpoint)
+and must differ only from the odoh rider's path-claimed endpoints (relay,
+configs) on that listener.
 
 Cloudflare-style dispatch: `Accept: application/dns-json` is the one trigger,
 on the DoH path and on a configured extra path (`/resolve`) alike.  A GET
