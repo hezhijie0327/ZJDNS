@@ -206,6 +206,15 @@ var protocolDescriptors = map[string]*ProtocolDescriptor{
 	ProtoDNSCryptTCP: {
 		Name: ProtoDNSCryptTCP, Secure: true, IsTransport: true, Owner: "dnscrypt",
 	},
+	ProtoJSON3: {
+		// The JSON API over HTTP/3 — an upstream transport only (the rider
+		// mounts on the http3 listener; there is no standalone json3 entry).
+		Name: ProtoJSON3, Secure: true, IsTransport: true, Owner: "tls",
+	},
+	ProtoJSONTLCP: {
+		// The JSON API over HTTP-on-TLCP — an upstream transport only.
+		Name: ProtoJSONTLCP, Secure: true, IsTransport: true, Owner: "tlcp",
+	},
 	ProtoODoH3: {
 		Name: ProtoODoH3, Secure: true, IsTransport: true, Owner: "tls",
 	},

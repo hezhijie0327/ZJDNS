@@ -2,6 +2,10 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -37,6 +41,33 @@ func TestUpstreamServerEnforcesDNSSEC(t *testing.T) {
 			}
 			if string(back) != tt.marshal {
 				t.Fatalf("marshalled %s, want %s", back, tt.marshal)
+			}
+		})
+	}
+}
+
+// TestValidateConfig_JSONLineSecureGates: json3/json-tlcp are TLS-family
+// transports — the RFC 8310 §5 skip_tls_verify gate and the encrypted-
+// transport server_name requirement must fire for them like for every other
+// secure protocol.  Descriptor-table regression pin: the two lines exist in
+// validProtocols but had no ProtocolDescriptor, so IsSecureProtocol read
+// false and both gates skipped them.
+func TestValidateConfig_JSONLineSecureGates(t *testing.T) {
+	const body = `{"server":{"listeners":[{"proto":"udp","port":"53535"}],"certificate":{"domain":"zjdns-test.local","tls":{"self_signed":true}}},"upstreams":[%s]}`
+	for _, tc := range []struct{ name, upstream, wantErr string }{
+		{"json3 skip under strict", `{"address":"https://dns.google/resolve","proto":"json3","server_name":"dns.google","skip_tls_verify":true}`, `skip_tls_verify requires privacy_profile="opportunistic"`},
+		{"json-tlcp skip under strict", `{"address":"https://dns.example/dns-query","proto":"json-tlcp","server_name":"dns.example","skip_tls_verify":true}`, `skip_tls_verify requires privacy_profile="opportunistic"`},
+		{"json3 needs server_name", `{"address":"https://203.0.113.9:443/resolve","proto":"json3"}`, `requires server_name`},
+		{"json-tlcp needs server_name", `{"address":"https://203.0.113.9:443/dns-query","proto":"json-tlcp"}`, `requires server_name`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, fmt.Appendf(nil, body, tc.upstream), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadConfig(path)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)
 			}
 		})
 	}

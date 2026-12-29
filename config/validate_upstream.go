@@ -61,6 +61,7 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 		// TLCP-based (GB/T 38636-2020)
 		ProtoTLCP:     true,
 		ProtoHTTPTLCP: true,
+		ProtoJSONTLCP: true,
 		ProtoODoHTLCP: true,
 
 		// DTLS-based (GM/T 0128-2023)

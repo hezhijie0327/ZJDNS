@@ -15,7 +15,7 @@ func TestProtocolTableCoverage(t *testing.T) {
 	}
 	wantTransports := []string{
 		ProtoUDP, ProtoTCP, ProtoTLS, ProtoQUIC, ProtoHTTPS, ProtoHTTP3,
-		ProtoJSON,
+		ProtoJSON, ProtoJSON3, ProtoJSONTLCP,
 		ProtoDTLS, ProtoTLCP, ProtoHTTPTLCP, ProtoDTLCP,
 		ProtoDNSCrypt, ProtoDNSCryptTCP, ProtoODoH, ProtoODoH3, ProtoODoHTLCP,
 		ProtoRecursive,
@@ -88,9 +88,9 @@ func TestProtocolShares(t *testing.T) {
 // validProtocols) now read from the descriptor table.
 func TestIsSecureProtocolClassification(t *testing.T) {
 	secure := []string{
-		ProtoTLS, ProtoQUIC, ProtoHTTPS, ProtoHTTP3, ProtoODoH, ProtoDTLS,
-		ProtoTLCP, ProtoHTTPTLCP, ProtoODoHTLCP, ProtoODoH3, ProtoDTLCP,
-		ProtoDNSCrypt, ProtoDNSCryptTCP,
+		ProtoTLS, ProtoQUIC, ProtoHTTPS, ProtoHTTP3, ProtoJSON, ProtoJSON3,
+		ProtoODoH, ProtoDTLS, ProtoTLCP, ProtoHTTPTLCP, ProtoJSONTLCP,
+		ProtoODoHTLCP, ProtoODoH3, ProtoDTLCP, ProtoDNSCrypt, ProtoDNSCryptTCP,
 	}
 	plain := []string{ProtoUDP, ProtoTCP, ProtoRecursive}
 	for _, name := range secure {
