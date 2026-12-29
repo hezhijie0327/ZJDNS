@@ -225,9 +225,9 @@ for proto in udp tcp tls quic https json json3 http3 odoh odoh3 odoh-tlcp dtls t
   esac
   base_proto="${proto%-relay}"
   if [ "$base_proto" = "dnscrypt" ] || [ "$base_proto" = "dnscrypt-tcp" ]; then
-    # shellcheck disable=SC2086
     /tmp/benchclient -proto "$base_proto" -addr "$addr" -workers 32 -seconds 5 \
-      -o docs/benchmark/loadtest-baseline.txt -public-key "$PK" -servername "$SN" $relay
+      -o docs/benchmark/loadtest-baseline.txt -public-key "$PK" -servername "$SN" \
+      -relay "$relay"
   else
     /tmp/benchclient -proto "$proto" -addr "$addr" -workers 32 -seconds 5 \
       -o docs/benchmark/loadtest-baseline.txt
@@ -356,12 +356,15 @@ for proto in https http-tlcp http3 odoh odoh-tlcp odoh3; do
   sleep 20
 done
 for proto in odoh odoh-tlcp; do
-  /tmp/benchclient -proto "$proto" -addr "$U" -odoh-relay "$R" -workers 32 -seconds 5
+  /tmp/benchclient -proto "$proto" -addr "$U" -relay "$R" -workers 32 -seconds 5 \
+    -o docs/benchmark/loadtest-baseline.txt
   sleep 20
 done
 ```
 
-The relay rows land in the baseline as `odoh-relay` / `odoh-tlcp-relay`.  Run
+The relay rows land in the baseline as `odoh-relay` / `odoh-tlcp-relay` (the
+tool's one relay flag is `-relay` for both the ODoH URI template and the
+anonymized DNSCrypt address; the labels differ by suffix).  Run
 this section only once the box is quiet: another load generator on the same
 machine moves the ODoH rows far more than the DoH ones.
 
@@ -390,6 +393,28 @@ that is the protocol, not the transport:
 
 A server-side capacity estimate should therefore use the relay-free target
 path with the load generator on another machine.
+
+A 2026-12-30 profile round (M4 Max, 32 workers) re-confirmed the cost split
+and closed the remaining theories:
+
+- **The floor is the crypto, measured.** `BenchmarkSealQueryPrepared`
+  47 µs / 133 allocs, `BenchmarkOpenQuery` 29.6 µs / 109 allocs, full
+  exchange 80 µs / 337 allocs (three X25519 scalar mults per exchange;
+  circl ships amd64 assembly only — arm64 runs the pure-Go ladder).
+  `crypto/ecdh` measured 22.0 µs vs circl's 26.3 µs per DH (16%), and its
+  GenerateKey is SLOWER (22.3 vs 16.1 µs) — a KEM swap stays not worth it.
+  The alloc storm is ~10 HKDF operations per query (RFC-mandated fresh
+  ephemeral); each `hmac.New` inside x/crypto/hkdf allocates ~4 objects —
+  stdlib internals, not patchable cheaply.
+- **The wall is not concurrency.** A 64-worker probe came out FLAT for udp
+  (116.9K vs 115.4K at 32) and tls (142.7K vs 144.6K) at double the average
+  latency, and +10% for odoh — the loop is bounded by the shared socket
+  syscalls, not by worker count.
+- **The fast rows sit at the same syscall wall.** The udp server profile is
+  98.2% `rawsyscall`/`kevent`/scheduler (sendmsg+recvmsg ≈ 22.5 µs/query);
+  the middleware chain is <1%. Doubling the fast protocols on macOS loopback
+  is physically blocked (no sendmmsg/io_uring); the comparable cross-machine
+  metrics are allocations and CPU/query (AUDIT.md §4.4).
 
 
 dnsperf comparison (UDP/TCP high concurrency; the client cannot expose pprof — it is a C program):
