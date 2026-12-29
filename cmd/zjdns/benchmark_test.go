@@ -208,14 +208,13 @@ func BenchmarkServerDNSRequest_MultipleTypes(b *testing.B) {
 	}
 }
 
-// BenchmarkServerCacheHit measures the full end-to-end cache-hit path:
-// miekg-free direct ServeDNS against a cache populated by a prior miss
-// (upstream = local zone instance? no — simplest: recursive-less forward
-// upstream is unavailable here, so prime the cache via Cache.Set on the
-// server's store through a real miss is impossible offline; instead this
-// benchmark uses the middleware chain via server.ServeDNS with the cache
-// pre-warmed through the Zone middleware writing CacheStore entries).
-func BenchmarkServerCacheHit(b *testing.B) {
+// BenchmarkServerZoneHit measures the ZONE-synthesis path: `bench.local.`
+// matches a zone rule, Zone mounts BEFORE CacheLookup, so every iteration
+// is a zone synthetic — never a cache hit (the name says hit, the path is
+// zone; the real cache-hit benchmark is BenchmarkServerCacheLookupHit in
+// server/benchmark_test.go, which seeds the store directly and asserts the
+// pre-packed Data fast path).
+func BenchmarkServerZoneHit(b *testing.B) {
 	srv := buildBenchServer(b)
 
 	req := new(dns.Msg)
