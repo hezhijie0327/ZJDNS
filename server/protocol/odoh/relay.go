@@ -19,10 +19,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"zjdns/config"
 	"zjdns/internal/hostresolve"
 	"zjdns/internal/log"
 	"zjdns/internal/odoh"
+	"zjdns/internal/stats"
 )
 
 // relayTarget is the validated routing of one relay request, parsed once
@@ -78,18 +80,26 @@ func relayTargetContext(ctx context.Context, host string) context.Context {
 // plaintext: validate the routing, enforce the destination and port
 // policies, rebuild the next hop from the validated values only, and stream
 // the target's response back with its Proxy-Status trailer parameter.
+// Every exit records its outcome under the family's relay label.
 func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familyState) {
+	start := time.Now()
+	outcome := stats.ResultError // a forwarding failure unless a branch says otherwise
+	defer func() { s.recordRelay(f, outcome, start) }()
+
 	if r.Method != http.MethodPost {
+		outcome = stats.ResultRejected
 		w.Header().Set("Allow", http.MethodPost)
 		s.rejectRelay(w, http.StatusMethodNotAllowed, proxyStatusRequestError, "only POST is allowed")
 		return
 	}
 	if !odoh.IsMediaType(r.Header.Get("Content-Type"), config.MimeTypeODoH) {
+		outcome = stats.ResultRejected
 		s.rejectRelay(w, http.StatusUnsupportedMediaType, proxyStatusRequestError, "only contentType oblivious-dns-message allowed")
 		return
 	}
 	target, err := parseRelayTarget(r.URL.RawQuery, r.Host)
 	if err != nil {
+		outcome = stats.ResultRejected
 		status, msg := http.StatusBadRequest, "invalid targethost or targetpath"
 		if errors.Is(err, errHopLoop) {
 			// 508 Loop Detected — the request names THIS relay (by the Host
@@ -99,6 +109,7 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 			// (isRelaySelfTarget: the dial address vs the request's local
 			// address); the forwarded request also carries no routing
 			// parameters, so no chain can close (TestRelayForwardCannotCloseALoop).
+			outcome = stats.ResultBlocked
 			status, msg = http.StatusLoopDetected, "routing loop detected"
 		}
 		s.rejectRelay(w, status, proxyStatusRequestError, msg)
@@ -110,15 +121,18 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 	// allow_ports.  Fail-closed: the compiled default is 443 only unless
 	// the operator configures allow_ports.
 	if !f.relayTargets.PortAllowed(uint16(target.port)) { //nolint:gosec // G115: parseHopHost bounds the port to 1..65535
+		outcome = stats.ResultBlocked
 		s.rejectRelay(w, http.StatusForbidden, proxyStatusRequestDenied, "target port denied by relay policy")
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, config.DefaultDOHMaxRequestSize))
 	if err != nil {
+		outcome = stats.ResultRejected
 		s.rejectRelay(w, http.StatusRequestEntityTooLarge, proxyStatusRequestError, "query body too large")
 		return
 	}
 	if len(body) == 0 {
+		outcome = stats.ResultRejected
 		s.rejectRelay(w, http.StatusBadRequest, proxyStatusRequestError, "empty request body")
 		return
 	}
@@ -135,6 +149,7 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 			log.Debugf("TLS: ODoH relay target %s denied: %v", target.host, err)
 		}
 		if errors.Is(err, errTargetDenied) {
+			outcome = stats.ResultBlocked
 			s.rejectRelay(w, http.StatusForbidden, proxyStatusRequestDenied, "target denied by relay policy")
 		} else {
 			s.rejectRelay(w, http.StatusBadGateway, proxyStatusConnFailed, "failed to resolve target")
@@ -148,6 +163,7 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 	// arrived on (the HTTP stacks publish it as LocalAddrContextKey), the
 	// connection-level analogue of the DNSCrypt relay's isSelf gate.
 	if isRelaySelfTarget(r.Context(), dialIP, target.port) {
+		outcome = stats.ResultBlocked
 		s.rejectRelay(w, http.StatusLoopDetected, proxyStatusRequestError, "routing loop detected")
 		return
 	}
@@ -157,6 +173,7 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 	// handshake.
 	req, err := http.NewRequestWithContext(relayTargetContext(r.Context(), target.name), http.MethodPost, next.String(), bytes.NewReader(body))
 	if err != nil {
+		outcome = stats.ResultRejected
 		s.rejectRelay(w, http.StatusBadRequest, proxyStatusRequestError, "invalid targethost or targetpath")
 		return
 	}
@@ -172,6 +189,7 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 			log.Debugf("TLS: ODoH relay forward to %s failed: %v", next.Host, err)
 		}
 		if errors.Is(err, errTargetDenied) {
+			outcome = stats.ResultBlocked
 			s.rejectRelay(w, http.StatusForbidden, proxyStatusRequestDenied, "target denied by relay policy")
 			return
 		}
@@ -190,11 +208,14 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 			return
 		}
 		// An error body is the target's own error page, not relay payload:
-		// forward the status and nothing else.
+		// forward the status and nothing else.  The exchange was relayed —
+		// the target's status is the answer.
+		outcome = stats.ResultRelayed
 		w.Header().Set("Proxy-Status", proxyStatus)
 		w.WriteHeader(resp.StatusCode)
 		return
 	}
+	outcome = stats.ResultRelayed
 	h := w.Header()
 	h.Set("Content-Type", config.MimeTypeODoH)
 	h.Set("Cache-Control", relayCacheControl)

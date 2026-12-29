@@ -52,6 +52,7 @@ func newODoHRelayTestServer(t *testing.T, roots *x509.CertPool, allowPrivate, sk
 	s.dohFamily = &familyState{
 		proto:              config.ProtoODoH,
 		name:               "odoh",
+		relayLabel:         config.ProtoODoHRelay,
 		mode:               config.ODoHModeRelay,
 		targetPath:         config.DefaultODoHTargetPath,
 		relayPath:          config.DefaultODoHRelayPath,

@@ -14,6 +14,7 @@ import (
 	"time"
 	"zjdns/config"
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
+	"zjdns/internal/stats"
 
 	dnsutil "codeberg.org/miekg/dns/dnsutil"
 
@@ -28,11 +29,19 @@ type relayTarget struct {
 	addr    netip.AddrPort
 }
 
+// relayStatsCapture records what the relay role hands the journal (copies —
+// the record returns to the pool after RecordRequest).
+type relayStatsCapture struct{ recs []stats.RequestRecord }
+
 // relayTestTimeout bounds every wait on the client socket in the tests
 // below; rejections must produce no datagram within it.
 const relayTestTimeout = 200 * time.Millisecond
 
 var errFakeInterfaceScan = errors.New("fake interface scan failure")
+
+func (c *relayStatsCapture) RecordRequest(r *stats.RequestRecord) {
+	c.recs = append(c.recs, *r)
+}
 
 // startRelayTarget launches the mock target on 127.0.0.1; respond is invoked
 // with each received query and returns the datagrams to send back.
@@ -248,6 +257,53 @@ func wireQname(name string) []byte {
 		b = append(b, label...)
 	}
 	return append(b, 0)
+}
+
+// TestRelayStats pins the anonymized relay's journal records: a forwarded
+// UDP exchange is ResultRelayed under dnscrypt-relay, a policy refusal
+// ResultBlocked on the same label, and a TCP relay frame carries
+// dnscrypt-tcp-relay — every record without qname or DNS rcode (Rcode -1).
+func TestRelayStats(t *testing.T) {
+	target := startRelayTarget(t, func(query []byte) [][]byte {
+		return [][]byte{encryptedResp(len(query) - 16)}
+	})
+	srv := relayServer(t, relayLoopbackPolicy(target.addr.Port()))
+	rec := &relayStatsCapture{}
+	srv.SetRelayRecorder(rec)
+	client := relayClient(t)
+
+	if resp := sendRelayQuery(t, srv, client, relayPacket(target.addr.Addr(), target.addr.Port(), opaqueInner(128))); resp == nil {
+		t.Fatal("no relayed response within deadline")
+	}
+	// A port the policy does not allow is refused at the gate.
+	if resp := sendRelayQuery(t, srv, client, relayPacket(target.addr.Addr(), target.addr.Port()+1, opaqueInner(128))); resp != nil {
+		t.Fatal("refused target produced a response")
+	}
+	// TCP frame: the shared core records under the TCP label.
+	delivered := false
+	srv.relayExchange(context.Background(), relayPacket(target.addr.Addr(), target.addr.Port(), opaqueInner(128)),
+		&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, config.ProtoDNSCryptTCPRelay,
+		func(resp []byte, _ bool) {
+			delivered = len(resp) > 0
+		})
+	if !delivered {
+		t.Fatal("TCP relay exchange delivered no response")
+	}
+
+	want := []struct{ result, proto string }{
+		{stats.ResultRelayed, config.ProtoDNSCryptRelay},
+		{stats.ResultBlocked, config.ProtoDNSCryptRelay},
+		{stats.ResultRelayed, config.ProtoDNSCryptTCPRelay},
+	}
+	if len(rec.recs) != len(want) {
+		t.Fatalf("records = %d, want %d (%+v)", len(rec.recs), len(want), rec.recs)
+	}
+	for i, w := range want {
+		got := rec.recs[i]
+		if got.Result != w.result || got.Protocol != w.proto || got.Qname != "" || got.Rcode != -1 {
+			t.Errorf("record %d = %+v, want result=%s proto=%s qname=\"\" rcode=-1", i, got, w.result, w.proto)
+		}
+	}
 }
 
 // TestRelayEndToEnd covers the happy path: the relay forwards the

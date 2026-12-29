@@ -17,6 +17,7 @@ import (
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	odohcrypto "zjdns/internal/odoh"
+	"zjdns/internal/stats"
 )
 
 // Service holds the ODoH state: the resolved per-family endpoints and the
@@ -36,6 +37,16 @@ type Service struct {
 	rotator      *odohcrypto.Rotator
 	rotatePeriod time.Duration
 	configs      []byte
+	// relayStats is the stats sink for relay-role exchanges (nil = relay
+	// traffic unrecorded); installed by the wiring before Start.
+	relayStats RelayRecorder
+}
+
+// RelayRecorder is the stats sink for relay-role exchanges — the cache
+// store's RecordRequest (the journal); the opaque relay payload never
+// reaches the middleware chain, so the relay records itself.
+type RelayRecorder interface {
+	RecordRequest(r *stats.RequestRecord)
 }
 
 // familyState is one transport family's resolved endpoint: serving mode,
@@ -46,6 +57,7 @@ type Service struct {
 type familyState struct {
 	proto       string // config.ProtoODoH / ProtoODoH3 / ProtoODoHTLCP — RequestMeta tag
 	name        string // "odoh" / "odoh3" / "odoh-tlcp" — log identity
+	relayLabel  string // "odoh-relay" / "odoh3-relay" / "odoh-tlcp-relay" — the relay role's journal label
 	port        string
 	viaDOH      bool
 	mode        string
@@ -190,6 +202,7 @@ func resolveFamily(proto, name string, c *Family) (*familyState, error) {
 	return &familyState{
 		proto:              proto,
 		name:               name,
+		relayLabel:         name + "-relay",
 		port:               c.Port,
 		viaDOH:             c.ViaDOH,
 		mode:               mode,
@@ -278,6 +291,30 @@ func (s *Service) familyStatus(f *familyState) FamilyStatus {
 		return FamilyStatus{}
 	}
 	return FamilyStatus{Enabled: true, ViaDOH: f.viaDOH, Port: f.port, Mode: f.mode, TargetPath: f.targetPath}
+}
+
+// SetRelayRecorder installs the stats sink for relay-role exchanges.  Must
+// be called before the listener serves.
+func (s *Service) SetRelayRecorder(r RelayRecorder) {
+	s.relayStats = r
+}
+
+// recordRelay writes one relay-role outcome to the journal under the
+// family's relay label: ResultRelayed for an exchange forwarded back,
+// ResultBlocked / ResultRejected / ResultError per rejection kind.  The
+// record carries no qname and Rcode -1 — the payload is opaque, there is no
+// DNS message of ours to describe.
+func (s *Service) recordRelay(f *familyState, result string, start time.Time) {
+	if s.relayStats == nil {
+		return
+	}
+	rec := stats.AcquireRequestRecord()
+	rec.Protocol = f.relayLabel
+	rec.Result = result
+	rec.Elapsed = time.Since(start)
+	rec.Rcode = -1
+	s.relayStats.RecordRequest(rec)
+	stats.ReleaseRequestRecord(rec)
 }
 
 // KeyRotation returns the shared key rotator and its tick period (nil, 0

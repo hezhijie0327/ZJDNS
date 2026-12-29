@@ -37,6 +37,13 @@ func TestCountersEveryDimension(t *testing.T) {
 		{Qname: "s.com.", Result: ResultHit, Protocol: "json", Rcode: 0, Elapsed: 19 * time.Millisecond},
 		{Qname: "t.com.", Result: ResultHit, Protocol: "json3", Rcode: 0, Elapsed: 20 * time.Millisecond},
 		{Qname: "u.com.", Result: ResultHit, Protocol: "json-tlcp", Rcode: 0, Elapsed: 21 * time.Millisecond},
+		// Opaque relay records: no qname, no DNS rcode — the "other" rcode
+		// bucket — and the relay role's own protocol buckets.
+		{Qname: "", Result: ResultRelayed, Protocol: "odoh-relay", Rcode: -1, Elapsed: 22 * time.Millisecond},
+		{Qname: "", Result: ResultRelayed, Protocol: "odoh3-relay", Rcode: -1, Elapsed: 23 * time.Millisecond},
+		{Qname: "", Result: ResultRelayed, Protocol: "odoh-tlcp-relay", Rcode: -1, Elapsed: 24 * time.Millisecond},
+		{Qname: "", Result: ResultRelayed, Protocol: "dnscrypt-relay", Rcode: -1, Elapsed: 25 * time.Millisecond},
+		{Qname: "", Result: ResultRelayed, Protocol: "dnscrypt-tcp-relay", Rcode: -1, Elapsed: 26 * time.Millisecond},
 	}
 	for _, r := range recs {
 		m.Record(r)
@@ -46,23 +53,24 @@ func TestCountersEveryDimension(t *testing.T) {
 	if s.Entries != 42 {
 		t.Fatalf("Entries = %d, want 42", s.Entries)
 	}
-	if s.Total != 21 {
-		t.Fatalf("Total = %d, want 21", s.Total)
+	if s.Total != 26 {
+		t.Fatalf("Total = %d, want 26", s.Total)
 	}
 	if s.Hits != 11 || s.Misses != 2 || s.Stales != 1 || s.Zones != 1 ||
 		s.Errors != 1 || s.Blocked != 1 || s.Badcookie != 1 ||
-		s.Special != 1 || s.Rejected != 1 || s.ACL != 1 {
+		s.Special != 1 || s.Rejected != 1 || s.ACL != 1 || s.Relayed != 5 {
 		t.Fatalf("result counters wrong: %+v", s)
 	}
 	if s.UDP != 4 || s.TCP != 1 || s.TLS != 1 || s.QUIC != 1 || s.HTTPS != 1 ||
 		s.HTTP3 != 1 || s.DTLS != 1 || s.DNSCrypt != 1 || s.DNSCryptTCP != 1 ||
 		s.TLCP != 1 || s.HTTPTLCP != 1 || s.DTLCP != 1 ||
 		s.ODoH != 1 || s.ODoH3 != 1 || s.ODoHTLCP != 1 ||
-		s.JSON != 1 || s.JSON3 != 1 || s.JSONTLCP != 1 {
+		s.JSON != 1 || s.JSON3 != 1 || s.JSONTLCP != 1 ||
+		s.ODoHRelay != 1 || s.ODoH3Relay != 1 || s.ODoHTLCPRelay != 1 || s.DNSCryptRelay != 1 || s.DNSCryptTCPRelay != 1 {
 		t.Fatalf("protocol counters wrong: %+v", s)
 	}
 	if s.Noerror != 11 || s.Formerr != 2 || s.Servfail != 1 || s.NXDomain != 3 ||
-		s.Notimp != 1 || s.Refused != 2 || s.Other != 1 {
+		s.Notimp != 1 || s.Refused != 2 || s.Other != 6 {
 		t.Fatalf("rcode counters wrong: %+v", s)
 	}
 	if s.Secure != 1 || s.Insecure != 1 || s.Bogus != 1 {
@@ -71,8 +79,16 @@ func TestCountersEveryDimension(t *testing.T) {
 	if s.Poisoned != 1 {
 		t.Fatalf("Poisoned = %d, want 1", s.Poisoned)
 	}
-	if s.TotalElapsedUS != int64((1+2+3+4+5+6+7+8+9+10+11+12+13+14+15+16+17+18+19+20+21)*1000) {
-		t.Fatalf("TotalElapsedUS = %d, want %d", s.TotalElapsedUS, 231000)
+	if s.TotalElapsedUS != int64((1+2+3+4+5+6+7+8+9+10+11+12+13+14+15+16+17+18+19+20+21+22+23+24+25+26)*1000) {
+		t.Fatalf("TotalElapsedUS = %d, want %d", s.TotalElapsedUS, 351000)
+	}
+	// A record with no qname must not enter the per-RCODE top-N journal.
+	for rcode, entries := range s.TopByRcode {
+		for _, e := range entries {
+			if e.Key == "" {
+				t.Errorf("TopByRcode[%d] lists an empty qname (relay record leaked into the journal)", rcode)
+			}
+		}
 	}
 }
 
@@ -158,13 +174,19 @@ func TestProtocolBucketsCoverInboundLabels(t *testing.T) {
 		}
 	}
 	// Transport-side labels that still arrive on RequestMeta.Protocol: the
-	// dnscrypt shared-port TCP demux, the ODoH riders and the JSON API rider.
+	// dnscrypt shared-port TCP demux, the ODoH riders, the JSON API rider
+	// and the opaque relay roles (odoh *-relay, dnscrypt-relay / -tcp-relay).
 	labels[config.ProtoDNSCryptTCP] = true
 	labels[config.ProtoODoH3] = true
 	labels[config.ProtoODoHTLCP] = true
 	labels[config.ProtoJSON] = true
 	labels[config.ProtoJSON3] = true
 	labels[config.ProtoJSONTLCP] = true
+	labels[config.ProtoODoHRelay] = true
+	labels[config.ProtoODoH3Relay] = true
+	labels[config.ProtoODoHTLCPRelay] = true
+	labels[config.ProtoDNSCryptRelay] = true
+	labels[config.ProtoDNSCryptTCPRelay] = true
 	for label := range labels {
 		if protocolIndex(label) == idxProtoOther {
 			t.Errorf("protocol label %q falls into Other — its traffic is counted but invisible", label)

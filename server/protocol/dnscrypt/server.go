@@ -99,6 +99,10 @@ type Server struct {
 	// disabled (default): relay-magic datagrams then fall through to the
 	// regular handshake path and are dropped there.
 	relay *relayConfig
+
+	// relayStats is the stats sink for relay-role exchanges (nil = relay
+	// traffic unrecorded); installed by the wiring before Start.
+	relayStats RelayRecorder
 }
 
 // New creates a new DNSCrypt Server from the given configuration.
@@ -314,6 +318,15 @@ func New(certificateCfg *config.DNSCryptCertificate, anonymized *config.RelayPol
 func (s *Server) SetHandler(h edns.DNSHandler) {
 	s.mu.Lock()
 	s.handler = h
+	s.mu.Unlock()
+}
+
+// SetRelayRecorder installs the stats sink for anonymized-relay exchanges.
+// Must be called before StartBackground (shared-port mode) or Start
+// (standalone mode).
+func (s *Server) SetRelayRecorder(r RelayRecorder) {
+	s.mu.Lock()
+	s.relayStats = r
 	s.mu.Unlock()
 }
 

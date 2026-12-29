@@ -22,11 +22,13 @@ type StatsResult struct {
 	// Result dimension — every bucket, OtherResult included, sums to Total
 	// by construction (each Record lands in exactly one).
 	Total, Hits, Misses, Stales, Zones, Errors, Blocked, Badcookie int64
-	Any, ACL, Special, Rejected, OtherResult                       int64
+	Any, ACL, Special, Rejected, Relayed, OtherResult              int64
 
 	// Protocol dimension — likewise sums to Total, OtherProto included.
 	UDP, TCP, TLS, QUIC, HTTPS, HTTP3, DTLS, DNSCrypt, DNSCryptTCP int64
+	DNSCryptRelay, DNSCryptTCPRelay                                int64
 	TLCP, HTTPTLCP, DTLCP, ODoH, ODoH3, ODoHTLCP                   int64
+	ODoHRelay, ODoH3Relay, ODoHTLCPRelay                           int64
 	JSON, JSON3, JSONTLCP, OtherProto                              int64
 
 	// RCODE dimension: RFC 1035 §4.1.1 mnemonics 0-5 keep their own slots,
@@ -125,6 +127,11 @@ const (
 	ResultError     = "error"
 	ResultBlocked   = "blocked"
 	ResultBadcookie = "badcookie"
+	// ResultRelayed is an opaque relay-role exchange answered by a relay
+	// (ODoH relay, anonymized DNSCrypt relay) — the pipeline never resolved
+	// it, so no qname or DNS rcode exists (the record carries Rcode -1 and
+	// lands in the rcode "other" bucket).
+	ResultRelayed = "relayed"
 )
 
 // latencyBucketCount is the histogram size: the bounded buckets plus the
@@ -153,6 +160,7 @@ const (
 	idxResultError
 	idxResultBlocked
 	idxResultBadcookie
+	idxResultRelayed
 	idxResultOther
 )
 
@@ -172,6 +180,11 @@ const (
 	idxProtoODoH
 	idxProtoODoH3
 	idxProtoODoHTLCP
+	idxProtoODoHRelay
+	idxProtoODoH3Relay
+	idxProtoODoHTLCPRelay
+	idxProtoDNSCryptRelay
+	idxProtoDNSCryptTCPRelay
 	idxProtoJSON
 	idxProtoJSON3
 	idxProtoJSONTLCP
@@ -277,7 +290,8 @@ func (m *Journal) Record(r *RequestRecord) {
 	c.rcodeDnssecPoison[sh][rcodeIndex(r.Rcode)*(dnssecCount*poisonCount)+
 		dnssecIndex(r.DNSSECStatus)*poisonCount+boolIndex(r.Poisoned)].Add(1)
 
-	if r.Result != ResultHit {
+	if r.Result != ResultHit && r.Qname != "" {
+		// Opaque relay records carry no qname — there is nothing to list.
 		m.journal.record(r.Rcode, r.Qname)
 	}
 }
@@ -307,6 +321,8 @@ func resultIndex(result string) int {
 		return idxResultBlocked
 	case ResultBadcookie:
 		return idxResultBadcookie
+	case ResultRelayed:
+		return idxResultRelayed
 	default:
 		return idxResultOther
 	}
@@ -349,6 +365,16 @@ func protocolIndex(protocol string) int {
 		return idxProtoODoH3
 	case "odoh-tlcp":
 		return idxProtoODoHTLCP
+	case "odoh-relay":
+		return idxProtoODoHRelay
+	case "odoh3-relay":
+		return idxProtoODoH3Relay
+	case "odoh-tlcp-relay":
+		return idxProtoODoHTLCPRelay
+	case "dnscrypt-relay":
+		return idxProtoDNSCryptRelay
+	case "dnscrypt-tcp-relay":
+		return idxProtoDNSCryptTCPRelay
 	case "json":
 		return idxProtoJSON
 	case "json3":
@@ -479,6 +505,8 @@ func (m *Journal) Snapshot(entryCount int64) *StatsResult {
 			s.Blocked += v
 		case idxResultBadcookie:
 			s.Badcookie += v
+		case idxResultRelayed:
+			s.Relayed += v
 		case idxResultOther:
 			s.OtherResult += v
 		}
@@ -513,6 +541,16 @@ func (m *Journal) Snapshot(entryCount int64) *StatsResult {
 			s.ODoH3 += v
 		case idxProtoODoHTLCP:
 			s.ODoHTLCP += v
+		case idxProtoODoHRelay:
+			s.ODoHRelay += v
+		case idxProtoODoH3Relay:
+			s.ODoH3Relay += v
+		case idxProtoODoHTLCPRelay:
+			s.ODoHTLCPRelay += v
+		case idxProtoDNSCryptRelay:
+			s.DNSCryptRelay += v
+		case idxProtoDNSCryptTCPRelay:
+			s.DNSCryptTCPRelay += v
 		case idxProtoJSON:
 			s.JSON += v
 		case idxProtoJSON3:

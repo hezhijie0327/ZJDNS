@@ -6,13 +6,14 @@ import (
 )
 
 // RequestRecord captures per-query metadata. Every query updates the
-// counters; non-hit results also enter the per-RCODE top-N domain journal.
+// counters; non-hit results with a qname also enter the per-RCODE top-N
+// domain journal (opaque relay records carry none).
 type RequestRecord struct {
-	Qname        string        // normalized FQDN
-	Protocol     string        // 'udp','tcp','tls','quic','https','http3','dtls','dnscrypt','dnscrypt-tcp','tlcp','http-tlcp','dtlcp','odoh','odoh3','odoh-tlcp','json','json3','json-tlcp'
+	Qname        string        // normalized FQDN ("" for opaque relay records)
+	Protocol     string        // 'udp','tcp','tls','quic','https','http3','dtls','dnscrypt','dnscrypt-tcp','dnscrypt-relay','dnscrypt-tcp-relay','tlcp','http-tlcp','dtlcp','odoh','odoh3','odoh-tlcp','odoh-relay','odoh3-relay','odoh-tlcp-relay','json','json3','json-tlcp'
 	Result       string        // the Result* classification
 	Elapsed      time.Duration // query elapsed time (monotonic clock)
-	Rcode        int           // DNS response code
+	Rcode        int           // DNS response code (-1 = no DNS rcode: opaque relay traffic, the "other" bucket)
 	Poisoned     bool          // true when DNS poison was detected
 	DNSSECStatus string        // 'secure','insecure','bogus', or ''
 }

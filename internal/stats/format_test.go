@@ -97,11 +97,14 @@ func TestFormatLines_SumToTotal(t *testing.T) {
 	classes := []string{
 		ResultHit, ResultMiss, ResultStale, ResultZone, ResultAny, ResultACL,
 		ResultSpecial, ResultRejected, ResultError, ResultBlocked, ResultBadcookie,
+		ResultRelayed,
 		"mystery-class",
 	}
 	protocols := []string{
 		"udp", "tcp", "tls", "quic", "https", "http3", "dtls",
-		"dnscrypt", "dnscrypt-tcp", "tlcp", "http-tlcp", "dtlcp", "odoh", "odoh3", "odoh-tlcp",
+		"dnscrypt", "dnscrypt-tcp", "dnscrypt-relay", "dnscrypt-tcp-relay",
+		"tlcp", "http-tlcp", "dtlcp", "odoh", "odoh3", "odoh-tlcp",
+		"odoh-relay", "odoh3-relay", "odoh-tlcp-relay",
 		"json", "json3", "json-tlcp",
 		"mystery-proto",
 	}

@@ -181,6 +181,17 @@ const (
 	ProtoJSON3    = "json3"     // the json rider on the http3 listener
 	ProtoJSONTLCP = "json-tlcp" // the json rider on the http-tlcp listener
 
+	// Relay-role journal labels — opaque relay traffic has its own protocol
+	// bucket per record layer and role, beside the target role's odoh /
+	// odoh3 / odoh-tlcp buckets (the odoh relay role) and the dnscrypt
+	// listener's target buckets (the anonymized DNSCrypt relay, UDP and
+	// TCP).  Labels only, no descriptor entries.
+	ProtoODoHRelay        = "odoh-relay"
+	ProtoODoH3Relay       = "odoh3-relay"
+	ProtoODoHTLCPRelay    = "odoh-tlcp-relay"
+	ProtoDNSCryptRelay    = "dnscrypt-relay"
+	ProtoDNSCryptTCPRelay = "dnscrypt-tcp-relay"
+
 	ProtoSOCKS5 = "socks5" // SOCKS5 proxy URL scheme (RFC 1928)
 )
 

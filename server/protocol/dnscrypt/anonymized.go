@@ -35,9 +35,17 @@ import (
 	"zjdns/internal/log"
 	"zjdns/internal/lrumap"
 	"zjdns/internal/pool"
+	"zjdns/internal/stats"
 
 	"codeberg.org/miekg/dns"
 )
+
+// RelayRecorder is the stats sink for relay-role exchanges — the cache
+// store's RecordRequest (the journal); the opaque relay payload never
+// reaches the middleware chain, so the relay records itself.
+type RelayRecorder interface {
+	RecordRequest(r *stats.RequestRecord)
+}
 
 // certCacheEntry is one cached provider-certificate response in the relayed
 // certificate cache.
@@ -180,7 +188,7 @@ func (s *Server) relayHandles(b []byte) bool {
 // on the standalone path (nil on the shared-port path — the DemuxPacketConn
 // pins the source in its own WriteTo).  The caller gates on s.relay != nil.
 func (s *Server) handleAnonymizedDNS(ctx context.Context, b []byte, clientAddr net.Addr, pc net.PacketConn, replyOOB []byte) {
-	s.relayExchange(ctx, b, clientAddr, func(response []byte, isCert bool) {
+	s.relayExchange(ctx, b, clientAddr, config.ProtoDNSCryptRelay, func(response []byte, isCert bool) {
 		if err := writeUDPFromCapture(pc, response, clientAddr, replyOOB); err != nil {
 			if log.IsDebug() {
 				log.Debugf("DNSCRYPT: relay response write to %s failed: %v", clientAddr, err)
@@ -196,7 +204,7 @@ func (s *Server) handleAnonymizedDNS(ctx context.Context, b []byte, clientAddr n
 // length prefix (§10.2); the response is written with a fresh length prefix.
 // The caller gates on s.relay != nil.
 func (s *Server) handleAnonymizedTCP(ctx context.Context, b []byte, conn net.Conn) {
-	s.relayExchange(ctx, b, conn.RemoteAddr(), func(response []byte, isCert bool) {
+	s.relayExchange(ctx, b, conn.RemoteAddr(), config.ProtoDNSCryptTCPRelay, func(response []byte, isCert bool) {
 		if err := conn.SetWriteDeadline(time.Now().Add(defaultWriteTimeout)); err != nil {
 			if log.IsDebug() {
 				log.Debugf("DNSCRYPT: relay TCP write deadline for %s failed: %v", conn.RemoteAddr(), err)
@@ -211,6 +219,24 @@ func (s *Server) handleAnonymizedTCP(ctx context.Context, b []byte, conn net.Con
 	})
 }
 
+// recordRelay writes one relay-role outcome to the journal under label
+// (dnscrypt-relay for UDP, dnscrypt-tcp-relay for TCP): ResultRelayed for
+// an exchange answered back, ResultBlocked / ResultRejected / ResultError
+// per the rejection kind.  The record carries no qname and Rcode -1 — the
+// payload is opaque, there is no DNS message of ours to describe.
+func (s *Server) recordRelay(label, result string, start time.Time) {
+	if s.relayStats == nil {
+		return
+	}
+	rec := stats.AcquireRequestRecord()
+	rec.Protocol = label
+	rec.Result = result
+	rec.Elapsed = time.Since(start)
+	rec.Rcode = -1
+	s.relayStats.RecordRequest(rec)
+	stats.ReleaseRequestRecord(rec)
+}
+
 // relayExchange is the transport-independent relay core shared by the UDP and
 // TCP entries (§10.3-1: relays MUST accept queries over both TCP and UDP).
 // It validates the relay header and target policy, forwards the encapsulated
@@ -220,12 +246,16 @@ func (s *Server) handleAnonymizedTCP(ctx context.Context, b []byte, conn net.Con
 // response bytes are owned by relayExchange and valid only for the duration
 // of the sink call (the UDP sink writes synchronously; the TCP sink frames
 // with a fresh 2-byte length prefix, §10.2).
-func (s *Server) relayExchange(ctx context.Context, b []byte, clientAddr net.Addr, sink func(response []byte, isCert bool)) {
+func (s *Server) relayExchange(ctx context.Context, b []byte, clientAddr net.Addr, label string, sink func(response []byte, isCert bool)) {
+	start := time.Now()
+	outcome := stats.ResultError // a silent target or socket failure unless a branch says otherwise
+	defer func() { s.recordRelay(label, outcome, start) }()
 	r := s.relay
 	// Strip the 10-byte relay magic: the checks below mirror the reference
 	// handler, whose caller hands it the magic-stripped payload
 	// (ref "Short packet": the payload must exceed the IP+port header).
 	if len(b) <= relayHeaderSize {
+		outcome = stats.ResultRejected
 		if log.IsDebug() {
 			log.Debugf("DNSCRYPT: relay query from %s too short", clientAddr)
 		}
@@ -244,6 +274,7 @@ func (s *Server) relayExchange(ctx context.Context, b []byte, clientAddr net.Add
 	}
 	for _, gate := range gates {
 		if reason := gate.check(&chk); reason != "" {
+			outcome = stats.ResultBlocked
 			if log.IsDebug() {
 				log.Debugf("DNSCRYPT: relay query from %s: %s", clientAddr, reason)
 			}
@@ -266,6 +297,7 @@ func (s *Server) relayExchange(ctx context.Context, b []byte, clientAddr net.Add
 		// round trip and keeps serving a warm certificate while the target
 		// is unreachable.
 		if response := r.cachedCertResponse(target, port, inner, queryQname); response != nil {
+			outcome = stats.ResultRelayed
 			sink(response, false)
 			return
 		}
@@ -355,6 +387,7 @@ func (s *Server) relayExchange(ctx context.Context, b []byte, clientAddr net.Add
 		}
 		log.Debugf("DNSCRYPT: relay forwarded %dB query, returned %dB %s response to %s", len(inner), responseLen, kind, clientAddr)
 	}
+	outcome = stats.ResultRelayed
 	sink(response, isCert)
 }
 

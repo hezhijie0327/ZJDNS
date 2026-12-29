@@ -67,6 +67,9 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 		if err != nil {
 			return fmt.Errorf("ODoH service init: %w", err)
 		}
+		// The relay role's opaque exchanges never reach the middleware
+		// chain — the service records them on the journal itself.
+		s.odoh.SetRelayRecorder(s.cacheStore)
 	}
 
 	// The JSON API (the `json` rider) is built once from the listeners
@@ -228,6 +231,9 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 		if err != nil {
 			return fmt.Errorf("DNSCrypt server init: %w", err)
 		}
+		// The anonymized relay's opaque exchanges never reach the
+		// middleware chain — the server records them on the journal itself.
+		dnscryptSrv.SetRelayRecorder(s.cacheStore)
 		s.dnscryptServer = dnscryptSrv
 	}
 

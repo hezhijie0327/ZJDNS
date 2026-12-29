@@ -10,6 +10,7 @@ import (
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
+	"zjdns/internal/stats"
 	"zjdns/server/protocol/shared"
 
 	"codeberg.org/miekg/dns"
@@ -208,7 +209,9 @@ func (s *Server) handleSaturated(ctx context.Context, b []byte, addr net.Addr, p
 		// on the read loop: serving it inline would stall every later
 		// datagram on this socket for up to the whole relay timeout.  Drop;
 		// the payload is opaque (no instant SERVFAIL is possible), so the
-		// client retries on its own clock.
+		// client retries on its own clock.  The drop is an error outcome in
+		// the relay's stats.
+		s.recordRelay(config.ProtoDNSCryptRelay, stats.ResultError, time.Now())
 		if log.IsDebug() {
 			log.Debugf("DNSCRYPT: relay query from %s dropped — worker pool saturated", addr)
 		}

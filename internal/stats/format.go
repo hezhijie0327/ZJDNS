@@ -87,7 +87,8 @@ func (m *Journal) FormatLines(entryCount int64) []string {
 		statsMetric{ResultAny, snap.Any, pct(snap.Any)}, statsMetric{ResultACL, snap.ACL, pct(snap.ACL)},
 		statsMetric{ResultSpecial, snap.Special, pct(snap.Special)}, statsMetric{ResultRejected, snap.Rejected, pct(snap.Rejected)},
 		statsMetric{ResultBlocked, snap.Blocked, pct(snap.Blocked)}, statsMetric{ResultBadcookie, snap.Badcookie, pct(snap.Badcookie)},
-		statsMetric{ResultError, snap.Errors, pct(snap.Errors)}, statsMetric{"other", snap.OtherResult, pct(snap.OtherResult)},
+		statsMetric{ResultRelayed, snap.Relayed, pct(snap.Relayed)}, statsMetric{ResultError, snap.Errors, pct(snap.Errors)},
+		statsMetric{"other", snap.OtherResult, pct(snap.OtherResult)},
 	); s != "" {
 		out = append(out, s)
 	}
@@ -110,10 +111,15 @@ func (m *Journal) FormatLines(entryCount int64) []string {
 		statsMetric{"tls", snap.TLS, pct(snap.TLS)}, statsMetric{"quic", snap.QUIC, pct(snap.QUIC)},
 		statsMetric{"https", snap.HTTPS, pct(snap.HTTPS)}, statsMetric{"http3", snap.HTTP3, pct(snap.HTTP3)},
 		statsMetric{"dtls", snap.DTLS, pct(snap.DTLS)}, statsMetric{"dnscrypt", snap.DNSCrypt, pct(snap.DNSCrypt)},
-		statsMetric{"dnscrypt-tcp", snap.DNSCryptTCP, pct(snap.DNSCryptTCP)}, statsMetric{"tlcp", snap.TLCP, pct(snap.TLCP)},
+		statsMetric{"dnscrypt-tcp", snap.DNSCryptTCP, pct(snap.DNSCryptTCP)},
+		statsMetric{"dnscrypt-relay", snap.DNSCryptRelay, pct(snap.DNSCryptRelay)},
+		statsMetric{"dnscrypt-tcp-relay", snap.DNSCryptTCPRelay, pct(snap.DNSCryptTCPRelay)},
+		statsMetric{"tlcp", snap.TLCP, pct(snap.TLCP)},
 		statsMetric{"http-tlcp", snap.HTTPTLCP, pct(snap.HTTPTLCP)}, statsMetric{"dtlcp", snap.DTLCP, pct(snap.DTLCP)},
 		statsMetric{"odoh", snap.ODoH, pct(snap.ODoH)}, statsMetric{"odoh3", snap.ODoH3, pct(snap.ODoH3)},
-		statsMetric{"odoh-tlcp", snap.ODoHTLCP, pct(snap.ODoHTLCP)}, statsMetric{"json", snap.JSON, pct(snap.JSON)},
+		statsMetric{"odoh-tlcp", snap.ODoHTLCP, pct(snap.ODoHTLCP)}, statsMetric{"odoh-relay", snap.ODoHRelay, pct(snap.ODoHRelay)},
+		statsMetric{"odoh3-relay", snap.ODoH3Relay, pct(snap.ODoH3Relay)}, statsMetric{"odoh-tlcp-relay", snap.ODoHTLCPRelay, pct(snap.ODoHTLCPRelay)},
+		statsMetric{"json", snap.JSON, pct(snap.JSON)},
 		statsMetric{"json3", snap.JSON3, pct(snap.JSON3)}, statsMetric{"json-tlcp", snap.JSONTLCP, pct(snap.JSONTLCP)},
 		statsMetric{"other", snap.OtherProto, pct(snap.OtherProto)},
 	); s != "" {
