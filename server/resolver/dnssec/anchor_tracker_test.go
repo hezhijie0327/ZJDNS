@@ -4,6 +4,7 @@ import (
 	"crypto"
 	"encoding/base64"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 	"zjdns/config"
@@ -383,5 +384,36 @@ func TestAnchorTrackerTrustedZeroAlloc(t *testing.T) {
 	// deleted-trust-point predicate through the same snapshot.
 	if !tr.Seeded() {
 		t.Fatal("seeded after bootstrap")
+	}
+}
+
+// Concurrent mutators vs the snapshot publish: publishLocked must run
+// UNDER the mutex (LIFO defers — Unlock registered first runs last).  Run
+// with -race: the pre-fix ordering published after the unlock and the
+// map iteration raced the next mutator's writes (runtime fatal, not
+// recoverable).
+func TestAnchorTrackerConcurrentMutatorsPublishUnderLock(t *testing.T) {
+	clock := &fakeClock{t: time.Now()}
+	tr := NewAnchorTracker(clock.Now)
+	keys := make([]*dns.DNSKEY, 0, 32)
+	for range 32 {
+		k, _ := makeRootKey(t)
+		keys = append(keys, k)
+	}
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			for range 50 {
+				tr.Bootstrap(keys[n%len(keys) : n%len(keys)+1])
+				_ = tr.Trusted()
+				_ = tr.Seeded()
+			}
+		}(i)
+	}
+	wg.Wait()
+	if !tr.Seeded() {
+		t.Fatal("seeded after concurrent bootstraps")
 	}
 }

@@ -140,8 +140,8 @@ func anchorID(k *dns.DNSKEY) string {
 // must not resurrect on restart.
 func (t *AnchorTracker) Bootstrap(keys []*dns.DNSKEY) {
 	t.mu.Lock()
-	defer t.publishLocked() // deferred after Unlock: publishes BEFORE the unlock (LIFO)
-	defer t.mu.Unlock()
+	defer t.mu.Unlock() // LIFO: unlocked LAST — publish runs first, under the lock
+	defer t.publishLocked()
 	now := t.now()
 	for _, k := range keys {
 		id := anchorID(k)
@@ -187,8 +187,8 @@ func (t *AnchorTracker) Observe(rrset []*dns.DNSKEY, rrsigs []*dns.RRSIG, valida
 		return
 	}
 	t.mu.Lock()
-	defer t.publishLocked() // LIFO: publishes before the unlock
-	defer t.mu.Unlock()
+	defer t.mu.Unlock() // LIFO: unlocked LAST — publish runs first, under the lock
+	defer t.publishLocked()
 	now := t.now()
 
 	present := make(map[string]bool, len(rrset))
@@ -466,8 +466,8 @@ func (t *AnchorTracker) Restore(wire []byte) error {
 		return fmt.Errorf("foreign trust anchor state version %d", file.Version)
 	}
 	t.mu.Lock()
-	defer t.publishLocked() // LIFO: publishes before the unlock
-	defer t.mu.Unlock()
+	defer t.mu.Unlock() // LIFO: unlocked LAST — publish runs first, under the lock
+	defer t.publishLocked()
 	for _, ta := range file.Keys {
 		key, err := dns.New(fmt.Sprintf(". IN DNSKEY %d %d %d %s", ta.Flags, ta.Protocol, ta.Algorithm, ta.PublicKey))
 		if err != nil {
