@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"zjdns/edns"
 	"zjdns/internal/log"
+	"zjdns/internal/pool"
 	"zjdns/server/handler"
 
 	"codeberg.org/miekg/dns"
@@ -48,40 +49,25 @@ func (m *Response) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			// Set() time).  In debug mode the RESULT log reads RR fields, so
 			// unpack for accurate counts.
 			// RFC 6891 §6.1.3 (shouldAddEDNS = request had EDNS): every EDNS
-			// client takes the unpack path — the response must carry an OPT.
-			// The wire fast path therefore only serves legacy (no-EDNS)
-			// clients: the wire must be free of DNSSEC proofs (upstream
-			// queries always carry DO=1, so the raw cached wire may contain
-			// RRSIG/NSEC/NSEC3/DNSKEY/DS) — otherwise the unpack+filter path
-			// below runs.
+			// client takes an OPT-bearing path — either the OPT-append fast
+			// path below (wire free of DNSSEC proofs) or the unpack+filter
+			// path (upstream queries always carry DO=1, so the raw cached
+			// wire may contain RRSIG/NSEC/NSEC3/DNSKEY/DS, which a DO=0
+			// client must not see — RFC 4035 §4.3).
 			if !st.shouldAddEDNS && !log.IsDebug() &&
 				!qctx.ResHasDNSSEC {
-				// Header bytes sit behind Msg.Data's 2-byte length prefix.
-				binary.BigEndian.PutUint16(qctx.Res.Data[dns.MsgPrefixSize:dns.MsgPrefixSize+2], qctx.Req.ID)
-				// RFC 1035 §4.1.1: RD is copied from the query — the cached
-				// wire carries RD from cache Set() time.
-				if qctx.Req.RecursionDesired {
-					qctx.Res.Data[dns.MsgPrefixSize+2] |= 0x01
-				} else {
-					qctx.Res.Data[dns.MsgPrefixSize+2] &^= 0x01
-				}
-				// RFC 6840 §5.8: the stored wire never carries AD — apply the
-				// gated AD decision (buildFromPrePacked's) here, on the wire,
-				// or DO=0/AD-flagging clients would never see AD on cache hits.
-				if qctx.Res.AuthenticatedData {
-					qctx.Res.Data[dns.MsgPrefixSize+3] |= 0x20
-				} else {
-					qctx.Res.Data[dns.MsgPrefixSize+3] &^= 0x20
-				}
-				// The stored wire's CD comes from the synthetic cache query —
-				// copy the requester's CD like dnsutil.SetReply does on the
-				// miss path.
-				if qctx.Req.CheckingDisabled {
-					qctx.Res.Data[dns.MsgPrefixSize+3] |= 0x10
-				} else {
-					qctx.Res.Data[dns.MsgPrefixSize+3] &^= 0x10
-				}
+				patchPrePackedHeader(qctx.Res, qctx.Req)
 				return err
+			}
+			// EDNS client, wire free of DNSSEC proofs: patch the header and
+			// append the OPT RR straight onto the cached wire's spare
+			// capacity — the answer RRsets are never unpacked or re-packed.
+			// Falls back to the unpack path when the OPT does not fit.
+			if st.shouldAddEDNS && !log.IsDebug() && !qctx.ResHasDNSSEC && m.edns != nil {
+				if appendPrePackedOPT(m, qctx, st) {
+					patchPrePackedHeader(qctx.Res, qctx.Req)
+					return err
+				}
 			}
 			// EDNS options are needed — unpack the pre-built wire so the
 			// EDNS + Pack pipeline below can modify the message.  TTLs were
@@ -199,4 +185,97 @@ func msgHasEDNSOptions(msg *dns.Msg) bool {
 		}
 	}
 	return false
+}
+
+// patchPrePackedHeader applies the per-request header bits straight onto a
+// pre-packed wire: the client's message ID, and RD/AD/CD as the direct-serve
+// path's builtFromPrePacked decision dictates.
+func patchPrePackedHeader(res, req *dns.Msg) {
+	// Header bytes sit behind Msg.Data's 2-byte length prefix.
+	binary.BigEndian.PutUint16(res.Data[dns.MsgPrefixSize:dns.MsgPrefixSize+2], req.ID)
+	// RFC 1035 §4.1.1: RD is copied from the query — the cached
+	// wire carries RD from cache Set() time.
+	if req.RecursionDesired {
+		res.Data[dns.MsgPrefixSize+2] |= 0x01
+	} else {
+		res.Data[dns.MsgPrefixSize+2] &^= 0x01
+	}
+	// RFC 6840 §5.8: the stored wire never carries AD — apply the
+	// gated AD decision (buildFromPrePacked's) here, on the wire,
+	// or DO=0/AD-flagging clients would never see AD on cache hits.
+	if res.AuthenticatedData {
+		res.Data[dns.MsgPrefixSize+3] |= 0x20
+	} else {
+		res.Data[dns.MsgPrefixSize+3] &^= 0x20
+	}
+	// The stored wire's CD comes from the synthetic cache query —
+	// copy the requester's CD like dnsutil.SetReply does on the
+	// miss path.
+	if req.CheckingDisabled {
+		res.Data[dns.MsgPrefixSize+3] |= 0x10
+	} else {
+		res.Data[dns.MsgPrefixSize+3] &^= 0x10
+	}
+	// Keep the msg fields in step with the patched wire bits — downstream
+	// readers (journal, tests) see the message, not the wire.
+	res.RecursionDesired = req.RecursionDesired
+	res.CheckingDisabled = req.CheckingDisabled
+}
+
+// appendPrePackedOPT serves an EDNS client straight from a cached wire free
+// of DNSSEC proofs: the OPT RR is built once through the shared
+// ApplyToMessage (the exact options the unpack path writes — ECS echo scope,
+// cookie, EDE, keepalive, NSID, padding), packed by the fork's Pack on a
+// wire-only scratch message (header + OPT, no RR sections), and copied onto
+// the cached wire's spare capacity; ARCOUNT counts it.  False when the OPT
+// did not fit or the pack failed — the caller falls back to unpacking.
+func appendPrePackedOPT(m *Response, qctx *handler.QueryContext, st ednsState) bool {
+	tmp := pool.DefaultMessage.Get()
+	defer pool.DefaultMessage.Put(tmp)
+	tmp.Rcode = qctx.Res.Rcode
+	tmp.Data = pool.AcquireWire(512)
+	m.edns.ApplyToMessage(tmp, edns.MessageOptions{
+		ECS:                st.ecsOpt,
+		IsSecure:           qctx.IsSecure,
+		Cookie:             st.cookieStr,
+		EDE:                qctx.EDE,
+		DNSSECOK:           qctx.ClientRequestedDNSSEC, // RFC 3225 §3: DO echo
+		ClientWantsPadding: st.clientWantsPad,
+		TCPKeepalive:       st.keepalive,
+		NSID:               st.nsid,
+	})
+	if err := tmp.Pack(); err != nil {
+		return false
+	}
+	// Mirror the appended OPT on the response message: downstream readers
+	// (the stats journal, tests) read the msg fields, not the wire.  The
+	// option objects are ApplyToMessage's own allocations — never pooled
+	// wire — so handing them over is safe while tmp returns to the pool.
+	qctx.Res.UDPSize = tmp.UDPSize
+	qctx.Res.Security = tmp.Security
+	qctx.Res.Pseudo = tmp.Pseudo
+	// tmp.Data = [2B total][12B header][OPT RR]; the OPT RR starts right
+	// behind the header (the scratch message carries no question).
+	total := int(binary.BigEndian.Uint16(tmp.Data))
+	seg := tmp.Data[dns.MsgPrefixSize+dns.MsgHeaderSize : dns.MsgPrefixSize+total]
+
+	data := qctx.Res.Data
+	wireLen := int(binary.BigEndian.Uint16(data))
+	if cap(data)-dns.MsgPrefixSize-wireLen < len(seg) {
+		return false
+	}
+	// Extend the length past the cached wire first: copy's destination
+	// slice clamps to len, and a zero-byte copy would leave the OPT region
+	// as pool filler while the prefix still counts it.  The extension goes
+	// back into qctx.Res.Data — the writer frames exactly len(Data).
+	data = data[:dns.MsgPrefixSize+wireLen+len(seg)]
+	qctx.Res.Data = data
+	copy(data[dns.MsgPrefixSize+wireLen:], seg)
+	//nolint:gosec // G115: the capacity gate above bounds wireLen+len(seg) by cap(data) <= 2048
+	binary.BigEndian.PutUint16(data, uint16(wireLen+len(seg)))
+	// ARCOUNT: the appended OPT is the message's only additional record —
+	// the cached wire carries none.
+	wire := data[dns.MsgPrefixSize:]
+	binary.BigEndian.PutUint16(wire[10:12], binary.BigEndian.Uint16(wire[10:12])+1)
+	return true
 }

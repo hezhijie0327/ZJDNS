@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"net/netip"
+	"slices"
 	"testing"
 	"zjdns/config"
 	"zjdns/edns"
@@ -273,7 +274,10 @@ func TestResponseMiddleware_DNSSECFilterDO1(t *testing.T) {
 	})
 	chain := (&Response{edns: ednsH}).Wrap(next)
 
-	qctx := initQuestion(&handler.QueryContext{Req: req, ClientRequestedDNSSEC: true})
+	// ResHasDNSSEC mirrors the production invariant buildCacheResponse
+	// maintains: a wire carrying an NSEC proof reads as a DNSSEC entry and
+	// must take the unpack path even for a DO=1 client.
+	qctx := initQuestion(&handler.QueryContext{Req: req, ClientRequestedDNSSEC: true, ResHasDNSSEC: true})
 	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
 		t.Fatal(err)
 	}
@@ -518,4 +522,121 @@ func TestResponseMiddleware_TCPKeepalive(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestResponseMiddleware_EDNSWireAppend pins the H2 fast path: an EDNS query
+// against a DNSSEC-free cached wire keeps the wire (OPT appended onto it,
+// answer RRsets never unpacked or re-packed) and the msg fields mirror the
+// appended OPT for downstream readers.
+func TestResponseMiddleware_EDNSWireAppend(t *testing.T) {
+	ednsH, err := edns.NewHandler(config.ECSConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, packed := prePackedSimple(t)
+	req.UDPSize = 1232
+	req.ID = 0xBEEF
+	next := handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
+		qctx.Res = packed
+		return nil
+	})
+	chain := (&Response{edns: ednsH}).Wrap(next)
+
+	qctx := initQuestion(&handler.QueryContext{Req: req})
+	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatal(err)
+	}
+	// The wire survives: the OPT was appended, not unpacked away.
+	if len(qctx.Res.Data) == 0 {
+		t.Fatal("EDNS DNSSEC-free hit must keep the cached wire (opt-append path)")
+	}
+	if qctx.Res.UDPSize < 512 {
+		t.Fatalf("msg UDPSize must mirror the appended OPT, got %d", qctx.Res.UDPSize)
+	}
+	// The wire's ARCOUNT counts the appended OPT; unpacking the wire must
+	// yield the question, the answer RRset, and the OPT.
+	wire := qctx.Res.Data
+	arcount := binary.BigEndian.Uint16(wire[dns.MsgPrefixSize+10 : dns.MsgPrefixSize+12])
+	if arcount != 1 {
+		t.Fatalf("wire ARCOUNT = %d, want 1 (the appended OPT)", arcount)
+	}
+	resp := new(dns.Msg)
+	resp.Data = slices.Clone(wire)
+	resp.Data[0], resp.Data[1] = wire[0], wire[1]
+	if err := resp.Unpack(); err != nil {
+		t.Fatalf("appended wire does not unpack: %v", err)
+	}
+	// A bare-EDNS query yields a flags-only OPT (no options): the fork
+	// restores UDPSize from the OPT header while Pseudo stays empty —
+	// options land in Pseudo only when the query carried any (the cookie
+	// variant below pins that path).
+	if resp.UDPSize < 512 {
+		t.Fatalf("appended wire carries no OPT (RFC 6891 §6.1.1): UDPSize=%d", resp.UDPSize)
+	}
+	if resp.ID != 0xBEEF {
+		t.Fatalf("patched ID = %#x, want 0xbeef", resp.ID)
+	}
+	if len(resp.Answer) == 0 {
+		t.Fatal("answer RRsets lost by the opt-append path")
+	}
+}
+
+// TestResponseMiddleware_EDNSWireAppendCookie extends the opt-append pin to
+// the cookie echo: the client's cookie rides the appended OPT's COOKIE
+// option (server cookie prepended by the EDNS layer's cookie state).
+func TestResponseMiddleware_EDNSWireAppendCookie(t *testing.T) {
+	ednsH, err := edns.NewHandler(config.ECSConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, packed := prePackedSimple(t)
+	req.UDPSize = 1232
+	cookieOpt := &dns.COOKIE{Cookie: "0011223344556677"}
+	req.Pseudo = append(req.Pseudo, cookieOpt)
+	next := handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
+		qctx.Res = packed
+		qctx.CookieStr = "00112233445566778899aabbccddeeff" // client + server cookie
+		return nil
+	})
+	chain := (&Response{edns: ednsH}).Wrap(next)
+
+	qctx := initQuestion(&handler.QueryContext{Req: req})
+	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(qctx.Res.Data) == 0 {
+		t.Fatal("cookie query must keep the cached wire (opt-append path)")
+	}
+	found := false
+	for _, o := range qctx.Res.Pseudo {
+		if _, ok := o.(*dns.COOKIE); ok {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("appended OPT carries no COOKIE option (RFC 7873 §5.1)")
+	}
+}
+
+// prePackedSimple builds a minimal DNSSEC-free pre-packed response (one A
+// answer, sections unparsed, stale ID) — the cached-wire shape the opt-append
+// fast path serves.
+func prePackedSimple(t *testing.T) (req, packed *dns.Msg) {
+	t.Helper()
+	req = dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
+	packed = zdnsutil.SetReply(new(dns.Msg), req)
+	packed.Answer = []dns.RR{&dns.A{
+		Hdr:  dns.Header{Name: "example.com.", TTL: 300, Class: dns.ClassINET},
+		Addr: netip.MustParseAddr("192.0.2.1"),
+	}}
+	if err := packed.Pack(); err != nil {
+		t.Fatal(err)
+	}
+	// Production cached wires come from AcquireWire(2048): exact-cap Pack
+	// output would send every opt-append attempt to the unpack fallback
+	// (no spare capacity for the OPT), so grow to the pooled class.
+	packed.Data = slices.Grow(packed.Data, 2048-len(packed.Data))[:len(packed.Data)]
+	packed.Answer = nil // pre-packed: sections unparsed
+	packed.ID = 0x1234  // stale ID from cache Set() time
+	return req, packed
 }

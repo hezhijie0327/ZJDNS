@@ -61,8 +61,12 @@ func BenchmarkResponseServePrePacked(b *testing.B) {
 			}
 		}
 	})
-	b.Run("unpack-EDNS", func(b *testing.B) {
-		qctx := initQuestion(&handler.QueryContext{Req: req, EDE: &dns.EDE{InfoCode: dns.ExtendedErrorNetworkError}})
+	b.Run("opt-append-EDNS", func(b *testing.B) {
+		// A bare-EDNS query on a DNSSEC-free cached wire: the response OPT
+		// is appended to the wire directly, no unpack (H2 fast path).
+		ednsReq := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
+		ednsReq.UDPSize = 1232
+		qctx := initQuestion(&handler.QueryContext{Req: ednsReq, EDE: &dns.EDE{InfoCode: dns.ExtendedErrorNetworkError}})
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
