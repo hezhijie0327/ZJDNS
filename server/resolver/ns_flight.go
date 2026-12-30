@@ -82,18 +82,35 @@ func (r *Recursive) nsAddrWalk(ctx context.Context, nsName string, qtype uint16,
 }
 
 // nsAddrsFromResult extracts "ip:port" addresses for an NS name from a walk's
-// answer section (records matching qtype) plus, for A queries, AAAA glue from
-// the additional section.
+// answer section (records matching qtype and owned by the name or its CNAME
+// chain) plus, for A queries, AAAA glue from the additional section.
 func nsAddrsFromResult(answer, additional []dns.RR, nsName string, qtype uint16) nsAddrFlightResult {
 	var out nsAddrFlightResult
+	// The answer section may carry a CNAME chain (the NS hostname aliased
+	// to an infrastructure name) — the A/AAAA records are owned by the
+	// chain's targets, not the queried name.  A record owned by an
+	// unrelated name (a poisoned or insecure-walk response can carry any
+	// owner) is not an address of THIS NS name and must never become a
+	// connectable authority — same discipline the additional-section glue
+	// check below applies.
+	owned := map[string]bool{zdnsutil.Canonical(dnsutil.Fqdn(nsName)): true}
+	for _, rrec := range answer {
+		if cn, ok := rrec.(*dns.CNAME); ok {
+			owned[zdnsutil.Canonical(dnsutil.Fqdn(cn.Header().Name))] = true
+			owned[zdnsutil.Canonical(dnsutil.Fqdn(cn.Target))] = true
+		}
+	}
+	isOwned := func(name string) bool {
+		return owned[zdnsutil.Canonical(dnsutil.Fqdn(name))]
+	}
 	for _, rrec := range answer {
 		switch a := rrec.(type) {
 		case *dns.A:
-			if qtype == dns.TypeA {
+			if qtype == dns.TypeA && isOwned(a.Header().Name) {
 				out.addrs = append(out.addrs, net.JoinHostPort(a.A.String(), config.DefaultUDPPort))
 			}
 		case *dns.AAAA:
-			if qtype == dns.TypeAAAA {
+			if qtype == dns.TypeAAAA && isOwned(a.Header().Name) {
 				out.addrs = append(out.addrs, net.JoinHostPort(a.AAAA.String(), config.DefaultUDPPort))
 			}
 		}

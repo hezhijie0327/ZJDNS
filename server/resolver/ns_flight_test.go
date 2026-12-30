@@ -83,6 +83,22 @@ func TestNSAddrsFromResult(t *testing.T) {
 			qtype:      dns.TypeAAAA,
 			want:       nil,
 		},
+		{
+			desc:   "an answer record owned by an unrelated name is not adopted",
+			answer: []dns.RR{aRec("evil.example.", "192.0.2.66"), aRec(nsName, "192.0.2.1")},
+			qtype:  dns.TypeA,
+			want:   []string{"192.0.2.1:53"},
+		},
+		{
+			desc: "a CNAME chain's target-owned records are adopted",
+			answer: []dns.RR{
+				cnameRec(nsName, "cdn.example.net."),
+				aRec("cdn.example.net.", "192.0.2.7"),
+				aRec("unrelated.example.", "192.0.2.99"),
+			},
+			qtype: dns.TypeA,
+			want:  []string{"192.0.2.7:53"},
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.desc, func(t *testing.T) {
