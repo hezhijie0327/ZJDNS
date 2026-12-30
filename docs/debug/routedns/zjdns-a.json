@@ -1,0 +1,38 @@
+{
+  "server": {
+    "listeners": [
+      { "proto": "udp", "port": "5311" },
+      { "proto": "tls", "port": "5312" }
+    ],
+    "log_level": "debug",
+    "certificate": {
+      "domain": "dns.example.org",
+      "tls": {
+        "cert_file": "certs/server.pem",
+        "key_file": "certs/server.key",
+        "client_ca_file": "certs/ca.pem"
+      }
+    }
+  },
+  "zone": [
+    {
+      "name": "interop.mtlstest.net.",
+      "answer": [
+        { "name": "interop.mtlstest.net.", "type": 1, "ttl": 120, "content": "192.0.2.53" }
+      ]
+    }
+  ],
+  "upstreams": [
+    {
+      "address": "127.0.0.1:5314",
+      "proto": "tls",
+      "server_name": "dns.example.org",
+      "privacy_profile": "opportunistic",
+      "skip_tls_verify": true,
+      "client_cert": {
+        "cert_file": "certs/client.pem",
+        "key_file": "certs/client.key"
+      }
+    }
+  ]
+}

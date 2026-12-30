@@ -1,0 +1,16 @@
+{
+  "server": {
+    "listeners": [
+      { "proto": "udp", "port": "5321" }
+    ],
+    "log_level": "debug"
+  },
+  "zone": [
+    {
+      "name": "fwd.interop.mtlstest.net.",
+      "answer": [
+        { "name": "fwd.interop.mtlstest.net.", "type": 1, "ttl": 120, "content": "192.0.2.54" }
+      ]
+    }
+  ]
+}

@@ -43,10 +43,15 @@ docs/debug/
 │   ├── client-shared-odoh-tlcp.json    # client: ODoH over TLCP → shared port 20443
 │   └── client-shared-odoh3.json        # client: ODoH over HTTP/3 → shared port 20443
 ├── routedns/               # ZJDNS ↔ RouteDNS tests
-│   └── dtls-client.toml    # RouteDNS DTLS client → ZJDNS DTLS server
-│                            #   Prerequisite: generate cert with the openssl
-│                            #   command in the toml's header (SAN IP:127.0.0.1,
-│                            #   cert outside /tmp) and configure ZJDNS to use it
+│   ├── dtls-client.toml    # RouteDNS DTLS client → ZJDNS DTLS server
+│   │                            #   Prerequisite: generate cert with the openssl
+│   │                            #   command in the toml's header (SAN IP:127.0.0.1,
+│   │                            #   cert outside /tmp) and configure ZJDNS to use it
+│   └── README.md           # mutual-TLS DoT interop, both directions
+│       #   minter.go (PKI), zjdns-a.json / routedns-a.toml (ZJDNS client →
+│       #   routedns mutual-tls listener), zjdns-b.json / routedns-b.toml
+│       #   (routedns client → ZJDNS mTLS listener), query-probe.go (answer
+│       #   check).  See routedns/README.md for the full steps.
 ├── dnscrypt/               # ZJDNS ↔ DNSCrypt-proxy tests
 │   ├── zjdns-server.json          # ZJDNS DNSCrypt server (dual-cert: classical + PQ)
 │   ├── proxy-pq.toml                     # DNSCrypt-proxy client (pqdnscrypt=true, default)

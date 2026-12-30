@@ -1,0 +1,14 @@
+# routedns-A: DoT listener REQUIRING a verified client certificate
+# (mutual-tls) and forwarding to ZJDNS-B over plain UDP.
+[listeners."dot-mtls"]
+address = "127.0.0.1:5314"
+protocol = "dot"
+server-crt = "certs/server.pem"
+server-key = "certs/server.key"
+ca = "certs/ca.pem"
+mutual-tls = true
+resolver = "backend-udp"
+
+[resolvers."backend-udp"]
+address = "127.0.0.1:5321"
+protocol = "udp"

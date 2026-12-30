@@ -1,0 +1,14 @@
+# routedns-B: plain UDP listener forwarding to ZJDNS-A's DoT listener,
+# presenting the client certificate ZJDNS requires (mutual TLS client side).
+[listeners."udp-in"]
+address = "127.0.0.1:5313"
+protocol = "udp"
+resolver = "zjdns-dot"
+
+[resolvers."zjdns-dot"]
+address = "127.0.0.1:5312"
+protocol = "dot"
+ca = "certs/ca.pem"
+server-name = "dns.example.org"
+client-crt = "certs/client.pem"
+client-key = "certs/client.key"
