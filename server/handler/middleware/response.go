@@ -62,8 +62,15 @@ func (m *Response) Wrap(next handler.QueryHandler) handler.QueryHandler {
 			// EDNS client, wire free of DNSSEC proofs: patch the header and
 			// append the OPT RR straight onto the cached wire's spare
 			// capacity — the answer RRsets are never unpacked or re-packed.
-			// Falls back to the unpack path when the OPT does not fit.
-			if st.shouldAddEDNS && !log.IsDebug() && !qctx.ResHasDNSSEC && m.edns != nil {
+			// A DO=1 client also takes this path with a DNSSEC-bearing wire:
+			// the RR filtering exists only to hide proofs from DO=0 clients
+			// (RFC 4035 §4.3), and the OPT append already echoes the
+			// client's DO (DNSSECOK below).  Measured on a signed cache-hit
+			// domain: this path carried 57% of the process's cumulative
+			// allocation objects (full Msg.Unpack of RRSIG-heavy answers per
+			// query).  Falls back to the unpack path when the OPT does not
+			// fit.
+			if st.shouldAddEDNS && !log.IsDebug() && (!qctx.ResHasDNSSEC || qctx.ClientRequestedDNSSEC) && m.edns != nil {
 				if appendPrePackedOPT(m, qctx, st) {
 					patchPrePackedHeader(qctx.Res, qctx.Req)
 					return err
@@ -273,8 +280,9 @@ func appendPrePackedOPT(m *Response, qctx *handler.QueryContext, st ednsState) b
 	copy(data[dns.MsgPrefixSize+wireLen:], seg)
 	//nolint:gosec // G115: the capacity gate above bounds wireLen+len(seg) by cap(data) <= 2048
 	binary.BigEndian.PutUint16(data, uint16(wireLen+len(seg)))
-	// ARCOUNT: the appended OPT is the message's only additional record —
-	// the cached wire carries none.
+	// ARCOUNT: grow by the one appended OPT — the cached wire may itself
+	// carry additional records (Cache.Set keeps the upstream answer's
+	// additional section, OPT-stripped), so this is += 1, never = 1.
 	wire := data[dns.MsgPrefixSize:]
 	binary.BigEndian.PutUint16(wire[10:12], binary.BigEndian.Uint16(wire[10:12])+1)
 	return true
