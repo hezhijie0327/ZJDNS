@@ -16,7 +16,6 @@ import (
 
 	"github.com/pion/dtls/v4"
 	dtlsnet "github.com/pion/dtls/v4/pkg/net"
-	"github.com/pion/dtls/v4/pkg/protocol"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	eTLS "gitlab.com/go-extension/tls"
@@ -143,25 +142,11 @@ func (s *Server) HandleHTTP3FromPacketConn(pc net.PacketConn) error {
 // DTLCP on 853).  The caller provides a dtlsnet.PacketListener whose
 // per-client PacketConns deliver demuxed DTLS datagrams.
 func (s *Server) HandleDTLSFromPacketListener(pl dtlsnet.PacketListener) error {
-	listener, err := dtls.NewListener(pl,
-		// Dual-stack [1.2,1.3], matching the dedicated-port DTLS listener —
-		// the pion HRR deadlock is fixed upstream.
-		dtls.WithMinVersion(protocol.Version1_2),
-		dtls.WithMaxVersion(protocol.Version1_3),
-		dtls.WithCertificates(s.stdCert),
-		dtls.WithSessionStore(lrumap.NewDTLSSessionStore(config.DefaultDTLSSessionCacheSize)),
-		dtls.WithVerifyConnection(func(state *dtls.State) error {
-			if log.IsDebug() {
-				zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
-					Role:       "TLS",
-					Direction:  "DTLS handshake from",
-					RemoteAddr: "client",
-					Cipher:     state.CipherSuiteID.String(),
-				})
-			}
-			return nil
-		}),
-	)
+	opts, err := s.dtlsServerOptions()
+	if err != nil {
+		return err
+	}
+	listener, err := dtls.NewListener(pl, opts...)
 	if err != nil {
 		return err
 	}

@@ -18,6 +18,58 @@ import (
 	"github.com/pion/dtls/v4/pkg/protocol"
 )
 
+// dtlsClientAuthOptions arms inbound mTLS on a DTLS listener (RFC 8446
+// §4.4.2.4 over DTLS): a configured client CA bundle requires and verifies a
+// client certificate.
+func (s *Server) dtlsClientAuthOptions() ([]dtls.ServerOption, error) {
+	if s.cfg.ClientCAFile == "" {
+		return nil, nil
+	}
+	caPool, err := config.StdClientCAPool(s.cfg.ClientCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("load client CA file: %w", err)
+	}
+	log.Infof("TLS: DTLS mutual TLS enabled — client certificates required (CA: %s)", s.cfg.ClientCAFile)
+	return []dtls.ServerOption{
+		dtls.WithClientAuth(dtls.RequireAndVerifyClientCert),
+		dtls.WithClientCAs(caPool),
+	}, nil
+}
+
+// dtlsServerOptions builds the pion option set every DTLS listener serves
+// through — the dedicated bind (startDTLSServer) and the shared-port demux
+// (HandleDTLSFromPacketListener) alike.  The mTLS gate comes from
+// dtlsClientAuthOptions: an unarmed shared path would be an mTLS bypass.
+func (s *Server) dtlsServerOptions() ([]dtls.ServerOption, error) {
+	clientAuth, err := s.dtlsClientAuthOptions()
+	if err != nil {
+		return nil, err
+	}
+	return append([]dtls.ServerOption{
+		// Dual-stack [1.2,1.3]: the pion dual-stack server HRR deadlock
+		// (Flight 0 could not complete the HelloRetryRequest exchange with a
+		// client still in version negotiation) is fixed upstream —
+		// {dual-stack, pure-1.2, pure-1.3} clients all complete against a
+		// dual-stack server. Pure-1.2 clients (e.g. RouteDNS) need the 1.2
+		// floor; our upstream client is dual-stack (RFC 9147 §4.2.2).
+		dtls.WithMinVersion(protocol.Version1_2),
+		dtls.WithMaxVersion(protocol.Version1_3),
+		dtls.WithCertificates(s.stdCert),
+		dtls.WithSessionStore(lrumap.NewDTLSSessionStore(config.DefaultDTLSSessionCacheSize)),
+		dtls.WithVerifyConnection(func(state *dtls.State) error {
+			if log.IsDebug() {
+				zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
+					Role:       "TLS",
+					Direction:  "DTLS handshake from",
+					RemoteAddr: "client",
+					Cipher:     state.CipherSuiteID.String(),
+				})
+			}
+			return nil
+		}),
+	}, clientAuth...), nil
+}
+
 // startDTLSServer binds UDP sockets and starts DTLS listeners for DNS-over-DTLS.
 func (s *Server) startDTLSServer() error {
 	addrs, err := zdnsutil.ResolveBindAddrs("udp", s.cfg.DTLSPort)
@@ -25,20 +77,9 @@ func (s *Server) startDTLSServer() error {
 		return err
 	}
 
-	// Inbound mTLS (RFC 8446 §4.4.2.4 over DTLS): a configured client CA
-	// bundle requires and verifies a client certificate on every DTLS
-	// handshake.  Loaded once for all bind addresses.
-	var clientAuthOpts []dtls.ServerOption
-	if s.cfg.ClientCAFile != "" {
-		caPool, err := config.StdClientCAPool(s.cfg.ClientCAFile)
-		if err != nil {
-			return fmt.Errorf("load client CA file: %w", err)
-		}
-		clientAuthOpts = append(clientAuthOpts,
-			dtls.WithClientAuth(dtls.RequireAndVerifyClientCert),
-			dtls.WithClientCAs(caPool),
-		)
-		log.Infof("TLS: DTLS mutual TLS enabled — client certificates required (CA: %s)", s.cfg.ClientCAFile)
+	opts, err := s.dtlsServerOptions()
+	if err != nil {
+		return err
 	}
 
 	for _, addr := range addrs {
@@ -47,29 +88,6 @@ func (s *Server) startDTLSServer() error {
 			return err
 		}
 
-		opts := append([]dtls.ServerOption{
-			// Dual-stack [1.2,1.3]: the pion dual-stack server HRR deadlock
-			// (Flight 0 could not complete the HelloRetryRequest exchange with a
-			// client still in version negotiation) is fixed upstream —
-			// {dual-stack, pure-1.2, pure-1.3} clients all complete against a
-			// dual-stack server. Pure-1.2 clients (e.g. RouteDNS) need the 1.2
-			// floor; our upstream client is dual-stack (RFC 9147 §4.2.2).
-			dtls.WithMinVersion(protocol.Version1_2),
-			dtls.WithMaxVersion(protocol.Version1_3),
-			dtls.WithCertificates(s.stdCert),
-			dtls.WithSessionStore(lrumap.NewDTLSSessionStore(config.DefaultDTLSSessionCacheSize)),
-			dtls.WithVerifyConnection(func(state *dtls.State) error {
-				if log.IsDebug() {
-					zdnsutil.LogHandshake(&zdnsutil.HandshakeInfo{
-						Role:       "TLS",
-						Direction:  "DTLS handshake from",
-						RemoteAddr: "client",
-						Cipher:     state.CipherSuiteID.String(),
-					})
-				}
-				return nil
-			}),
-		}, clientAuthOpts...)
 		listener, err := dtls.ListenAddr("udp", udpAddr, opts...)
 		if err != nil {
 			return err
