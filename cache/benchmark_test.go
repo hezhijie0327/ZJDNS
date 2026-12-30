@@ -136,7 +136,14 @@ func BenchmarkStoreGetSpillHit(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		c.entries.Delete(key) // memory miss → disk tier
-		c.Get(name, dns.TypeA, dns.ClassINET, nil)
+		// The promoted entry owns pooled memory (wire + TTL offsets + shell)
+		// — the production caller releases the triple; a benchmark that
+		// drops the result measures the pools' New churn, not the cache.
+		if e, ok, _ := c.Get(name, dns.TypeA, dns.ClassINET, nil); ok {
+			msgpool.ReleaseWire(e.ResponseWire)
+			e.ReleaseOffsets()
+			ReleaseEntry(e)
+		}
 	}
 }
 

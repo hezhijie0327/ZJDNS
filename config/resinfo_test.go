@@ -136,6 +136,10 @@ func TestResinfoKeys_ExterrMatchesEmitted(t *testing.T) {
 	if exterr == "" {
 		t.Fatal("resinfo keys missing the exterr entry (RFC 9606 §5)")
 	}
+	// This pins resinfo.go's literal against regression — it is NOT a
+	// codebase-wide truthfulness check (deleting an EDE emission site
+	// elsewhere would not move it; the advertised list is the table in
+	// resinfo.go).
 	want := "exterr=0,1,3,6,7,8,10,12,15,18,22,23,26,30,65280"
 	if exterr != want {
 		t.Errorf("exterr = %q, want %q", exterr, want)

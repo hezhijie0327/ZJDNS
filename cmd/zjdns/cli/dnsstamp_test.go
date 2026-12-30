@@ -37,6 +37,7 @@ func captureStdout(t *testing.T, fn func() error) (string, error) {
 	fnErr := fn()
 	_ = w.Close()
 	<-done
+	_ = r.Close() // the drain goroutine has exited — the read end leaks otherwise
 	return buf.String(), fnErr
 }
 

@@ -10,6 +10,7 @@ import (
 	"zjdns/internal/log"
 	"zjdns/internal/pool"
 	"zjdns/server"
+	"zjdns/server/handler"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -29,15 +30,24 @@ func BenchmarkBuildQueryMessage(b *testing.B) {
 		b.Fatalf("server.New: %v", err)
 	}
 	_ = srv
-	q := &dns.A{Hdr: dns.Header{Name: "bench.example.com.", Class: dns.ClassINET}}
+	ednsH, err := edns.NewHandler(config.ECSConfig{})
+	if err != nil {
+		b.Fatalf("edns handler: %v", err)
+	}
 	ecs := &config.ECSOption{Family: 1, SourcePrefix: 24, Address: net.IPv4(192, 0, 2, 1)}
+	question := handler.Question{Name: "bench.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
 
 	b.ResetTimer()
 	for b.Loop() {
-		msg := new(dns.Msg)
-		dnsutil.SetQuestion(msg, q.Header().Name, dns.RRToType(q))
-		msg.RecursionDesired = true
-		_ = ecs
+		// The ONE production query builder (handler.BuildQueryMsg) — a
+		// hand-rolled SetQuestion here measured a path the binary never
+		// runs (the builder draws the crypto/rand transaction ID and packs
+		// the ECS option; alloc regressions there were invisible).
+		msg := handler.BuildQueryMsg(ednsH, question, ecs, true, false)
+		if msg == nil {
+			b.Fatal("nil query message")
+		}
+		pool.DefaultMessage.Put(msg)
 	}
 }
 
@@ -139,7 +149,11 @@ func BenchmarkServerProcessQuery(b *testing.B) {
 	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "qps")
 }
 
-func BenchmarkServerProcessQuery_Cold(b *testing.B) {
+// BenchmarkServerProcessQuery_NoWarmup is the zone-synthesis path without
+// a warm-up pass (identical to BenchmarkServerZoneHit's route — the
+// bench.local zone rule answers before CacheLookup; the "cold" name was a
+// misnomer, the cache never engages).
+func BenchmarkServerProcessQuery_NoWarmup(b *testing.B) {
 	srv := buildBenchServer(b)
 
 	req := new(dns.Msg)
@@ -233,7 +247,7 @@ func BenchmarkServerZoneHit(b *testing.B) {
 	b.RunParallel(func(pb *testing.PB) {
 		clientIP := net.IPv4(127, 0, 0, 1)
 		for pb.Next() {
-			resp := srv.ServeDNS(req, &edns.RequestMeta{ClientIP: clientIP, IsSecure: false, Protocol: "UDP"})
+			resp := srv.ServeDNS(req.Copy(), &edns.RequestMeta{ClientIP: clientIP, IsSecure: false, Protocol: "UDP"})
 			if resp == nil {
 				b.Fatal("nil response")
 			}

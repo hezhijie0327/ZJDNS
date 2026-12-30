@@ -22,13 +22,21 @@ func TestValidateMQType_EmptyIsDisabled(t *testing.T) {
 	}
 }
 
-// TestValidateMQType_MetaType rejects Meta/QTYPEs (RFC 6895 §3.1).
+// TestValidateMQType_MetaType rejects Meta/QTYPEs (RFC 6895 §3.1) — the
+// whole MQTypeMetaTypes table, not a hand-picked subset (deleting a table
+// entry must fail this test, not slip past a partial list).
 func TestValidateMQType_MetaType(t *testing.T) {
-	for _, meta := range []uint16{dns.TypeANY, dns.TypeAXFR, dns.TypeIXFR, dns.TypeOPT, dns.TypeTSIG, dns.TypeTKEY} {
+	for meta := range MQTypeMetaTypes {
 		s := &UpstreamServer{MQType: []uint16{dns.TypeA, meta}}
 		if err := validateMQType(s); err == nil {
 			t.Errorf("meta type %d accepted", meta)
 		}
+	}
+	// TypeNone (0) is not a registered type — the unknown branch, not a
+	// special "no option" form.
+	s := &UpstreamServer{MQType: []uint16{dns.TypeA, 0}}
+	if err := validateMQType(s); err == nil {
+		t.Error("type 0 accepted")
 	}
 }
 

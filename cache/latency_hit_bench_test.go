@@ -61,6 +61,39 @@ func BenchmarkCacheGet_LatencySort1(b *testing.B)  { benchGet(b, true, 1) }
 func BenchmarkCacheGet_NoLatency1(b *testing.B)    { benchGet(b, false, 1) }
 func BenchmarkCacheGet_LatencySort16(b *testing.B) { benchGet(b, true, 16) }
 
+// TestLatencyFastPathZeroShellAlloc pins the sorted-wire fast path's
+// zero-allocation contract: the fast return must not abandon the generic
+// path's entry shell — a leaked shell drains entryPool and forces a New
+// (one allocation) on every hot-path hit.
+func TestLatencyFastPathZeroShellAlloc(t *testing.T) {
+	c := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	ans := []dns.RR{
+		&dns.A{Hdr: dns.Header{Name: "z.example.com.", Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("1.2.3.10")},
+		&dns.A{Hdr: dns.Header{Name: "z.example.com.", Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("1.2.3.20")},
+	}
+	c.Set("z.example.com.", dns.TypeA, dns.ClassINET, nil, ans, nil, nil, false, 0)
+	c.UpdateLatency("1.2.3.10", 100)
+	c.UpdateLatency("1.2.3.20", 5)
+
+	get := func() {
+		e, ok, _ := c.Get("z.example.com.", dns.TypeA, dns.ClassINET, nil)
+		if !ok {
+			t.Fatal("miss")
+		}
+		msgpool.ReleaseWire(e.ResponseWire)
+		ReleaseTTLOffsets(e.TTLOffsets)
+		ReleaseEntry(e)
+	}
+	get() // first hit materializes the per-entry sorted wire
+	get() // second hit serves the fast path
+
+	// Single goroutine, every pool stocked: the fast path must recycle
+	// everything — wire, offsets and the entry shell.
+	if n := testing.AllocsPerRun(50, get); n != 0 {
+		t.Fatalf("sorted fast path allocates %v/op — an entry shell is abandoned on the fast return", n)
+	}
+}
+
 // TestLatencySortedWireCache verifies the per-entry sorted-wire cache:
 // repeated hits under the same latency generation skip the re-sort, and a
 // latency update (generation bump) reorders the served answers.
