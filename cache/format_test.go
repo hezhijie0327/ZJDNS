@@ -155,7 +155,7 @@ func TestGet_PrePacked_StillWorks(t *testing.T) {
 // TestSet_DNSSECFlagPersisted: the has-DNSSEC BLOB flag is computed from the
 // packed wire BEFORE the pooled message is returned — computing it after
 // pool.Put read the zeroed struct's nil Data and the flag was never set,
-// disabling the DO=0 serve gate for every cached entry (2026-09 D1).
+// disabling the DO=0 serve gate for every cached entry.
 func TestSet_DNSSECFlagPersisted(t *testing.T) {
 	mc := testStore()
 	defer func() { _ = mc.Close() }()
@@ -186,7 +186,7 @@ func TestSet_DNSSECFlagPersisted(t *testing.T) {
 // TestSet_ManyRRsRoundTrip: the offset count is a full 15-bit field — answers
 // with more than 255 RRs (large DNSKEY/round-robin sets) must stay readable.
 // The former reader rejected any count with a nonzero high byte, storing such
-// entries permanently unreadable (2026-09 D3).
+// entries permanently unreadable.
 func TestSet_ManyRRsRoundTrip(t *testing.T) {
 	mc := testStore()
 	defer func() { _ = mc.Close() }()
@@ -212,7 +212,7 @@ func TestSet_ManyRRsRoundTrip(t *testing.T) {
 
 // TestGet_CorruptOffsetValue: a structurally valid header whose offset VALUE
 // points past the wire must degrade to a miss, never panic the serve path
-// (2026-09 H-M2).
+// (held across the hopguard learning gate).
 func TestGet_CorruptOffsetValue(t *testing.T) {
 	mc := testStore()
 	defer func() { _ = mc.Close() }()

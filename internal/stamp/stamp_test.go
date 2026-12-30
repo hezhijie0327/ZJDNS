@@ -846,7 +846,7 @@ func TestParseConsistency(t *testing.T) {
 	}
 }
 
-// ── R3-M16 / R3-M17 ───────────────────────────────────────────────────────────
+// ── hostname canonicalization ───────────────────────────────────────────────
 
 // TestBuildDoHURL_PortInProviderName: the encoder moves the port onto the
 // provider name — BuildDoHURL must split it off instead of producing an
@@ -859,7 +859,7 @@ func TestBuildDoHURL_PortInProviderName(t *testing.T) {
 }
 
 // TestEncodeDecode_IPv6RoundTrip: the encoder must bracket bare IPv6
-// literals so its own parser accepts the output (R3-M16).
+// literals so its own parser accepts the output.
 func TestEncodeDecode_IPv6RoundTrip(t *testing.T) {
 	s := &DNSStamp{Proto: ProtoDOH, Address: "2606:4700::1111:443", ProviderName: "", Path: "/dns-query"}
 	encoded := s.String()

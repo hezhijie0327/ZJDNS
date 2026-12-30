@@ -448,7 +448,7 @@ func TestClassifyRoot_RRSIGProofExempt(t *testing.T) {
 // TestValidate_ForgedRRSIGDoesNotExempt: a data record (A for a child name)
 // from a TLD server must stay Poisoned even when a fabricated RRSIG rides
 // along — a presence-only signature check is forgeable, and for unsigned
-// zones nothing downstream would cryptographically reject it (2026-09 S1).
+// zones nothing downstream would cryptographically reject it.
 func TestValidate_ForgedRRSIGDoesNotExempt(t *testing.T) {
 	d := newDetector()
 	resp := &dns.Msg{Answer: []dns.RR{

@@ -1,8 +1,8 @@
 // The Service's rider seam: the wiring's rider registry adapts the Service
 // to protocol.Rider — each family mount selects the pre-built middleware
-// (mode/paths live in the per-family state odoh.New constructed); the
-// (the ridden listener determines the family — the single rider name
-// "odoh" covers all three mounts).
+// (mode/paths live in the per-family state odoh.New constructed), and the
+// ridden listener determines the family — the single rider name "odoh"
+// covers all three mounts.
 
 package odoh
 

@@ -50,7 +50,7 @@ func shouldEnableDDR(cfg *ServerConfig) bool {
 //
 // Protocol → ALPN mapping (RFC 9461 §4.1 — "dot" is DoT over TCP):
 //
-//	HTTPS → h2,  HTTP3 → h3,  HTTP_TLCP → h2
+//	HTTPS → h2,  HTTP3 → h3  (http-tlcp advertises nothing)
 //	TLS → dot,   QUIC → doq
 //
 // The UDP-family secure transports (DTLS, DTLCP) and the TLCP TCP listener

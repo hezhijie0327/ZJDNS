@@ -492,7 +492,7 @@ func TestPendingRequests_EvictedErrorMapping(t *testing.T) {
 // TestDoJoin_LeaderPanicReleasesKey: a panicking leader must publish an
 // error and free the pending key — the next query for the same key must run
 // as a fresh leader instead of joining a dead entry and eating the 60s
-// follower timeout (2026-09 H1).
+// follower timeout.
 func TestDoJoin_LeaderPanicReleasesKey(t *testing.T) {
 	p := NewPendingRequests()
 

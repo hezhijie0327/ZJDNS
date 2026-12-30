@@ -67,9 +67,10 @@ type CacheStoreSettings struct {
 }
 
 // LimitSettings defines the two-tier capacity in entries.  Mem bounds the
-// in-memory LRU (<= 0 applies the store default); Disk bounds the spill
-// file records (<= 0 = unbounded).  The disk tier is only active when
-// StateFile is non-empty.
+// in-memory LRU (0 applies the store default); Disk bounds the spill file
+// records (0 = unbounded).  Negative values are rejected at load
+// (validateCache).  The disk tier is only active when StateFile is
+// non-empty.
 type LimitSettings struct {
 	Mem  int `json:"mem,omitzero"`
 	Disk int `json:"disk,omitzero"`
