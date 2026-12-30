@@ -34,7 +34,7 @@ func main() {
 // direct os.Exit calls — special commands exit via ParseFlags above).
 func run(configFile string) error {
 	if _, err := fmt.Print(banner(getVersion())); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: writing banner: %v\n", err)
+		log.Warnf("SERVER: banner write failed: %v", err)
 	}
 
 	cfg, err := config.LoadConfig(configFile)
