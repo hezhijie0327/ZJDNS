@@ -448,6 +448,7 @@ func (r *Resolver) processUpstreamResponse(execCtx context.Context, queryResult 
 				ECS:                r.edns.ParseFromDNS(queryResult.Response),
 				Server:             server.Address,
 				UpstreamEDE:        fallbackMarkEDE(),
+				Truncated:          queryResult.Response.Truncated,
 				DNSSECEDE:          sec.edeCode,
 				DNSSECEDEText:      dnssecFailureText(sec.edeCode),
 				DNSSECSigner:       sec.signer,
@@ -470,6 +471,7 @@ func (r *Resolver) processUpstreamResponse(execCtx context.Context, queryResult 
 			ECS:                r.edns.ParseFromDNS(queryResult.Response),
 			Server:             server.Address,
 			UpstreamEDE:        noCacheEDE,
+			Truncated:          queryResult.Response.Truncated,
 			DNSSECEDE:          sec.edeCode,
 			DNSSECEDEText:      dnssecFailureText(sec.edeCode),
 			DNSSECSigner:       sec.signer,
@@ -520,13 +522,11 @@ func (r *Resolver) handleRecursiveQuery(recursiveParentCtx context.Context, serv
 		}
 		return false
 	}
-	// Empty response (no Answer AND no Authority): nothing to forward as a
-	// first-win — the query is dropped here.  Note this only matches fully
-	// empty responses: real denials carry the SOA/NSEC/NSEC3 proof in
-	// Authority, so they ARE forwarded as first-wins — consistent with the
-	// forwarding fan-out, where a collected NXDOMAIN is served after the
-	// (default zero) deferral window without waiting for the slowest
-	// transport.
+	// Fully empty response (no Answer AND no Authority): nothing to serve as
+	// a first-win.  Unreachable in practice — the walk's worker classification
+	// already fails an empty NOERROR before it reaches a QueryResult ("no
+	// successful response") — kept as the belt-and-suspenders drop so a
+	// future walk change cannot surface an empty result as a win.
 	if len(qr.Answer) == 0 && len(qr.Authority) == 0 {
 		return false
 	}

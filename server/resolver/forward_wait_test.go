@@ -217,3 +217,35 @@ func TestQueryUpstream_MixedRaceNoHang(t *testing.T) {
 		t.Fatalf("rcode = %s, want NOERROR or NXDOMAIN", dns.RcodeToString[qr.Rcode])
 	}
 }
+
+// TestQueryUpstream_NXDOMAINTruncatedSurvives pins the TC bit on the
+// negative-answer paths: a truncated NXDOMAIN from a datagram upstream must
+// carry Truncated into the QueryResult — the cache-write funnel refuses it
+// (caching a cut denial self-poisons the negative entry for its whole TTL)
+// and the client contract (msg.Truncated) depends on it.
+func TestQueryUpstream_NXDOMAINTruncatedSurvives(t *testing.T) {
+	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
+			res := nsReply(msg, dns.RcodeNameError)
+			res.Response.Truncated = true
+			return res
+		},
+	}}
+	r := newTestResolver(client)
+	r.ConfigureServers([]config.UpstreamServer{
+		{Address: "10.0.0.1:53", Protocol: config.ProtoUDP},
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	qr := r.Query(ctx, Question{Name: "nx.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil)
+	if qr.Err != nil {
+		t.Fatalf("unexpected error: %v", qr.Err)
+	}
+	if qr.Rcode != dns.RcodeNameError {
+		t.Fatalf("rcode = %s, want NXDOMAIN", dns.RcodeToString[qr.Rcode])
+	}
+	if !qr.Truncated {
+		t.Fatal("truncated NXDOMAIN lost the TC bit — it would cache for the full negative TTL and serve TC=0 to the client")
+	}
+}
