@@ -28,6 +28,15 @@ func TestRawQueryParamMatchesURLQuery(t *testing.T) {
 		for key := range values {
 			want := values[key]
 			got, gotOK := RawQueryParam(raw, key)
+			// The contract is the routing check's: first NON-EMPTY value.
+			// A key whose only value is empty (a bare `noequals` segment)
+			// is no signal — Get != "" was always the caller's predicate.
+			if want[0] == "" {
+				if gotOK {
+					t.Errorf("RawQueryParam(%q, %q) returned an empty value as a signal", raw, key)
+				}
+				continue
+			}
 			if !gotOK || got != want[0] {
 				t.Errorf("RawQueryParam(%q, %q) = (%q, %v), url.Values first = (%q, true)", raw, key, got, gotOK, want)
 			}

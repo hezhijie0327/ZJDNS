@@ -182,9 +182,9 @@ func (r *Recursive) lookupDelegation(qname string, qtype uint16) (*delegationEnt
 		return nil, false
 	}
 
-	// For parent-side qtypes (DS) at the qname exactly, skip the qname zone:
-	// zones[0] IS the canonical qname by construction (ancestorZones), so the
-	// only gate is the qtype.
+	// For parent-side qtypes (DS/NSEC/NSEC3) at the qname exactly, skip the
+	// qname zone: zones[0] IS the canonical qname by construction
+	// (ancestorZones), so the only gate is the qtype.
 	if parentSideType(qtype) {
 		zones = zones[1:]
 		if len(zones) == 0 {

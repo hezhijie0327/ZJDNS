@@ -230,6 +230,9 @@ func (c *CryptoValidator) ZoneKeys(zone string) []*dns.DNSKEY {
 		// An expired hit still owns pooled resources — return them.
 		cachedEntry.ReleaseOffsets()
 		pool.ReleaseWire(cachedEntry.ResponseWire)
+		cache.ReleaseTTLOffsets(cachedEntry.NoDNSSECOffsets)
+		pool.ReleaseWire(cachedEntry.NoDNSSECWire)
+		cache.ReleaseEntry(cachedEntry)
 		return nil
 	}
 	// cache.Get returns a pool-owned TTLOffsets slice and a pooled
@@ -241,6 +244,8 @@ func (c *CryptoValidator) ZoneKeys(zone string) []*dns.DNSKEY {
 	defer cache.ReleaseEntry(cachedEntry)
 	defer cachedEntry.ReleaseOffsets()
 	defer pool.ReleaseWire(cachedEntry.ResponseWire)
+	defer cache.ReleaseTTLOffsets(cachedEntry.NoDNSSECOffsets)
+	defer pool.ReleaseWire(cachedEntry.NoDNSSECWire)
 	// _ = error: an unpack failure leaves Answer nil — treated as a miss.
 	_ = cachedEntry.Unpack()
 

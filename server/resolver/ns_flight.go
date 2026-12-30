@@ -94,10 +94,20 @@ func nsAddrsFromResult(answer, additional []dns.RR, nsName string, qtype uint16)
 	// connectable authority — same discipline the additional-section glue
 	// check below applies.
 	owned := map[string]bool{zdnsutil.Canonical(dnsutil.Fqdn(nsName)): true}
-	for _, rrec := range answer {
-		if cn, ok := rrec.(*dns.CNAME); ok {
-			owned[zdnsutil.Canonical(dnsutil.Fqdn(cn.Header().Name))] = true
-			owned[zdnsutil.Canonical(dnsutil.Fqdn(cn.Target))] = true
+	// Fixpoint: a chain hop widens adoption only when its owner is already
+	// reachable from the queried name — an unrelated CNAME in the answer
+	// must not extend the accepted set.  Iterate until no hop adds a name,
+	// so out-of-order multi-hop chains close too.
+	for changed := true; changed; {
+		changed = false
+		for _, rrec := range answer {
+			if cn, ok := rrec.(*dns.CNAME); ok {
+				t := zdnsutil.Canonical(dnsutil.Fqdn(cn.Target))
+				if owned[zdnsutil.Canonical(dnsutil.Fqdn(cn.Header().Name))] && !owned[t] {
+					owned[t] = true
+					changed = true
+				}
+			}
 		}
 	}
 	isOwned := func(name string) bool {

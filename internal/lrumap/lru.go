@@ -310,6 +310,25 @@ func (m *Map[K, V]) Clear() {
 	m.len = 0
 }
 
+// CompareAndSwap replaces the stored value with next only while the entry
+// currently holds old (compare by ==) — the record step of a claim protocol
+// (LoadOrStore-then-swap is not atomic; two claimants can both observe the
+// stale value and both overwrite).  Reports whether the swap happened; a
+// missing key is not a swap.  A successful swap counts as a use (LRU touch).
+func (m *Map[K, V]) CompareAndSwap(key K, old, next V) bool {
+	if len(m.slotShards) > 0 {
+		return m.shardFor(key).CompareAndSwap(key, old, next)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e, ok := m.m[key]; ok && any(e.val) == any(old) {
+		e.val = next
+		m.moveToFront(e)
+		return true
+	}
+	return false
+}
+
 // CompareAndDelete removes the entry for key only if it currently holds val
 // (interface equality — V must be a comparable type; slice/map/func values
 // would panic here). It reports whether the entry was removed; a concurrent

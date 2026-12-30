@@ -151,10 +151,12 @@ func compactUnifiedState(store *statestore.Store, ns unifiedNS, cacheCap, latenc
 	if err := store.Compact(func(name, key string, _ int64, _ int) bool {
 		set, known := keep[name]
 		if !known {
-			// Unknown namespace: default to KEEP (AUDIT keep-all rule —
-			// compaction must never drop a namespace the keep map does not
-			// enumerate; a newly added namespace whose view wiring lags this
-			// file must not lose its records).
+			// Canonical-but-unregistered namespace: default to KEEP (AUDIT
+			// keep-all rule — compaction must never drop a KNOWN namespace
+			// the keep map does not enumerate; a newly added namespace whose
+			// view wiring lags this file must not lose its records.  Foreign
+			// namespaces never reach here — the vocabulary gate drops them
+			// before the callback runs).
 			return true
 		}
 		return set == nil || set[key] // keep-all sentinel or explicit set

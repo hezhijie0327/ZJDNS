@@ -96,15 +96,20 @@ func Open(path string) (*Store, error) {
 	return &Store{inner: inner, writer: spillfile.NewAsyncWriter(inner)}, nil
 }
 
-// Namespace returns the view for name.  The name must be non-empty and free
-// of nsSep — it is the prefix isolating this module's keys.  Namespace views
-// are stateless; two views for the same name are interchangeable.
+// Namespace returns the view for name.  The name must be one of the
+// canonical namespace names — a view outside the closed vocabulary would
+// write records the next Compact silently drops (the vocabulary gate), so
+// the trap is a construction error rather than silent data loss.  Namespace
+// views are stateless; two views for the same name are interchangeable.
 func (s *Store) Namespace(name string) (*Namespace, error) {
 	if name == "" {
 		return nil, errors.New("namespace name must not be empty")
 	}
 	if strings.Contains(name, nsSep) {
 		return nil, fmt.Errorf("namespace name must not contain %q", nsSep)
+	}
+	if !canonicalNamespaces[name] {
+		return nil, fmt.Errorf("namespace %q is not one of the canonical names (cache, latency, delegation, dnscrypt, trustanchor)", name)
 	}
 	return &Namespace{store: s, prefix: name + nsSep}, nil
 }

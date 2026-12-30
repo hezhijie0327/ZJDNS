@@ -78,32 +78,27 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request, f *familyState, 
 // parameters are ignored.
 func parseRawQuery(rawQuery string) (*jsonQuery, error) {
 	var name, typ, cd, do, ecs, ct string
+	var seen [6]bool
+	take := func(i int, v *string, val string) {
+		if !seen[i] {
+			seen[i] = true
+			*v = val
+		}
+	}
 	zdnsutil.RawQueryForEach(rawQuery, func(k, v string) {
 		switch k {
 		case "name":
-			if name == "" {
-				name = v
-			}
+			take(0, &name, v)
 		case "type":
-			if typ == "" {
-				typ = v
-			}
+			take(1, &typ, v)
 		case "cd":
-			if cd == "" {
-				cd = v
-			}
+			take(2, &cd, v)
 		case "do":
-			if do == "" {
-				do = v
-			}
+			take(3, &do, v)
 		case "edns_client_subnet":
-			if ecs == "" {
-				ecs = v
-			}
+			take(4, &ecs, v)
 		case "ct":
-			if ct == "" {
-				ct = v
-			}
+			take(5, &ct, v)
 		}
 	})
 	return buildQuery(name, typ, cd, do, ecs, ct)

@@ -26,22 +26,25 @@ func NewPrefetchCooldown() *PrefetchCooldown {
 // qtype is part of the key: an A prefetch must not suppress a concurrent
 // AAAA prefetch for the same name.
 //
-// LoadOrStore double-checks the recording: a concurrent caller that won the
-// race keeps the window closed for this one.
+// The window claim is a CAS loop on the stored timestamp: LoadOrStore-then-
+// recheck is not atomic (two goroutines can both observe a stale timestamp
+// and both Set — two winners per window), while CompareAndSwap makes the
+// re-check-and-record one indivisible step.
 func (pc *PrefetchCooldown) ShouldStart(key string, qtype uint16, now, cooldownNanos int64) bool {
 	key = key + "|" + strconv.Itoa(int(qtype))
-	if last, ok := pc.data.Get(key); ok && now-last < cooldownNanos {
-		return false
-	}
-	if _, loaded := pc.data.LoadOrStore(key, now); loaded {
-		if last, ok := pc.data.Get(key); ok && now-last < cooldownNanos {
-			return false
+	for {
+		last, loaded := pc.data.LoadOrStore(key, now)
+		if !loaded {
+			return true // we recorded the first timestamp — we own the window
 		}
-		// The stored timestamp is ours-or-stale beyond the window — take the
-		// window and refresh the timestamp.
-		pc.data.Set(key, now)
+		if now-last < cooldownNanos {
+			return false // someone holds the window
+		}
+		if pc.data.CompareAndSwap(key, last, now) {
+			return true // we took the expired window
+		}
+		// A concurrent claimant raced us — retry against its timestamp.
 	}
-	return true
 }
 
 // Len reports the number of tracked keys.

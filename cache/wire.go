@@ -82,8 +82,7 @@ func scanWireRRs(wire []byte) (offsets []uint16, hasDNSSEC bool) {
 			break
 		}
 		typ := binary.BigEndian.Uint16(wire[off:])
-		switch typ {
-		case dns.TypeRRSIG, dns.TypeNSEC, dns.TypeNSEC3, dns.TypeDNSKEY, dns.TypeDS:
+		if dnssecProofType(typ) {
 			hasDNSSEC = true
 		}
 		ttlOff := off + 4                         // TYPE(2) + CLASS(2) = 4 bytes after name

@@ -13,12 +13,14 @@ import (
 	"strings"
 )
 
-// RawQueryParam returns the first value of key in the raw query string.
+// RawQueryParam returns the first NON-EMPTY value of key in the raw query
+// string — the url.Values.Get("k") != "" shape the DoH wire-GET routing
+// checks, where a present-but-empty parameter is not a signal.
 func RawQueryParam(rawQuery, key string) (string, bool) {
 	var found string
 	foundOK := false
 	RawQueryForEach(rawQuery, func(k, v string) {
-		if !foundOK && k == key {
+		if !foundOK && k == key && v != "" {
 			found, foundOK = v, true
 		}
 	})
@@ -46,6 +48,11 @@ func RawQueryForEach(rawQuery string, fn func(key, value string)) {
 		dk, err := url.QueryUnescape(k)
 		if err != nil {
 			continue // the segment's key does not decode — Query() would have errored past it
+		}
+		if strings.Contains(k, ";") {
+			// ParseQuery rejects a semicolon-carrying segment outright and
+			// Query() discards the error — the segment must not match a key.
+			continue
 		}
 		dv, err := url.QueryUnescape(v)
 		if err != nil {

@@ -43,8 +43,8 @@ func closeStore(t *testing.T, st *Store) {
 func TestNamespaceIsolation(t *testing.T) {
 	st := openStore(t, tmpPath(t))
 	defer closeStore(t, st)
-	nsA := mustNamespace(t, st, "alpha")
-	nsB := mustNamespace(t, st, "beta")
+	nsA := mustNamespace(t, st, NamespaceCache)
+	nsB := mustNamespace(t, st, NamespaceLatency)
 
 	if err := nsA.Put("k", 100, 10, true, []byte("value-A")); err != nil {
 		t.Fatal(err)
@@ -224,9 +224,14 @@ func TestNamespaceNameValidation(t *testing.T) {
 	if _, err := st.Namespace("bad\x00name"); err == nil {
 		t.Fatal("separator in namespace name accepted")
 	}
-	ns, err := st.Namespace("ok")
+	// A name outside the canonical vocabulary is a construction error — a
+	// view there would write records the next Compact silently drops.
+	if _, err := st.Namespace("ok"); err == nil {
+		t.Fatal("non-canonical namespace name accepted")
+	}
+	ns, err := st.Namespace(NamespaceLatency)
 	if err != nil || ns == nil {
-		t.Fatalf("valid namespace rejected: ns=%v err=%v", ns, err)
+		t.Fatalf("canonical namespace rejected: ns=%v err=%v", ns, err)
 	}
 }
 
@@ -325,14 +330,17 @@ func TestCompactDropsUnknownNamespaces(t *testing.T) {
 	if err := cache.Put("live", 100, 60, false, []byte("cache-wire")); err != nil {
 		t.Fatal(err)
 	}
-	foreign, err := st.Namespace("evil")
+	// A foreign namespace cannot be constructed any more (the vocabulary
+	// gate) — seed the junk record the way a hand-crafted FILE would carry
+	// it: raw key prefix + nsSep, bypassing the view.
+	junk, err := st.Namespace(NamespaceDelegation)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := foreign.Put("k", 100, 60, false, []byte("junk")); err != nil {
+	_ = junk
+	if err := st.inner.Put("evil\x00k", 100, 60, false, []byte("junk")); err != nil {
 		t.Fatal(err)
 	}
-	_ = foreign
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := st.Close(ctx); err != nil {
@@ -351,10 +359,10 @@ func TestCompactDropsUnknownNamespaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	foreign, err = st.Namespace("evil")
-	if err != nil {
-		t.Fatal(err)
-	}
+	_ = junk
+	// A view under the foreign prefix, built directly — Namespace() now
+	// refuses to construct one.
+	foreign := &Namespace{store: st, prefix: "evil\x00"}
 	if err := st.Compact(func(ns, key string, _ int64, _ int) bool { return true }); err != nil {
 		t.Fatal(err)
 	}

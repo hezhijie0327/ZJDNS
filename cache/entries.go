@@ -339,11 +339,13 @@ func (s *Cache) buildEntry(ce *cacheEntry, ts int64, entryTTL int, validated boo
 				fast.ResponseWire = fastWire
 				fast.TTLOffsets = clonePooledOffsets(blob.offsets)
 				fast.HasDNSSEC = entryHasDNSSEC
-				if ce.noDNSSECWire != nil {
-					fast.NoDNSSECWire = pool.AcquireWire(len(ce.noDNSSECWire))
-					copy(fast.NoDNSSECWire, ce.noDNSSECWire)
-					fast.NoDNSSECOffsets = clonePooledOffsets(ce.noDNSSECOffsets)
-				}
+				// The generic shell already carries the per-hit twin pair —
+				// move it instead of re-copying, or the pooled buffers are
+				// orphaned to the GC by ReleaseEntry below.
+				fast.NoDNSSECWire = entry.NoDNSSECWire
+				fast.NoDNSSECOffsets = entry.NoDNSSECOffsets
+				entry.NoDNSSECWire = nil
+				entry.NoDNSSECOffsets = nil
 				// The generic path's shell is superseded — recycle it (its
 				// wire and offsets were released above), or entryPool drains
 				// by one shell per fast-path hit.
@@ -596,8 +598,13 @@ func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSO
 
 // dnssecQtype reports whether qtype names a DNSSEC proof type itself —
 // RFC 4035 §3.2.1: never strip what the query explicitly asked for, so such
-// entries get no stripped twin (the raw wire IS the answer).
+// entries get no stripped twin (the raw wire IS the answer).  The private
+// zone-key namespace (TYPE65534) is DNSKEY+RRSIG by construction: a twin
+// would strip the answer empty, so it is excluded outright.
 func dnssecQtype(qtype uint16) bool {
+	if qtype == 65534 { // TYPE65534 — the private zone-key namespace (dnssec.CacheZoneKeys), DNSKEY+RRSIG by construction
+		return true
+	}
 	switch qtype {
 	case dns.TypeRRSIG, dns.TypeNSEC, dns.TypeNSEC3, dns.TypeDNSKEY, dns.TypeDS:
 		return true
@@ -658,12 +665,16 @@ func packStrippedWire(qname string, qtype, qclass, rcode uint16, answer, authori
 	offsets = make([]uint16, len(scanned))
 	copy(offsets, scanned)
 	ReleaseTTLOffsets(scanned)
-	return wire, offsets
+	// The twin lives for the entry's whole lifetime — an exact-size copy,
+	// or a ~300B answer pins the 1232B pack-buffer class it packed into.
+	stored := make([]byte, len(wire))
+	copy(stored, wire)
+	pool.ReleasePackBuf(wire)
+	return stored, offsets
 }
 
 // dnssecProofType reports whether typ is one of the five proof types the
-// DO=0 serve path filters (RFC 4035 §4.3) — the single definition the
-// stripped twin and the wire scan share.
+// DO=0 serve path filters (RFC 4035 §4.3).
 func dnssecProofType(typ uint16) bool {
 	switch typ {
 	case dns.TypeRRSIG, dns.TypeNSEC, dns.TypeNSEC3, dns.TypeDNSKEY, dns.TypeDS:
