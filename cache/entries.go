@@ -27,6 +27,15 @@ type cacheEntry struct {
 	// to the entry's address family; 0 = authoritative silent (general
 	// within the queried prefix).
 	scope uint8
+	// noDNSSEC caches the proof-stripped wire twin (RFC 4035 §4.3) for
+	// signed entries whose qtype is not itself a DNSSEC type, so a DO=0
+	// hit serves the direct-wire fast path instead of the per-hit
+	// Unpack+filter of the raw wire.  nil for unsigned entries, DNSSEC-type
+	// entries and rows reloaded from the unified state file (the twin is
+	// memory-only).  The offsets copy is NOT pool-owned — readers clone
+	// into the TTL-offset pool per hit, same contract as sorted.
+	noDNSSECWire    []byte
+	noDNSSECOffsets []uint16
 	// sorted caches the latency-sorted wire for A/AAAA entries so every
 	// cache hit skips the Unpack + sort + maps; rebuilt whenever the
 	// latency-table generation moves.  The offsets copy is NOT pool-owned —
@@ -289,6 +298,14 @@ func (s *Cache) buildEntry(ce *cacheEntry, ts int64, entryTTL int, validated boo
 	entry.ResponseWire = owned
 	entry.TTLOffsets = offsets
 	entry.HasDNSSEC = entryHasDNSSEC
+	// The stripped twin is per-hit pooled memory like the raw wire: the
+	// stored twin is shared across concurrent Gets and the serve path
+	// patches it in place (TTLs, question case).
+	if ce != nil && ce.noDNSSECWire != nil {
+		entry.NoDNSSECWire = pool.AcquireWire(len(ce.noDNSSECWire))
+		copy(entry.NoDNSSECWire, ce.noDNSSECWire)
+		entry.NoDNSSECOffsets = clonePooledOffsets(ce.noDNSSECOffsets)
+	}
 	// When latency data is available, sort A/AAAA records and
 	// rebuild ResponseWire so the pre-packed response serves IPs
 	// in latency order.  This is the only path that mutates
@@ -322,6 +339,11 @@ func (s *Cache) buildEntry(ce *cacheEntry, ts int64, entryTTL int, validated boo
 				fast.ResponseWire = fastWire
 				fast.TTLOffsets = clonePooledOffsets(blob.offsets)
 				fast.HasDNSSEC = entryHasDNSSEC
+				if ce.noDNSSECWire != nil {
+					fast.NoDNSSECWire = pool.AcquireWire(len(ce.noDNSSECWire))
+					copy(fast.NoDNSSECWire, ce.noDNSSECWire)
+					fast.NoDNSSECOffsets = clonePooledOffsets(ce.noDNSSECOffsets)
+				}
 				// The generic path's shell is superseded — recycle it (its
 				// wire and offsets were released above), or entryPool drains
 				// by one shell per fast-path hit.
@@ -550,9 +572,104 @@ func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSO
 	// array whose capacity could collide with the pack class.
 	pool.ReleasePackBuf(packedWire)
 
+	// ── Proof-stripped twin (RFC 4035 §4.3) ────────────────────────────────
+	// Signed entries whose qtype is not itself a DNSSEC type get a second
+	// packed wire with the five proof types filtered out: a DO=0 hit serves
+	// it straight off the direct-wire fast path instead of paying the
+	// per-hit Unpack+filter of the raw wire (measured: that path carried
+	// ~1KB of per-query allocations on RRSIG-heavy answers).  Memory-only —
+	// the BLOB (and the unified state file) keeps the raw wire alone, so
+	// entries reloaded from disk serve DO=0 through the generic path.
+	var noDNSSECWire []byte
+	var noDNSSECOffsets []uint16
+	if hasDNSSEC && !dnssecQtype(qtype) {
+		noDNSSECWire, noDNSSECOffsets = packStrippedWire(qname, qtype, qclass, rcode, answer, authority, additional)
+	}
+
 	// ── Synchronous memory write ───────────────────────────────────────────
 	// Set is immediately visible to Get — no async layer needed.
-	s.entries.Set(key, &cacheEntry{msgWire: msgWire, ts: now, ttl: entryTTL, validated: validated, scope: scope})
+	s.entries.Set(key, &cacheEntry{
+		msgWire: msgWire, ts: now, ttl: entryTTL, validated: validated, scope: scope,
+		noDNSSECWire: noDNSSECWire, noDNSSECOffsets: noDNSSECOffsets,
+	})
+}
+
+// dnssecQtype reports whether qtype names a DNSSEC proof type itself —
+// RFC 4035 §3.2.1: never strip what the query explicitly asked for, so such
+// entries get no stripped twin (the raw wire IS the answer).
+func dnssecQtype(qtype uint16) bool {
+	switch qtype {
+	case dns.TypeRRSIG, dns.TypeNSEC, dns.TypeNSEC3, dns.TypeDNSKEY, dns.TypeDS:
+		return true
+	}
+	return false
+}
+
+// packStrippedWire packs the response again with the DNSSEC proof types
+// (RRSIG/NSEC/NSEC3/DNSKEY/DS — the DO=0 filter set the serve path applies,
+// RFC 4035 §4.3) removed from every section, and returns the packed wire
+// with its TTL-offset table.  The wire keeps the raw wire's header flags and
+// question; the sections share the caller's slices (never mutated — the
+// filter allocates a fresh slice only when a proof is present).  Offsets is
+// a stable (non-pool) copy: it lives in the cacheEntry, readers clone into
+// the TTL-offset pool per hit.
+func packStrippedWire(qname string, qtype, qclass, rcode uint16, answer, authority, additional []dns.RR) (wire []byte, offsets []uint16) {
+	strip := func(rrs []dns.RR) []dns.RR {
+		n := 0
+		for _, rr := range rrs {
+			if !dnssecProofType(dns.RRToType(rr)) {
+				n++
+			}
+		}
+		if n == len(rrs) {
+			return rrs // nothing to strip — share the slice
+		}
+		out := make([]dns.RR, 0, n)
+		for _, rr := range rrs {
+			if !dnssecProofType(dns.RRToType(rr)) {
+				out = append(out, rr)
+			}
+		}
+		return out
+	}
+	msg := pool.DefaultMessage.Get()
+	msg.Data = pool.AcquirePackBuf()
+	msg.Question = []dns.RR{&dns.RFC3597{Hdr: dns.Header{Name: qname, Class: qclass}, RRType: qtype}}
+	msg.Response = true
+	msg.RecursionDesired = true
+	msg.RecursionAvailable = true
+	msg.Rcode = rcode
+	msg.Answer = strip(answer)
+	msg.Ns = strip(authority)
+	msg.Extra = strip(additional)
+	if err := msg.Pack(); err != nil {
+		// The raw wire packed, so this cannot fail on any input the Set
+		// path accepts — a bug, not a data condition.  Skip the twin; the
+		// generic DO=0 path keeps serving correctly.
+		log.Debugf("CACHE: stripped twin pack failed for %s (type=%d): %v", qname, qtype, err)
+		msg.Data = nil
+		pool.DefaultMessage.Put(msg)
+		return nil, nil
+	}
+	wire = msg.Data
+	msg.Data = nil
+	pool.DefaultMessage.Put(msg)
+	scanned, _ := scanWireRRs(wire[dns.MsgPrefixSize:])
+	offsets = make([]uint16, len(scanned))
+	copy(offsets, scanned)
+	ReleaseTTLOffsets(scanned)
+	return wire, offsets
+}
+
+// dnssecProofType reports whether typ is one of the five proof types the
+// DO=0 serve path filters (RFC 4035 §4.3) — the single definition the
+// stripped twin and the wire scan share.
+func dnssecProofType(typ uint16) bool {
+	switch typ {
+	case dns.TypeRRSIG, dns.TypeNSEC, dns.TypeNSEC3, dns.TypeDNSKEY, dns.TypeDS:
+		return true
+	}
+	return false
 }
 
 // ── Set-path helpers ──────────────────────────────────────────────────────

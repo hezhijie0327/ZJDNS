@@ -102,6 +102,8 @@ func (m *CacheLookup) Wrap(next handler.QueryHandler) handler.QueryHandler {
 		qctx.CacheExpiredUnservable = true
 		entry.ReleaseOffsets()
 		pool.ReleaseWire(entry.ResponseWire)
+		cache.ReleaseTTLOffsets(entry.NoDNSSECOffsets)
+		pool.ReleaseWire(entry.NoDNSSECWire)
 		cache.ReleaseEntry(entry)
 		return next.ServeDNS(ctx, qctx)
 	})
@@ -192,6 +194,8 @@ func (m *CacheLookup) serveSynthesized(ctx context.Context, qctx *handler.QueryC
 		// pooled slices instead of orphaning them to the GC.
 		entry.ReleaseOffsets()
 		pool.ReleaseWire(entry.ResponseWire)
+		cache.ReleaseTTLOffsets(entry.NoDNSSECOffsets)
+		pool.ReleaseWire(entry.NoDNSSECWire)
 		cache.ReleaseEntry(entry)
 	}
 	return next.ServeDNS(ctx, qctx)
@@ -203,8 +207,24 @@ func (m *CacheLookup) serveSynthesized(ctx context.Context, qctx *handler.QueryC
 // moves the wire, so the entry shell returns to the pool here — callers must
 // not touch the entry after this call.
 func buildCacheResponse(qctx *handler.QueryContext, entry *cache.Entry, isExpired bool, trustedRootKeyTag func(uint16) bool) *dns.Msg {
-	qctx.ResHasDNSSEC = entry.HasDNSSEC
-	msg := handler.BuildPrePackedResponse(qctx.Req, entry, isExpired)
+	// RFC 4035 §4.3: a DO=0 client (and a query that does not itself name a
+	// DNSSEC type, §3.2.1) takes the entry's precomputed proof-stripped wire
+	// twin — the serve gate below sees ResHasDNSSEC=false and the response
+	// rides the direct-wire fast path instead of paying the per-hit
+	// Unpack+filter of the RRSIG-heavy raw wire.  The unused raw wire and
+	// its offsets go back to their pools; the stripped variant releases its
+	// own offsets inside BuildPrePackedStrippedResponse.
+	var msg *dns.Msg
+	if entry.NoDNSSECWire != nil && !handler.DNSSECIncluded(qctx) {
+		qctx.ResHasDNSSEC = false
+		pool.ReleaseWire(entry.ResponseWire)
+		cache.ReleaseTTLOffsets(entry.TTLOffsets)
+		entry.TTLOffsets = nil
+		msg = handler.BuildPrePackedStrippedResponse(qctx.Req, entry, isExpired)
+	} else {
+		qctx.ResHasDNSSEC = entry.HasDNSSEC
+		msg = handler.BuildPrePackedResponse(qctx.Req, entry, isExpired)
+	}
 
 	// RFC 9824 §5.1: EDNS is a hop-by-hop signal — a cached NXDOMAIN whose
 	// rcode was restored from a compact answer's NXNAME signal may be shown

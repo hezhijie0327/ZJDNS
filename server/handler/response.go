@@ -61,23 +61,43 @@ func DNSSECIncluded(qctx *QueryContext) bool {
 // packSafe for such messages).  When isExpired is true the caller should set
 // qctx.EDE after calling.
 func BuildPrePackedResponse(req *dns.Msg, entry *cache.Entry, isExpired bool) *dns.Msg {
-	// The entry is per-Get memory (never shared or re-read after this call) —
-	// adjust TTLs in place instead of copying the wire.
-	wire := entry.ResponseWire
+	msg := buildPrePackedFromWire(req, entry.ResponseWire, entry.TTLOffsets, entry.Timestamp, entry.RemainingTTL(), isExpired, entry.Validated, entry.ADSuppressed)
+	entry.ReleaseOffsets()
+	return msg
+}
+
+// BuildPrePackedStrippedResponse is BuildPrePackedResponse over the entry's
+// proof-stripped wire twin (RFC 4035 §4.3): same TTL/case/AD handling, the
+// raw wire and its offsets are left untouched for the caller to release.
+func BuildPrePackedStrippedResponse(req *dns.Msg, entry *cache.Entry, isExpired bool) *dns.Msg {
+	msg := buildPrePackedFromWire(req, entry.NoDNSSECWire, entry.NoDNSSECOffsets, entry.Timestamp, entry.RemainingTTL(), isExpired, entry.Validated, entry.ADSuppressed)
+	cache.ReleaseTTLOffsets(entry.NoDNSSECOffsets)
+	entry.NoDNSSECOffsets = nil
+	return msg
+}
+
+// buildPrePackedFromWire adjusts TTLs in a pre-packed response wire, restores
+// the client's original question case, and returns a dns.Msg with Data
+// already populated — the Response middleware serves the wire directly when
+// no EDNS modification is needed (handler_bridge.go then skips packSafe for
+// such messages).  The wire is per-Get memory (never shared or re-read after
+// this call) — adjust TTLs in place instead of copying.  The caller owns the
+// offsets' release (BuildPrePackedResponse hands back the entry's, the
+// stripped variant its own clone).
+func buildPrePackedFromWire(req *dns.Msg, wire []byte, offsets []uint16, timestamp int64, remainingTTL uint32, isExpired, validated, adSuppressed bool) *dns.Msg {
 	// TTLOffsets index the bare message (they were scanned behind the
 	// 2-byte Msg.Data prefix) — apply them through the body view.
 	body := wire[dns.MsgPrefixSize:]
 
 	// Apply TTL deduction.
 	if isExpired {
-		staleTTL := entry.RemainingTTL()
-		for _, off := range entry.TTLOffsets {
-			binary.BigEndian.PutUint32(body[off:], staleTTL)
+		for _, off := range offsets {
+			binary.BigEndian.PutUint32(body[off:], remainingTTL)
 		}
 	} else {
-		elapsed := ttl.Elapsed(entry.Timestamp)
+		elapsed := ttl.Elapsed(timestamp)
 		if elapsed > 0 {
-			for _, off := range entry.TTLOffsets {
+			for _, off := range offsets {
 				oldTTL := int64(binary.BigEndian.Uint32(body[off:]))
 				newTTL := uint32(max(oldTTL-elapsed, 0)) //nolint:gosec // G115: DNS TTL subtraction, protocol-bounded uint32
 				binary.BigEndian.PutUint32(body[off:], newTTL)
@@ -91,9 +111,6 @@ func BuildPrePackedResponse(req *dns.Msg, entry *cache.Entry, isExpired bool) *d
 	// flip never changes the wire length (RFC 4343 §3), so this is a
 	// same-length in-place patch — TTL offsets above stay valid.
 	patchQuestionCase(wire, req)
-
-	// The TTL offsets are no longer needed — return them to the pool.
-	entry.ReleaseOffsets()
 
 	msg := pool.DefaultMessage.Get()
 	msg.Data = wire
@@ -110,7 +127,7 @@ func BuildPrePackedResponse(req *dns.Msg, entry *cache.Entry, isExpired bool) *d
 
 	// RFC 5155 §9.2 / RFC 4035 §3.2.3: AD-ineligible entries keep the bit
 	// off across hits.
-	if entry.Validated && !entry.ADSuppressed && ClientUnderstandsAD(req) {
+	if validated && !adSuppressed && ClientUnderstandsAD(req) {
 		msg.AuthenticatedData = true
 	}
 

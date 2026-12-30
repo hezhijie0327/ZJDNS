@@ -47,6 +47,8 @@ func (s *Secondary) Lookup(ctx context.Context, qname string, qtype, qclass uint
 			defer cache.ReleaseEntry(entry)
 			entry.ReleaseOffsets()
 			pool.ReleaseWire(entry.ResponseWire)
+			cache.ReleaseTTLOffsets(entry.NoDNSSECOffsets)
+			pool.ReleaseWire(entry.NoDNSSECWire)
 			if ok {
 				// Serve the REMAINING TTL: the stored wire carries original
 				// TTLs and this path skips the offset-table decay the serve

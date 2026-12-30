@@ -119,6 +119,17 @@ type Entry struct {
 	// (RRSIG/NSEC/NSEC3/DNSKEY/DS) — precomputed at Set() time (BLOB header
 	// flag bit) so the DO=0 serve gate skips the per-hit wire scan.
 	HasDNSSEC bool
+
+	// NoDNSSECWire is the proof-stripped twin of ResponseWire (RFC 4035
+	// §4.3), precomputed at Set() time for signed entries whose qtype is
+	// not itself a DNSSEC type: a DO=0 client hit serves this wire and
+	// skips the per-hit Unpack+filter of the RRSIG-heavy raw one.  Memory
+	// only — it never rides the BLOB, so entries reloaded from the unified
+	// state file carry none and serve DO=0 hits through the generic path.
+	// Per-hit copies from the stored twin: both fields are pool-owned and
+	// the consumer releases them alongside ResponseWire/TTLOffsets.
+	NoDNSSECWire    []byte
+	NoDNSSECOffsets []uint16
 }
 
 // EntryMeta carries response metadata that rides alongside the RR sections

@@ -267,6 +267,8 @@ func (m *CacheStore) buildError(qctx *handler.QueryContext) *dns.Msg {
 			// have released both).
 			entry.ReleaseOffsets()
 			pool.ReleaseWire(entry.ResponseWire)
+			cache.ReleaseTTLOffsets(entry.NoDNSSECOffsets)
+			pool.ReleaseWire(entry.NoDNSSECWire)
 			cache.ReleaseEntry(entry)
 		}
 	}

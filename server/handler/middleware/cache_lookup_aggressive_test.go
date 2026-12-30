@@ -58,6 +58,9 @@ func runCacheLookup(t *testing.T, store cache.Store, aggressive, dns64 bool, req
 		Qname:    qname,
 		Qtype:    qtype,
 		Protocol: "udp",
+		// The EDNS middleware's parse output (edns.go): the DO bit the
+		// serve gates downstream read.  This rig skips that middleware.
+		ClientRequestedDNSSEC: req.Security,
 	})
 	err := m.ServeDNS(context.Background(), qctx)
 	return qctx, nextRan, err

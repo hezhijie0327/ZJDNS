@@ -266,11 +266,14 @@ func (r *Recursive) lookupNSAddrsFromCache(nsName string, refreshEntry func()) [
 	// would otherwise permanently drain both pools).
 	defer func() {
 		for _, e := range entries {
-			if e != nil {
-				e.ReleaseOffsets()
-				pool.ReleaseWire(e.ResponseWire)
-				cache.ReleaseEntry(e)
+			if e == nil {
+				continue
 			}
+			e.ReleaseOffsets()
+			pool.ReleaseWire(e.ResponseWire)
+			cache.ReleaseTTLOffsets(e.NoDNSSECOffsets)
+			pool.ReleaseWire(e.NoDNSSECWire)
+			cache.ReleaseEntry(e)
 		}
 	}()
 	addrs := make([]string, 0, 4)

@@ -175,16 +175,20 @@ func (c *Chaser) cachedHopResult(question Question, ecs *edns.ECSOption) *QueryR
 		// reuse only takes fresh data.
 		entry.ReleaseOffsets()
 		pool.ReleaseWire(entry.ResponseWire)
+		cache.ReleaseTTLOffsets(entry.NoDNSSECOffsets)
+		pool.ReleaseWire(entry.NoDNSSECWire)
 		return nil
 	}
 	// Registered before the resource releases so the shell clears last.
 	defer cache.ReleaseEntry(entry)
 	defer entry.ReleaseOffsets()
-	// cache.Get hands out a pool-owned response-wire copy on every hit; both
+	// cache.Get hands out a pool-owned response-wire copy on every hit; all
 	// pooled resources go back on every exit path below (the clones made by
 	// withRemaining own their data, and rcode — the last wire read — is
 	// captured before any release).
 	defer pool.ReleaseWire(entry.ResponseWire)
+	defer cache.ReleaseTTLOffsets(entry.NoDNSSECOffsets)
+	defer pool.ReleaseWire(entry.NoDNSSECWire)
 	if err := entry.Unpack(); err != nil || (len(entry.Answer) == 0 && len(entry.Authority) == 0) {
 		return nil
 	}
