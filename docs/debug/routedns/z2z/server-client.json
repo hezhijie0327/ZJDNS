@@ -1,0 +1,25 @@
+{
+  "server": {
+    "listeners": [
+      { "proto": "udp", "port": "15421" }
+    ],
+    "log_level": "error",
+    "certificate": {
+      "domain": "dns.example.org",
+      "tls": { "self_signed": true }
+    }
+  },
+  "upstreams": [
+    {
+      "address": "127.0.0.1:15412",
+      "proto": "tls",
+      "server_name": "dns.example.org",
+      "privacy_profile": "opportunistic",
+      "skip_tls_verify": true,
+      "client_cert": {
+        "cert_file": "../certs/client.pem",
+        "key_file": "../certs/client.key"
+      }
+    }
+  ]
+}

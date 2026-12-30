@@ -1,0 +1,21 @@
+{
+  "server": {
+    "listeners": [
+      { "proto": "udp", "port": "15411" },
+      { "proto": "tls", "port": "15412" }
+    ],
+    "log_level": "error",
+    "certificate": {
+      "domain": "dns.example.org",
+      "tls": {
+        "cert_file": "../certs/server.pem",
+        "key_file": "../certs/server.key",
+        "client_ca_file": "../certs/ca.pem"
+      }
+    }
+  },
+  "zone": [
+    { "name": "z2z.mtlstest.net.", "answer": [ { "name": "z2z.mtlstest.net.", "type": 1, "ttl": 120, "content": "192.0.2.61" } ] }
+  ],
+  "upstreams": []
+}

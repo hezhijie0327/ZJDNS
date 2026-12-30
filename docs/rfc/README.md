@@ -162,6 +162,7 @@ source PDF's `hcno` is recorded in each file's header.
 | rfc10029.txt | Multiple QTYPEs in a Single DNS Query (MQTYPE-Query/Response) |
 | rfc9001.txt | Using TLS to Secure QUIC (QUIC-TLS; handshake-time client auth, post-handshake auth forbidden) |
 | rfc10032.txt | The AEGIS Authenticated Encryption Algorithms (RFC 10032) |
+| rfc9846.txt | TLS 1.3, revised (obsoletes RFC 8446/5246 et al; client-auth + 0-RTT semantics of the mTLS design) |
 
 ## National standards
 

@@ -43,7 +43,7 @@
 - **端口共享**：同一端口多协议复用（如 TCP 443 = DoH + DoH-TLCP + DNSCrypt，UDP 853 = DoQ + DTLS + DTLCP），全部端口可配；合法共享组合静态判定，非法组合在配置校验时拒绝
 - **rider 挂载**：ODoH、DoH JSON API 与匿名 DNSCrypt relay 以 `riders[]` 显式挂载到宿主监听（`https` / `http3` / `http-tlcp` / `dnscrypt`），各站点独立控制启停与策略；ODoH 与 JSON API 另可作独立监听（`{ "proto": "odoh" }` / `{ "proto": "json" }`）。统计分角色入桶（`zjdns.stats`）：ODoH target `odoh`/`odoh3`/`odoh-tlcp` 与 relay `odoh-relay`/`odoh3-relay`/`odoh-tlcp-relay`、匿名 DNSCrypt relay `dnscrypt-relay`/`dnscrypt-tcp-relay`、JSON API `json`/`json3`/`json-tlcp`
 - **DoH JSON API**：Google `/resolve` 同构的 JSON 查询接口——`GET {path}?name=…&type=…` 返回 `Status`/`Question`/`Answer`… 文档（`type` 一律数字）；Cloudflare 风格：默认就在宿主监听的 DoH 路径（`/dns-query`）上服务，任何路径都要求 `Accept: application/dns-json`（`riders[].path` 可加额外别名，如 `/resolve`）；参数 `name` / `type`（数字或助记符）/ `cd` / `do` / `edns_client_subnet` / `ct`，浏览器 `fetch` 可直接读（CORS `*`）
-- **TLS 特性**：TLS 1.3（[RFC 8446](docs/rfc/rfc8446.txt)）+ 国密 SM 套件（[RFC 8998](docs/rfc/rfc8998.txt)，标准客户端不受影响）；证书压缩 zlib/brotli/zstd（[RFC 8879](docs/rfc/rfc8879.txt)）；会话复用 / Ticket（[RFC 5077](docs/rfc/rfc5077.txt)）；KTLS 内核卸载（非 Linux 静默回退）；上游 ClientHello 指纹（`upstreams[].tls_fingerprint`，默认全能力集，可按上游选 Firefox / Chrome / Edge / Safari 浏览器指纹或 Go 标准库指纹；仅 eTLS 线路有效——tls / https / json / odoh，QUIC/HTTP3 走标准库握手，配置到其它协议会在校验期报错）；服务端 ServerHello 扩展顺序逐握手随机，握手日志记录对端 JA3
+- **TLS 特性**：TLS 1.3（[RFC 9846](docs/rfc/rfc9846.txt) bis，废弃 [RFC 8446](docs/rfc/rfc8446.txt)/RFC 5077，版本号 0x0304 向后兼容）+ 国密 SM 套件（[RFC 8998](docs/rfc/rfc8998.txt)，标准客户端不受影响）；证书压缩 zlib/brotli/zstd（[RFC 8879](docs/rfc/rfc8879.txt)）；会话复用 / Ticket（bis 的 PSK 交换，RFC 5077 机制已废弃）；KTLS 内核卸载（非 Linux 静默回退）；上游 ClientHello 指纹（`upstreams[].tls_fingerprint`，默认全能力集，可按上游选 Firefox / Chrome / Edge / Safari 浏览器指纹或 Go 标准库指纹；仅 eTLS 线路有效——tls / https / json / odoh，QUIC/HTTP3 走标准库握手，配置到其它协议会在校验期报错）；服务端 ServerHello 扩展顺序逐握手随机，握手日志记录对端 JA3
 - **TCP 管线化**（[RFC 7766](docs/rfc/rfc7766.txt)）：连接复用 + 管线化连接池；**TCP Keepalive**（[RFC 7828](docs/rfc/rfc7828.txt)）服务端协商 + 客户端空闲管理
 
 ### DNSSEC
@@ -170,7 +170,7 @@ ODoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）�
 }
 ```
 
-`client_ca_file` 存在即启用 `RequireAndVerifyClientCert`（RFC 8446 §4.3.2/§4.4.2，GB/T 38636-2020 §6.4.5.5）：无证书或链不信任的客户端在握手期被 `certificate_required` 拒绝。客户端证书身份映射到 client-name——SAN DNS 的 `{name}.{domain}` 优先、CN 兜底，凭证优先级 **证书 > path > SNI**；ACL 的 client-name 条目与按名统计直接生效。会话恢复时证书链随 ticket 携带并重新校验，身份稳定。可与 kTLS 同时开启（认证在握手期完成，record 层随后才移交内核）。
+`client_ca_file` 存在即启用 `RequireAndVerifyClientCert`（RFC 9846/8446 §4.3.2/§4.4.2，GB/T 38636-2020 §6.4.5.5）：无证书或链不信任的客户端在握手期被 `certificate_required` 拒绝。武装后入站 DoQ/DoH3 拒绝 0-RTT（RFC 8446 §8 重放无解、RFC 9001 §4.6）并在客户端证书验证完成前不处理任何查询；非 QUIC 协议的查询本就只能在握手完成后读取。客户端证书身份映射到 client-name——SAN DNS 的 `{name}.{domain}` 优先、CN 兜底，凭证优先级 **证书 > path > SNI**；ACL 的 client-name 条目与按名统计直接生效。会话恢复时证书链随 ticket 携带并重新校验，身份稳定。可与 kTLS 同时开启（认证在握手期完成，record 层随后才移交内核）。
 
 rider 与 standalone 形态自动继承：`json` rider（DoH/DoH3/HTTP-TLCP 挂载）与独立 `json` 监听、ODoH 三个家族站点（含 standalone）都从同一武装后的 TLS 配置派生，无需单独配置；JSON API 的客户端证书身份在全部四种形态生效（TLCP 家族经 stashed-conn 读取）。出站 `json` / `json3` / `json-tlcp` / `odoh` 上游沿对应协议栈携带同一 `client_cert`。
 

@@ -94,3 +94,23 @@ benchclient.exe -proto udp -addr 127.0.0.1:5313 \
 - **ExecuteTLCP/ExecuteTLS double-dial**: a failed pooled attempt is retried
   on a fresh connection — interop test servers must accept in a loop, not
   once (see the TransportDial test note in the mTLS tests).
+
+## ZJDNS ↔ ZJDNS (same-software both ends)
+
+The same two credentials also drive an all-ZJDNS chain — the client shape
+(`upstreams[].client_cert`) against the armed shape
+(`certificate.tls.client_ca_file`), no third-party tool involved:
+
+```bash
+cd z2z
+go run ../../../cmd/zjdns --check --config server-armed.json
+go run ../../../cmd/zjdns --check --config server-client.json
+go run ../../../cmd/zjdns --config server-armed.json &   # armed DoT :15412, zone z2z.mtlstest.net, UDP :15411
+go run ../../../cmd/zjdns --config server-client.json &  # udp :15421 → DoT+mTLS upstream :15412
+dig @127.0.0.1 -p 15421 z2z.mtlstest.net A +short        # 192.0.2.61
+```
+
+Negative control: drop `client_cert` from `server-client.json` and the same
+dig returns nothing (the armed listener aborts the handshake with
+`certificate_required`; the upstream exchange fails).  Live-verified in the
+2026-12-30 audit round together with the routedns directions above.

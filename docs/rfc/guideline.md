@@ -511,7 +511,7 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ---
 
-## RFC 5077 — TLS Session Resumption (Session Tickets)  `[RFC 5077: Proposed Standard]`  ✅
+## RFC 5077 — TLS Session Resumption (Session Tickets)  `[RFC 5077: Proposed Standard, 已被 RFC 9846 废弃]`  ✅
 
 **通过 Session Ticket 恢复 TLS 会话，避免完整握手（减少 1 RTT）。**
 
@@ -1316,7 +1316,27 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 
 ---
 
-## RFC 8446 — TLS 1.3  `[RFC 8446: Proposed Standard]`  ✅
+## RFC 9846 — TLS 1.3 (revised)  `[RFC 9846: Proposed Standard]`  ✅
+
+**TLS 1.3 的 bis 修订版（2026-07），废弃 RFC 8446、RFC 5246（TLS 1.2）、RFC 5077/6961/7627/8422，updates RFC 5705/6066。版本号保持 0x0304、向后兼容——现有实现无需改动即可互操作。**
+
+### 关键要点
+
+- client authentication：修正 CertificateRequest.extensions 下界为 0 字节（原文法错误）；客户端认证语义与 RFC 8446 §4.3.2/§4.4.2 一致
+- 0-RTT（§2/E.5）：语义不变——无前向保密、无跨连接防重放保证；HelloRetryRequest 之后禁止 early data
+- 会话票据（RFC 5077 的 session ID 机制）被彻底废弃，统一为单一 PSK 交换；不支持 resumption 的客户端必须忽略 NewSessionTicket
+- 禁止连接间复用 KeyShare；TLS 1.0/1.1 协商禁止（RFC 8996）；密钥用量上限前 key update 升级为 MUST
+- 密钥交换语言泛化以支持 KEM（post-quantum）
+
+### 我们的实现
+
+- 版本号与握手形状不变（0x0304）——eTLS/stdlib QUIC 栈的 TLS 1.3 实现天然兼容，无代码改动
+- 入站 mTLS 的 CertificateRequest/Certificate 语义由 RFC 8446 条目继承（§4.3.2/§4.4.2 在 bis 中仅修 extensions 下界），`certificate.tls.client_ca_file` → RequireAndVerifyClientCert 继续有效 ✓
+- 0-RTT 与客户端认证的互斥（bis §E.5 语义未变，重放无解）落在 RFC 9001 条目的实现小节 ✓
+
+---
+
+## RFC 8446 — TLS 1.3  `[RFC 8446: Proposed Standard, 已被 RFC 9846 废弃]`  ✅
 
 **TLS 协议的当前版本，废弃不安全的旧算法，强制前向安全性。**
 
@@ -2494,5 +2514,6 @@ Verify: 按 issuer+serial 在证书集合找 signer
 
 - DoQ/DoH3 入站 mTLS：`baseQUICConfig.ClientAuth = RequireAndVerifyClientCert`（握手期，无 post-handshake） ✓
 - 身份提取自 `ConnectionState().TLS.PeerCertificates`（quic-go 透传 stdlib 握手状态） ✓
+- 入站 mTLS × 0-RTT：客户端认证 armed 时（`certificate.tls.client_ca_file`）入站 DoQ/DoH3 拒绝 0-RTT（`quic.Config.Allow0RTT = false`，`Server.inboundQUICConfig`/`inboundH3QUICConfig`），并在 `handleDOQConnection` / DoH3 accept 路径等待 `conn.HandshakeComplete()` 才处理流——0-RTT 应用数据随 ClientHello 先于证书 flight（§4.6），重放密文无法与原主区分（RFC 8446 §8/§8.1），拒绝是唯一 fail-closed 策略；等待有 DefaultTLSHandshakeTimeout 上界，防重放洪水占满准入槽 ✓
 
 ---
