@@ -239,7 +239,7 @@ func TestFetchState_DirectCertQueryPadded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HexDecodeKey: %v", err)
 	}
-	state, err := c.fetchState(ctx, srv.addr(), dnsutil.Fqdn(rc.ProviderName), publicKey, server, false, nil)
+	state, err := c.fetchState(ctx, srv.addr(), dnsutil.Fqdn(rc.ProviderName), publicKey, server, false, nil, false, true)
 	if err != nil {
 		t.Fatalf("fetchState: %v", err)
 	}
@@ -522,7 +522,7 @@ func TestFetchStateCertQuestionMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HexDecodeKey: %v", err)
 	}
-	_, err = c.fetchState(ctx, srv.addr(), dnsutil.Fqdn(rc.ProviderName), publicKey, server, false, nil)
+	_, err = c.fetchState(ctx, srv.addr(), dnsutil.Fqdn(rc.ProviderName), publicKey, server, false, nil, false, true)
 	if err == nil || !strings.Contains(err.Error(), "question mismatch") {
 		t.Fatalf("a cert answer for a foreign question was accepted: %v", err)
 	}
@@ -552,7 +552,7 @@ func TestBuildStatePublishesEphemeralKeys(t *testing.T) {
 	if !st.ephemeralKeys {
 		t.Fatal("the returned state lost ephemeral_keys=true — a query in the publish window reads the zero value (false) and falls back to the long-term key")
 	}
-	cached, ok, err := c.cachedState(addr+"|"+provider, []byte{})
+	cached, ok, err := c.cachedState(dnscryptStateCacheKey(addr, provider, false, true), []byte{})
 	if err != nil || !ok || cached != st {
 		t.Fatalf("cachedState = (%v, %v, %v), want the published state", cached, ok, err)
 	}
@@ -681,5 +681,54 @@ func TestResolveStampFailsFastOnShape(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "address is empty") {
 		t.Fatalf("address shape should fail before key decoding, got: %v", err)
+	}
+}
+
+// TestStateCacheKeyDistinguishesPQPosture pins the posture dimension of the
+// certificate-State cache key (draft-denis-dprive-dnscrypt §11.9): two
+// upstreams sharing address and provider name but differing in pq_dnscrypt
+// must not share a cached State — the strict-PQ upstream would silently
+// receive the classical-certificate entry.
+func TestStateCacheKeyDistinguishesPQPosture(t *testing.T) {
+	rc := testResolverConfig(t)
+	now := uint32(time.Now().Unix()) //nolint:gosec // G115: Unix fits uint32 until 2106; cert windows are unsigned by protocol
+	classical, err := rc.NewCert(now-60, now+3600)
+	if err != nil {
+		t.Fatalf("NewCert: %v", err)
+	}
+	answer := []dns.RR{
+		&dns.TXT{Hdr: dns.Header{Name: rc.ProviderName + ".", Class: dns.ClassINET}, Txt: certTXTChunks(t, classical)},
+	}
+	tr := startFramedTCPTracker(t, answer)
+
+	c := New(nil)
+	base := &config.UpstreamServer{
+		Address:    tr.addr(),
+		ServerName: rc.ProviderName,
+		PublicKey:  rc.PublicKey,
+	}
+	strict := *base
+	strictTrue := true
+	strict.PQDNSCrypt = &strictTrue
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	publicKey, err := dnscryptcrypto.HexDecodeKey(rc.PublicKey)
+	if err != nil {
+		t.Fatalf("HexDecodeKey: %v", err)
+	}
+	// Prime: the classical-posture upstream fetches and caches its State.
+	addr := tr.addr()
+	provider := dnsutil.Fqdn(rc.ProviderName)
+	if _, err := c.state(ctx, addr, provider, publicKey, base, true, nil); err != nil {
+		t.Fatalf("classical posture fetch: %v", err)
+	}
+	// The strict-PQ upstream on the SAME address must not receive the
+	// classical entry: its posture is part of the key, so it refetches —
+	// and the stub publishes no PQ certificate, so the strict fetch fails
+	// closed (§11.9: never fall back).
+	if _, err := c.state(ctx, addr, provider, publicKey, &strict, true, nil); err == nil {
+		t.Fatal("the strict-PQ upstream served the cached classical State — the posture is not part of the cache identity (draft-denis-dprive-dnscrypt §11.9)")
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -219,6 +220,14 @@ func (c *Client) resolveStamp(server *config.UpstreamServer) (addr, providerName
 // and ok=false is reported so the fetch re-verifies certificates against
 // the NEW pin (CWE-298).  err is non-nil only when the client is shutting
 // down.
+// dnscryptStateCacheKey builds the certificate-State cache key: the address
+// and provider name plus the certificate posture — two upstreams sharing
+// the address must not share a State whose es-version selection or forward
+// secrecy belongs to the other's posture.
+func dnscryptStateCacheKey(addr, providerName string, preferPQ, ephemeralKeys bool) string {
+	return addr + "|" + providerName + "|pq=" + strconv.FormatBool(preferPQ) + "|ek=" + strconv.FormatBool(ephemeralKeys)
+}
+
 func (c *Client) cachedState(cacheKey string, publicKey []byte) (state *State, ok bool, err error) {
 	c.cacheMu.Lock()
 	defer c.cacheMu.Unlock()
@@ -254,7 +263,22 @@ func (c *Client) state(
 	route *anonRoute,
 ) (*State, error) {
 	providerName = dnsutil.Fqdn(providerName)
-	cacheKey := addr + "|" + providerName
+
+	// The certificate posture is part of the entry's identity (draft-denis-
+	// dprive-dnscrypt §11.9 / forward secrecy): two upstreams sharing the
+	// address and provider name but differing in pq_dnscrypt or
+	// ephemeral_keys must not share a cached State — the strict-PQ upstream
+	// would silently receive the classical-certificate entry, and the
+	// ephemeral-keys setting would ride whichever entry came first.
+	preferPQ := false
+	if server.PQDNSCrypt != nil {
+		preferPQ = *server.PQDNSCrypt
+	}
+	ephemeralKeys := true
+	if server.EphemeralKeys != nil {
+		ephemeralKeys = *server.EphemeralKeys
+	}
+	cacheKey := dnscryptStateCacheKey(addr, providerName, preferPQ, ephemeralKeys)
 
 	state, ok, err := c.cachedState(cacheKey, publicKey)
 	if err != nil {
@@ -293,7 +317,7 @@ func (c *Client) state(
 		// follower (each waits on conn.Read forever).
 		fetchCtx, fetchCancel := context.WithTimeout(workCtx, certFetchTimeout)
 		defer fetchCancel()
-		return c.fetchState(fetchCtx, addr, providerName, publicKey, server, preferTCP, route)
+		return c.fetchState(fetchCtx, addr, providerName, publicKey, server, preferTCP, route, preferPQ, ephemeralKeys)
 	})
 	if err != nil {
 		return nil, err
@@ -311,6 +335,7 @@ func (c *Client) fetchState(
 	server *config.UpstreamServer,
 	preferTCP bool,
 	route *anonRoute,
+	preferPQ, ephemeralKeys bool,
 ) (*State, error) {
 	certQuery := &dns.Msg{}
 	certQuery.RecursionDesired = true
@@ -359,25 +384,11 @@ func (c *Client) fetchState(
 		return nil, fmt.Errorf("parsing dnscrypt cert: %w", err)
 	}
 
-	// "pq_dnscrypt" records provisioned PQ knowledge (draft-denis-dprive-
-	// dnscrypt §11.9): true is strict — a certificate response without a
-	// usable PQ certificate fails the fetch, never falling back to a
-	// classical <es-version>; the normal cert-fetch retry handles recovery.
-	// Default false: a client without provisioning MAY fall back.
-	preferPQ := false
-	if server.PQDNSCrypt != nil {
-		preferPQ = *server.PQDNSCrypt
-	}
-
-	// Per-query X25519 ephemeral keys for forward secrecy (default true).
-	// Set "ephemeral_keys": false to reuse the same key pair across queries.
-	ephemeralKeys := true
-	if server.EphemeralKeys != nil {
-		ephemeralKeys = *server.EphemeralKeys
-	}
-	// buildState sets it BEFORE the cache publish — the old post-return
-	// write raced cache-hit readers and left a window where a query saw
-	// the zero value (false) and fell back to the long-term key.
+	// The posture flags were read at the cache-key construction (the
+	// entry's identity) — buildState re-derives the es-version selection
+	// from them.  buildState sets it BEFORE the cache publish — the old
+	// post-return write raced cache-hit readers and left a window where a
+	// query saw the zero value (false) and fell back to the long-term key.
 	state, err := c.buildState(addr, providerName, publicKey, cert, preferPQ, ephemeralKeys)
 	if err != nil {
 		return nil, err
@@ -472,7 +483,7 @@ func (c *Client) buildState(
 		state.pqCertContext = cert.pq.PqCertContext
 	}
 
-	cacheKey := addr + "|" + providerName
+	cacheKey := dnscryptStateCacheKey(addr, providerName, preferPQ, ephemeralKeys)
 	c.cacheMu.Lock()
 	if c.cache == nil {
 		c.cacheMu.Unlock()
@@ -489,14 +500,22 @@ func (c *Client) buildState(
 // certificate, making the cached shared key and client magic invalid.
 func (c *Client) deleteState(addr, providerName string) {
 	providerName = dnsutil.Fqdn(providerName)
-	cacheKey := addr + "|" + providerName
+	var invalidated string
 	c.cacheMu.Lock()
 	if c.cache != nil {
-		c.cache.Delete(cacheKey)
+		// Every posture variant of this address must go — the caller
+		// invalidates on a query failure (a rotated certificate), and the
+		// next query may build its key under any posture combination.
+		for _, pq := range []bool{false, true} {
+			for _, ek := range []bool{false, true} {
+				c.cache.Delete(dnscryptStateCacheKey(addr, providerName, pq, ek))
+			}
+		}
+		invalidated = dnscryptStateCacheKey(addr, providerName, false, true)
 	}
 	c.cacheMu.Unlock()
 	if log.IsDebug() {
-		log.Debugf("UPSTREAM: DNSCrypt cert cache invalidated for %s", cacheKey)
+		log.Debugf("UPSTREAM: DNSCrypt cert cache invalidated for %s", invalidated)
 	}
 }
 
