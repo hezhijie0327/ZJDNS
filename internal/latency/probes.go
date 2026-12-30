@@ -358,9 +358,20 @@ func probeHTTP(ctx context.Context, ip net.IP, port int, useTLS, useHTTP3 bool, 
 	// carries the probe IP (bracketed for IPv6), and a bare IPv6 literal
 	// Host header would be invalid.
 
-	client, err := httpPool.get(port, useTLS, useHTTP3)
-	if err != nil {
-		return err
+	var client *http.Client
+	if useHTTP3 {
+		// A throwaway transport per probe: a pooled http3.Transport would
+		// reuse its QUIC connection from the second probe on, timing warm
+		// connections against the TLS probes' cold handshakes.
+		var closeH3 func()
+		client, closeH3 = newHTTP3ProbeClient()
+		defer closeH3()
+	} else {
+		var err error
+		client, err = httpPool.get(port, useTLS)
+		if err != nil {
+			return err
+		}
 	}
 	resp, err := client.Do(req)
 	if err != nil {

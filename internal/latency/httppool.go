@@ -10,19 +10,22 @@ import (
 	"github.com/quic-go/quic-go/http3"
 )
 
-// httpClientPool caches HTTP clients keyed by (port, TLS, HTTP3) so a probe
-// reuses the transport setup instead of building one per request.  Keep-
-// alives stay off on purpose: the latency probe must time a fresh TCP and
-// TLS handshake — that handshake is part of the latency being measured.
+// httpClientPool caches HTTP clients keyed by (port, TLS) so a probe reuses
+// the transport setup instead of building one per request.  Keep-alives stay
+// off on purpose: the latency probe must time a fresh TCP and TLS handshake —
+// that handshake is part of the latency being measured.  HTTP/3 cannot join
+// the pool: an http3.Transport keeps its QUIC connections alive and has no
+// DisableKeepAlives, so caching one turns every probe after the first into a
+// warm-connection timing while the TLS probes time cold handshakes — the
+// HTTP/3 probe builds a throwaway transport per call (newHTTP3ProbeClient).
 type httpClientPool struct {
 	mu      sync.Mutex
 	clients map[httpPoolKey]*http.Client
 }
 
 type httpPoolKey struct {
-	port  int
-	tls   bool
-	http3 bool
+	port int
+	tls  bool
 }
 
 func newHTTPClientPool() *httpClientPool {
@@ -34,8 +37,8 @@ func newHTTPClientPool() *httpClientPool {
 // get returns the cached client for the key, creating it on first use.
 // It returns an error once the pool has been closed (nil map) — callers
 // must treat a nil client as a failure, not as "no client".
-func (p *httpClientPool) get(port int, useTLS, useHTTP3 bool) (*http.Client, error) {
-	key := httpPoolKey{port: port, tls: useTLS, http3: useHTTP3}
+func (p *httpClientPool) get(port int, useTLS bool) (*http.Client, error) {
+	key := httpPoolKey{port: port, tls: useTLS}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -51,35 +54,39 @@ func (p *httpClientPool) get(port int, useTLS, useHTTP3 bool) (*http.Client, err
 	// host would measure the wrong endpoint and leak the probe.
 	checkRedirect := func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 
-	var client *http.Client
-	if useHTTP3 {
-		tlsConfig := &tls.Config{
-			InsecureSkipVerify: true, //nolint:gosec // G402: latency probe pool — not security-critical
-			NextProtos:         config.NextProtoDOH3,
-		}
-		client = &http.Client{
-			Timeout:       config.DefaultLatencyProbeTimeout,
-			Transport:     &http3.Transport{TLSClientConfig: tlsConfig},
-			CheckRedirect: checkRedirect,
-		}
-	} else {
-		tlsConfig := &tls.Config{InsecureSkipVerify: true} //nolint:gosec // G402: latency probe pool — not security-critical
-		transport := &http.Transport{
-			Proxy:             nil,
-			DisableKeepAlives: true,
-			ForceAttemptHTTP2: false,
-			TLSClientConfig:   tlsConfig,
-			DialContext:       (&net.Dialer{}).DialContext,
-		}
-		client = &http.Client{
-			Timeout:       config.DefaultLatencyProbeTimeout,
-			Transport:     transport,
-			CheckRedirect: checkRedirect,
-		}
+	tlsConfig := &tls.Config{InsecureSkipVerify: true} //nolint:gosec // G402: latency probe pool — not security-critical
+	transport := &http.Transport{
+		Proxy:             nil,
+		DisableKeepAlives: true,
+		ForceAttemptHTTP2: false,
+		TLSClientConfig:   tlsConfig,
+		DialContext:       (&net.Dialer{}).DialContext,
+	}
+	client := &http.Client{
+		Timeout:       config.DefaultLatencyProbeTimeout,
+		Transport:     transport,
+		CheckRedirect: checkRedirect,
 	}
 
 	p.clients[key] = client
 	return client, nil
+}
+
+// newHTTP3ProbeClient returns a throwaway client for one HTTP/3 probe.  The
+// caller MUST run the returned closer (deferred) — a skipped close leaks the
+// QUIC connection and its file descriptors.
+func newHTTP3ProbeClient() (client *http.Client, closer func()) {
+	tlsConfig := &tls.Config{
+		InsecureSkipVerify: true, //nolint:gosec // G402: latency probe pool — not security-critical
+		NextProtos:         config.NextProtoDOH3,
+	}
+	tr := &http3.Transport{TLSClientConfig: tlsConfig}
+	client = &http.Client{
+		Timeout:       config.DefaultLatencyProbeTimeout,
+		Transport:     tr,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	return client, func() { _ = tr.Close() }
 }
 
 // Close closes all pooled HTTP clients, releasing underlying QUIC connections
@@ -90,12 +97,5 @@ func (p *httpClientPool) Close() {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for key, client := range p.clients {
-		if key.http3 {
-			if t, ok := client.Transport.(*http3.Transport); ok {
-				_ = t.Close() // _ = error: best-effort close during pool shutdown
-			}
-		}
-	}
 	p.clients = nil
 }
