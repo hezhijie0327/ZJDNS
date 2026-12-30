@@ -195,7 +195,7 @@ func validateListeners(cfg *ServerConfig) error {
 				// The anonymized rider adds the relay role; "target" is the
 				// riderless listener itself, so it is not a mount mode here.
 				switch rider.Mode {
-				case "", "relay", "dual":
+				case "", ODoHModeRelay, ODoHModeDual:
 				default:
 					return fmt.Errorf("%s: mode must be \"relay\" or \"dual\", got %q", field, rider.Mode)
 				}

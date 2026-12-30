@@ -191,19 +191,11 @@ func (e *Entry) rebuildResponseWire() {
 	offsets := make([]uint16, 0, 8)
 	pos = questionEnd
 	for pos+10 <= len(bare) {
-		// Skip owner name.
-		off := pos
-		for off < len(bare) {
-			l := bare[off]
-			if l == 0 {
-				off++
-				break
-			}
-			if l&0xC0 == 0xC0 {
-				off += 2
-				break
-			}
-			off += int(l) + 1
+		// Skip owner name (the shared wire-name walker handles label forms
+		// and compression pointers with bounds checks).
+		off, ok := zdnsutil.SkipWireName(bare, pos)
+		if !ok {
+			break
 		}
 		if off+10 > len(bare) {
 			break

@@ -189,7 +189,10 @@ func ServeStream(conn net.Conn, parent context.Context, handler edns.DNSHandler,
 			}
 		}
 		msgLength := binary.BigEndian.Uint16(lengthBuf[:])
-		if msgLength == 0 || msgLength > dns.MaxMsgSize {
+		// The frame length is a uint16 and dns.MaxMsgSize == MaxUint16, so
+		// no upper-bound check is expressible — zero is the only impossible
+		// value on the wire.
+		if msgLength == 0 {
 			return
 		}
 

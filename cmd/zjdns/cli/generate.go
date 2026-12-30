@@ -89,7 +89,7 @@ func generateExampleConfig() (string, error) {
 		config.ListenerConfig{
 			Proto: config.ProtoDNSCrypt, Port: config.DefaultDNSCryptPort,
 			Riders: []config.RiderMount{{
-				Name: config.RiderAnonymized, Mode: "dual",
+				Name: config.RiderAnonymized, Mode: config.ODoHModeDual,
 				// Relay other clients' DNSCrypt queries without reading them
 				// (draft-denis-dprive-dnscrypt §10.3): targets must be public
 				// unicast, and only the ports below are reachable.  Mode

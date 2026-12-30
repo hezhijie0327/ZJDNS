@@ -145,11 +145,10 @@ func (n *Namespace) Delete(key string) {
 // (other namespaces share it) — records become
 // tombstones that the next Compact reclaims.  A record Put concurrently with
 // Clear may survive (the snapshot it raced against predates the Put).
-func (n *Namespace) Clear() error {
+func (n *Namespace) Clear() {
 	for _, e := range n.Entries() {
 		n.Delete(e.Key)
 	}
-	return nil
 }
 
 // Indexed reports whether the namespace holds a record for key with exactly

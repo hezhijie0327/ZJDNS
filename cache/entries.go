@@ -322,6 +322,10 @@ func (s *Cache) buildEntry(ce *cacheEntry, ts int64, entryTTL int, validated boo
 				fast.ResponseWire = fastWire
 				fast.TTLOffsets = clonePooledOffsets(blob.offsets)
 				fast.HasDNSSEC = entryHasDNSSEC
+				// The generic path's shell is superseded — recycle it (its
+				// wire and offsets were released above), or entryPool drains
+				// by one shell per fast-path hit.
+				ReleaseEntry(entry)
 				return fast, true, ttl.IsExpired(ts, entryTTL)
 			}
 		}

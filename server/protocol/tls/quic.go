@@ -302,12 +302,10 @@ func (s *Server) handleDOQStream(stream *quic.Stream, conn *quic.Conn, clientIP 
 	}
 
 	msgLen := binary.BigEndian.Uint16(buf[:zdnsutil.DNSFramePrefixLen])
-	switch {
-	case msgLen == 0:
+	// The frame length is a uint16 and dns.MaxMsgSize == MaxUint16, so no
+	// "too large" case is expressible — zero is the only impossible value.
+	if msgLen == 0 {
 		_ = conn.CloseWithError(doq.QUICCodeProtocolError, "zero-length DNS message")
-		return
-	case msgLen > dns.MaxMsgSize:
-		_ = conn.CloseWithError(doq.QUICCodeProtocolError, "message too large")
 		return
 	}
 

@@ -47,7 +47,7 @@ type dtlcpListener struct {
 	// semantics: a blocking errgroup.Go would freeze datagram dispatch for
 	// a full handshake-timeout window per spoofed-source flood wave.
 	admitSem chan struct{}
-	closed   atomic.Bool
+	closed   bool
 }
 
 // dtlcpAdmitDrops counts datagrams dropped at the dedicated-port DTLCP
@@ -347,11 +347,11 @@ func (s *Server) sendDTLCPResponse(conn net.Conn, response *dns.Msg, framed bool
 // connection goroutines) and the shared socket.
 func (l *dtlcpListener) Close() error {
 	l.mu.Lock()
-	if l.closed.Load() {
+	if l.closed {
 		l.mu.Unlock()
 		return nil
 	}
-	l.closed.Store(true)
+	l.closed = true
 	conns := make([]*shared.DemuxPacketConn, 0, len(l.conns))
 	for _, dc := range l.conns {
 		conns = append(conns, dc)

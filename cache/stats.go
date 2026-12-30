@@ -56,9 +56,7 @@ func (s *Cache) FlushDB(target string) (int64, error) {
 				s.spillW.Drain(drainCtx)
 				cancel()
 			}
-			if err := s.spill.Clear(); err != nil {
-				log.Warnf("CACHE: spill clear failed: %v", err)
-			}
+			s.spill.Clear()
 			s.entries.SetOnEvict(s.entriesEvictFunc())
 		}
 		return dropped, nil
@@ -79,9 +77,7 @@ func (s *Cache) FlushDB(target string) (int64, error) {
 				s.spillLatW.Drain(drainCtx)
 				cancel()
 			}
-			if err := s.spillLat.Clear(); err != nil {
-				log.Warnf("CACHE: latency spill clear failed: %v", err)
-			}
+			s.spillLat.Clear()
 			s.latencies.SetOnEvict(s.latencyEvictFunc())
 		}
 		return dropped, nil

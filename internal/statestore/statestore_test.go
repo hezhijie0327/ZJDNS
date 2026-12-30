@@ -293,9 +293,7 @@ func TestNamespaceClear(t *testing.T) {
 	if err := nsB.Put("10.0.0.1", 1, 0, false, []byte("wireB")); err != nil {
 		t.Fatal(err)
 	}
-	if err := nsA.Clear(); err != nil {
-		t.Fatal(err)
-	}
+	nsA.Clear()
 	if got := len(nsA.Entries()); got != 0 {
 		t.Fatalf("cache namespace after clear = %d records, want 0", got)
 	}
