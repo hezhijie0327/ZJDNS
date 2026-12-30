@@ -218,8 +218,11 @@ func (c *Client) transportFor(server *config.UpstreamServer) func(*Endpoint) Hop
 }
 
 // executeODoH is the transport-independent ODoH exchange.  mkTransport
-// builds the endpoint's HTTP hops at endpoint-construction time (once per
-// upstream; the cached endpoint ignores it).
+// builds the endpoint's HTTP hops at endpoint-construction time, and once
+// more under hopMu when a cached endpoint's family differs (the swap) —
+// the builders assemble closures only, never dial, so holding hopMu across
+// one is safe; a builder that ever dialed would serialize that upstream's
+// queries.
 func (c *Client) executeODoH(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer, mkTransport func(*Endpoint) Hop, kind string) (*dns.Msg, error) {
 	if msg == nil {
 		return nil, errors.New("nil query message")
