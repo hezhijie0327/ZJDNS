@@ -96,11 +96,12 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 	}
 	resultChan := make(chan QueryResult, chanCap)
 	var nxdomainResult atomic.Pointer[QueryResult]
-	// nxdomainVotes counts primary NXDOMAIN responses (including one server's
-	// optionless-retry repeat — an upstream that answers NXDOMAIN twice is
-	// its own corroboration, mirroring spoofguard's identical-repeat
-	// confirm).  Reaching DefaultNXDOMAINCorroborationVotes serves the
-	// collected NXDOMAIN without burning the rest of the deferral window.
+	// nxdomainVotes counts primary NXDOMAIN responses — at most one vote per
+	// server (each worker processes its queryResult exactly once; the
+	// MQTYPE and ECS retries replace the result before processing and can
+	// never produce a second NXDOMAIN), so DefaultNXDOMAINCorroborationVotes
+	// needs distinct upstreams.  Reaching the threshold serves the collected
+	// NXDOMAIN without burning the rest of the deferral window.
 	var nxdomainVotes atomic.Int32
 	// nxdomainCh wakes the wait loop on every NXDOMAIN vote — the first arms
 	// the deferral window, a corroborating one serves immediately.
@@ -306,7 +307,7 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 				msg.CompactAnswers = base.CompactAnswers
 				msg.UDPSize = base.UDPSize
 				msg.Pseudo = append(msg.Pseudo, base.Pseudo...)
-				edns.AttachAlgoSignal(msg, algorithmSignal(server.EnforcesDNSSEC(), question.Algo))
+				edns.AttachAlgoSignal(msg, algorithmSignal(r.forwardDNSSECEnabled(), question.Algo))
 				// RFC 10029: attach the configured list minus the primary
 				// QTYPE.  Client MQTYPE-Query options are never forwarded —
 				// the server-side MQTYPE middleware merges locally.

@@ -87,7 +87,10 @@ func (r *Recursive) queryNameserversConcurrent(ctx context.Context, nameservers 
 	baseMsg.UDPSize = pool.RecursiveUDPBufferSize
 	// RFC 6840 §5.9: recursive resolution validates independently.
 	baseMsg.CheckingDisabled = true
-	edns.AttachAlgoSignal(baseMsg, algorithmSignal(r.dnssecEnforce, question.Algo))
+	// The walk validates unconditionally (isValidWithDNSSEC runs on every
+	// level) — the §4.2.1 union key is "validation runs here", always true
+	// for the walk.
+	edns.AttachAlgoSignal(baseMsg, algorithmSignal(true, question.Algo))
 	// RFC 10029: bundle the configured types (minus the primary QTYPE).
 	attachMQType(baseMsg, r.mqtype, question.Qtype)
 	// Per-server UpstreamServer structs share one backing array per launch

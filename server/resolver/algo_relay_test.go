@@ -3,6 +3,7 @@ package resolver
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"testing"
 	"time"
 	"zjdns/cache"
@@ -35,15 +36,26 @@ func algoProbe(msg *dns.Msg, sig *edns.AlgoSignal) (dau, dhu, n3u bool) {
 }
 
 // newAlgoRelayResolver builds a full resolver via New (the RFC 6975 §4.2.2
-// buildMsg wrapper lives there) with the scripted fake client.
-func newAlgoRelayResolver(t *testing.T, dnssecEnforce bool, client UpstreamClient) *Resolver {
+// buildMsg wrapper lives there) with the scripted fake client.  validating
+// wires the trust anchors — the RFC 6975 predicate is whether local
+// validation RUNS (anchors loaded), not the per-upstream enforce flag.
+func newAlgoRelayResolver(t *testing.T, validating bool, client UpstreamClient) *Resolver {
 	t.Helper()
 	ednsHandler, err := edns.NewHandler(config.ECSConfig{})
 	if err != nil {
 		t.Fatalf("edns handler: %v", err)
 	}
+	var crypto *dnssec.CryptoValidator
+	if validating {
+		store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+		t.Cleanup(func() { _ = store.Close() })
+		crypto = dnssec.NewCryptoValidator(store)
+		rootKSK, _ := genTestKey(".", dns.FlagSEP|dns.FlagZONE)
+		crypto.SetRootKeys([]*dns.DNSKEY{rootKSK})
+	}
 	r, err := New(&Config{
 		QueryClient: client,
+		Crypto:      crypto,
 		EDNS:        ednsHandler,
 		BuildMsg: func(q Question, ecs *edns.ECSOption, rd, secure bool) *dns.Msg {
 			return dnsutil.SetQuestion(new(dns.Msg), dnsutil.Fqdn(q.Name), q.Qtype)
@@ -54,7 +66,8 @@ func newAlgoRelayResolver(t *testing.T, dnssecEnforce bool, client UpstreamClien
 		t.Fatalf("resolver: %v", err)
 	}
 	t.Cleanup(func() { _ = r.cache.Close() })
-	r.ConfigureServers([]config.UpstreamServer{{Address: "10.0.0.1:53", Protocol: config.ProtoUDP, DNSSECEnforce: &dnssecEnforce}})
+	enforce := validating
+	r.ConfigureServers([]config.UpstreamServer{{Address: "10.0.0.1:53", Protocol: config.ProtoUDP, DNSSECEnforce: &enforce}})
 	return r
 }
 
@@ -79,26 +92,41 @@ func TestAlgoSignalOutbound(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name    string
-		enforce bool
-		want    *edns.AlgoSignal
+		name       string
+		validating bool
+		enforce    bool // per-upstream refusal flag — must NOT change the union key
+		want       *edns.AlgoSignal
+		wantRcode  bool // the enforce row SERVFAILs the unproven NXDOMAIN (RFC 4035 §5.5) — only the signal is under test there
 	}{
-		{"non-validating relays verbatim (§4.2.2 MUST)", false, sig},
-		{"validating unions with its own lists (§4.2.1 MUST)", true, union},
+		{"no anchors relays verbatim (§4.2.2 MUST), enforce irrelevant", false, true, sig, true},
+		{"anchors loaded unions with its own lists (§4.2.1 MUST), enforce irrelevant", true, false, union, true},
+		{"anchors + enforce still unions — enforce is not the §4.2.1 key", true, true, union, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var relayed bool
 			client := &fakeNSClient{handlers: map[string]nsScriptHandler{
 				"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
-					dau, dhu, n3u := algoProbe(msg, tc.want)
-					relayed = dau && dhu && n3u
+					// Only the main question counts: with anchors loaded the
+					// validation sub-queries (DS/DNSKEY) also arrive here and
+					// carry no signal by design — they must not overwrite the
+					// main query's verdict.
+					if len(msg.Question) > 0 && dnsutil.Canonical(msg.Question[0].Header().Name) == "relay.example.com." && dns.RRToType(msg.Question[0]) == dns.TypeA {
+						dau, dhu, n3u := algoProbe(msg, tc.want)
+						relayed = dau && dhu && n3u
+					}
 					return nsReply(msg, dns.RcodeNameError)
 				},
 			}}
-			r := newAlgoRelayResolver(t, tc.enforce, client)
+			r := newAlgoRelayResolver(t, tc.validating, client)
+			// Override the per-upstream flag after ConfigureServers to pin
+			// that the enforce bit does not flip the union decision.
+			for _, s := range r.upstream.list() {
+				v := tc.enforce
+				s.DNSSECEnforce = &v
+			}
 
 			qr := r.Query(t.Context(), question, nil)
-			if qr.Rcode != dns.RcodeNameError {
+			if tc.wantRcode && qr.Rcode != dns.RcodeNameError {
 				t.Fatalf("rcode = %d, want the scripted NXDOMAIN", qr.Rcode)
 			}
 			if !relayed {
@@ -119,25 +147,20 @@ func TestAlgoSignalOutboundRecursive(t *testing.T) {
 	}
 	question := Question{Name: "relay.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET, Algo: sig}
 
-	for _, tc := range []struct {
-		name    string
-		enforce bool
-		want    *edns.AlgoSignal
-	}{
-		{"non-validating relays verbatim (§4.2.2 MUST)", false, sig},
-		{"validating unions with its own lists (§4.2.1 MUST)", true, union},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	// The walk validates unconditionally (isValidWithDNSSEC on every level),
+	// so the §4.2.1 union applies regardless of the enforce flag.
+	for _, enforce := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enforce=%v unions (§4.2.1 MUST — the walk always validates)", enforce), func(t *testing.T) {
 			var carried bool
 			client := &fakeNSClient{handlers: map[string]nsScriptHandler{
 				"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
-					dau, dhu, n3u := algoProbe(msg, tc.want)
+					dau, dhu, n3u := algoProbe(msg, union)
 					carried = dau && dhu && n3u
 					return nsReply(msg, dns.RcodeNameError)
 				},
 			}}
 			r := newTestRecursiveNS(client)
-			r.dnssecEnforce = tc.enforce
+			r.dnssecEnforce = enforce
 
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -145,7 +168,7 @@ func TestAlgoSignalOutboundRecursive(t *testing.T) {
 				t.Fatalf("query: %v", err)
 			}
 			if !carried {
-				t.Fatalf("outbound query does not carry the expected algorithm lists %v", tc.want)
+				t.Fatalf("outbound query does not carry the expected algorithm lists %v", union)
 			}
 		})
 	}
