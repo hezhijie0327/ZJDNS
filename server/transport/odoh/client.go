@@ -278,7 +278,11 @@ func (c *Client) executeODoH(ctx context.Context, msg *dns.Msg, server *config.U
 // original and the final failure travel in the returned error (errors.Join)
 // — the retry's error describes the retry's failure, not the query.
 func (c *Client) odohExchange(ctx context.Context, ep *Endpoint, targetCfg *odoh.PreparedConfig, wire []byte) (*dns.Msg, error) {
+	// Copy under hopMu: endpointFor may rebuild ep.hop for another family
+	// concurrently, and an unsynchronized read races that write.
+	ep.hopMu.Lock()
 	hop := ep.hop
+	ep.hopMu.Unlock()
 	client := hop.NewClient(ep.postURL.Host, ep.postName)
 	exchangeErr := error(nil)
 	for attempt := 0; ; attempt++ {
@@ -388,7 +392,11 @@ func (c *Client) fetchODoHConfig(ctx context.Context, ep *Endpoint, server *conf
 	req.Header.Set("Accept", config.MimeTypeODoHConfigs)
 	req.Header.Set("User-Agent", "")
 
+	// Copy under hopMu: the swap in endpointFor may rebuild ep.hop
+	// concurrently.
+	ep.hopMu.Lock()
 	client := ep.hop.NewClient(ep.url.Host, ep.name)
+	ep.hopMu.Unlock()
 	httpResp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", cfgURL.String(), err)

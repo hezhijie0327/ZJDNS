@@ -98,9 +98,13 @@ func (c *Client) doH3WithRetry(ctx context.Context, server *config.UpstreamServe
 	if err == nil {
 		return resp, nil
 	}
+	// lastAttemptErr tracks the most recent attempt's failure: the retry
+	// predicate and the final eviction classify on IT, never on the joined
+	// tree.
+	lastAttemptErr := err
 
 	for range config.DefaultSecureTransportRetries {
-		if !isQUICRetryable(err) {
+		if !isQUICRetryable(lastAttemptErr) {
 			break
 		}
 
@@ -118,22 +122,24 @@ func (c *Client) doH3WithRetry(ctx context.Context, server *config.UpstreamServe
 		}
 
 		client = c.createDOH3Client(key, ep.url.Host, server.Proxy, ep.stdTLSCfg)
-		var attemptErr error
-		resp, attemptErr = attempt(client)
-		if attemptErr == nil {
+		resp, lastAttemptErr = attempt(client)
+		if lastAttemptErr == nil {
 			return resp, nil
 		}
 		// Every failed attempt joins the returned error — the caller sees
 		// each attempt's cause (the 0-RTT rejection AND the follow-up dial
 		// failure, not just the last one's).
-		err = errors.Join(err, attemptErr)
+		err = errors.Join(err, lastAttemptErr)
 	}
 
 	// Evict only on QUIC/connection-level failures. Caller-side cancellation,
 	// deadline expiry, and HTTP-level errors (e.g. non-200) do not mean the
 	// transport is broken — tearing it down would hurt concurrent requests.
+	// The classification reads the LAST attempt's error: the joined tree's
+	// older branches must not evict a transport whose own failures were
+	// decode-class.
 	// err is non-nil here: both err==nil paths returned above.
-	if isQUICRetryable(err) && c.doh3Transports != nil && c.doh3Transports.CompareAndDelete(key, client) {
+	if isQUICRetryable(lastAttemptErr) && c.doh3Transports != nil && c.doh3Transports.CompareAndDelete(key, client) {
 		if t, ok := client.Transport.(*http3Transport); ok {
 			_ = t.Close()
 		}

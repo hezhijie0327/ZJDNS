@@ -55,13 +55,18 @@ func (c *Client) doHTTPSWithRetry(ctx context.Context, server *config.UpstreamSe
 	if err == nil {
 		return resp, nil
 	}
+	// lastAttemptErr tracks the most recent attempt's failure: the retry
+	// predicate and the final eviction classify on IT, never on the joined
+	// tree — an early transport failure followed by decode-class failures
+	// must stop retrying and must not evict the healthy transport.
+	lastAttemptErr := err
 
 	// Fresh (uncached) clients retry too: first-use failures (TLS handshake
 	// races, 0-RTT rejection) strike new transports exactly as cached ones —
 	// ExecuteHTTP3 applies the same policy.  Every failed attempt joins the
 	// returned error: the caller sees each attempt's cause, not just the
 	// last one's.
-	for i := 0; shouldRetryHTTP(err) && i < config.DefaultSecureTransportRetries; i++ {
+	for i := 0; shouldRetryHTTP(lastAttemptErr) && i < config.DefaultSecureTransportRetries; i++ {
 		// Atomic compare-and-delete: another goroutine may have replaced
 		// the transport for this key — only evict if it is still ours (a
 		// no-op for an uncached client).
@@ -72,21 +77,22 @@ func (c *Client) doHTTPSWithRetry(ctx context.Context, server *config.UpstreamSe
 		}
 
 		client = c.createDOHClient(ep.url.Host, server.ServerName, server.SkipTLSVerify, server.Proxy, ep.eTLSCfg, tlsSessionKeySuffix(server))
-		var attemptErr error
-		resp, attemptErr = attempt(client)
-		if attemptErr == nil {
+		resp, lastAttemptErr = attempt(client)
+		if lastAttemptErr == nil {
 			return resp, nil
 		}
-		err = errors.Join(err, attemptErr)
+		err = errors.Join(err, lastAttemptErr)
 	}
 
 	// Evict the transport only on transport-level failures — the retry
 	// predicate's class — never on decode-class answers or caller-side
 	// timeouts and cancelled contexts; a healthy connection pool must
 	// survive a slow or lying upstream (http3.go applies the same
-	// distinction with its own predicate).
+	// distinction with its own predicate).  The classification reads the
+	// LAST attempt's error: the joined tree's older branches must not evict
+	// a transport whose own failures were decode-class.
 	// err is non-nil here: both err==nil paths returned above.
-	if shouldRetryHTTP(err) && c.dohTransports != nil && c.dohTransports.CompareAndDelete(ep.key, client) {
+	if shouldRetryHTTP(lastAttemptErr) && c.dohTransports != nil && c.dohTransports.CompareAndDelete(ep.key, client) {
 		if tr, ok := client.Transport.(*http.Transport); ok {
 			tr.CloseIdleConnections()
 		}

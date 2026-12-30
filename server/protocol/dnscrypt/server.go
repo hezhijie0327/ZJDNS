@@ -180,7 +180,11 @@ func New(certificateCfg *config.DNSCryptCertificate, anonymized *config.RelayPol
 		return nil, err
 	}
 
-	entries, err := restoreOrMintWindows(&rc, store, signingSK.Public().(ed25519.PublicKey))
+	signingPK, ok := signingSK.Public().(ed25519.PublicKey)
+	if !ok {
+		return nil, errors.New("signing key is not Ed25519")
+	}
+	entries, err := restoreOrMintWindows(&rc, store, signingPK)
 	if err != nil {
 		return nil, err
 	}

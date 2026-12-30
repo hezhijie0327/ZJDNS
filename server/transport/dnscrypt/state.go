@@ -416,11 +416,15 @@ func (c *Client) buildState(
 		}
 		esVersion = dnscryptcrypto.XWingPQ
 		selectedCert = cert.pq
-		log.Debugf("UPSTREAM: DNSCrypt PQ selected for %s (serial=%d)", addr, selectedCert.Serial)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: DNSCrypt PQ selected for %s (serial=%d)", addr, selectedCert.Serial)
+		}
 	case cert.classical != nil:
 		esVersion = dnscryptcrypto.XChacha20Poly1305
 		selectedCert = cert.classical
-		log.Debugf("UPSTREAM: DNSCrypt classical selected for %s (serial=%d)", addr, selectedCert.Serial)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: DNSCrypt classical selected for %s (serial=%d)", addr, selectedCert.Serial)
+		}
 	default:
 		return nil, fmt.Errorf("no valid dnscrypt certificate for %q", providerName)
 	}
@@ -500,7 +504,6 @@ func (c *Client) buildState(
 // certificate, making the cached shared key and client magic invalid.
 func (c *Client) deleteState(addr, providerName string) {
 	providerName = dnsutil.Fqdn(providerName)
-	var invalidated string
 	c.cacheMu.Lock()
 	if c.cache != nil {
 		// Every posture variant of this address must go — the caller
@@ -511,11 +514,10 @@ func (c *Client) deleteState(addr, providerName string) {
 				c.cache.Delete(dnscryptStateCacheKey(addr, providerName, pq, ek))
 			}
 		}
-		invalidated = dnscryptStateCacheKey(addr, providerName, false, true)
 	}
 	c.cacheMu.Unlock()
 	if log.IsDebug() {
-		log.Debugf("UPSTREAM: DNSCrypt cert cache invalidated for %s", invalidated)
+		log.Debugf("UPSTREAM: DNSCrypt cert cache invalidated for %s|%s (all postures)", addr, providerName)
 	}
 }
 
