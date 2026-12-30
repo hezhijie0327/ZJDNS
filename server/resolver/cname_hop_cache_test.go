@@ -1,14 +1,18 @@
 package resolver
 
 import (
+	"context"
+	"fmt"
 	"net/netip"
 	"runtime"
 	"testing"
+	"time"
 	"zjdns/cache"
 	"zjdns/config"
 	"zjdns/edns"
 
 	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/dnsutil"
 )
 
 // newHopCacheTest builds a CNAME resolver wired to a real cache store.
@@ -142,5 +146,51 @@ func TestCachedHopResult_WirePoolReuse(t *testing.T) {
 	if grew := after.TotalAlloc - before.TotalAlloc; grew >= calls*2048 {
 		t.Fatalf("cachedHopResult allocated %d bytes over %d hits (≥ %d B/hit): the pooled response wire is leaking to the GC",
 			grew, calls, grew/calls)
+	}
+}
+
+// TestCNAMEChainExhaustedNotCacheable pins the exhaustion sibling: a chain
+// exceeding DefaultMaxCNAMEChain ends mid-walk — the CNAME-only partial
+// answer must not be cached under the original qname (it would serve the
+// incomplete chain as if final for the whole entry TTL; the loop case
+// errors out, exhaustion is its unmarked sibling).  Every hop is seeded in
+// the response cache, so the walk never touches the network.
+func TestCNAMEChainExhaustedNotCacheable(t *testing.T) {
+	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	t.Cleanup(func() { _ = store.Close() })
+	handlers := map[string]nsScriptHandler{}
+	client := &fakeNSClient{handlers: handlers}
+	rr := newTestRecursive()
+	rr.resolver.queryClient = client
+	rr.resolver.buildMsg = func(question Question, _ *edns.ECSOption, _, _ bool) *dns.Msg {
+		return dnsutil.SetQuestion(new(dns.Msg), dnsutil.Fqdn(question.Name), question.Qtype)
+	}
+	rr.resolver.cache = store
+	rr.cache = store
+	rr.resolver.recursive = rr
+	c := &Chaser{resolver: rr.resolver}
+
+	// Seed one cache entry per hop: hop i answers CNAME → hop i+1, no
+	// terminal A anywhere.  DefaultMaxCNAMEChain entries keep every hop on
+	// the cache path.
+	mkCNAME := func(from, to string) *dns.CNAME {
+		return &dns.CNAME{Hdr: dns.Header{Name: dnsutil.Fqdn(from), Class: dns.ClassINET, TTL: 300}, Target: dnsutil.Fqdn(to)}
+	}
+	for i := range config.DefaultMaxCNAMEChain {
+		name := fmt.Sprintf("chain%d.example.com.", i)
+		next := fmt.Sprintf("chain%d.example.com.", i+1)
+		store.Set(name, dns.TypeA, dns.ClassINET, nil, []dns.RR{mkCNAME(name, next)}, nil, nil, true, 0)
+	}
+
+	q := Question{Name: "chain0.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	qr := c.resolve(ctx, q, nil)
+
+	if qr.Err != nil {
+		t.Fatalf("unexpected error: %v", qr.Err)
+	}
+	if qr.Cacheable {
+		t.Fatal("chain-exhausted partial answer marked cacheable — it would serve the incomplete chain as final under the original qname for the full TTL")
 	}
 }

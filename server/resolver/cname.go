@@ -539,6 +539,14 @@ func (c *Chaser) resolveInner(ctx context.Context, question Question, ecs *edns.
 		if log.IsDebug() {
 			log.Debugf("RECURSION: CNAME chain exhausted (max=%d) for %s", config.DefaultMaxCNAMEChain, zdnsutil.Canonical(question.Name))
 		}
+		// A chain that exceeded DefaultMaxCNAMEChain ends mid-walk: the
+		// collected CNAME-only partial answer is NOT the terminal answer an
+		// A question asked for.  Marking it uncacheable keeps the partial
+		// chain from being served for the whole entry TTL as if it were
+		// final (the loop case above errors out — exhaustion is its
+		// unmarked sibling); the walk result still reaches the client
+		// (partial chain + warn, per the package contract).
+		allCacheable = false
 	}
 	return QueryResult{Cacheable: allCacheable, Answer: allAnswers, Authority: finalAuthority, Additional: finalAdditional, Rcode: finalRcode, Validated: allValidated, CryptoValidated: allCryptoValidated, DNSSECADSuppressed: allADSuppressed, ECS: finalECSResponse, Server: usedServer, Poisoned: poisonOccurred, UpstreamEDE: noCacheEDE, DNSSECEDE: allDNSSECEDE, DNSSECSigner: allDNSSECSigner, DNSSECKeyTag: allDNSSECKeyTag, Truncated: truncated, DenialProof: finalDenialProof, CompactRestored: chainCompactRestored}
 }
