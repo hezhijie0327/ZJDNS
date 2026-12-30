@@ -703,6 +703,66 @@ func TestOverlapEntries(t *testing.T) {
 	}
 }
 
+// TestValidateConfig_NonCanonicalPortSpellingRejected pins port
+// canonicalization: "0443" parses to the same socket as "443"
+// (strconv.Atoi accepts the leading zero), so the Incompatible QUIC/HTTP3
+// pair must be caught through the non-canonical spelling too — the
+// conflict gate and the port-topology group key compare strings, and two
+// spellings of one port would form two groups on one real socket.
+func TestValidateConfig_NonCanonicalPortSpellingRejected(t *testing.T) {
+	tmpDir := t.TempDir()
+	path := filepath.Join(tmpDir, "config.json")
+	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"},{"proto":"quic","port":"443"},{"proto":"http3","port":"0443"}],"certificate":{"domain":"test.example.com","tls":{"self_signed":true}}},"upstreams":[{"address":"8.8.8.8:53"}]}`
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadConfig(path)
+	if err == nil || !strings.Contains(err.Error(), "cannot share") {
+		t.Errorf("expected same-port QUIC/HTTP3 rejection through the non-canonical spelling, got: %v", err)
+	}
+}
+
+// TestValidateConfig_PortCanonicalized pins the write-back: a listener
+// port that loads through a non-canonical spelling ("0443") must come out
+// of LoadConfig canonical ("443") — every downstream consumer (topology
+// group key, bind address, DDR records) keys on the string form.
+func TestValidateConfig_PortCanonicalized(t *testing.T) {
+	tmpDir := t.TempDir()
+	path := filepath.Join(tmpDir, "config.json")
+	cfg := `{"server":{"listeners":[{"proto":"udp","port":"05353"}],"certificate":{"domain":"test.example.com","tls":{"self_signed":true}}},"upstreams":[{"address":"8.8.8.8:53"}]}`
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got := loaded.Server.Listeners[0].Port; got != "5353" {
+		t.Fatalf("listener port = %q, want canonical %q", got, "5353")
+	}
+}
+
+// TestValidateConfig_UpstreamProtoNormalized pins the proto case handling:
+// a case-variant upstream proto ("UDP") passed validation but keyed every
+// runtime consumer (transport line dispatch, IsSecureProtocol, the
+// fingerprint table) on the raw string — validation normalizes to the
+// canonical lowercase vocabulary.
+func TestValidateConfig_UpstreamProtoNormalized(t *testing.T) {
+	tmpDir := t.TempDir()
+	path := filepath.Join(tmpDir, "config.json")
+	cfg := `{"server":{"listeners":[{"proto":"udp","port":"53535"}],"certificate":{"domain":"test.example.com","tls":{"self_signed":true}}},"upstreams":[{"address":"8.8.8.8:53","proto":"UDP"}]}`
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got := loaded.Upstream[0].Protocol; got != "udp" {
+		t.Fatalf("upstream proto = %q, want normalized %q — the raw string would miss every exact-match consumer", got, "udp")
+	}
+}
+
 // TestValidateConfig_QUICAndHTTP3SamePortRejected pins the byte-level
 // demux boundary: DoQ and DoH3 are both QUIC and indistinguishable from
 // the first datagram, so sharing one UDP port must fail validation instead

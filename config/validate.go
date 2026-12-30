@@ -25,19 +25,23 @@ var MQTypeMetaTypes = map[uint16]struct{}{
 	dns.TypeNXNAME: {}, dns.TypeReserved: {},
 }
 
-// validatePort checks that a port string is a valid numeric port in [1, 65535].
-func validatePort(field, value string) error {
+// validatePort checks that a port string is a valid numeric port in
+// [1, 65535] and returns its canonical decimal form — "0443" and "+443"
+// parse to the same socket as "443", so every consumer (the conflict gate,
+// the port-topology group key, the encrypted-UDP check) must see one
+// spelling.  The caller writes the canonical form back into the config.
+func validatePort(field, value string) (string, error) {
 	if value == "" {
-		return fmt.Errorf("%s must not be empty", field)
+		return "", fmt.Errorf("%s must not be empty", field)
 	}
 	p, err := strconv.Atoi(value)
 	if err != nil {
-		return fmt.Errorf("%s must be a numeric port: %w", field, err)
+		return "", fmt.Errorf("%s must be a numeric port: %w", field, err)
 	}
 	if p < 1 || p > MaxPortNumber {
-		return fmt.Errorf("%s must be between 1 and %d", field, MaxPortNumber)
+		return "", fmt.Errorf("%s must be between 1 and %d", field, MaxPortNumber)
 	}
-	return nil
+	return strconv.Itoa(p), nil
 }
 
 func validateConfig(cfg *ServerConfig) error {
@@ -149,9 +153,11 @@ func validateListeners(cfg *ServerConfig) error {
 		}
 		seen[l.Proto] = true
 		if l.Port != "" {
-			if err := validatePort(fmt.Sprintf("listeners[%d] (%s) port", i, l.Proto), l.Port); err != nil {
+			port, err := validatePort(fmt.Sprintf("listeners[%d] (%s) port", i, l.Proto), l.Port)
+			if err != nil {
 				return err
 			}
+			l.Port = port
 			// RFC 9250 §4.1.1 / RFC 8094 §3: an encrypted UDP listener never
 			// shares the plain-DNS port — the RFCs forbid it to avoid confusion
 			// with cleartext DNS over UDP.

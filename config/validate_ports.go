@@ -30,16 +30,23 @@ func validatePorts(cfg *ServerConfig) error {
 		if port == "" {
 			port = d.DefaultPort
 		}
-		if err := validatePort(fmt.Sprintf("listeners[%d] (%s) port", i, l.Proto), port); err != nil {
+		canonical, err := validatePort(fmt.Sprintf("listeners[%d] (%s) port", i, l.Proto), port)
+		if err != nil {
 			return err
 		}
+		// The conflict gate compares strings — store the canonical form so
+		// two spellings of one port cannot form two topology groups.
+		l.Port = canonical
+		port = canonical
 		uses = append(uses, portUse{proto: l.Proto, port: port, sockets: d.Sockets})
 	}
 	if cfg.Server.Pprof != "" {
-		if err := validatePort("server.pprof", cfg.Server.Pprof); err != nil {
+		pprofPort, err := validatePort("server.pprof", cfg.Server.Pprof)
+		if err != nil {
 			return err
 		}
-		uses = append(uses, portUse{proto: "pprof", port: cfg.Server.Pprof, sockets: []string{SocketTCP}})
+		cfg.Server.Pprof = pprofPort
+		uses = append(uses, portUse{proto: "pprof", port: pprofPort, sockets: []string{SocketTCP}})
 	}
 	for i := range uses {
 		for j := i + 1; j < len(uses); j++ {

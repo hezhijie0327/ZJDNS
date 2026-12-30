@@ -102,6 +102,11 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 		if server.Protocol != "" && !validProtocols[protocol] {
 			return fmt.Errorf("upstream server %d protocol invalid: %s", i, server.Protocol)
 		}
+		// Every runtime consumer keys the RAW string — the transport line
+		// registry, IsSecureProtocol, the fingerprint table — so a
+		// case-variant that passed the check above would fail every query.
+		// Store the canonical form.
+		server.Protocol = protocol
 
 		if !server.IsRecursive() {
 			// Stamp addresses are parsed during normalization — the raw
