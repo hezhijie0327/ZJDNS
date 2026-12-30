@@ -100,3 +100,32 @@ func TestDelegationRefresh_InflightCap(t *testing.T) {
 		t.Fatal("CAS guard left set after the cap rejection")
 	}
 }
+
+// TestLookupDelegationSkipsRefreshingEntryForNS pins the refresh walk's
+// re-entry guard: the walk's own (zone, NS) query must not serve on the
+// very entry being refreshed — applyDelegationStart would start the walk
+// at the entry's own authorities, the authoritative NS answer would
+// bypass the referral path and storeDelegation, and the refresh would
+// burn its budget while the entry walked to its expiry cliff unchanged.
+func TestLookupDelegationSkipsRefreshingEntryForNS(t *testing.T) {
+	r := newTestRecursiveNS(&fakeNSClient{})
+	r.delegations = lrumap.New[string, *delegationEntry](16)
+	e := insideWindow("example.com.")
+	e.parent = "."
+	e.addrs = []string{"10.0.0.99:53"}
+	e.refreshing.Store(true)
+	r.delegations.Set("example.com.", e)
+
+	// The refresh walk's own query shape: (zone, NS) at the entry's zone.
+	if got, ok := r.lookupDelegation("example.com.", dns.TypeNS); ok {
+		t.Fatalf("refresh walk served on its own entry (zone=%s)", got.zone)
+	}
+	// A deeper name's NS lookup still starts at the entry.
+	if _, ok := r.lookupDelegation("www.example.com.", dns.TypeNS); !ok {
+		t.Fatal("refreshing entry stopped serving ordinary NS lookups for deeper names")
+	}
+	// Non-NS qtypes are unaffected.
+	if _, ok := r.lookupDelegation("www.example.com.", dns.TypeA); !ok {
+		t.Fatal("refreshing entry stopped serving ordinary lookups")
+	}
+}

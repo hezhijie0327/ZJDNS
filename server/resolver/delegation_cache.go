@@ -193,7 +193,20 @@ func (r *Recursive) lookupDelegation(qname string, qtype uint16) (*delegationEnt
 	}
 
 	// Deepest fresh match wins — zones are walked deepest-first.
-	for _, z := range zones {
+	for i, z := range zones {
+		// A refresh walk's own (zone, NS) query at the entry's exact zone
+		// must not serve on the entry being refreshed: applyDelegationStart
+		// would start the walk at the entry's own authorities, the
+		// authoritative NS answer would bypass the referral path and
+		// storeDelegation, and the refresh would burn its budget while the
+		// entry kept walking to the expiry cliff.  Ordinary (non-
+		// refreshing) lookups still hit; deeper zones match at i > 0.
+		atQname := i == 0
+		if qtype == dns.TypeNS && atQname {
+			if e, ok := r.delegations.Get(z); ok && e.fresh() && e.refreshing.Load() {
+				continue
+			}
+		}
 		if e, ok := r.delegations.Get(z); ok && e.fresh() {
 			r.maybeRefreshDelegation(e)
 			return e, true
