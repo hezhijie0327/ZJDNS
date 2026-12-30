@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync"
 	"syscall"
 	"time"
 	"zjdns/config"
@@ -52,6 +53,14 @@ type Endpoint struct {
 	// this upstream.  For HTTP/3 it owns the stdlib TLS config and its
 	// verify closure — building it here, once, keeps them off the query path.
 	hop Hop
+	// hopKind names the transport family hop was built for ("etls", "h3",
+	// "tlcp"): the endpoint cache is keyed by *UpstreamServer alone, and
+	// the TLCP line's ExecuteWith supplies a different builder than the
+	// warm-up's — without the kind, the cached eTLS hop silently served
+	// odoh-tlcp queries.  hopMu serializes the swap (an odoh and an
+	// odoh-tlcp line can share one upstream entry).
+	hopMu   sync.Mutex
+	hopKind string
 }
 
 // Hop aliases the root hop shape: defined in server/transport so the Deps
@@ -187,7 +196,7 @@ func hopShouldRetry(t Hop, err error) bool {
 // it).  A 401 from the target (rotated key config) invalidates the cache,
 // refetches, and retries once.  odoh-tlcp takes ExecuteWith.
 func (c *Client) Execute(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer) (*dns.Msg, error) {
-	return c.executeODoH(ctx, msg, server, c.transportFor(server))
+	return c.executeODoH(ctx, msg, server, c.transportFor(server), c.hopKindFor(server))
 }
 
 // ExecuteWith is ExecuteODoH with the HTTP transport of the client hops
@@ -197,7 +206,7 @@ func (c *Client) Execute(ctx context.Context, msg *dns.Msg, server *config.Upstr
 func (c *Client) ExecuteWith(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer, newClient func(host, name string) *http.Client) (*dns.Msg, error) {
 	return c.executeODoH(ctx, msg, server, func(*Endpoint) Hop {
 		return Hop{NewClient: newClient}
-	})
+	}, "tlcp")
 }
 
 // transportFor resolves an upstream's client-hop transport builder — the
@@ -211,14 +220,14 @@ func (c *Client) transportFor(server *config.UpstreamServer) func(*Endpoint) Hop
 // executeODoH is the transport-independent ODoH exchange.  mkTransport
 // builds the endpoint's HTTP hops at endpoint-construction time (once per
 // upstream; the cached endpoint ignores it).
-func (c *Client) executeODoH(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer, mkTransport func(*Endpoint) Hop) (*dns.Msg, error) {
+func (c *Client) executeODoH(ctx context.Context, msg *dns.Msg, server *config.UpstreamServer, mkTransport func(*Endpoint) Hop, kind string) (*dns.Msg, error) {
 	if msg == nil {
 		return nil, errors.New("nil query message")
 	}
 	if server == nil {
 		return nil, errors.New("nil server config")
 	}
-	ep, err := c.EndpointFor(server, mkTransport)
+	ep, err := c.endpointFor(server, mkTransport, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -405,9 +414,35 @@ func (c *Client) fetchODoHConfig(ctx context.Context, ep *Endpoint, server *conf
 
 // EndpointFor returns the cached endpoint for server, building it on
 // first use (pointer identity — see dohEndpointFor).  mkTransport wires the
-// endpoint's HTTP hops at build time and is ignored for cached endpoints.
+// endpoint's HTTP hops for the family hopKindFor derives; a cached endpoint
+// whose hop was built for a different family is rebuilt from the caller's
+// builder (see endpointFor).
 func (c *Client) EndpointFor(server *config.UpstreamServer, mkTransport func(*Endpoint) Hop) (*Endpoint, error) {
+	return c.endpointFor(server, mkTransport, c.hopKindFor(server))
+}
+
+// hopKindFor names the transport family the wiring's HopFor builds for this
+// upstream — the warm-up and Execute share it, so their cached hop matches
+// the query path's builder.
+func (c *Client) hopKindFor(server *config.UpstreamServer) string {
+	if server != nil && server.Protocol == config.ProtoODoH3 {
+		return "h3"
+	}
+	return "etls"
+}
+
+func (c *Client) endpointFor(server *config.UpstreamServer, mkTransport func(*Endpoint) Hop, kind string) (*Endpoint, error) {
 	if ep, ok := c.endpoints.Get(server); ok {
+		ep.hopMu.Lock()
+		if ep.hopKind != kind {
+			// The cached hop came from a different transport family than
+			// the caller's line — rebuild from the caller's builder, or the
+			// line's transport choice is silently ignored (the eTLS hop
+			// WarmUp built served odoh-tlcp queries).
+			ep.hop = mkTransport(ep)
+			ep.hopKind = kind
+		}
+		ep.hopMu.Unlock()
 		return ep, nil
 	}
 	parsedURL, err := url.Parse(server.Address)
@@ -437,6 +472,7 @@ func (c *Client) EndpointFor(server *config.UpstreamServer, mkTransport func(*En
 	// The transport builders read the endpoint's own fields — build the
 	// struct first, wire the transport second.
 	ep.hop = mkTransport(ep)
+	ep.hopKind = kind
 	if ep.name == "" {
 		ep.name = parsedURL.Hostname()
 	}

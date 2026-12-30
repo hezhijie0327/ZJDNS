@@ -39,6 +39,13 @@ type odohTargetStub struct {
 	newKeyLoaded atomic.Bool
 }
 
+// etlsMark and tlcpMark distinguish the hop each builder produced: the
+// swap assertion reads the marker client out of the endpoint's hop.
+var (
+	etlsMark = &http.Client{}
+	tlcpMark = &http.Client{}
+)
+
 func newODoHTargetStub(t *testing.T) *odohTargetStub {
 	t.Helper()
 	kp, err := odoh.NewKeyPair()
@@ -112,6 +119,14 @@ func (s *odohTargetStub) rotate(t *testing.T) {
 	s.kp = kp
 	s.ring = odoh.NewKeyRing(kp)
 	s.rot.Store(true)
+}
+
+func etlsHopBuilder(*Endpoint) Hop {
+	return Hop{NewClient: func(_, _ string) *http.Client { return etlsMark }}
+}
+
+func tlcpHopBuilder(*Endpoint) Hop {
+	return Hop{NewClient: func(_, _ string) *http.Client { return tlcpMark }}
 }
 
 func newODoHTestClient(t *testing.T) *Client {
@@ -613,5 +628,59 @@ func TestExecuteODoHTLCPMissingHopErrors(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "TLCP hop") {
 		t.Fatalf("err = %v, want it to name the missing TLCP hop", err)
+	}
+}
+
+// TestEndpointHopSwapsWithTransportFamily pins the hop-kind fix: the
+// endpoint cache is keyed by *UpstreamServer alone, and WarmUp builds the
+// eTLS builder's hop for every family — without rekinding, the odoh-tlcp
+// line's ExecuteWith builder is dropped and its queries silently POST
+// through eTLS.
+func TestEndpointHopSwapsWithTransportFamily(t *testing.T) {
+	c := New(Config{})
+	srv := &config.UpstreamServer{
+		Address:  "https://odoh.example.com/dns-query",
+		Protocol: config.ProtoODoHTLCP,
+	}
+
+	ep, err := c.endpointFor(srv, etlsHopBuilder, "etls")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep.hopKind != "etls" {
+		t.Fatalf("constructed endpoint hopKind = %q, want etls", ep.hopKind)
+	}
+	if got := ep.hop.NewClient("", ""); got != etlsMark {
+		t.Fatalf("constructed endpoint rides the wrong hop builder")
+	}
+
+	// Same family again — the cached hop must be kept (no churn).
+	if ep2, err := c.endpointFor(srv, etlsHopBuilder, "etls"); err != nil {
+		t.Fatal(err)
+	} else if ep2 != ep {
+		t.Fatal("endpoint cache must reuse the entry")
+	}
+
+	// The TLCP line arrives: the cached eTLS hop must be rebuilt from the
+	// caller's builder.
+	ep3, err := c.endpointFor(srv, tlcpHopBuilder, "tlcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep3 != ep {
+		t.Fatal("endpoint cache must reuse the entry across families")
+	}
+	if ep3.hopKind != "tlcp" {
+		t.Fatalf("cached endpoint hopKind = %q, want tlcp", ep3.hopKind)
+	}
+	if got := ep3.hop.NewClient("", ""); got != tlcpMark {
+		t.Fatal("odoh-tlcp endpoint still rides the eTLS hop")
+	}
+
+	// And back: a family match keeps the rebuilt hop.
+	if ep4, err := c.endpointFor(srv, tlcpHopBuilder, "tlcp"); err != nil {
+		t.Fatal(err)
+	} else if got := ep4.hop.NewClient("", ""); got != tlcpMark {
+		t.Fatal("family-matching call rebuilt the hop")
 	}
 }
