@@ -702,3 +702,36 @@ func TestServeODoHRelayRejectsSelfIP(t *testing.T) {
 		t.Fatalf("self-target reached the target %d times, want 0", hits.Load())
 	}
 }
+
+// TestServeODoHRelayResponseBoundedByRequest pins the request-relative
+// anti-amplification cap: the forwarded response body is bounded by the
+// request's own size plus an envelope margin — the DNSCrypt relay's
+// ≤-query rule.  An absolute 64 KB ceiling let a ~100 B request draw a
+// 64 KB response through the relay (a bandwidth-mule asymmetry).
+func TestServeODoHRelayResponseBoundedByRequest(t *testing.T) {
+	targetCore, kp := newODoHTestServer(t)
+	_ = targetCore
+	const padding = 64 * 1024
+	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", config.MimeTypeODoH)
+		_, _ = w.Write(make([]byte, padding))
+	}))
+	t.Cleanup(target.Close)
+	targetHost := relayHopHost(target)
+
+	relay := newODoHRelayTestServer(t, odohTestRoots(target), true, false)
+	odohTestAllowTargetPort(t, relay, true, targetHost)
+	r, _ := odohSealedRequest(t, nil, kp, relayPath(targetHost))
+	w := httptest.NewRecorder()
+	relay.dispatch(w, r, relay.dohFamily)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("relay status = %d", w.Code)
+	}
+	// The sealed query rides in ~1 KB; the forwarded body must be bounded
+	// by it plus the envelope margin — 2 KB is generous.  The pre-fix
+	// absolute ceiling forwarded the whole 64 KB.
+	if got := w.Body.Len(); got >= 2048 {
+		t.Fatalf("relay forwarded %d bytes for a ~1 KB request — the response cap is absolute, not request-relative", got)
+	}
+}

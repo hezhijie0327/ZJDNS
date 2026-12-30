@@ -131,3 +131,38 @@ func TestUnmarshalBinaryClassicalExactLength(t *testing.T) {
 		t.Fatalf("1320-byte classical-shaped cert = %v, want ErrCertTooShort", err)
 	}
 }
+
+// TestUnmarshalBinaryResetsStalePQFields pins the all-or-nothing contract
+// ACROSS parses: reusing a receiver that parsed a PQ certificate and then
+// handing it a classical blob must not leave the stale PQ key and context
+// populated while ESVersion says classical — the doc contract is per-parse,
+// and the classical branch never cleared the PQ fields.
+func TestUnmarshalBinaryResetsStalePQFields(t *testing.T) {
+	pq := make([]byte, PQPublicKeySize)
+	pqCert := &Certificate{ESVersion: XWingPQ, PqPublicKey: append([]byte(nil), pq...), Serial: 7, NotBefore: 100, NotAfter: 200}
+	pqCert.ClientMagic = PQCertClientMagic(pq)
+	pqBlob, err := pqCert.MarshalBinary()
+	if err != nil {
+		t.Fatalf("marshal pq: %v", err)
+	}
+
+	var pk [KeySize]byte
+	classical := &Certificate{ESVersion: XChacha20Poly1305, ResolverPk: pk, Serial: 7, NotBefore: 100, NotAfter: 200}
+	copy(classical.ClientMagic[:], pk[:ClientMagicSize])
+	classical.ClientMagic[0] = 0x01 // an all-zero magic collides with QUIC — the reserved-magic guard
+	classicalBlob, err := classical.MarshalBinary()
+	if err != nil {
+		t.Fatalf("marshal classical: %v", err)
+	}
+
+	var c Certificate
+	if err := c.UnmarshalBinary(pqBlob); err != nil {
+		t.Fatalf("pq parse: %v", err)
+	}
+	if err := c.UnmarshalBinary(classicalBlob); err != nil {
+		t.Fatalf("classical parse: %v", err)
+	}
+	if len(c.PqPublicKey) != 0 || len(c.PqCertContext) != 0 {
+		t.Fatalf("classical parse after a PQ parse kept stale PQ fields (pk=%d ctx=%d bytes)", len(c.PqPublicKey), len(c.PqCertContext))
+	}
+}

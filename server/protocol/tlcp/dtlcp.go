@@ -174,6 +174,13 @@ func (s *Server) handleDTLCPConnections(l *dtlcpListener) {
 				return
 			default:
 			}
+			// A closed socket or any other permanent error ends the loop —
+			// retrying it spun at DefaultAcceptRetryDelay until ctx cancel,
+			// unlike every sibling datagram loop's ReadStop discipline.
+			if !zdnsutil.IsTemporaryError(err) {
+				zdnsutil.ReadStop("TLCP", "DTLCP accept", err)
+				return
+			}
 			backoff := config.DefaultAcceptRetryDelay
 			acceptStreak.Failure("TLCP", "DTLCP accept", err)
 			timer := time.NewTimer(backoff)

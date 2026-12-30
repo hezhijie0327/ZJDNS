@@ -62,6 +62,11 @@ const (
 	proxyStatusConnFailed    = `error="connection_failed"`
 )
 
+// relayResponseMargin is the envelope headroom on top of the request's own
+// size: response padding and the sealed-response envelope never exceed a
+// few hundred bytes over the query.
+const relayResponseMargin = 512
+
 var (
 	// relayDialer is the relay transport's underlying dialer.
 	relayDialer = &net.Dialer{KeepAlive: config.DefaultTCPKeepAlivePeriod}
@@ -221,7 +226,11 @@ func (s *Service) serveRelay(w http.ResponseWriter, r *http.Request, f *familySt
 	h.Set("Cache-Control", relayCacheControl)
 	h.Set("Proxy-Status", proxyStatus)
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, io.LimitReader(resp.Body, config.DefaultDOHMaxRequestSize+512))
+	// Anti-amplification, request-relative like the DNSCrypt relay's
+	// ≤-encapsulated-query rule: an absolute ceiling let a ~100 B request
+	// draw a 64 KB response through this relay.
+	capLen := int64(len(body) + relayResponseMargin) //nolint:gosec // G115: body is bounded by DefaultDOHMaxRequestSize
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, capLen))
 }
 
 // rejectRelay answers a relay rejection with its Proxy-Status error

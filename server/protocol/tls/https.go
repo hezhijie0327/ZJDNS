@@ -230,7 +230,12 @@ func (s *Server) respondDOH(w http.ResponseWriter, response *dns.Msg, method str
 	}
 	n, err := w.Write(bytes) //nolint:gosec // G705: DNS wire format, not user-facing HTML
 	if n != len(bytes) {
-		return fmt.Errorf("short write: %d/%d bytes: %w", n, len(bytes), err)
+		// Write may legally return n < len with err == nil — the %w would
+		// render %!w(<nil>).
+		if err != nil {
+			return fmt.Errorf("short write: %d/%d bytes: %w", n, len(bytes), err)
+		}
+		return fmt.Errorf("short write: %d/%d bytes", n, len(bytes))
 	}
 	return err
 }

@@ -30,6 +30,19 @@ type ipCaptureHandler struct {
 	name string
 }
 
+// shortWriteRecorder simulates http.ResponseWriter's legal partial write:
+// n < len with err == nil.
+type shortWriteRecorder struct{ header http.Header }
+
+func (w *shortWriteRecorder) Header() http.Header {
+	if w.header == nil {
+		w.header = http.Header{}
+	}
+	return w.header
+}
+func (w *shortWriteRecorder) Write(b []byte) (int, error) { return len(b) - 1, nil }
+func (w *shortWriteRecorder) WriteHeader(int)             {}
+
 func (h *ipCaptureHandler) ServeDNS(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg {
 	h.got = meta.ClientIP
 	h.name = meta.ClientName
@@ -278,5 +291,23 @@ func TestStandaloneHTTPSStartServeShutdown(t *testing.T) {
 	if resp2, err := client.Get(fmt.Sprintf("https://127.0.0.1:%d/dns-query", port)); err == nil {
 		_ = resp2.Body.Close()
 		t.Fatal("GET after Shutdown succeeded — the listener is still serving")
+	}
+}
+
+// TestRespondDOHShortWriteWithoutErr pins the error formatting: a partial
+// write with a nil error must not render "%!w(<nil>)" — Write may legally
+// return n < len with no error, and the format verb needs a branch.
+func TestRespondDOHShortWriteWithoutErr(t *testing.T) {
+	s := &Server{cfg: &Config{}, handler: &ipCaptureHandler{}}
+	query := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
+	if err := query.Pack(); err != nil {
+		t.Fatal(err)
+	}
+	err := s.respondDOH(&shortWriteRecorder{}, query, http.MethodGet)
+	if err == nil {
+		t.Fatal("a short write produced no error")
+	}
+	if strings.Contains(err.Error(), "%!w") {
+		t.Fatalf("short-write error rendered the nil error: %q", err.Error())
 	}
 }

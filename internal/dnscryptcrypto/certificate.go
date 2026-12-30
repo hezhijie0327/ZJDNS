@@ -208,6 +208,11 @@ func (c *Certificate) UnmarshalBinary(b []byte) (err error) {
 	if !bytes.Equal(b[:4], CertMagic[:4]) {
 		return ErrCertMagic
 	}
+	// Reset the receiver wholesale: reusing a certificate that had parsed a
+	// PQ record and then parsing a classical one left the stale PQ key and
+	// context populated while ESVersion said classical — all-or-nothing is
+	// a per-parse contract, not a per-receiver one.
+	*c = Certificate{}
 
 	var esVersion CryptoConstruction
 	switch v := binary.BigEndian.Uint16(b[4:6]); v {

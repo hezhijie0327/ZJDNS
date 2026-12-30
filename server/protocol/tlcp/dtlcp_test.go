@@ -1,7 +1,9 @@
 package tlcp
 
 import (
+	"net"
 	"testing"
+	"time"
 	"zjdns/config"
 )
 
@@ -36,5 +38,32 @@ func TestDTLCPListenerAdmissionGate(t *testing.T) {
 	}
 	if l.tryAdmit() {
 		t.Fatal("tryAdmit must fail again at capacity")
+	}
+}
+
+// TestHandleDTLCPConnectionsEndsOnClosedSocket pins the sibling datagram
+// loops' ReadStop discipline: a closed socket (net.ErrClosed — permanent)
+// ends the accept loop instead of retrying at DefaultAcceptRetryDelay
+// until ctx cancel.
+func TestHandleDTLCPConnectionsEndsOnClosedSocket(t *testing.T) {
+	sock, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	s := &Server{ctx: ctx}
+	l := &dtlcpListener{udpConn: sock}
+	done := make(chan struct{})
+	go func() {
+		s.handleDTLCPConnections(l)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("the DTLCP accept loop kept retrying a permanently dead socket — every sibling loop returns via ReadStop")
 	}
 }
