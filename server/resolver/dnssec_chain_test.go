@@ -968,3 +968,87 @@ func TestIsValidWithDNSSEC_DSMismatchIsLevelFailure(t *testing.T) {
 		t.Error("levelValidationFailed not set on a DS-mismatched DNSKEY set — the MQTYPE warm gate would cache the unvalidated bundled types")
 	}
 }
+
+// pqAdvertisementDS builds an authenticated-looking alg-18 DS beside the
+// classical one — the digest matches no key in the set; only the algorithm
+// advertisement matters (draft §8.2 reads the DS RRset's algorithm list).
+func pqAdvertisementDS(zone string) *dns.DS {
+	return &dns.DS{
+		Hdr:        dns.Header{Name: dnsutil.Fqdn(zone), Class: dns.ClassINET, TTL: 3600},
+		KeyTag:     4242,
+		Algorithm:  dns.MLDSA44,
+		DigestType: dns.SHA384,
+	}
+}
+
+// TestIsValidWithDNSSEC_MLDSADowngradeAtDSRecovery pins the draft §8.2 guard
+// at the DS-verified key-recovery sink: the authenticated childDS advertises
+// ML-DSA-44, the response's DNSKEY and answer RRsets are classical-signed —
+// a stripped alg-18 signature set must not validate the level through the
+// classical path alone (the same response the known-keys and zone-cut sinks
+// already reject).
+func TestIsValidWithDNSSEC_MLDSADowngradeAtDSRecovery(t *testing.T) {
+	rr := newTestRecursive()
+	zone := "multisigned.example.com"
+	name := "www." + zone
+	key, priv := genTestKey(zone, 256)
+	classicalDS := key.ToDS(dns.SHA256)
+	chain := &dnssecChain{childDS: []*dns.DS{classicalDS, pqAdvertisementDS(zone)}}
+	a := aRec(name, "192.0.2.1")
+	msg := &dns.Msg{Answer: []dns.RR{
+		key, signRRset([]dns.RR{key}, zone, priv, key.KeyTag()),
+		a, signRRset([]dns.RR{a}, zone, priv, key.KeyTag()),
+	}}
+
+	if ok := rr.isValidWithDNSSEC(msg, zone, chain); ok {
+		t.Fatal("classical-only answer under an alg-18-advertising DS must not validate (draft §8.2)")
+	}
+	if !chain.levelValidationFailed {
+		t.Error("guard rejection must arm levelValidationFailed — the MQTYPE warm gate refuses the bundled types")
+	}
+}
+
+// TestValidateNODATAMLDSADowngrade pins the guard at the NSEC denial sink: a
+// classical-only NSEC proof under an alg-18-advertising DS is a stripped-
+// signature downgrade — the denial must not validate and must not produce an
+// RFC 8198 aggressive-cache proof.
+func TestValidateNODATAMLDSADowngrade(t *testing.T) {
+	rr := newTestRecursive()
+	zone := "denied.example.test."
+	msg, base := compactNXNAMEResponse(t, "nx."+zone, zone, true)
+	// The proof must verify cryptographically against the SAME keys that
+	// signed it — only the missing alg-18 RRSIG may fail the verdict.
+	zsk := base.zoneDNSKEYs[0]
+	classicalDS := zsk.ToDS(dns.SHA256)
+	chain := &dnssecChain{
+		childDS:     []*dns.DS{classicalDS, pqAdvertisementDS(zone)},
+		zoneDNSKEYs: base.zoneDNSKEYs,
+	}
+
+	validated, proof := rr.validateNODATAWithNSEC(t.Context(), msg, nil, zone, chain, false)
+	if validated || proof != nil {
+		t.Fatalf("classical-only denial under an alg-18-advertising DS must not validate (got validated=%v proof=%d)", validated, len(proof))
+	}
+}
+
+// TestValidateWithDowngradeGuard unit-pins the shared helper the three
+// no-memo verdict sinks use: guard nil when the DS does not advertise 18,
+// rejection when it does and no verified alg-18 RRSIG authenticated the data.
+func TestValidateWithDowngradeGuard(t *testing.T) {
+	rr := newTestRecursive()
+	zone := "guard.example.test."
+	key, priv := genTestKey(zone, 256)
+	a := aRec("www."+zone, "192.0.2.1")
+	msg := &dns.Msg{Answer: []dns.RR{a, signRRset([]dns.RR{a}, zone, priv, key.KeyTag())}}
+	keys := []*dns.DNSKEY{key}
+
+	classical := []*dns.DS{key.ToDS(dns.SHA256)}
+	if ok, _, _, _, err := rr.validateWithDowngradeGuard(msg, keys, classical); !ok || err != nil {
+		t.Fatalf("classical DS: validated=%v err=%v, want clean validation", ok, err)
+	}
+	pq := []*dns.DS{key.ToDS(dns.SHA256), pqAdvertisementDS(zone)}
+	ok, _, _, _, err := rr.validateWithDowngradeGuard(msg, keys, pq)
+	if ok || !errors.Is(err, dnssec.ErrMLDSADowngrade) {
+		t.Fatalf("alg-18 DS without an alg-18 sig: validated=%v err=%v, want ErrMLDSADowngrade", ok, err)
+	}
+}

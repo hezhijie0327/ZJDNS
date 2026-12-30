@@ -157,9 +157,13 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 					log.Debugf("SECURITY: verified zone DNSKEY for %s via DS match (key_tag=%d)", currentDomain, matchedKey.KeyTag())
 				}
 
-				// Now verify the answer with the newly verified keys
+				// Now verify the answer with the newly verified keys.  The
+				// draft §8.2 guard rides the shared helper: this sink holds
+				// chain.childDS (the authenticated DS that just proved the
+				// keys), so a classical-only answer under an alg-18-advertising
+				// DS is a downgrade, never a validated level.
 				if len(response.Answer) > 0 {
-					validated, adSuppressed, _, valErr := crypto.IsResponseValid(response, dnskeyRecords)
+					validated, adSuppressed, _, _, valErr := r.validateWithDowngradeGuard(response, dnskeyRecords, chain.childDS)
 					if valErr != nil {
 						if log.IsDebug() {
 							log.Debugf("SECURITY: response validation failed for %s: %v", currentDomain, valErr)
@@ -208,7 +212,11 @@ func (r *Recursive) isValidWithDNSSEC(response *dns.Msg, currentDomain string, c
 			chain.zoneDNSKEYs = dnskeyRecords
 			crypto.CacheZoneKeys(currentDomain, dnskeyRecords, dnskeyRRSIGs)
 
-			// Now verify the answer with the newly verified keys
+			// Now verify the answer with the newly verified keys.  No
+			// downgrade guard here by construction: the root has no parent
+			// DS to advertise algorithm 18, so CheckMLDSADowngrade would
+			// no-op — the root's own trust-anchor key match above is the
+			// whole advertisement check.
 			if len(response.Answer) > 0 {
 				validated, adSuppressed, _, valErr := crypto.IsResponseValid(response, dnskeyRecords)
 				if valErr != nil {
@@ -310,6 +318,24 @@ func (r *Recursive) verifyResponseOnce(chain *dnssecChain, response *dns.Msg, cu
 	return valid, adSuppressed, err
 }
 
+// validateWithDowngradeGuard is IsResponseValidWithSigs with the draft §8.2
+// downgrade guard consulted against the level's authenticated DS — the
+// verification path every walk verdict sink without a memo shares (the
+// DS-verified key recovery, the RRSIG retry, the NSEC denial verdict).
+// verifyResponseOnce applies the same guard inside its memo.
+func (r *Recursive) validateWithDowngradeGuard(response *dns.Msg, keys []*dns.DNSKEY, childDS []*dns.DS) (valid, adSuppressed bool, proof []dns.RR, verifiedSigs []*dns.RRSIG, err error) {
+	valid, adSuppressed, proof, verifiedSigs, err = r.resolver.validator.Crypto.IsResponseValidWithSigs(response, keys)
+	if valid {
+		if gerr := dnssec.CheckMLDSADowngrade(childDS, verifiedSigs); gerr != nil {
+			if log.IsDebug() {
+				log.Debugf("SECURITY: ml-dsa downgrade guard rejected: %v", gerr)
+			}
+			valid, err = false, gerr
+		}
+	}
+	return valid, adSuppressed, proof, verifiedSigs, err
+}
+
 // sameKeySlice reports identity equality — the memo is only valid for the
 // same underlying keys slice, never for equal-but-different sets.
 func sameKeySlice(a, b []*dns.DNSKEY) bool {
@@ -392,7 +418,10 @@ func (r *Recursive) tryRRSIGRetry(ctx context.Context, response *dns.Msg, namese
 	}
 	defer pool.DefaultMessage.Put(retryResp)
 
-	retryValidated, retryADSuppressed, _, retryValErr := r.resolver.validator.Crypto.IsResponseValid(retryResp, verifiedKeys)
+	// The retry verdict consults the draft §8.2 guard with the same
+	// authenticated DS the first pass held — a stripped alg-18 set that
+	// re-answers classical-only through the retry is the same downgrade.
+	retryValidated, retryADSuppressed, _, _, retryValErr := r.validateWithDowngradeGuard(retryResp, verifiedKeys, chain.childDS)
 	if retryValErr != nil || !retryValidated {
 		if log.IsDebug() {
 			if retryValErr != nil {

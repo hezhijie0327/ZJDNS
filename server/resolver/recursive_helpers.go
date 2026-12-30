@@ -229,7 +229,10 @@ func (r *Recursive) validateNODATAWithNSEC(ctx context.Context, response *dns.Ms
 		r.ensureZoneDNSKEYs(ctx, nameservers, currentDomain, chain)
 	}
 	if len(chain.zoneDNSKEYs) > 0 {
-		nsecValidated, nsecADSuppressed, proof, valErr := r.resolver.validator.Crypto.IsResponseValid(response, chain.zoneDNSKEYs)
+		// The denial verdict consults the draft §8.2 guard through the shared
+		// helper — a classical-only NSEC proof under an alg-18-advertising DS
+		// is a stripped-signature downgrade, never an aggressive-cacheable proof.
+		nsecValidated, nsecADSuppressed, proof, _, valErr := r.validateWithDowngradeGuard(response, chain.zoneDNSKEYs, chain.childDS)
 		if valErr != nil {
 			if log.IsDebug() {
 				log.Debugf("SECURITY: NSEC validation failed for %s: %v", currentDomain, valErr)
