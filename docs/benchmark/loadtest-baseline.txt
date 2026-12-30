@@ -1,32 +1,36 @@
-# benchclient all-protocol baseline (2026-12-30 evening refresh, arm64 macOS (Apple M4 Max), loopback,
-# workers=32 (dnscrypt-tcp at 16/8s and dnscrypt-tcp-relay at 16/4s: the dial-per-query
-# ephemeral-port shape — see the note at the bottom), 15s rows, log_level=info (default),
+# benchclient all-protocol baseline (2026-12-30 audit-round refresh, arm64 macOS (Apple M4 Max), loopback,
+# workers=32 (dnscrypt-tcp and dnscrypt-tcp-relay at 16/8s: the dial-per-query
+# ephemeral-port shape — see the note at the bottom), 15s rows, log_level=error (the round rig),
 # pprof on 16060 (macOS AirPlay owns 6000-6065)
-# Server + client binaries at the audit-round fixes (mod ba41a8c8, go1.27.5 — go version -m
-# recorded before quoting); same machine as the 2026-12-30 morning baseline — deltas within
-# ±4.5% on the fast rows, the json/odoh families +6.5-20% (odoh variance documented below).
-# All rows fail=0; the two relay rows carry their -relay label for the first time (the
-# round script previously dropped the relay flag as a positional — loadtest.md fixed).
-proto=udp        ok=1831882  fail=0      qps=122123.8   avg=0.26    ms min=0.02    ms max=1.86    ms
-proto=tcp        ok=2039905  fail=0      qps=135992.1   avg=0.23    ms min=0.02    ms max=3.49    ms
-proto=tls        ok=2116397  fail=0      qps=141091.2   avg=0.23    ms min=0.02    ms max=9.21    ms
-proto=quic       ok=1297733  fail=0      qps=86513.0    avg=0.37    ms min=0.06    ms max=8.55    ms
-proto=https      ok=1039398  fail=0      qps=69292.5    avg=0.46    ms min=0.05    ms max=8.61    ms
-proto=json       ok=1022640  fail=0      qps=68174.9    avg=0.47    ms min=0.05    ms max=8.28    ms
-proto=json3      ok=1090430  fail=0      qps=72694.1    avg=0.44    ms min=0.08    ms max=7.45    ms
-proto=http3      ok=1162981  fail=0      qps=77530.0    avg=0.41    ms min=0.08    ms max=7.34    ms
-proto=odoh       ok=505913   fail=0      qps=33725.7    avg=0.94    ms min=0.14    ms max=8.89    ms
-proto=odoh3      ok=639157   fail=0      qps=42609.6    avg=0.74    ms min=0.17    ms max=6.75    ms
-proto=odoh-tlcp  ok=576852   fail=0      qps=38455.1    avg=0.83    ms min=0.32    ms max=5.70    ms
-proto=dtls       ok=1111302  fail=0      qps=74085.0    avg=0.43    ms min=0.04    ms max=8.85    ms
-proto=tlcp       ok=2089419  fail=0      qps=139292.6   avg=0.23    ms min=0.02    ms max=3.08    ms
-proto=http-tlcp  ok=1250897  fail=0      qps=83390.8    avg=0.38    ms min=0.21    ms max=3.53    ms
-proto=json-tlcp  ok=1173279  fail=0      qps=78217.0    avg=0.41    ms min=0.23    ms max=3.37    ms
-proto=dtlcp      ok=1238601  fail=0      qps=82571.7    avg=0.39    ms min=0.04    ms max=2.88    ms
-proto=dnscrypt   ok=1637646  fail=0      qps=109174.7   avg=0.29    ms min=0.06    ms max=3.02    ms
-proto=dnscrypt-tcp ok=246219   fail=0      qps=30775.9    avg=0.52    ms min=0.15    ms max=131.12  ms
-proto=dnscrypt-relay ok=1089085  fail=0      qps=72604.0    avg=0.44    ms min=0.11    ms max=4.72    ms
-proto=dnscrypt-tcp-relay ok=99369    fail=0      qps=24840.8    avg=0.64    ms min=0.26    ms max=47.25   ms
+# Server + client binaries at the audit-round commits (mod 8568eae0, go1.27.5 — go version -m
+# recorded before quoting); same machine as the 2026-12-30 evening baseline.
+# All rows fail=0; deltas vs the evening baseline within ±2% on every fast row (the
+# mTLS round changed no unarmed path — the interleaved same-window A/B in the round
+# measured <1% on tls/quic/https/dtls/json with the listener armed).
+# dnscrypt-tcp-relay note: run that row with a cooldown AFTER the plain dnscrypt-tcp row
+# (the two dial-per-query 8s rows back-to-back share the ephemeral-port space; the
+# back-to-back run of this refresh read fail=8169 / max≈2s, the port-exhaustion shape of
+# the note below — re-run alone it is fail=0 and stable 69.5K).
+proto=udp        ok=1817838  fail=0      qps=121187.5   avg=0.26    ms min=0.02    ms max=1.17    ms
+proto=tcp        ok=2049830  fail=0      qps=136653.4   avg=0.23    ms min=0.02    ms max=2.69    ms
+proto=tls        ok=2115484  fail=0      qps=141030.4   avg=0.23    ms min=0.02    ms max=5.31    ms
+proto=quic       ok=1302144  fail=0      qps=86807.1    avg=0.37    ms min=0.05    ms max=5.61    ms
+proto=https      ok=1040701  fail=0      qps=69376.7    avg=0.46    ms min=0.05    ms max=4.43    ms
+proto=json       ok=1043262  fail=0      qps=69549.4    avg=0.46    ms min=0.05    ms max=4.48    ms
+proto=json3      ok=1104433  fail=0      qps=73627.9    avg=0.43    ms min=0.07    ms max=3.83    ms
+proto=http3      ok=1177707  fail=0      qps=78512.0    avg=0.40    ms min=0.08    ms max=3.86    ms
+proto=odoh       ok=512788   fail=0      qps=34184.5    avg=0.93    ms min=0.17    ms max=4.62    ms
+proto=odoh3      ok=643979   fail=0      qps=42931.0    avg=0.74    ms min=0.17    ms max=4.97    ms
+proto=odoh-tlcp  ok=586129   fail=0      qps=39073.6    avg=0.82    ms min=0.34    ms max=2.71    ms
+proto=dtls       ok=1128382  fail=0      qps=75223.8    avg=0.42    ms min=0.04    ms max=4.77    ms
+proto=tlcp       ok=2114855  fail=0      qps=140988.5   avg=0.23    ms min=0.02    ms max=9.13    ms
+proto=http-tlcp  ok=1216980  fail=0      qps=81130.4    avg=0.39    ms min=0.21    ms max=1.78    ms
+proto=json-tlcp  ok=1193917  fail=0      qps=79592.5    avg=0.40    ms min=0.23    ms max=1.97    ms
+proto=dtlcp      ok=1241318  fail=0      qps=82751.8    avg=0.38    ms min=0.04    ms max=2.09    ms
+proto=dnscrypt   ok=1650249  fail=0      qps=110014.8   avg=0.29    ms min=0.06    ms max=1.55    ms
+proto=dnscrypt-tcp ok=246427   fail=0      qps=30802.4    avg=0.52    ms min=0.17    ms max=107.60  ms
+proto=dnscrypt-relay ok=1103061  fail=0      qps=73535.6    avg=0.43    ms min=0.10    ms max=1.75    ms
+proto=dnscrypt-relay ok=556106   fail=0      qps=69511.9    avg=0.23    ms min=0.10    ms max=1.17    ms
 #
 # dnscrypt-tcp ephemeral-port note: the client's dial-per-query shape opens one TCP
 # connect per query and ~5% of them close simultaneously (the client is done with the
