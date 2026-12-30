@@ -304,3 +304,64 @@ func TestNamespaceClear(t *testing.T) {
 		t.Fatal("cleared record still served")
 	}
 }
+
+// TestCompactDropsUnknownNamespaces pins the vocabulary gate: a foreign or
+// hand-crafted record keyed under a namespace outside the canonical five
+// ("cache", "latency", "delegation", "dnscrypt", "trustanchor") is
+// unreachable via any view and must not survive compaction — a corrupt or
+// tampered file's junk would otherwise occupy the tail map and disk
+// forever, silently (the keep-all rule exists for KNOWN namespaces whose
+// view wiring lags, not for foreign data).
+func TestCompactDropsUnknownNamespaces(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.bin")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache, err := st.Namespace(NamespaceCache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.Put("live", 100, 60, false, []byte("cache-wire")); err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := st.Namespace("evil")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := foreign.Put("k", 100, 60, false, []byte("junk")); err != nil {
+		t.Fatal(err)
+	}
+	_ = foreign
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := st.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen and compact with a keep-everything callback: the foreign
+	// namespace must still go.  Fresh views — the old ones read the closed
+	// instance's memory.
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close(ctx) }()
+	cache, err = st.Namespace(NamespaceCache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err = st.Namespace("evil")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Compact(func(ns, key string, _ int64, _ int) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(cache.Entries()); got != 1 {
+		t.Fatalf("cache entries after compaction = %d, want 1 (the live record)", got)
+	}
+	if got := len(foreign.Entries()); got != 0 {
+		t.Fatalf("foreign namespace survived compaction with %d records — unknown namespaces must be dropped", got)
+	}
+}

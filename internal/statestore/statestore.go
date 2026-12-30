@@ -71,6 +71,19 @@ const DNSCryptStateKey = "state"
 // (cache keys do).
 const nsSep = "\x00"
 
+// canonicalNamespaces is the closed vocabulary of namespace names this
+// store serves.  A record keyed under anything else is unreachable via any
+// view: foreign, hand-crafted or corrupt data.  Compaction drops it — the
+// keep-all rule protects KNOWN namespaces whose view wiring lags, never
+// foreign data that would otherwise occupy the tail map and disk forever.
+var canonicalNamespaces = map[string]bool{
+	NamespaceCache:       true,
+	NamespaceLatency:     true,
+	NamespaceDelegation:  true,
+	NamespaceDNSCrypt:    true,
+	NamespaceTrustAnchor: true,
+}
+
 // Open opens (or creates) the unified state file at path and starts the
 // shared async writer.  A foreign or corrupt file returns an error — the
 // caller should treat the store as unusable rather than overwrite a
@@ -100,11 +113,12 @@ func (s *Store) Namespace(name string) (*Namespace, error) {
 // returns true, atomically (see spillfile.Store.Compact).  Keep receives the
 // namespace name and the module key (prefix stripped) and runs without any
 // lock held; it must not call back into the store.  Records without a valid
-// namespace prefix are unreachable via any view and are dropped.
+// namespace prefix, and records under a namespace outside the canonical
+// vocabulary, are unreachable via any view and are dropped.
 func (s *Store) Compact(keep func(ns, key string, ts int64, ttl int) bool) error {
 	return s.inner.Compact(func(fullKey string, ts int64, ttl int) bool {
 		ns, key, ok := splitNsKey(fullKey)
-		if !ok {
+		if !ok || !canonicalNamespaces[ns] {
 			return false
 		}
 		return keep(ns, key, ts, ttl)
