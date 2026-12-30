@@ -18,7 +18,11 @@ import (
 func (s *Service) middleware(f *familyState) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodGet || r.URL.Query().Get("dns") != "" {
+			// The wire GET carries a dns parameter — one raw-query scan, not
+			// the url.Values map build, for a request this middleware passes
+			// through.
+			_, hasDNS := zdnsutil.RawQueryParam(r.URL.RawQuery, "dns")
+			if r.Method != http.MethodGet || hasDNS {
 				next.ServeHTTP(w, r)
 				return
 			}

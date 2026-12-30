@@ -18,7 +18,8 @@ func (s *Service) StandaloneHandler() http.Handler {
 	}
 	f := s.standalone
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Query().Get("dns") != "" {
+		_, hasDNS := zdnsutil.RawQueryParam(r.URL.RawQuery, "dns")
+		if r.Method != http.MethodGet || hasDNS {
 			http.NotFound(w, r)
 			return
 		}

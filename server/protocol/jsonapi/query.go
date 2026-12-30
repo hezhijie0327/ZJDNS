@@ -37,7 +37,7 @@ type jsonQuery struct {
 // parameters, resolve the query through the middleware chain, and hand the
 // answer to the renderer.
 func (s *Service) serve(w http.ResponseWriter, r *http.Request, f *familyState, clientName string) {
-	q, err := parseQuery(r.URL.Query())
+	q, err := parseRawQuery(r.URL.RawQuery)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -72,9 +72,52 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request, f *familyState, 
 	s.render(w, response, q, f)
 }
 
-// parseQuery reads the GET parameters.
+// parseRawQuery reads the GET parameters in one scan over the raw query —
+// the url.Values map build dominated the request's fixed cost.  Parameter
+// semantics are unchanged: the first occurrence of a key wins, unknown
+// parameters are ignored.
+func parseRawQuery(rawQuery string) (*jsonQuery, error) {
+	var name, typ, cd, do, ecs, ct string
+	zdnsutil.RawQueryForEach(rawQuery, func(k, v string) {
+		switch k {
+		case "name":
+			if name == "" {
+				name = v
+			}
+		case "type":
+			if typ == "" {
+				typ = v
+			}
+		case "cd":
+			if cd == "" {
+				cd = v
+			}
+		case "do":
+			if do == "" {
+				do = v
+			}
+		case "edns_client_subnet":
+			if ecs == "" {
+				ecs = v
+			}
+		case "ct":
+			if ct == "" {
+				ct = v
+			}
+		}
+	})
+	return buildQuery(name, typ, cd, do, ecs, ct)
+}
+
+// parseQuery reads the GET parameters from a parsed url.Values map (the
+// pre-scan shape; parseRawQuery is the hot path).  Kept for callers and
+// tests that hold a parsed map.
 func parseQuery(values url.Values) (*jsonQuery, error) {
-	name := values.Get("name")
+	return buildQuery(values.Get("name"), values.Get("type"), values.Get("cd"),
+		values.Get("do"), values.Get("edns_client_subnet"), values.Get("ct"))
+}
+
+func buildQuery(name, typ, cd, do, ecs, ct string) (*jsonQuery, error) {
 	if name == "" {
 		return nil, errors.New(`missing "name" parameter`)
 	}
@@ -87,21 +130,21 @@ func parseQuery(values url.Values) (*jsonQuery, error) {
 	if !dnsutil.IsName(name) || !dnsutil.IsName(dnsutil.Fqdn(name)) {
 		return nil, fmt.Errorf("invalid name %q", name)
 	}
-	qtype, err := parseType(values.Get("type"))
+	qtype, err := parseType(typ)
 	if err != nil {
 		return nil, err
 	}
-	cd, err := parseFlag("cd", values.Get("cd"))
+	cdFlag, err := parseFlag("cd", cd)
 	if err != nil {
 		return nil, err
 	}
-	do, err := parseFlag("do", values.Get("do"))
+	doFlag, err := parseFlag("do", do)
 	if err != nil {
 		return nil, err
 	}
-	var ecs *dns.SUBNET
-	if v := values.Get("edns_client_subnet"); v != "" {
-		if ecs, err = parseECS(v); err != nil {
+	var ecsOpt *dns.SUBNET
+	if ecs != "" {
+		if ecsOpt, err = parseECS(ecs); err != nil {
 			return nil, err
 		}
 	}
@@ -112,10 +155,10 @@ func parseQuery(values url.Values) (*jsonQuery, error) {
 	return &jsonQuery{
 		name:   dnsutil.Fqdn(name),
 		qtype:  qtype,
-		cd:     cd,
-		do:     do,
-		ecs:    ecs,
-		binary: strings.EqualFold(mediaType(values.Get("ct")), dnshttp.MimeType),
+		cd:     cdFlag,
+		do:     doFlag,
+		ecs:    ecsOpt,
+		binary: strings.EqualFold(mediaType(ct), dnshttp.MimeType),
 	}, nil
 }
 

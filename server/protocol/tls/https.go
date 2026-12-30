@@ -168,7 +168,7 @@ func (s *Server) parseDOHRequest(r *http.Request, w http.ResponseWriter) (msg *d
 	// pass, matching the POST path); shorter parameters decode strictly
 	// below the limit and are parsed (and re-decoded) by dnshttp.Request.
 	if r.Method == http.MethodGet {
-		dnsParam := r.URL.Query().Get("dns")
+		dnsParam, _ := zdnsutil.RawQueryParam(r.URL.RawQuery, "dns")
 		if dnsParam == "" {
 			return nil, http.StatusBadRequest
 		}

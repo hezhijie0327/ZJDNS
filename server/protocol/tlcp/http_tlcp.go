@@ -173,7 +173,7 @@ func (s *Server) serveDOH(w http.ResponseWriter, r *http.Request) {
 	// exact-wire-size semantics (mirrors tls/https.go; invalid base64 in
 	// shorter parameters still 400s via the dnshttp.Request error path).
 	if r.Method == http.MethodGet {
-		dnsParam := r.URL.Query().Get("dns")
+		dnsParam, _ := zdnsutil.RawQueryParam(r.URL.RawQuery, "dns")
 		maxEncoded := base64.RawURLEncoding.EncodedLen(config.DefaultDOHMaxRequestSize)
 		if len(dnsParam) > maxEncoded {
 			http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
