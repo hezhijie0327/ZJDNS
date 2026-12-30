@@ -52,12 +52,19 @@ func ResolveDataFile(name, url string) string {
 	// trust material. Windows has no POSIX permission model: Mode().Perm()
 	// is always 0666-ish there, so the check would reject every file — skip it.
 	if runtime.GOOS != "windows" {
-		if info, err := os.Stat(path); err == nil {
-			if info.Mode().Perm()&otherWritePermMask != 0 {
-				log.Errorf("CONFIG: root data file %s has insecure permissions (%04o) — refusing to load trust material; run 'chmod 644 %s'",
-					path, info.Mode().Perm(), path)
-				return ""
-			}
+		info, err := os.Stat(path)
+		if err != nil {
+			// The existence Stat above only excluded IsNotExist — any other
+			// stat failure (EACCES, I/O) leaves the permission state
+			// unknowable: fail closed rather than skip the writability
+			// check and load trust material of unknown tamper-resistance.
+			log.Errorf("CONFIG: root data file %s stat failed: %v — refusing to load trust material", path, err)
+			return ""
+		}
+		if info.Mode().Perm()&otherWritePermMask != 0 {
+			log.Errorf("CONFIG: root data file %s has insecure permissions (%04o) — refusing to load trust material; run 'chmod 644 %s'",
+				path, info.Mode().Perm(), path)
+			return ""
 		}
 	}
 	return path
