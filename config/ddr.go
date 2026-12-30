@@ -125,9 +125,16 @@ func addDDRRecords(cfg *ServerConfig) {
 			r.alpns[alpn] = true
 		}
 		// HTTP-based protocols advertise dohpath — that is exactly the
-		// h2/h3 ALPN set.
-		if (slices.Contains(d.DDRAlpn, "h2") || slices.Contains(d.DDRAlpn, "h3")) && r.dohpath == "" {
-			r.dohpath = normalizeEndpoint(l.Path)
+		// h2/h3 ALPN set.  One SVCB record per port carries ONE dohpath
+		// (RFC 9462 §4), so endpoints with diverging paths on the same port
+		// can only advertise the first — the operator must hear which one.
+		if slices.Contains(d.DDRAlpn, "h2") || slices.Contains(d.DDRAlpn, "h3") {
+			ep := normalizeEndpoint(l.Path)
+			if r.dohpath == "" {
+				r.dohpath = ep
+			} else if r.dohpath != ep {
+				log.Warnf("CONFIG: DDR port %s aggregates HTTP endpoints with different paths (%s, %s) — the SVCB dohpath advertises %s only (RFC 9462 §4)", port, r.dohpath, ep, r.dohpath)
+			}
 		}
 	}
 
