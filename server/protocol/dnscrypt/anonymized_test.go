@@ -819,3 +819,17 @@ func TestRelayIsSelfKeepsSnapshotOnRefreshError(t *testing.T) {
 		t.Fatal("self gate must not match without any snapshot")
 	}
 }
+
+// TestRelaySocketPoolNilReceiver pins the documented nil contract: a
+// struct-literal relayConfig (tests, future callers) carries a nil sockets
+// pool, and both pool entry points must fall back to create-per-exchange
+// instead of panicking on the nil receiver — release had the guard,
+// acquire dereferenced it.
+func TestRelaySocketPoolNilReceiver(t *testing.T) {
+	var p *relaySockets
+	c := p.acquire()
+	if c == nil {
+		t.Fatal("nil-pool acquire returned no socket — the documented fallback is create-per-exchange")
+	}
+	p.release(c) // parks or closes; neither may panic
+}

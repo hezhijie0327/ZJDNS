@@ -608,8 +608,16 @@ func newRelaySockets(idle int) *relaySockets {
 }
 
 // acquire returns an idle socket or dials a fresh one; nil when dialing
-// failed.
+// failed.  A nil pool (struct literals in tests) falls back to
+// create-per-exchange, mirroring release's nil guard.
 func (p *relaySockets) acquire() *net.UDPConn {
+	if p == nil {
+		c, err := net.ListenUDP("udp", nil)
+		if err != nil {
+			return nil
+		}
+		return c
+	}
 	select {
 	case c := <-p.free:
 		return c
