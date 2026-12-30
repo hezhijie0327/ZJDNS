@@ -20,6 +20,8 @@ source PDF's `hcno` is recorded in each file's header.
 | draft-denis-dprive-dnscrypt.txt | The DNSCrypt Protocol (draft-denis-dprive-dnscrypt-11) |
 | draft-vixie-dnsext-dns0x20.txt | DNS 0x20 Case Randomization (draft-vixie-dnsext-dns0x20-00) |
 | draft-westerbaan-dnssec-mldsa.txt | Module-Lattice Digital Signature Algorithm for DNSSEC (draft-westerbaan-dnssec-mldsa-04) |
+| draft-kaizer-dnsop-ml-dsa-mtl-dnssec.txt | Module-Lattice Signatures with Merkle Tree Ladders for DNSSEC (ML-DSA-MTL) |
+| draft-sheth-pqc-dnssec-strategy.txt | Post-Quantum Cryptography Strategy for DNSSEC (draft-sheth-pqc-dnssec-strategy-02) |
 | draft-dnsop-deleg.txt | Extensible Delegation for DNS (DELEG RR, draft-dnsop-deleg-00) |
 | rfc768.txt | User Datagram Protocol |
 | rfc1034.txt | Domain Names - Concepts and Facilities |
@@ -159,6 +161,7 @@ source PDF's `hcno` is recorded in each file's header.
 | rfc5246.txt | The Transport Layer Security (TLS) Protocol Version 1.2 (obsoleted by 8446; client-auth semantics for the TLS 1.2 floor) |
 | rfc10029.txt | Multiple QTYPEs in a Single DNS Query (MQTYPE-Query/Response) |
 | rfc9001.txt | Using TLS to Secure QUIC (QUIC-TLS; handshake-time client auth, post-handshake auth forbidden) |
+| rfc10032.txt | The AEGIS Authenticated Encryption Algorithms (RFC 10032) |
 
 ## National standards
 
