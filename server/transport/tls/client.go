@@ -343,7 +343,7 @@ func (c *Client) resetQUICConfig(key string) {
 
 // WarmUpTLS pre-establishes a pipelined DoT connection.
 func (c *Client) WarmUpTLS(ctx context.Context, server *config.UpstreamServer) {
-	key := transportKey(server.Address, server.ServerName, server.SkipTLSVerify, server.Proxy)
+	key := transportKey(server.Address, server.ServerName, server.SkipTLSVerify, server.Proxy) + tlsSessionKeySuffix(server)
 	proxyDialer := c.getProxy(server)
 	dotConfig := c.eTLSClientConfig(server).Clone()
 	dotConfig.NextProtos = config.NextProtoDOT
@@ -363,7 +363,7 @@ func (c *Client) WarmUpQUIC(ctx context.Context, server *config.UpstreamServer) 
 	// Identity-keyed pool/config keys (address|serverName|skipVerify|proxy):
 	// two upstreams sharing an address must not share a pooled connection or
 	// 0-RTT token store across trust boundaries.
-	poolKey := transportKey(server.Address, server.ServerName, server.SkipTLSVerify, server.Proxy)
+	poolKey := transportKey(server.Address, server.ServerName, server.SkipTLSVerify, server.Proxy) + tlsSessionKeySuffix(server)
 	configKey := "doq:" + poolKey
 	proxyDialer := c.getProxy(server)
 	dialTLS := c.stdTLSConfig(server).Clone()
@@ -420,7 +420,7 @@ func (c *Client) WarmUpHTTPS(_ context.Context, server *config.UpstreamServer) {
 		log.Debugf("UPSTREAM: pre-warm DoH parse %s: %v", server.Address, err)
 		return
 	}
-	c.createDOHClient(ep.url.Host, server.ServerName, server.SkipTLSVerify, server.Proxy, ep.eTLSCfg)
+	c.createDOHClient(ep.url.Host, server.ServerName, server.SkipTLSVerify, server.Proxy, ep.eTLSCfg, tlsSessionKeySuffix(server))
 	log.Debugf("UPSTREAM: pre-warmed DoH transport for %s (key=%s)", server.Address, ep.key)
 }
 

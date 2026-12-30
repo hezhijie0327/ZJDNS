@@ -2,6 +2,7 @@ package tls
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -47,7 +48,7 @@ func (c *Client) doHTTPSWithRetry(ctx context.Context, server *config.UpstreamSe
 		client, _ = c.dohTransports.Get(ep.key)
 	}
 	if client == nil {
-		client = c.createDOHClient(ep.url.Host, server.ServerName, server.SkipTLSVerify, server.Proxy, ep.eTLSCfg)
+		client = c.createDOHClient(ep.url.Host, server.ServerName, server.SkipTLSVerify, server.Proxy, ep.eTLSCfg, tlsSessionKeySuffix(server))
 	}
 
 	resp, err := attempt(client)
@@ -68,7 +69,7 @@ func (c *Client) doHTTPSWithRetry(ctx context.Context, server *config.UpstreamSe
 			}
 		}
 
-		client = c.createDOHClient(ep.url.Host, server.ServerName, server.SkipTLSVerify, server.Proxy, ep.eTLSCfg)
+		client = c.createDOHClient(ep.url.Host, server.ServerName, server.SkipTLSVerify, server.Proxy, ep.eTLSCfg, tlsSessionKeySuffix(server))
 		resp, err = attempt(client)
 		if err == nil {
 			return resp, nil
@@ -112,6 +113,33 @@ func transportKey(host, serverName string, skipVerify bool, proxyURL string) str
 	return b.String()
 }
 
+// tlsSessionKeySuffix returns the key suffix covering every UpstreamServer
+// setting that shapes the TLS session but is outside the transportKey tuple:
+// the certificate-hash pins, the ClientHello fingerprint and the client
+// identity.  Empty for the plain all-defaults upstream — the common case —
+// so the hot path pays nothing.
+func tlsSessionKeySuffix(server *config.UpstreamServer) string {
+	if server == nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, h := range server.CertHashes {
+		b.WriteString("|pin:")
+		b.WriteString(hex.EncodeToString(h))
+	}
+	if server.TLSFingerprint != "" {
+		b.WriteString("|fp:")
+		b.WriteString(server.TLSFingerprint)
+	}
+	if server.ClientCert != nil {
+		b.WriteString("|cc:")
+		b.WriteString(server.ClientCert.CertFile)
+		b.WriteByte(',')
+		b.WriteString(server.ClientCert.KeyFile)
+	}
+	return b.String()
+}
+
 // shouldRetryHTTP checks whether an HTTP/2 error warrants recreating the
 // client and retrying — the shared policy lives with the ODoH hop transports
 // (odoh.ShouldRetryHTTP), which this package also feeds as the TLS-family
@@ -120,7 +148,7 @@ func shouldRetryHTTP(err error) bool {
 	return odohclient.ShouldRetryHTTP(err)
 }
 
-func (c *Client) createDOHClient(host, serverName string, skipVerify bool, proxyURL string, tlsConfig *eTLS.Config) *http.Client {
+func (c *Client) createDOHClient(host, serverName string, skipVerify bool, proxyURL string, tlsConfig *eTLS.Config, keySuffix string) *http.Client {
 	// Extract the transport once — used in both non-cached and cached paths.
 	tr, ok := c.dohClient.Transport.(*http.Transport)
 	if !ok {
@@ -194,7 +222,7 @@ func (c *Client) createDOHClient(host, serverName string, skipVerify bool, proxy
 		}
 	}
 
-	key := transportKey(host, serverName, skipVerify, proxyURL)
+	key := transportKey(host, serverName, skipVerify, proxyURL) + keySuffix
 	if client, ok := c.dohTransports.Get(key); ok {
 		return client
 	}

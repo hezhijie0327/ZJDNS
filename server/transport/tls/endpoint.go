@@ -52,7 +52,7 @@ func (c *Client) dohEndpointFor(server *config.UpstreamServer) (*dohEndpoint, er
 	}
 	ep := &dohEndpoint{
 		url:       parsedURL,
-		key:       transportKey(parsedURL.Host, server.ServerName, server.SkipTLSVerify, server.Proxy),
+		key:       transportKey(parsedURL.Host, server.ServerName, server.SkipTLSVerify, server.Proxy) + tlsSessionKeySuffix(server),
 		eTLSCfg:   c.eTLSClientConfig(server),
 		stdTLSCfg: c.stdTLSConfig(server),
 	}

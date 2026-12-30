@@ -27,7 +27,7 @@ func (c *Client) ExecuteTLS(ctx context.Context, msg *dns.Msg, server *config.Up
 	if server == nil {
 		return nil, errors.New("nil server config")
 	}
-	key := transportKey(server.Address, server.ServerName, server.SkipTLSVerify, server.Proxy)
+	key := transportKey(server.Address, server.ServerName, server.SkipTLSVerify, server.Proxy) + tlsSessionKeySuffix(server)
 	proxyDialer := c.getProxy(server)
 
 	if c.dotPool != nil {

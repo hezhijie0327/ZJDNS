@@ -54,8 +54,8 @@ func TestDOHResponseHeaderTimeoutFires(t *testing.T) {
 	c := clientFor(&ztransport.Deps{})
 	t.Cleanup(c.Close)
 
-	client := c.createDOHClient(upstream.URL[len("https://"):], upstream.URL[len("https://"):], true, "", &eTLS.Config{InsecureSkipVerify: true}) //nolint:gosec // G402: in-process httptest stub serving a self-signed certificate
-	client.Timeout = 0                                                                                                                            // isolate the transport's own header timeout
+	client := c.createDOHClient(upstream.URL[len("https://"):], upstream.URL[len("https://"):], true, "", &eTLS.Config{InsecureSkipVerify: true}, "") //nolint:gosec // G402: in-process httptest stub serving a self-signed certificate
+	client.Timeout = 0                                                                                                                                // isolate the transport's own header timeout
 
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

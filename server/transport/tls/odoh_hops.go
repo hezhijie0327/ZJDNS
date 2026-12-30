@@ -23,10 +23,10 @@ func (c *Client) ODoHTLSHops(server *config.UpstreamServer) odohclient.HopBuilde
 	return func(ep *odohclient.Endpoint) odohclient.Hop {
 		return odohclient.Hop{
 			NewClient: func(host, name string) *http.Client {
-				return c.createDOHClient(host, name, server.SkipTLSVerify, server.Proxy, ep.ETLSCfg)
+				return c.createDOHClient(host, name, server.SkipTLSVerify, server.Proxy, ep.ETLSCfg, tlsSessionKeySuffix(server))
 			},
 			Invalidate: func(host, name string, client *http.Client) {
-				if c.dohTransports == nil || !c.dohTransports.CompareAndDelete(transportKey(host, name, server.SkipTLSVerify, server.Proxy), client) {
+				if c.dohTransports == nil || !c.dohTransports.CompareAndDelete(transportKey(host, name, server.SkipTLSVerify, server.Proxy)+tlsSessionKeySuffix(server), client) {
 					return
 				}
 				if tr, ok := client.Transport.(*http.Transport); ok {
@@ -45,7 +45,7 @@ func (c *Client) ODoHTLSHops(server *config.UpstreamServer) odohclient.HopBuilde
 func (c *Client) ODoHH3Hops(server *config.UpstreamServer) odohclient.HopBuilder {
 	tlsConfig := c.stdTLSConfig(server)
 	key := func(host, name string) string {
-		return "odoh:" + transportKey(host, name, server.SkipTLSVerify, server.Proxy)
+		return "odoh:" + transportKey(host, name, server.SkipTLSVerify, server.Proxy) + tlsSessionKeySuffix(server)
 	}
 	return func(*odohclient.Endpoint) odohclient.Hop {
 		return odohclient.Hop{

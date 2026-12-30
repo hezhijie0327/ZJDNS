@@ -51,7 +51,7 @@ func (c *Client) ExecuteQUIC(ctx context.Context, msg *dns.Msg, server *config.U
 	// Identity-keyed pool/config keys: two upstreams sharing an address but
 	// differing in ServerName/SkipTLSVerify must not share a pooled QUIC
 	// connection or 0-RTT token store across trust boundaries.
-	poolKey := transportKey(key, server.ServerName, server.SkipTLSVerify, server.Proxy)
+	poolKey := transportKey(key, server.ServerName, server.SkipTLSVerify, server.Proxy) + tlsSessionKeySuffix(server)
 	configKey := "doq:" + poolKey
 	proxyDialer := c.getProxy(server)
 
