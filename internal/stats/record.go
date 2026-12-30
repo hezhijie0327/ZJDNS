@@ -22,8 +22,14 @@ type RequestRecord struct {
 // query on the recording path.
 var requestRecordPool = sync.Pool{New: func() any { return new(RequestRecord) }}
 
-// AcquireRequestRecord returns a zeroed RequestRecord from the pool.
-func AcquireRequestRecord() *RequestRecord { return requestRecordPool.Get().(*RequestRecord) }
+// AcquireRequestRecord returns a zeroed RequestRecord from the pool —
+// zeroed at acquire, so an acquire-without-release path can never ship a
+// dirty record into the journal.
+func AcquireRequestRecord() *RequestRecord {
+	r := requestRecordPool.Get().(*RequestRecord)
+	*r = RequestRecord{}
+	return r
+}
 
 // ReleaseRequestRecord returns a record to the pool after Record.
 func ReleaseRequestRecord(r *RequestRecord) {
