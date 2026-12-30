@@ -1,24 +1,22 @@
 package handler
 
 import (
-	"slices"
 	"strconv"
-	"sync"
 	"zjdns/config"
+	"zjdns/internal/lrumap"
 )
 
 // PrefetchCooldown tracks per-cache-key timestamps to rate-limit cache
 // prefetch attempts.  A key that was prefetched within the cooldown window
 // is skipped.
 type PrefetchCooldown struct {
-	mu   sync.RWMutex
-	data map[string]int64
+	data *lrumap.Map[string, int64]
 }
 
 // NewPrefetchCooldown returns an initialised PrefetchCooldown.
 func NewPrefetchCooldown() *PrefetchCooldown {
 	return &PrefetchCooldown{
-		data: make(map[string]int64),
+		data: lrumap.New[string, int64](config.DefaultPrefetchCooldownMaxEntries),
 	}
 }
 
@@ -28,69 +26,41 @@ func NewPrefetchCooldown() *PrefetchCooldown {
 // qtype is part of the key: an A prefetch must not suppress a concurrent
 // AAAA prefetch for the same name.
 //
-// Uses double-checked locking: the common case (key still in cooldown) only
-// acquires a read lock.  The write path falls back to an exclusive lock.
+// LoadOrStore double-checks the recording: a concurrent caller that won the
+// race keeps the window closed for this one.
 func (pc *PrefetchCooldown) ShouldStart(key string, qtype uint16, now, cooldownNanos int64) bool {
 	key = key + "|" + strconv.Itoa(int(qtype))
-	// Fast path: read-only check covers the common case where a key is
-	// still within its cooldown window.
-	pc.mu.RLock()
-	last, exists := pc.data[key]
-	pc.mu.RUnlock()
-	if exists && now-last < cooldownNanos {
+	if last, ok := pc.data.Get(key); ok && now-last < cooldownNanos {
 		return false
 	}
-
-	// Slow path: may need to record a new timestamp.  Acquire the write
-	// lock and double-check — another goroutine may have recorded the
-	// same key between the RUnlock and Lock.
-	pc.mu.Lock()
-	last, exists = pc.data[key]
-	if exists && now-last < cooldownNanos {
-		pc.mu.Unlock()
-		return false
+	if _, loaded := pc.data.LoadOrStore(key, now); loaded {
+		if last, ok := pc.data.Get(key); ok && now-last < cooldownNanos {
+			return false
+		}
+		// The stored timestamp is ours-or-stale beyond the window — take the
+		// window and refresh the timestamp.
+		pc.data.Set(key, now)
 	}
-	pc.data[key] = now
-	pc.mu.Unlock()
 	return true
 }
 
-// Cleanup removes entries that have aged past the cooldown window, and
-// evicts the oldest half when the map exceeds DefaultPrefetchCooldownMaxEntries
-// to prevent unbounded growth under sustained diverse-query load.
+// Len reports the number of tracked keys.
+func (pc *PrefetchCooldown) Len() int {
+	return pc.data.Len()
+}
+
+// Cleanup removes entries that have aged past the cooldown window; capacity
+// eviction is the LRU's own (DefaultPrefetchCooldownMaxEntries bounds the
+// map, least-recently-checked keys go first).
 func (pc *PrefetchCooldown) Cleanup(now, cooldownNanos int64) {
-	pc.mu.Lock()
-	defer pc.mu.Unlock()
-
-	for k, v := range pc.data {
+	var expired []string
+	pc.data.Range(func(k string, v int64) bool {
 		if now-v > cooldownNanos {
-			delete(pc.data, k)
+			expired = append(expired, k)
 		}
-	}
-
-	maxEntries := config.DefaultPrefetchCooldownMaxEntries
-	if len(pc.data) > maxEntries {
-		// Sort by timestamp ascending; evict oldest half.
-		type entry struct {
-			key string
-			ts  int64
-		}
-		entries := make([]entry, 0, len(pc.data))
-		for k, v := range pc.data {
-			entries = append(entries, entry{k, v})
-		}
-		slices.SortFunc(entries, func(a, b entry) int {
-			switch {
-			case a.ts < b.ts:
-				return -1
-			case a.ts > b.ts:
-				return 1
-			}
-			return 0
-		})
-		evict := len(entries) - maxEntries/2
-		for i := range evict {
-			delete(pc.data, entries[i].key)
-		}
+		return true
+	})
+	for _, k := range expired {
+		pc.data.Delete(k)
 	}
 }
