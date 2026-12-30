@@ -2088,7 +2088,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ---
 
-## DNS Stamp (draft-denis-dns-stamps-02)
+## DNS Stamp (draft-denis-dns-stamps-02)  ⚠️
 
 **DNS 服务器地址的标准化 URI 编码格式（`sdns://`）。**
 
@@ -2124,7 +2124,7 @@ BinaryStamp = [protocol:1][props:8][addr_len:1][addr:N][hashes...][path...]
 ### 我们的实现
 
 - `internal/stamp/parse.go`：全部 8 种协议解析；`stamp.go` `ParseRelayTarget` 解析两段式 `sdns://<relay>/<target>`
-- **主机名校验**（§5.3.2，`stripAndValidatePort` + `asciiHostname`）：UTF-8、无控制字符与空格、无 URL 分隔符（`/ \ ? # @ % [ ]`——方括号只许包裹 IPv6 字面量）；DNS 名里没有冒号——去掉可选端口后，未加方括号的主机名不得含冒号（`dot.example.com:8533:1`、裸 IPv6 `::1` 一律拒绝：拆端口时 `::1:53` 会被当成一个裸字面量，搬上去的端口就此丢失）。非 ASCII 名经 `idna.Lookup.ToASCII` 转 A-label（§5.4）后存入。provider name 可带端口（DoT/DoQ 的非默认端口就写在主机名里，§4.3.2），`Hostname()` 取出去端口、去方括号的形式——证书校验只认这一种
+- **主机名校验**（§5.3.2，`stripAndValidatePort` + `asciiHostname`）：UTF-8、无控制字符与空格、无 URL 分隔符（`/ \ ? # @ % [ ]`——方括号只许包裹 IPv6 字面量）；DNS 名里没有冒号——去掉可选端口后，未加方括号的主机名不得含冒号（`dot.example.com:8533:1`、裸 IPv6 `::1` 一律拒绝：拆端口时 `::1:53` 会被当成一个裸字面量，搬上去的端口就此丢失）。非 ASCII 名经 `idna.Lookup.ToASCII` 转 A-label 后存入。**已知偏差（§5.4）**：草案要求 stamp 载荷以 Unicode 形式存主机名、punycode 只在使用点转换；本实现反其道——存入即转 A-label。这是刻意的互操作取舍：公共 stamp 列表（dnscry.pt 等）发布的即是 A-label 载荷，Unicode 形式反而无处发布；§5.3.2 的合法性校验（UTF-8、无分隔符）照常执行，两个方向的 `xn--` 名（编码后存入、解码后使用）都保持一致。provider name 可带端口（DoT/DoQ 的非默认端口就写在主机名里，§4.3.2），`Hostname()` 取出去端口、去方括号的形式——证书校验只认这一种
 - **地址规范化**（`canonicalIPField` / `normaliseStampAddr`）：先分 host:port 再规范化——端口十进制无前导零、IPv6 加方括号；`[[::1]]:53` 一类的嵌套括号被拒绝，不会写进拨号地址
 - **定长字段**：证书哈希恰 32 字节（§6.2.1），DNSCrypt 公钥恰 32 字节（§4.2.3）；bootstrap IP 逐个校验；既无地址又无主机名的安全 stamp、尾随字节一律拒绝
 - **一个推导点**（`UpstreamAddr()`）：DoH → `https://` URL，ODoH target → target URL，DoT/DoQ → `ServerAddr()`（拨 stamp 地址，stamp 未带地址时落到主机名），其余 → 地址。配置加载器（`config.resolveStamp`）与 CLI 解码器共用这一个函数，两边不可能给出不同的上游地址

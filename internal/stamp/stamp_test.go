@@ -967,3 +967,78 @@ func TestEncodeDNSCryptProviderNameRoundTrip(t *testing.T) {
 		}
 	})
 }
+
+// ============================================================================
+// §4.3.3/§5.3.2 path rule + bootstrap canonical form
+// ============================================================================
+
+// buildDoHStampBinary assembles a DoH stamp payload: proto ‖ props(8) ‖
+// LP(addr) ‖ VLP(hashes) ‖ LP(provider) ‖ LP(path) ‖ VLP(bootstrap).
+func buildDoHStampBinary(addr, provider, path string, bootstrap ...string) []byte {
+	bin := []byte{byte(ProtoDOH), 0, 0, 0, 0, 0, 0, 0, 0}
+	bin = append(bin, byte(len(addr))) //nolint:gosec // G115: test literals are short
+	bin = append(bin, addr...)
+	// Empty VLP: a single zero length byte terminates the element sequence.
+	bin = append(bin, 0, byte(len(provider))) //nolint:gosec // G115: test literals are short
+	bin = append(bin, provider...)
+	if path != "" {
+		bin = append(bin, byte(len(path))) //nolint:gosec // G115: test literals are short
+		bin = append(bin, path...)
+	}
+	for i, b := range bootstrap {
+		l := len(b)
+		if i < len(bootstrap)-1 {
+			l |= 0x80 // continuation: another element follows
+		}
+		bin = append(bin, byte(l)) //nolint:gosec // G115: test inputs are short literal strings
+		bin = append(bin, b...)
+	}
+	return bin
+}
+
+// TestParsePathMustStartWithSlash pins draft-denis-dns-stamps §4.3.3/§5.3.2:
+// a stamp whose path lacks the leading "/" is invalid — accepting it would
+// let BuildDoHURL silently prefix it into a "working" URL, converting the
+// MUST into a guess.
+func TestParsePathMustStartWithSlash(t *testing.T) {
+	bin := buildDoHStampBinary("9.9.9.10", "dns10.quad9.net:443", "dns-query")
+	_, err := Parse(encodeTestStamp(t, bin))
+	if !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("slash-less path accepted: err=%v, want ErrInvalidPath", err)
+	}
+	// The slash-bearing form parses.
+	bin = buildDoHStampBinary("9.9.9.10", "dns10.quad9.net:443", "/dns-query")
+	if _, err := Parse(encodeTestStamp(t, bin)); err != nil {
+		t.Fatalf("valid path rejected: %v", err)
+	}
+}
+
+// TestParseBootstrapIPsCanonical pins §4.3.3: bootstrap addresses follow
+// the addr format AND its canonical storage — "[2001:db8::1]:0443" must
+// come out canonical, like the addr field itself.
+func TestParseBootstrapIPsCanonical(t *testing.T) {
+	bin := buildDoHStampBinary("9.9.9.10", "dns10.quad9.net:443", "/dns-query",
+		"[2001:db8::1]:0443")
+	st, err := Parse(encodeTestStamp(t, bin))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(st.BootstrapIPs) != 1 || st.BootstrapIPs[0] != "[2001:db8::1]:443" {
+		t.Fatalf("bootstrap IPs = %v, want [2001:db8::1]:443 (canonical)", st.BootstrapIPs)
+	}
+}
+
+// TestEncodeRejectsSlashlessPath pins the encoder side of the same rule: a
+// hand-built stamp must not emit a shape the parser rejects — the round
+// trip stays closed in both directions.
+func TestEncodeRejectsSlashlessPath(t *testing.T) {
+	s := &DNSStamp{Proto: ProtoDOH, Address: "9.9.9.9:443", ProviderName: "dns.quad9.net", Path: "dns-query"}
+	_, err := s.MarshalStamp()
+	if !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("DoH encode accepted slash-less path: err=%v, want ErrInvalidPath", err)
+	}
+	o := &DNSStamp{Proto: ProtoODoHTarget, ProviderName: "odoh.example.com", Path: "dns-query"}
+	if _, err := o.MarshalStamp(); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("ODoH-target encode accepted slash-less path: err=%v, want ErrInvalidPath", err)
+	}
+}

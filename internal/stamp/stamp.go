@@ -108,6 +108,7 @@ var (
 	ErrInvalidPort      = errors.New("stamp: invalid port")
 	ErrInvalidIP        = errors.New("stamp: invalid IP address")
 	ErrInvalidHostname  = errors.New("stamp: invalid host name")
+	ErrInvalidPath      = errors.New("stamp: path must start with /")
 	ErrTrailingGarbage  = errors.New("stamp: garbage after end")
 )
 

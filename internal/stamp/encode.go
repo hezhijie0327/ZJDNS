@@ -59,7 +59,7 @@ func (s *DNSStamp) MarshalStamp() (string, error) {
 		if _, _, err := splitProviderName(s.ProviderName); err != nil {
 			return "", err
 		}
-		return s.oDohTargetString(), nil
+		return s.oDohTargetString()
 	case ProtoDNSCryptRelay:
 		return s.dnsCryptRelayString(), nil
 	case ProtoODoHRelay:
@@ -109,14 +109,19 @@ func (s *DNSStamp) dnsCryptString(providerName string) string {
 	return stampPrefix + base64.RawURLEncoding.EncodeToString(bin)
 }
 
-func (s *DNSStamp) oDohTargetString() string {
+func (s *DNSStamp) oDohTargetString() (string, error) {
+	// §4.3.3/§5.3.2: a hand-built stamp must not emit a slash-less path —
+	// the parser rejects the same shape, so the round trip stays closed.
+	if s.Path != "" && !strings.HasPrefix(s.Path, "/") {
+		return "", fmt.Errorf("path: %w", ErrInvalidPath)
+	}
 	bin := newStampHeader(byte(ProtoODoHTarget), uint64(s.Props))
 	providerName := stripDefaultPort(s.ProviderName, DefaultHTTPSPort)
 	bin = append(bin, byte(len(providerName))) //nolint:gosec // G115: name length bounded to 255
 	bin = append(bin, []byte(providerName)...)
 	bin = append(bin, byte(len(s.Path))) //nolint:gosec // G115: path length bounded to 255
 	bin = append(bin, []byte(s.Path)...)
-	return stampPrefix + base64.RawURLEncoding.EncodeToString(bin)
+	return stampPrefix + base64.RawURLEncoding.EncodeToString(bin), nil
 }
 
 func (s *DNSStamp) dnsCryptRelayString() string {
@@ -130,6 +135,11 @@ func (s *DNSStamp) dnsCryptRelayString() string {
 // encodeSecure encodes a secure-transport stamp with protocol proto and default
 // port.  skipPath omits the /dns-query path (used by DoT and DoQ).
 func (s *DNSStamp) encodeSecure(proto ProtoType, port int, skipPath bool) (string, error) {
+	// §4.3.3/§5.3.2: a hand-built stamp must not emit a slash-less path —
+	// the parser rejects the same shape, so the round trip stays closed.
+	if !skipPath && s.Path != "" && !strings.HasPrefix(s.Path, "/") {
+		return "", fmt.Errorf("path: %w", ErrInvalidPath)
+	}
 	bin := newStampHeader(byte(proto), uint64(s.Props))
 	addr, providerName := encodeAddrAndHostname(s.Address, s.ProviderName, port)
 	// The transform above moves the address port onto the provider name and
@@ -338,9 +348,10 @@ func splitProviderName(name string) (host, port string, err error) {
 }
 
 // normaliseProviderName validates the stamp's provider name and stores it in
-// the form connections use: hostnames in A-labels (draft-denis-dns-stamps
-// §5.4 — stamps carry the Unicode form; DNS and TLS need the encoded one),
-// with its optional port.
+// the form connections use: hostnames in A-labels, with its optional port.
+// Deliberate draft deviation — §5.4 wants the Unicode form stored with
+// punycode applied only at use; public stamp lists carry A-labels, so the
+// payload keeps the wire-vetted form (docs/rfc/guideline.md).
 func (s *DNSStamp) normaliseProviderName() error {
 	host, port, err := splitProviderName(s.ProviderName)
 	if err != nil {

@@ -222,6 +222,12 @@ func (s *DNSStamp) parseSecure(bin []byte, name string, hasPath, skipAddr bool) 
 		pos++
 		s.Path = string(bin[pos : pos+length])
 		pos += length
+		// §4.3.3/§5.3.2: the path MUST start with "/" — accepting a bare
+		// segment would let BuildDoHURL silently prefix it into a "working"
+		// URL, converting the MUST into a guess.
+		if s.Path != "" && !strings.HasPrefix(s.Path, "/") {
+			return fmt.Errorf("%s path: %w", name, ErrInvalidPath)
+		}
 	}
 
 	if !skipAddr && pos < binLen {
@@ -230,11 +236,13 @@ func (s *DNSStamp) parseSecure(bin []byte, name string, hasPath, skipAddr bool) 
 			return fmt.Errorf("%s bootstrap IPs: %w", name, bpErr)
 		}
 		for _, ip := range bootstrapIPs {
-			// §4.3.3: bootstrap addresses follow the addr format.
-			if _, err := canonicalIPField(string(ip)); err != nil {
+			// §4.3.3: bootstrap addresses follow the addr format — stored in
+			// the same canonical form as the addr field itself.
+			canonical, err := canonicalIPField(string(ip))
+			if err != nil {
 				return fmt.Errorf("%s bootstrap IPs: %w", name, err)
 			}
-			s.BootstrapIPs = append(s.BootstrapIPs, string(ip))
+			s.BootstrapIPs = append(s.BootstrapIPs, canonical)
 		}
 		pos = bpPos
 	}
