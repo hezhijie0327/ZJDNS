@@ -104,6 +104,13 @@ var (
 	// ErrAmbiguous: an ambiguous candidate was still unconfirmed at the
 	// deadline.
 	ErrAmbiguous = errors.New("ambiguous UDP response (single-answer, no EDNS)")
+	// ErrHopDrift: an armed hopguard baseline rejected EVERY datagram of the
+	// round and the retransmit budget exhausted — the upstream's real TTL no
+	// longer matches the learned fingerprint (anycast reroute, PoP change).
+	// Surfaced to the TCP fallback: the query answers over TCP immediately
+	// while the histogram re-learns at its own cadence, instead of burning
+	// the whole budget on rounds that reject the same way.
+	ErrHopDrift = errors.New("every datagram hop-rejected — upstream TTL baseline drifted")
 
 	errNoResponse = errors.New("no UDP response received")
 )
@@ -183,6 +190,23 @@ func (s *spoofguardState) collectWindow() time.Duration {
 		return config.DefaultSpoofguardSingleWindow
 	}
 	return config.DefaultSpoofguardCollectWindow
+}
+
+// remoteArrival reports whether the last datagram arrived past
+// DefaultSpoofguardRemoteRTT after the round began — the remote-authority
+// arrival shape (a near-path injector fires within tens of ms of the
+// query; a packet that showed up late IS the distant answer).  Feeding the
+// hopguard baseline from such a serve trades the leak window against the
+// clean-learning path: an on-path injector that DROPS the real answer and
+// emits its forgery after the remote window produces the same shape, and
+// one forged sample lands in the histogram.  That adversary already owns
+// the per-query verdict (the packet is served by the same window rule the
+// serving path grants — collectWindow's RemoteSingleWindow branch), so the
+// hopguard baseline gains no trust the verdict did not already pay for;
+// the deterministic-forger boundary stays with DNSSEC.
+func (s *spoofguardState) remoteArrival() bool {
+	return !s.lastRecv.IsZero() && !s.roundStart.IsZero() &&
+		s.lastRecv.Sub(s.roundStart) >= config.DefaultSpoofguardRemoteRTT
 }
 
 // copyData returns a byte slice of length n holding a copy of raw[:n],

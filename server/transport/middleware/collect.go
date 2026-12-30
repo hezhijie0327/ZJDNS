@@ -83,7 +83,8 @@ func (m *CollectGuard) Exchange(ctx context.Context, q *transport.Query) (*trans
 	// An ambiguity verdict must never reach the single-read pooled path —
 	// its first ID-matching datagram under injection is the spoof.  Surface
 	// it so the resolver retries over TCP (the fallback middleware).
-	if errors.Is(err, ErrAmbiguous) || errors.Is(err, ErrAmbiguousNoConfirm) || errors.Is(err, ErrCollectClosed) {
+	if errors.Is(err, ErrAmbiguous) || errors.Is(err, ErrAmbiguousNoConfirm) || errors.Is(err, ErrCollectClosed) ||
+		errors.Is(err, ErrHopDrift) || errors.Is(err, errNoResponse) {
 		return &transport.Response{Protocol: config.ProtoUDP, Error: err}, err
 	}
 	// Collect failed — fall through to the wrapped line's single-read
@@ -294,7 +295,7 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					// corroborated by an identical repeat — the raw
 					// fast-signal bits are forgeable, so feeding them into
 					// an unarmed histogram is how a baseline gets poisoned.
-					if hg != nil && (hg.Confident(server.Address) || sg.confirmed) {
+					if hg != nil && (hg.Confident(server.Address) || sg.confirmed || sg.remoteArrival()) {
 						hg.Feed(server.Address, pkt.TTL)
 					}
 					drainPrevRounds()
@@ -410,17 +411,16 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						break collect // re-query in the next round
 					}
 					// Single / repeat-confirmed EDNS candidate — safe,
-					// return directly.  Feed the baseline only from
-					// corroborated samples (AUDIT recovery-path rule): armed
-					// traffic passed the Validate gate, and an identical
-					// repeat confirmed the answer.  A sole candidate is NOT
-					// corroboration — under active injection the first EDNS
-					// packet is the forger's (it races the delayed real
-					// answer), and learning its TTL would trust the forgery
-					// for the baseline's lifetime; divergent picks never
-					// reach here.
+					// return directly.  Feed the baseline from confirmed
+					// repeats, armed traffic, or a remote-shaped arrival:
+					// a sole candidate that took the full round-trip window
+					// to arrive is the same packet the serving verdict
+					// already trusts (collectWindow's RemoteSingleWindow
+					// branch).  A near-path forgery racing the real answer
+					// arrives inside the local window and never meets this
+					// branch; divergent picks never reach here.
 					resp, respTTL := sg.pickBest()
-					if hg != nil && (hg.Confident(server.Address) || sg.confirmed) {
+					if hg != nil && (hg.Confident(server.Address) || sg.confirmed || sg.remoteArrival()) {
 						hg.Feed(server.Address, respTTL)
 					}
 					if previous != nil {
@@ -436,12 +436,11 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 					uc.ReleaseCollect(matchKey)
 					if sg.nonEDNSSafe {
 						// CNAME-bearing — served directly (no confirmation
-						// re-query latency), but the CNAME shape is forgeable
-						// too: the baseline only learns from corroborated
-						// samples (armed baseline = continued calibration, or
-						// an identical repeat), matching the pickBest feed
-						// gate above — a lone datagram is not corroboration.
-						if hg != nil && (hg.Confident(server.Address) || sg.confirmed) {
+						// re-query latency).  The baseline learns from the
+						// same gate as the pickBest path above: an armed
+						// baseline, a confirmed repeat, or the remote-shaped
+						// arrival the serving verdict already trusts.
+						if hg != nil && (hg.Confident(server.Address) || sg.confirmed || sg.remoteArrival()) {
 							hg.Feed(server.Address, respTTL)
 						}
 						if previous != nil {
@@ -514,6 +513,29 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						return nil, rtErr
 					}
 				}
+				// TTL-drift early exit: every datagram of the round was
+				// hop-rejected and the retransmit budget exhausted — the
+				// armed baseline no longer matches the upstream's real TTL
+				// (anycast reroute, PoP change), so every later round rejects
+				// the same way.  Surface to the TCP fallback now instead of
+				// burning the remaining budget; the histogram re-learns at
+				// its own cadence (FeedRejected sampling + the rebuild timer).
+				if hopRejected > 0 && sg.last == nil && sg.nonEDNS == nil && sg.prev == nil &&
+					roundRetransmits >= config.DefaultUDPRetransmitCount {
+					// Same held-state release as every sibling exit: an
+					// ambiguous bare re-query round leaves `previous` live
+					// (collect.go's `previous = resp` break-collect), and a
+					// still-unconfirmed divergent round leaves prevRoundSigs
+					// moved in — while all three state slots read nil, which
+					// is exactly the shape the later all-rejected rounds
+					// produce.
+					if previous != nil {
+						msgpool.DefaultMessage.Put(previous)
+					}
+					drainPrevRounds()
+					uc.ReleaseCollect(matchKey)
+					return nil, ErrHopDrift
+				}
 				if now.After(maxDeadline) {
 					// Classify before pickBest — it clears the winning slot.
 					// Divergent-unconfirmed candidates are never safe: a
@@ -532,10 +554,10 @@ func (m *CollectGuard) executeCollect(ctx context.Context, msg *dns.Msg, server 
 						return nil, errNoResponse
 					}
 					if safe {
-						// Same corroboration rule as the pickBest path: armed
-						// traffic passed Validate, confirmed answers repeat —
-						// a lone datagram is never baseline evidence.
-						if hg != nil && (hg.Confident(server.Address) || sg.confirmed) {
+						// Same feed gate as the pickBest path: armed
+						// traffic, a confirmed repeat, or a remote-shaped
+						// arrival (the packet the serving verdict trusts).
+						if hg != nil && (hg.Confident(server.Address) || sg.confirmed || sg.remoteArrival()) {
 							hg.Feed(server.Address, respTTL)
 						}
 						if previous != nil {
