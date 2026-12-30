@@ -498,3 +498,51 @@ func (c *CryptoValidator) WarmRootKeys(ctx context.Context, scope string, lookup
 	_, err := val.rootZoneKeys()
 	return err
 }
+
+// WarmChain pre-runs the chain walk for the query's parent zone while the
+// main query is still in flight — the cold forward validation otherwise
+// pays its serial DS/DNSKEY fetches AFTER the answer arrives, so every
+// signed zone costs its delegation depth in additional round trips.  The
+// prefetch runs findZone over the parent zone only: its fetch set is a
+// subset of the winning validation's own walk (the qname's own level is
+// left to the validator — for host names it is a denial, never fetched),
+// and the singleflight plus the shared DS/zone-key caches merge the two
+// walks, so — on the same upstream, or once the prefetch's fetch has landed
+// in the shared DS/zone-key caches — no query is issued twice and none is
+// issued that the winning walk would not issue itself (the singleflight is
+// scope-keyed: a winner on a different upstream overlaps the prefetch's
+// in-flight fetch for at most one duplicate query per name before the cache
+// lands).  Best-effort: a failure leaves the caches cold and the winning
+// walk starts from scratch.
+func (c *CryptoValidator) WarmChain(ctx context.Context, scope, qname string, lookup LookupFunc) error {
+	if c == nil || !c.HasTrustAnchors() {
+		return nil
+	}
+	name := dnsutil.Canonical(qname)
+	if name == "." || name == "" {
+		return nil
+	}
+	total := countLabels(name)
+	if total < 1 {
+		return nil
+	}
+	// The parent zone: qname minus its leftmost label.  For a bare TLD
+	// ("com.") the parent is the root — WarmRootKeys owns that fetch.
+	parent := lastNLabels(name, total-1)
+	if parent == "." {
+		return nil
+	}
+	vctx, cancel := context.WithTimeout(ctx, config.DefaultDNSSECValidationTimeout)
+	defer cancel()
+	val := &chainValidation{
+		cv:      c,
+		ctx:     vctx,
+		scope:   scope,
+		lookup:  lookup,
+		budget:  newWorkBudget(),
+		noDS:    make(map[string]bool),
+		dsAlg18: make(map[string]bool),
+	}
+	_, _, err := val.findZone(parent, true)
+	return err
+}

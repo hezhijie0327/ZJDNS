@@ -17,7 +17,6 @@ import (
 	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
-	"codeberg.org/miekg/dns/dnsutil"
 )
 
 type forwardDNSSECOutcome struct {
@@ -159,36 +158,7 @@ func (r *Resolver) forwardDNSSECEnabled() bool {
 // the root trust anchors by issuing auxiliary DO=1, CD=1 DS/DNSKEY lookups
 // through the same upstream server.
 func (r *Resolver) validateForwardResponse(ctx context.Context, resp *dns.Msg, server *config.UpstreamServer) dnssec.ChainResult {
-	lookup := func(lctx context.Context, name string, qtype uint16) (*dns.Msg, error) {
-		qctx, cancel := context.WithTimeout(lctx, config.DefaultDNSQueryTimeout)
-		defer cancel()
-		q := pool.DefaultMessage.Get()
-		defer pool.DefaultMessage.Put(q)
-		dnsutil.SetQuestion(q, dnsutil.Fqdn(name), qtype)
-		q.RecursionDesired = true
-		q.CheckingDisabled = true
-		q.Security = true
-		q.UDPSize = pool.UDPBufferSize
-
-		res := r.queryClient.ExecuteQuery(qctx, q, server)
-		if res.Error != nil {
-			return nil, res.Error
-		}
-		if res.Response == nil {
-			return nil, errors.New("empty response")
-		}
-		defer pool.DefaultMessage.Put(res.Response)
-		// Detach RR slices from the pooled message before returning it to the
-		// pool so the validator never reads a recycled msg header.
-		return &dns.Msg{
-			Rcode: res.Response.Rcode, Truncated: res.Response.Truncated,
-			Question: append([]dns.RR(nil), res.Response.Question...),
-			Answer:   append([]dns.RR(nil), res.Response.Answer...),
-			Ns:       append([]dns.RR(nil), res.Response.Ns...),
-			Extra:    append([]dns.RR(nil), res.Response.Extra...),
-		}, nil
-	}
-	return r.validator.Crypto.ValidateResponse(ctx, resp, server.Address, lookup)
+	return r.validator.Crypto.ValidateResponse(ctx, resp, server.Address, r.forwardLookupFor(server))
 }
 
 func (r *Resolver) checkForwardDNSSEC(ctx context.Context, resp *dns.Msg, server *config.UpstreamServer, question Question, dnssecFailure *atomic.Pointer[dnssecFailureCapture]) forwardDNSSECOutcome {

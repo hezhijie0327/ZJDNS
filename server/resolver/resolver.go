@@ -15,6 +15,7 @@ import (
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/lrumap"
+	"zjdns/internal/pending"
 	"zjdns/internal/pool"
 	"zjdns/internal/statestore"
 	"zjdns/server/resolver/dnssec"
@@ -180,6 +181,12 @@ type Config struct {
 	Ctx        context.Context // lifecycle context propagated to Recursive for probes
 }
 
+// chainPrefetchPending deduplicates concurrent chain prefetches per name —
+// one goroutine per distinct zone at a time (the fetches themselves merge
+// through the validator's singleflight; the pending group bounds the
+// goroutine spawn, not the network).
+var chainPrefetchPending = pending.NewGroup[string]()
+
 // ErrCIDRFilterRefused is returned when all A/AAAA records are filtered by
 // CIDR rules.
 var ErrCIDRFilterRefused = errors.New("cidr_filter_refused")
@@ -344,6 +351,35 @@ func (r *Resolver) warmRootKeys(active []*config.UpstreamServer) {
 	}
 }
 
+// prefetchForwardChain pre-runs the DNSSEC chain walk for the question's
+// parent zone WHILE the main query is in flight — the cold forward
+// validation otherwise starts its serial DS/DNSKEY fetches only after the
+// answer lands, costing the delegation depth in extra round trips on the
+// client's critical path.  Spawn discipline: pending-group dedup per name
+// (one goroutine per distinct zone), forward-only, validating-only.
+func (r *Resolver) prefetchForwardChain(question Question, servers []*config.UpstreamServer) {
+	if !r.forwardDNSSECEnabled() || len(servers) == 0 {
+		return
+	}
+	server := servers[0]
+	if server.IsRecursive() || server.Fallback {
+		return
+	}
+	ctx := r.recursive.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	name := zdnsutil.Canonical(question.Name)
+	if !chainPrefetchPending.Start(name) {
+		return
+	}
+	go func() {
+		defer chainPrefetchPending.Done(name)
+		defer zdnsutil.HandlePanic("forward chain prefetch")
+		_ = r.validator.Crypto.WarmChain(ctx, server.Address, name, r.forwardLookupFor(server))
+	}()
+}
+
 // forwardLookupFor builds the auxiliary DO=1, CD=1 DS/DNSKEY lookup closure
 // the forward validator resolves its chain through — the same closure
 // validateForwardResponse uses, extracted so the warm-up shares it.
@@ -414,6 +450,7 @@ func (r *Resolver) Query(ctx context.Context, question Question, ecs *edns.ECSOp
 		}
 	}
 	servers := r.upstream.list()
+	r.prefetchForwardChain(question, servers)
 	qr := r.queryUpstream(ctx, question, ecs, servers)
 	if ecs == nil {
 		if qr.Err != nil {

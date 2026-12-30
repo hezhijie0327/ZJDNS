@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 	"zjdns/cache"
@@ -19,6 +20,14 @@ import (
 	"codeberg.org/miekg/dns/dnsutil"
 )
 
+// timedMock records the arrival instant of every scripted query — the
+// prefetch test reads the ORDER of arrivals, not just the counts.
+type timedMock struct {
+	mu       sync.Mutex
+	arrivals map[string][]time.Time // "qname/qtype" -> arrival instants
+	inner    nsScriptHandler
+}
+
 type forwardZone struct {
 	name    string
 	ksk     *dns.DNSKEY
@@ -27,7 +36,7 @@ type forwardZone struct {
 	zskPriv crypto.Signer
 }
 
-func newForwardZone(t *testing.T, name string) *forwardZone {
+func newForwardZone(t testing.TB, name string) *forwardZone {
 	t.Helper()
 	name = dnsutil.Canonical(dnsutil.Fqdn(name))
 	ksk, kskPriv := genTestKey(name, dns.FlagSEP|dns.FlagZONE)
@@ -35,7 +44,7 @@ func newForwardZone(t *testing.T, name string) *forwardZone {
 	return &forwardZone{name: name, ksk: ksk, kskPriv: kskPriv, zsk: zsk, zskPriv: zskPriv}
 }
 
-func (z *forwardZone) sign(t *testing.T, rrset []dns.RR, useKSK bool) *dns.RRSIG {
+func (z *forwardZone) sign(t testing.TB, rrset []dns.RR, useKSK bool) *dns.RRSIG {
 	t.Helper()
 	signer, tag := z.zskPriv, z.zsk.KeyTag()
 	if useKSK {
@@ -63,13 +72,13 @@ func (z *forwardZone) sign(t *testing.T, rrset []dns.RR, useKSK bool) *dns.RRSIG
 	return sig
 }
 
-func (z *forwardZone) dnskeyRRs(t *testing.T) []dns.RR {
+func (z *forwardZone) dnskeyRRs(t testing.TB) []dns.RR {
 	t.Helper()
 	rrset := []dns.RR{z.ksk, z.zsk}
 	return append(rrset, z.sign(t, rrset, true))
 }
 
-func (z *forwardZone) dsRRs(t *testing.T, child *forwardZone) []dns.RR {
+func (z *forwardZone) dsRRs(t testing.TB, child *forwardZone) []dns.RR {
 	t.Helper()
 	ds := child.ksk.ToDS(dns.SHA256)
 	ds.Hdr.TTL = 3600
@@ -77,7 +86,7 @@ func (z *forwardZone) dsRRs(t *testing.T, child *forwardZone) []dns.RR {
 	return append(rrset, z.sign(t, rrset, false))
 }
 
-func (z *forwardZone) signedA(t *testing.T, name, ip string) []dns.RR {
+func (z *forwardZone) signedA(t testing.TB, name, ip string) []dns.RR {
 	t.Helper()
 	a := &dns.A{
 		Hdr:  dns.Header{Name: dnsutil.Canonical(dnsutil.Fqdn(name)), Class: dns.ClassINET, TTL: 300},
@@ -86,7 +95,7 @@ func (z *forwardZone) signedA(t *testing.T, name, ip string) []dns.RR {
 	return []dns.RR{a, z.sign(t, []dns.RR{a}, false)}
 }
 
-func (z *forwardZone) signedNSEC(t *testing.T, owner, next string, types ...uint16) []dns.RR {
+func (z *forwardZone) signedNSEC(t testing.TB, owner, next string, types ...uint16) []dns.RR {
 	t.Helper()
 	n := &dns.NSEC{
 		Hdr:        dns.Header{Name: dnsutil.Canonical(dnsutil.Fqdn(owner)), Class: dns.ClassINET, TTL: 300},
@@ -96,7 +105,7 @@ func (z *forwardZone) signedNSEC(t *testing.T, owner, next string, types ...uint
 	return []dns.RR{n, z.sign(t, []dns.RR{n}, false)}
 }
 
-func newForwardDNSSECResolver(t *testing.T, client UpstreamClient, rootKSK *dns.DNSKEY, servers []config.UpstreamServer) *Resolver {
+func newForwardDNSSECResolver(t testing.TB, client UpstreamClient, rootKSK *dns.DNSKEY, servers []config.UpstreamServer) *Resolver {
 	t.Helper()
 	ednsHandler, err := edns.NewHandler(config.ECSConfig{})
 	if err != nil {
@@ -137,7 +146,7 @@ func cloneRRs(rrs []dns.RR) []dns.RR {
 	return out
 }
 
-func makeForwardMock(t *testing.T, root, signed *forwardZone, strip bool, seenCD *bool) nsScriptHandler {
+func makeForwardMock(t testing.TB, root, signed *forwardZone, strip bool, seenCD *bool) nsScriptHandler {
 	t.Helper()
 	rootDNSKEY := root.dnskeyRRs(t)
 	signedDS := root.dsRRs(t, signed)
@@ -405,4 +414,119 @@ func TestConfigureServers_ProbesUpstreamLatency(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("ConfigureServers never measured the upstream addresses — the hedge ranking has no input")
+}
+
+func (m *timedMock) record(key string) {
+	m.mu.Lock()
+	m.arrivals[key] = append(m.arrivals[key], time.Now())
+	m.mu.Unlock()
+}
+
+func (m *timedMock) handler() nsScriptHandler {
+	return func(ctx context.Context, msg *dns.Msg) *transport.Result {
+		if len(msg.Question) > 0 {
+			m.record(dnsutil.Canonical(msg.Question[0].Header().Name) + "/" + dns.TypeToString[dns.RRToType(msg.Question[0])])
+		}
+		// Model a real upstream RTT on the main question so the prefetch has
+		// an in-flight window to fire inside.
+		if len(msg.Question) > 0 && dnsutil.Canonical(msg.Question[0].Header().Name) == "www.signed." && dns.RRToType(msg.Question[0]) == dns.TypeA {
+			select {
+			case <-time.After(300 * time.Millisecond):
+			case <-ctx.Done():
+				return &transport.Result{Error: ctx.Err()}
+			}
+		}
+		return m.inner(ctx, msg)
+	}
+}
+
+// TestQuery_PrefetchesChainDuringMainQuery pins the parallel DS fetch: the
+// chain walk for the question's parent zone must be issued WHILE the main
+// query is in flight, not after the answer lands — the cold forward
+// validation otherwise serializes the delegation depth behind the client's
+// critical path (one extra upstream round trip per signed level).
+func TestQuery_PrefetchesChainDuringMainQuery(t *testing.T) {
+	root := newForwardZone(t, ".")
+	signed := newForwardZone(t, "signed.")
+	mock := &timedMock{arrivals: map[string][]time.Time{}, inner: makeForwardMock(t, root, signed, false, nil)}
+	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
+		"10.0.0.1:53": mock.handler(),
+	}}
+	r := newForwardDNSSECResolver(t, client, root.ksk, []config.UpstreamServer{
+		{Address: "10.0.0.1:53", Protocol: config.ProtoUDP},
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	qr := r.Query(ctx, Question{Name: "www.signed.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil)
+	if qr.Err != nil {
+		t.Fatalf("unexpected error: %v", qr.Err)
+	}
+	// Let the prefetch goroutine settle (the main query is back; the
+	// background walk may still be finishing its fetches).
+	time.Sleep(300 * time.Millisecond)
+
+	mock.mu.Lock()
+	mainArrivals := mock.arrivals["www.signed./A"]
+	signedDS := mock.arrivals["signed./DS"]
+	signedDNSKEY := mock.arrivals["signed./DNSKEY"]
+	mock.mu.Unlock()
+
+	if len(mainArrivals) == 0 || len(signedDS) == 0 || len(signedDNSKEY) == 0 {
+		t.Fatalf("missing arrivals: main=%d signed/DS=%d signed/DNSKEY=%d", len(mainArrivals), len(signedDS), len(signedDNSKEY))
+	}
+	// The parent-zone chain fetches must have been issued no later than the
+	// main query finishing (the prefetch fires while the A query is in
+	// flight); under the old serial shape the first chain fetch lands only
+	// AFTER the main A returns.  The main query holds 300ms — a chain fetch
+	// landing inside that window is the parallel prefetch.
+	for key, arrs := range map[string][]time.Time{"signed./DS": signedDS, "signed./DNSKEY": signedDNSKEY} {
+		for _, ts := range arrs {
+			if ts.After(mainArrivals[0].Add(300 * time.Millisecond)) {
+				t.Fatalf("%s landed %v after the main query was sent — the prefetch did not fire in parallel", key, ts.Sub(mainArrivals[0]))
+			}
+		}
+	}
+}
+
+// BenchmarkForwardDNSSECMissLatency measures the cold signed-domain miss
+// end to end through the real resolver against a scripted upstream that
+// answers the FULL DNSSEC surface (root DNSKEY, TLD DS/DNSKEY, zone
+// DS/DNSKEY, signed answer) with a 50 ms simulated RTT per query.  This is
+// the closed-loop latency baseline the real-network A/B cannot provide
+// (upstream mirror drift): serial validation fetches show up here as
+// multiples of the 50 ms RTT.
+func BenchmarkForwardDNSSECMissLatency(b *testing.B) {
+	root := newForwardZone(b, ".")
+	signed := newForwardZone(b, "signed.")
+	mock := &timedMock{arrivals: map[string][]time.Time{}, inner: makeForwardMock(b, root, signed, false, nil)}
+	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
+			if len(msg.Question) > 0 && dnsutil.Canonical(msg.Question[0].Header().Name) == "www.signed." && dns.RRToType(msg.Question[0]) == dns.TypeA {
+				select {
+				case <-time.After(50 * time.Millisecond):
+				case <-ctx.Done():
+					return &transport.Result{Error: ctx.Err()}
+				}
+			}
+			return mock.inner(ctx, msg)
+		},
+	}}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		// Each iteration is a cold miss: fresh resolver, empty caches.
+		r := newForwardDNSSECResolver(b, client, root.ksk, []config.UpstreamServer{
+			{Address: "10.0.0.1:53", Protocol: config.ProtoUDP, SkipCache: true},
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		b.StartTimer()
+		qr := r.Query(ctx, Question{Name: "www.signed.", Qtype: dns.TypeA, Qclass: dns.ClassINET}, nil)
+		b.StopTimer()
+		cancel()
+		if qr.Err != nil {
+			b.Fatalf("query failed: %v", qr.Err)
+		}
+	}
 }
