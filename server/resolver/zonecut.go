@@ -306,7 +306,11 @@ func (r *Recursive) resolveZoneCut(ctx context.Context, response *dns.Msg, names
 		log.Debugf("SECURITY: zone cut — verified DNSKEY for %s (key_tag=%d)", childZone, matchedKey.KeyTag())
 	}
 
-	crypto.CacheZoneKeys(childZone, dnskeyRecords, dnskeyRRSIGs)
+	// The same parent-DS TTL cap the chain-side DS-proven writers apply
+	// (dnssec_chain.go, dnssec_trust.go): a key set proven by the delegation
+	// DS lives no longer than that DS's own TTL — after a DS removal the old
+	// keys must stop validating within the DS lifetime.
+	crypto.CacheZoneKeysWithCap(childZone, dnskeyRecords, dnskeyRRSIGs, dnssec.MinDSTTL(verifiedDS))
 
 	// RFC 4035 §3.2.3 / RFC 5155 §9.2: a validated proof whose AD
 	// eligibility the record denies (cross-zone skip, opt-out) stays
