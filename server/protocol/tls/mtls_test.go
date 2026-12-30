@@ -304,3 +304,26 @@ func TestMTLSDoTWithKTLS(t *testing.T) {
 		t.Fatalf("RequestMeta.ClientName = %q, want %q", h.name, "alice")
 	}
 }
+
+// TestMTLSArmedOnEveryServerConfig pins the arming ORDER: every eTLS config
+// the server holds (the per-listener clone included, not just the
+// GetConfigForClient clones) must carry the armed RequireAndVerifyClientCert
+// — cloning before arming leaves a config any future code path could use
+// without the gate (handlers.go:190 re-clones baseTLSConfig per handshake,
+// but nothing guarantees every listener keeps a GetConfigForClient).
+func TestMTLSArmedOnEveryServerConfig(t *testing.T) {
+	fx := mintMTLSFixture(t, "dns.example.org", "alice")
+	srv, _, _ := startMTLSServer(t, fx, "dns.example.org")
+	if srv.tlsConfig.ClientAuth != eTLS.RequireAndVerifyClientCert {
+		t.Fatalf("tlsConfig.ClientAuth = %v, want RequireAndVerifyClientCert — the per-listener clone predates the arming block", srv.tlsConfig.ClientAuth)
+	}
+	if srv.tlsConfig.ClientCAs == nil {
+		t.Fatal("tlsConfig.ClientCAs = nil, want the client CA pool")
+	}
+	if srv.baseTLSConfig.ClientAuth != eTLS.RequireAndVerifyClientCert {
+		t.Fatalf("baseTLSConfig.ClientAuth = %v, want RequireAndVerifyClientCert", srv.baseTLSConfig.ClientAuth)
+	}
+	if srv.quicTLSConfig.ClientAuth != tls.RequireAndVerifyClientCert {
+		t.Fatalf("quicTLSConfig.ClientAuth = %v, want RequireAndVerifyClientCert", srv.quicTLSConfig.ClientAuth)
+	}
+}

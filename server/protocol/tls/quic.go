@@ -1,6 +1,7 @@
 package tls
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
@@ -25,12 +26,22 @@ import (
 // standalone and shared-port paths — the single implementation so the stream
 // bounds and idle handling cannot drift.  idleTimeout is a parameter so the
 // tests can shorten the negotiated idle window.
-func doqQUICConfig(idleTimeout time.Duration) *quic.Config {
+// inboundQUICConfig builds this server's inbound quic.Config (DoQ):
+// 0-RTT is rejected when client authentication is armed — 0-RTT application
+// data rides the ClientHello, ahead of the certificate flight, and a
+// replayed ciphertext (RFC 8446 §8) is indistinguishable from the owner's
+// early data, so the only fail-closed policy is to refuse 0-RTT outright
+// (RFC 9001 §4.6.2).
+func (s *Server) inboundQUICConfig(idleTimeout time.Duration) *quic.Config {
+	return doqQUICConfig(idleTimeout, s.cfg.ClientCAFile == "")
+}
+
+func doqQUICConfig(idleTimeout time.Duration, allow0RTT bool) *quic.Config {
 	return &quic.Config{
 		MaxIdleTimeout:        idleTimeout,
 		MaxIncomingStreams:    config.DefaultMaxIncomingStreams,
 		MaxIncomingUniStreams: config.DefaultQUICMaxIncomingUniStreams,
-		Allow0RTT:             true,
+		Allow0RTT:             allow0RTT,
 		EnableDatagrams:       true,
 		// No server-side KeepAlivePeriod (RFC 9250 §6): a server PING would
 		// keep a silent client alive — the client's ACK resets the idle
@@ -59,7 +70,7 @@ func (s *Server) startDOQServer() error {
 	quicTLSConfig := s.QUICTLSConfig().Clone()
 	quicTLSConfig.NextProtos = config.NextProtoDOQ
 
-	quicConfig := doqQUICConfig(config.DefaultQUICServerIdleTimeout)
+	quicConfig := s.inboundQUICConfig(config.DefaultQUICServerIdleTimeout)
 
 	for _, addr := range addrs {
 		udpAddr, err := net.ResolveUDPAddr("udp", addr)
@@ -177,6 +188,29 @@ func (s *Server) handleDOQConnection(conn *quic.Conn) {
 	// DefaultBackgroundTimeout per vanished client: ~13 silent handshakes/s
 	// exhaust the 128-slot cap and lock out every later DoQ/DoH3 client.
 	defer func() { _ = conn.CloseWithError(doq.QUICCodeNoError, "") }()
+
+	// Inbound mTLS × 0-RTT (RFC 8446 §4.4.2 ordering × §8 replay, RFC 9001
+	// §4.6): 0-RTT application data rides the ClientHello while the client
+	// certificate arrives in the client's second flight.  With client
+	// authentication armed, no query is served before the handshake
+	// completes — a replayed 0-RTT ticket (RFC 8446 §8.1) whose owner never
+	// completes the certificate flight never reaches the handler, and the
+	// identity below is read from a verified chain.  The wait is bounded by
+	// the handshake timeout so a flood of never-completing replays cannot
+	// hold the admission slots.
+	if s.cfg.ClientCAFile != "" {
+		handshakeCtx, cancelHandshake := context.WithTimeout(s.ctx, config.DefaultTLSHandshakeTimeout)
+		select {
+		case <-conn.HandshakeComplete():
+		case <-conn.Context().Done():
+			cancelHandshake()
+			return
+		case <-handshakeCtx.Done():
+			cancelHandshake()
+			return
+		}
+		cancelHandshake()
+	}
 
 	// Per-connection state: ConnectionState() and RemoteAddr are stable
 	// after the handshake — compute once instead of per stream/query.

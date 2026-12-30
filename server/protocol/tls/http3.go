@@ -1,6 +1,7 @@
 package tls
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -20,12 +21,18 @@ import (
 // standalone and shared-port paths — the single implementation so the stream
 // bounds and idle handling cannot drift.  idleTimeout is a parameter so the
 // tests can shorten the negotiated idle window.
-func h3QUICConfig(idleTimeout time.Duration) *quic.Config {
+// inboundH3QUICConfig is inboundQUICConfig for the DoH3 listener — the same
+// 0-RTT refusal when client authentication is armed (RFC 9001 §4.6.2).
+func (s *Server) inboundH3QUICConfig(idleTimeout time.Duration) *quic.Config {
+	return h3QUICConfig(idleTimeout, s.cfg.ClientCAFile == "")
+}
+
+func h3QUICConfig(idleTimeout time.Duration, allow0RTT bool) *quic.Config {
 	return &quic.Config{
 		MaxIdleTimeout:        idleTimeout,
 		MaxIncomingStreams:    config.DefaultHTTP3MaxIncomingStreams,
 		MaxIncomingUniStreams: config.DefaultHTTP3MaxIncomingUniStreams,
-		Allow0RTT:             true,
+		Allow0RTT:             allow0RTT,
 		// No server-side KeepAlivePeriod (same reasoning as doqQUICConfig):
 		// the http3.Server IdleTimeout below reaps request-idle connections,
 		// and a transport-layer PING would only defeat MaxIdleTimeout.
@@ -47,7 +54,7 @@ func (s *Server) startDOH3Server(port string) error {
 	tlsConfig := s.QUICTLSConfig().Clone()
 	tlsConfig.NextProtos = config.NextProtoDOH3
 
-	quicConfig := h3QUICConfig(config.DefaultQUICServerIdleTimeout)
+	quicConfig := s.inboundH3QUICConfig(config.DefaultQUICServerIdleTimeout)
 
 	s.listenerMu.Lock()
 	// IdleTimeout is the HTTP/3-layer idle bound: QUIC-layer trickles
@@ -159,6 +166,27 @@ func (s *Server) handleHTTP3Connections(h3Listener *quic.EarlyListener, addrCach
 			if h3 == nil {
 				_ = conn.CloseWithError(quic.ApplicationErrorCode(0), "h3 server not started")
 				return nil
+			}
+			// Inbound mTLS × 0-RTT (RFC 8446 §4.4.2 ordering × §8 replay,
+			// RFC 9001 §4.6): the http3 server serves request streams the
+			// moment they arrive — a 0-RTT request rides the ClientHello and
+			// would reach the handler before the client certificate flight
+			// is verified.  With client authentication armed, ServeQUICConn
+			// starts only after the handshake completes; the wait is bounded
+			// by the handshake timeout so a flood of never-completing
+			// replays cannot hold the admission slots.
+			if s.cfg.ClientCAFile != "" {
+				handshakeCtx, cancelHandshake := context.WithTimeout(s.ctx, config.DefaultTLSHandshakeTimeout)
+				select {
+				case <-conn.HandshakeComplete():
+				case <-conn.Context().Done():
+					cancelHandshake()
+					return nil
+				case <-handshakeCtx.Done():
+					cancelHandshake()
+					return nil
+				}
+				cancelHandshake()
 			}
 			if err := h3.ServeQUICConn(conn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				if log.IsDebug() {

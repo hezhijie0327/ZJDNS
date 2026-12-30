@@ -78,7 +78,7 @@ func (s *Server) HandleDOQFromPacketConn(pc net.PacketConn) error {
 	quicTLSConfig := s.QUICTLSConfig().Clone()
 	quicTLSConfig.NextProtos = config.NextProtoDOQ
 
-	quicConfig := doqQUICConfig(config.DefaultQUICServerIdleTimeout)
+	quicConfig := s.inboundQUICConfig(config.DefaultQUICServerIdleTimeout)
 
 	listener, err := transport.ListenEarly(quicTLSConfig, quicConfig)
 	if err != nil {
@@ -114,7 +114,7 @@ func (s *Server) HandleHTTP3FromPacketConn(pc net.PacketConn) error {
 	tlsConfig := s.QUICTLSConfig().Clone()
 	tlsConfig.NextProtos = config.NextProtoDOH3
 
-	quicConfig := h3QUICConfig(config.DefaultQUICServerIdleTimeout)
+	quicConfig := s.inboundH3QUICConfig(config.DefaultQUICServerIdleTimeout)
 
 	s.listenerMu.Lock()
 	if s.h3Server == nil {

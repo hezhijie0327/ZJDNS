@@ -222,11 +222,6 @@ func New(dnsHandler edns.DNSHandler, cfg *Config) (*Server, error) {
 		},
 	}
 
-	// tlsConfig is the default per-connection TLS config for DoT/DoH.
-	// Each listener sets its own GetConfigForClient via getConfigForClient()
-	// so that NextProtos is scoped to the correct ALPN protocol (dot vs h2).
-	tlsConfig := baseConfig.Clone()
-
 	// Inbound mTLS (RFC 8446 §4.3.2/§4.4.2): a configured client CA bundle
 	// arms RequireAndVerifyClientCert on the two base configs — the DoT and
 	// DoH listeners clone baseConfig (the clone carries ClientAuth and
@@ -237,7 +232,9 @@ func New(dnsHandler edns.DNSHandler, cfg *Config) (*Server, error) {
 	// §4.4.2.4 abort alternative.  Resumption keeps the identity: this
 	// fork carries the verified client chain inside the session ticket and
 	// re-verifies it on resume, so ConnectionState().PeerCertificates stays
-	// populated on resumed connections too.
+	// populated on resumed connections too.  Arming happens BEFORE the
+	// per-listener clone below so every config the server holds carries the
+	// gate, not just the GetConfigForClient re-clones.
 	if cfg.ClientCAFile != "" {
 		pool, err := config.StdClientCAPool(cfg.ClientCAFile)
 		if err != nil {
@@ -249,6 +246,11 @@ func New(dnsHandler edns.DNSHandler, cfg *Config) (*Server, error) {
 		baseQUICConfig.ClientCAs = pool
 		log.Infof("TLS: mutual TLS enabled — client certificates required (CA: %s)", cfg.ClientCAFile)
 	}
+
+	// tlsConfig is the default per-connection TLS config for DoT/DoH.
+	// Each listener sets its own GetConfigForClient via getConfigForClient()
+	// so that NextProtos is scoped to the correct ALPN protocol (dot vs h2).
+	tlsConfig := baseConfig.Clone()
 
 	ctx, cancel := context.WithCancelCause(context.Background())
 	// ctx is stored as s.ctx: all goroutines derive from it, and cancel
