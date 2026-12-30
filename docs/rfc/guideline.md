@@ -26,30 +26,6 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 | ⚪ | 参考 | 不适用（非递归解析器职责）或仅供参考 |
 | ❌ | 不合规 | 要求未实现（当前无此项） |
 
-### 统计摘要
-
-| 状态 | 数量 |
-|------|------|
-| Internet Standard / Standard | 3 (RFC 768, 1034, 1035) |
-| Proposed Standard | 86 |
-| Best Current Practice | 8 (RFC 1918, 2929, 6303, 6895, 8499×2 双列, 8906, 9276) |
-| Informational | 16 |
-| Experimental | 8 |
-| Historic | 7 |
-| Internet-Draft | 5 (DNS Stamp, DNSCrypt, DELEG, DNS 0x20, ML-DSA) |
-| 国密标准 | 2 (TLCP/DTLCP、SM2 加密签名消息格式) |
-| **总计** | **137 条目 / 119 章节**（含 2065/2537、4033/4034/4035 等合并段；条目按 RFC 号出现次数计（合并段展开；RFC 6840、8499 兼有独立章节与合并段，双列计入）；119 章节 = 110 个 RFC 编号章节（含 PQC 策略与 ML-DSA-MTL 两个 I-D）+ 9 个其它：DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / ML-DSA 草案 / SOCKS5 / TLCP / SM2 加密签名消息格式 / 已知偏离；其中 SOCKS5 与已知偏离不计条目） |
-
-| 合规 | 数量 |
-|------|------|
-| ✅ 合规 | 99 |
-| ⚠️ 部分合规 | 6 (RFC 8998, 9567, 5652, ML-DSA 草案, TLCP/DTLCP, SM2 加密签名消息格式) |
-| ⚪ 参考 | 28 |
-
-合规标记逐条目计（合并段每个 RFC 号各一枚，国密标准章节各一枚）；DELEG / DNS Stamp / DNSCrypt / DNS 0x20 / SOCKS5 / RFC 1918 六个章节不带标记——前五个是非 RFC 或仅作参照，RFC 1918 不含协议要求。
-
----
-
 ## RFC 768 — User Datagram Protocol  `[RFC 768: Standard (STD 6)]`  ✅
 
 **DNS 的 UDP 传输基础（端口 53、最大 512 字节消息、无连接语义）。**

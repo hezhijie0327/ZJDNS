@@ -13,7 +13,7 @@
 ### DNS 解析
 
 - **递归解析**：从根服务器逐级走到权威服务器；QNAME 最小化（[RFC 9156](docs/rfc/rfc9156.txt)）；zone-cut 委派缓存（NS + DS）让子域查询跳过已知层级；CNAME 链循环检测与 [DNAME](docs/rfc/rfc6672.txt) 子树重定向；glue 仅作地址提示、可信 NS 地址由独立解析写入（[RFC 9471](docs/rfc/rfc9471.txt)）
-- **上游转发**：多上游并发查询、首胜策略；`fallback` 兜底上游仅在主上游超时或全失败后采纳；同 key 并发 miss 合并为一次上游查询；**上游失败熔断**——连续 3 次失败的上游冷却 10s，期间只在无健康主上游时才重试，一次成功即恢复
+- **上游转发**：多上游并发查询、首胜策略；`fallback` 兜底上游仅在主上游超时或全失败后采纳；同 key 并发 miss 合并为一次上游查询；**上游失败熔断**——连续 3 次失败的上游冷却 10s，期间只在无健康主上游时才重试，一次成功即恢复；首波对冲——主上游按探测延迟排序，超出首波后延迟 50ms 逐个加入；NXDOMAIN 双票确认——150ms 延迟窗内第二票即服务
 - **失败负缓存**（[RFC 9520](docs/rfc/rfc9520.txt)）：SERVFAIL / DNSSEC 验证失败按 5s 起指数退避缓存（封顶 5min），命中不发出任何上游查询；客户端取消与策略拒绝不缓存
 - **负缓存**（[RFC 2308](docs/rfc/rfc2308.txt)）：NXDOMAIN/NODATA 按 min(SOA MINIMUM, SOA TTL) 缓存；**NXDOMAIN 子树切割**（[RFC 8020](docs/rfc/rfc8020.txt)）——已否认名字的后代查询直接本地 NXDOMAIN
 - **Aggressive NSEC**（[RFC 8198](docs/rfc/rfc8198.txt) / [RFC 9276](docs/rfc/rfc9276.txt)）：验证过的 NSEC/NSEC3 区间索引用于本地合成 NXDOMAIN/NODATA 与通配符展开应答（[RFC 9077](docs/rfc/rfc9077.txt) TTL 语义），Opt-Out 区间不合成；`features.cache.aggressive_nsec` 默认开启
@@ -32,6 +32,7 @@
 | DoQ | 853 | QUIC（每流一查询，ID=0） | [RFC 9250](docs/rfc/rfc9250.txt) |
 | DoH | 443 | HTTP/2 + `Cache-Control` 双向缓存 | [RFC 8484](docs/rfc/rfc8484.txt) |
 | DoH3 | 443 | HTTP/3 | [RFC 9114](docs/rfc/rfc9114.txt) |
+| JSON API | 443 | HTTP/2 / HTTP/3 / TLCP（`Accept: application/dns-json`） | Google `/resolve` 同构（无 RFC） |
 | ODoH | 443 | HTTP/2 / HTTP/3 / TLCP + HPKE | [RFC 9230](docs/rfc/rfc9230.txt) |
 | DNSCrypt | 443 | UDP / TCP + PQ KEM（X-Wing） | [draft-denis-dprive-dnscrypt](docs/rfc/draft-denis-dprive-dnscrypt.txt) |
 | TLCP DoT | 853 | TCP + SM2/SM3/SM4 | [GB/T 38636-2020](docs/rfc/gb-t-38636-2020.md) |
@@ -49,7 +50,9 @@
 
 - **完整信任链**：DNSKEY→DS→RRSIG 逐级验证，根信任锚加载（[RFC 7958](docs/rfc/rfc7958.txt)：root-anchors.xml 下载前强制验随附 CMS 签名，链到内嵌 ICANN Root CA，验签失败回退内嵌 KSK）；**RFC 5011 信任锚自动化**（[RFC 5011](docs/rfc/rfc5011.txt)）——§4 状态机（Add Hold-Down 30 天 / REVOKE 自签即时吊销 / Remove Hold-Down 清理）、§2.3 定时活跃刷新（递归与转发模式均接入）、状态经统一 state file 持久化（重启不复活已吊销键）；每上游 `dnssec_enforce` fail-closed 强制验证
 - **上游 DNSSEC 能力探测**：`dnssec_enforce` 转发上游启动时探测一次（DoH/DoH3/DoT/DoQ/DNSCrypt/TLCP 全协议覆盖）；剥夺 RRSIG 的上游会告警，其签名区应答带可执行原因的 EDE（区域顶点 EDE 10、区域下主机名 EDE 12），`dnssec_enforce` 下 fail-closed 拒绝；本地密码学验证从上游 AD 独立（DS/DNSKEY 以 CD=1 拉取 + 内嵌信任锚验证），已验 zone-key 与 DS 分层缓存，后续请求不再重复取链
-- **签名算法**：RSASHA256/512（[RFC 5702](docs/rfc/rfc5702.txt)）、ECDSA P-256（[RFC 6605](docs/rfc/rfc6605.txt)）、Ed25519 / Ed448（[RFC 8080](docs/rfc/rfc8080.txt)）、SM2SM3 算法 17（[RFC 9563](docs/rfc/rfc9563.txt) 配套 SM3 DS 摘要）、ECC-GOST12 算法 23（[RFC 9558](docs/rfc/rfc9558.txt) 配套 GOST R 34.11-2012 DS 摘要）、ML-DSA-44 后量子（[draft-westerbaan-dnssec-mldsa](docs/rfc/draft-westerbaan-dnssec-mldsa.txt)）
+- **签名算法**：RSASHA256/512（[RFC 5702](docs/rfc/rfc5702.txt)）、ECDSA P-256（[RFC 6605](docs/rfc/rfc6605.txt)）、Ed25519 / Ed448（[RFC 8080](docs/rfc/rfc8080.txt)）、SM2SM3 算法 17（[RFC 9563](docs/rfc/rfc9563.txt) 配套 SM3 DS 摘要）、ECC-GOST12 算法 23（[RFC 9558](docs/rfc/rfc9558.txt) 配套 GOST R 34.11-2012 DS 摘要）、ML-DSA-44 后量子（[draft-westerbaan-dnssec-mldsa](docs/rfc/draft-westerbaan-dnssec-mldsa.txt)）、ML-DSA-MTL 算法 19（[draft-kaizer-dnsop-ml-dsa-mtl-dnssec](docs/rfc/draft-kaizer-dnsop-ml-dsa-mtl-dnssec.txt)，Merkle 树阶梯验证）
+- **PQC 降级防护**（draft-westerbaan §8.2）：DS 宣告算法 18 后 alg-18 RRSIG 强制存在——正向验证、zone-cut 穿越、递归走三处漏斗统一执行
+- **根密钥哨兵**（[RFC 8509](docs/rfc/rfc8509.txt)）：`root-key-sentinel-is-/not-ta-<tag>` 标签将 Secure 验证应答翻转为 SERVFAIL，根密钥轮换就绪探测（与 RFC 5011 联动）
 - **否定证明**：NSEC / NSEC3（[RFC 5155](docs/rfc/rfc5155.txt)）——Opt-Out 证明有效但不置 AD；祖先委派排除、CNAME 位检查（[RFC 6840](docs/rfc/rfc6840.txt)）
 - **AD 位门控**（RFC 6840 §5.8）：仅客户端带 DO/AD 位时响应才置 AD；缓存按 DO 位分桶隔离（[RFC 3225](docs/rfc/rfc3225.txt)）
 - **算法协商信号**（[RFC 6975](docs/rfc/rfc6975.txt)）：客户端 DAU/DHU/N3U 选项随查询携带——本地验证的解析发出其与验证器自身算法列表的并集（§4.2.1），非验证解析原样透传（§4.2.2）；从不自发添加，也不出现在应答中
@@ -67,7 +70,7 @@
 ### 特殊域名与解析器发现
 
 - **特殊用途域名本地应答**：[RFC 6761](docs/rfc/rfc6761.txt) registry（`localhost.` → 127.0.0.1/::1，`test.` / `invalid.` NXDOMAIN）+ [RFC 6303](docs/rfc/rfc6303.txt) 私有地址反向区域 + `.onion.`（[RFC 7686](docs/rfc/rfc7686.txt)）+ `home.arpa.`（[RFC 8375](docs/rfc/rfc8375.txt)，DS+DO 查询放行转发）——zone 规则优先于 registry 默认
-- **zone 规则引擎**：自定义区域数据、zone 文件导入、通配符匹配（[RFC 4592](docs/rfc/rfc4592.txt)）、CHAOS 动态端点（`zjdns.stats` / `whoami` / `stats.clear` 等）
+- **zone 规则引擎**：自定义区域数据、zone 文件导入、通配符匹配（[RFC 4592](docs/rfc/rfc4592.txt)）、CHAOS 动态端点（`zjdns.stats` / `trustanchor.zjdns` / `whoami` / `*.clear` 等）
 - **NSID**（[RFC 5001](docs/rfc/rfc5001.txt)）：EDNS NSID 选项回填本机标识，anycast 实例识别
 - **解析器发现**：DDR（[RFC 9462](docs/rfc/rfc9462.txt)）经 SVCB/HTTPS 记录公布加密端点 + RESINFO（[RFC 9606](docs/rfc/rfc9606.txt)）公布能力（`qnamemin` / `exterr` / `infourl`）
 
@@ -138,7 +141,7 @@ ODoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）�
 { "address": "https://dns.google/resolve", "proto": "json", "server_name": "dns.google" }
 ```
 
-`proto`：`udp` `tcp` `tls` `quic` `https` `json` `http3` `odoh` `odoh3` `odoh-tlcp` `dtls` `tlcp` `http-tlcp` `dtlcp` `dnscrypt` `dnscrypt-tcp` `recursive`；`sdns://` 地址自动推导协议、`server_name`、DNSCrypt 公钥与证书哈希，两段式 `sdns://<relay>/<target>` 同时填好 `relay`。`json` 为 DoH JSON API 上游（Cloudflare 风格：`GET {URL}?name=…&type=…` + `Accept: application/dns-json`；地址给 https URL，如 `https://dns.google/resolve` 或 `https://cloudflare-dns.com/dns-query`，与 `https` 共用 eTLS 客户端栈——proxy / `tls_fingerprint` / 连接池）。
+`proto`：`udp` `tcp` `tls` `quic` `https` `json` `json3` `json-tlcp` `http3` `odoh` `odoh3` `odoh-tlcp` `dtls` `tlcp` `http-tlcp` `dtlcp` `dnscrypt` `dnscrypt-tcp` `recursive`；`sdns://` 地址自动推导协议、`server_name`、DNSCrypt 公钥与证书哈希，两段式 `sdns://<relay>/<target>` 同时填好 `relay`。`json` 为 DoH JSON API 上游（Cloudflare 风格：`GET {URL}?name=…&type=…` + `Accept: application/dns-json`；地址给 https URL，如 `https://dns.google/resolve` 或 `https://cloudflare-dns.com/dns-query`，与 `https` 共用 eTLS 客户端栈——proxy / `tls_fingerprint` / 连接池）；`json3` / `json-tlcp` 为其 HTTP/3 与 TLCP 传输变体）。
 
 | 字段 | 说明 |
 |------|------|
@@ -252,12 +255,12 @@ ODoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）�
 | [AGENTS.md](AGENTS.md) | 工程契约与架构总览（agent-facing） |
 | [AUDIT.md](AUDIT.md) | 审计 playbook——威胁模型、加固清单、审计维度与门禁、根因模式 |
 | [docs/flowcharts.md](docs/flowcharts.md) | 查询管道 / 防污染 / DNSSEC / 递归解析流程图 |
-| [docs/rfc/guideline.md](docs/rfc/guideline.md) | RFC 精华指南——128 条目逐条合规状态（关键常量 / 协议流程 / 实现位置） |
+| [docs/rfc/guideline.md](docs/rfc/guideline.md) | RFC 精华指南——逐条合规状态（关键常量 / 协议流程 / 实现位置） |
 | [docs/debug/debug.md](docs/debug/debug.md) | 调试配置、E2E 测试（含 routedns 互通、端口复用矩阵） |
 | [docs/benchmark/benchmark.md](docs/benchmark/benchmark.md) | Benchmark 指南 |
 | [docs/benchmark/loadtest.md](docs/benchmark/loadtest.md) | 全协议压测方法与基线（benchclient、pprof、瓶颈分析） |
 | [docs/poc/README.md](docs/poc/README.md) | 防污染机制 PoC 程序（hopguard / spoofguard / splitguard / poisonguard / capsguard） |
-| [docs/rfc/README.md](docs/rfc/README.md) | RFC / 草案 / 国密标准本地镜像索引（158 篇 RFC 与草案 + 11 篇 GB/T、GM/T） |
+| [docs/rfc/README.md](docs/rfc/README.md) | RFC / 草案 / 国密标准本地镜像索引 |
 
 ## License
 
