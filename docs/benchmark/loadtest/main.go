@@ -63,6 +63,15 @@ func main() {
 	seconds := flag.Int("seconds", 30, "duration")
 	qname := flag.String("qname", "www.bench.test.", "query name (must match a zone rule)")
 	qnames := flag.String("d", "", "file of qnames to rotate through (one per line; overrides -qname)")
+	// Outbound mTLS (upstreams[].client_cert): the certificate pair the
+	// mTLS-armed test server demands — cert/key for the standard TLS family,
+	// the GB/T 38636 sign/enc dual pair for TLCP/DTLCP.
+	clientCert := flag.String("client-cert", "", "client certificate file for outbound mTLS (standard TLS family)")
+	clientKey := flag.String("client-key", "", "client key file for outbound mTLS (standard TLS family)")
+	signCert := flag.String("client-sign-cert", "", "client sign certificate for outbound mTLS (TLCP family)")
+	signKey := flag.String("client-sign-key", "", "client sign key for outbound mTLS (TLCP family)")
+	encCert := flag.String("client-enc-cert", "", "client enc certificate for outbound mTLS (TLCP family)")
+	encKey := flag.String("client-enc-key", "", "client enc key for outbound mTLS (TLCP family)")
 	pprofAddr := flag.String("pprof", "127.0.0.1:6061", "client pprof listen address")
 	outFile := flag.String("o", "", "append result line to file")
 	flag.Parse()
@@ -128,6 +137,16 @@ func main() {
 		SkipTLSVerify: true, // self-signed test certificates
 		PublicKey:     *publicKey,
 		Relay:         *relay,
+	}
+	if *clientCert != "" || *signCert != "" {
+		server.ClientCert = &config.ClientCertSettings{
+			CertFile:     *clientCert,
+			KeyFile:      *clientKey,
+			SignCertFile: *signCert,
+			SignKeyFile:  *signKey,
+			EncCertFile:  *encCert,
+			EncKeyFile:   *encKey,
+		}
 	}
 
 	testStart := time.Now()

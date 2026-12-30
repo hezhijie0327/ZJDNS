@@ -281,7 +281,7 @@ func doqReadResponse(t *testing.T, stream *quic.Stream) *dns.Msg {
 // and receive windows sized to DNS (≤64 KiB per message) instead of the
 // quic-go 6 MB per-stream default.
 func TestQUICServerConfigBounds(t *testing.T) {
-	doqCfg := doqQUICConfig(config.DefaultQUICServerIdleTimeout)
+	doqCfg := doqQUICConfig(config.DefaultQUICServerIdleTimeout, true)
 	if doqCfg.KeepAlivePeriod != 0 {
 		t.Errorf("DoQ server KeepAlivePeriod = %v, want 0 — a server PING defeats MaxIdleTimeout and pins admission slots", doqCfg.KeepAlivePeriod)
 	}
@@ -295,7 +295,7 @@ func TestQUICServerConfigBounds(t *testing.T) {
 		t.Errorf("DoQ connection receive windows = init %d / max %d, want %d", doqCfg.InitialConnectionReceiveWindow, doqCfg.MaxConnectionReceiveWindow, config.DefaultQUICConnectionReceiveWindow)
 	}
 
-	h3 := h3QUICConfig(config.DefaultQUICServerIdleTimeout)
+	h3 := h3QUICConfig(config.DefaultQUICServerIdleTimeout, true)
 	if h3.KeepAlivePeriod != 0 {
 		t.Errorf("DoH3 server KeepAlivePeriod = %v, want 0", h3.KeepAlivePeriod)
 	}
@@ -357,7 +357,7 @@ func TestDOQIdleConnectionReleasesAdmission(t *testing.T) {
 	// Production builder with a shortened idle timeout so reaping is
 	// observable in seconds (the keepalive clamp is min(period, idle/2), so
 	// a set KeepAlivePeriod still pins the slot at this scale).
-	s, addr := startDOQConfigTestServer(t, doqQUICConfig(2*time.Second))
+	s, addr := startDOQConfigTestServer(t, doqQUICConfig(2*time.Second, true))
 	_, _ = dialDOQ(t, addr, doqTLSConfig(nil), false)
 
 	// Admission: the accepted idle conn holds exactly one sem slot.
@@ -386,7 +386,7 @@ func TestDOQIdleConnectionReleasesAdmission(t *testing.T) {
 // bidirectional streams on DoQ), so a client uni-stream attempt is refused,
 // while a normal bidirectional query on the same connection is served.
 func TestDOQUniStreamsRejectedAndQueriesWork(t *testing.T) {
-	_, addr := startDOQConfigTestServer(t, doqQUICConfig(config.DefaultQUICServerIdleTimeout))
+	_, addr := startDOQConfigTestServer(t, doqQUICConfig(config.DefaultQUICServerIdleTimeout, true))
 	_, conn := dialDOQ(t, addr, doqTLSConfig(nil), false)
 
 	if uni, err := conn.OpenUniStream(); err == nil {
