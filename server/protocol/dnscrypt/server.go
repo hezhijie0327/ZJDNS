@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 	"zjdns/config"
-	"zjdns/dnscert"
 	"zjdns/edns"
 	dnscryptcrypto "zjdns/internal/dnscryptcrypto"
 	"zjdns/internal/log"
@@ -148,13 +147,6 @@ func (s *Server) hasClientMagic(b []byte) bool {
 }
 
 func New(certificateCfg *config.DNSCryptCertificate, anonymized *config.RelayPolicy, mode, port, providerName string, store *statestore.Namespace) (*Server, error) {
-	// ── Signing identity ───────────────────────────────────────────────────
-	// Explicit keys are required — like TLS requires a certificate.  The
-	// Ed25519 identity is pinned in config so the sdns:// stamp stays valid
-	// across restarts.  Generate one with `zjdns --generate dnscrypt`.
-	if certificateCfg.PublicKey == "" || certificateCfg.PrivateKey == "" {
-		return nil, errors.New("certificate.dnscrypt.public_key and private_key are required — generate them with `zjdns --generate dnscrypt`")
-	}
 	// Config shape before crypto: the cheap structural validation (port,
 	// relay policy, rider mode) fails fast, so an invalid mode never pays
 	// for key decoding, state restore or window minting.
@@ -178,89 +170,19 @@ func New(certificateCfg *config.DNSCryptCertificate, anonymized *config.RelayPol
 	if m == relayModeRelay && relay == nil {
 		return nil, errors.New("anonymized rider mode \"relay\" requires a relay policy")
 	}
-	skBytes, err := dnscryptcrypto.HexDecodeKey(certificateCfg.PrivateKey)
+
+	// ── Signing identity ───────────────────────────────────────────────────
+	// Explicit keys are required — like TLS requires a certificate.  The
+	// Ed25519 identity is pinned in config so the sdns:// stamp stays valid
+	// across restarts.  Generate one with `zjdns --generate dnscrypt`.
+	signingSK, rc, err := newSigningIdentity(certificateCfg, providerName)
 	if err != nil {
-		return nil, fmt.Errorf("decoding ed25519 private key: %w", err)
-	}
-	// The public_key half of the pair must match the private key: an
-	// inconsistent pair makes the server sign certificates that NO client
-	// can verify, and every query fails with "no valid dnscrypt
-	// certificate" — far from the config that caused it.  Ed25519 private
-	// keys carry their public half in the last 32 bytes, so the check is a
-	// plain comparison.
-	if len(skBytes) != ed25519.PrivateKeySize {
-		return nil, fmt.Errorf("ed25519 private key must be %d bytes, got %d", ed25519.PrivateKeySize, len(skBytes))
-	}
-	signingSK := ed25519.PrivateKey(skBytes)
-	signingPK, ok := signingSK.Public().(ed25519.PublicKey)
-	if !ok {
-		return nil, errors.New("signing key is not Ed25519")
-	}
-	cfgPK, pErr := dnscryptcrypto.HexDecodeKey(certificateCfg.PublicKey)
-	if pErr != nil {
-		return nil, fmt.Errorf("decoding ed25519 public key: %w", pErr)
-	}
-	if !bytes.Equal(cfgPK, signingPK) {
-		return nil, errors.New("public_key does not match private_key — the server would sign certificates no client can verify")
-	}
-	rc := dnscert.ResolverConfig{
-		ProviderName: providerName,
-		PublicKey:    dnscryptcrypto.HexEncodeKey(signingPK),
-		PrivateKey:   certificateCfg.PrivateKey,
+		return nil, err
 	}
 
-	// ── Restore or create cert windows ─────────────────────────────────────
-	// Persisted windows are only reused while the identity matches: a config
-	// key change means the old windows are re-signed under a new identity,
-	// so a fresh window is minted instead.
-	var persistedWindows []windowRecord
-	if store != nil {
-		identity, windowsBlob, err := loadDNSCryptState(store)
-		if err != nil {
-			log.Warnf("DNSCRYPT: state load failed (starting fresh): %v", err)
-		} else if len(identity) == 96 {
-			if !bytes.Equal(signingPK, identity[64:96]) {
-				log.Warnf("DNSCRYPT: config public_key changed, dropping old persisted state")
-			} else {
-				// _ = error: corrupt persisted windows fall back to a fresh
-				// generation below (windowsFromState returns nil) — logged,
-				// not fatal.
-				persistedWindows, err = decodeWindows(windowsBlob)
-				if err != nil {
-					log.Warnf("DNSCRYPT: corrupt persisted windows, starting fresh: %v", err)
-				} // else: window count is logged once below (restored N from snapshot)
-			}
-		}
-	}
-
-	var entries []keyEntry
-	if windows := windowsFromState(persistedWindows); len(windows) > 0 {
-		restored, err := windowsToKeyEntries(&rc, windows)
-		if err != nil {
-			log.Warnf("DNSCRYPT: restoring windows failed (starting fresh): %v", err)
-		} else {
-			entries = restored
-			log.Infof("DNSCRYPT: restored %d cert window(s) from snapshot", len(restored))
-		}
-	}
-	if len(entries) == 0 {
-		// Mint a fresh window from a random seed; the seed chain extends it
-		// forward on each renewal.  Generate the resolver keys explicitly:
-		// the classical cert carries rc.ResolverSk verbatim, so an empty rc
-		// would silently produce a cert keyed to all zeros.
-		sk, pk, err := dnscryptcrypto.GenerateRandomKeyPair()
-		if err != nil {
-			return nil, fmt.Errorf("generating resolver keys: %w", err)
-		}
-		rc.ResolverSk = dnscryptcrypto.HexEncodeKey(sk[:])
-		rc.ResolverPk = dnscryptcrypto.HexEncodeKey(pk[:])
-		now := dnscryptcrypto.NowUnix32()
-		pair, err := rc.NewCertPair(now, now+uint32(config.DefaultDNSCryptCertificateTTL/time.Second))
-		if err != nil {
-			return nil, fmt.Errorf("creating certificate pair: %w", err)
-		}
-		entries = []keyEntry{newKeyEntry(pair)}
-		log.Debugf("DNSCRYPT: generated initial key pair (serial=%d)", pair.Classical.Serial)
+	entries, err := restoreOrMintWindows(&rc, store, signingSK.Public().(ed25519.PublicKey))
+	if err != nil {
+		return nil, err
 	}
 
 	// ── Ticket key (PQ resumption, §11.7) ─────────────────────────────────
