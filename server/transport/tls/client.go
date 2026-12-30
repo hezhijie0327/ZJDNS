@@ -52,6 +52,11 @@ type Client struct {
 	// upstream — see clientCert.
 	clientCerts *lrumap.Map[*config.UpstreamServer, *clientCertPair]
 
+	// poolKeys caches the prebuilt pool/config key per upstream identity —
+	// the same string every query used to rebuild (transportKey + the TLS
+	// session suffix) on the DoT/DoQ/DTLS hot paths.
+	poolKeys *lrumap.Map[*config.UpstreamServer, string]
+
 	getProxy func(*config.UpstreamServer) proxy.Dialer
 
 	ktlsTX  bool
@@ -94,6 +99,7 @@ func New(
 		doh3Transports:   lrumap.New[string, *http.Client](config.DefaultTransportMax),
 		dohEndpoints:     lrumap.New[*config.UpstreamServer, *dohEndpoint](config.DefaultTransportMax * 2),
 		clientCerts:      lrumap.New[*config.UpstreamServer, *clientCertPair](config.DefaultTransportMax * 2),
+		poolKeys:         lrumap.New[*config.UpstreamServer, string](config.DefaultTransportMax * 2),
 		getProxy:         getProxy,
 		timeout:          timeout,
 	}
@@ -343,7 +349,7 @@ func (c *Client) resetQUICConfig(key string) {
 
 // WarmUpTLS pre-establishes a pipelined DoT connection.
 func (c *Client) WarmUpTLS(ctx context.Context, server *config.UpstreamServer) {
-	key := transportKey(server.Address, server.ServerName, server.SkipTLSVerify, server.Proxy) + tlsSessionKeySuffix(server)
+	key := c.poolKeyFor(server)
 	proxyDialer := c.getProxy(server)
 	dotConfig := c.eTLSClientConfig(server).Clone()
 	dotConfig.NextProtos = config.NextProtoDOT
@@ -363,7 +369,7 @@ func (c *Client) WarmUpQUIC(ctx context.Context, server *config.UpstreamServer) 
 	// Identity-keyed pool/config keys (address|serverName|skipVerify|proxy):
 	// two upstreams sharing an address must not share a pooled connection or
 	// 0-RTT token store across trust boundaries.
-	poolKey := transportKey(server.Address, server.ServerName, server.SkipTLSVerify, server.Proxy) + tlsSessionKeySuffix(server)
+	poolKey := c.poolKeyFor(server)
 	configKey := "doq:" + poolKey
 	proxyDialer := c.getProxy(server)
 	dialTLS := c.stdTLSConfig(server).Clone()

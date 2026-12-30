@@ -144,6 +144,18 @@ func tlsSessionKeySuffix(server *config.UpstreamServer) string {
 	return b.String()
 }
 
+// poolKeyFor returns the upstream's prebuilt pool/config key — the
+// identity tuple plus the TLS-session suffix, built once per upstream
+// instead of per query (the DoT/DoQ/DTLS pool lookups key on it).
+func (c *Client) poolKeyFor(server *config.UpstreamServer) string {
+	if k, ok := c.poolKeys.Get(server); ok {
+		return k
+	}
+	k := transportKey(server.Address, server.ServerName, server.SkipTLSVerify, server.Proxy) + tlsSessionKeySuffix(server)
+	c.poolKeys.Set(server, k)
+	return k
+}
+
 // shouldRetryHTTP checks whether an HTTP/2 error warrants recreating the
 // client and retrying — the shared policy lives with the ODoH hop transports
 // (odoh.ShouldRetryHTTP), which this package also feeds as the TLS-family

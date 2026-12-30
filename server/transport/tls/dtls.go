@@ -48,7 +48,7 @@ func (c *Client) ExecuteDTLS(ctx context.Context, msg *dns.Msg, server *config.U
 		return nil, errors.New("nil server config")
 	}
 	proxyDialer := c.getProxy(server)
-	poolKey := transportKey(server.Address, server.ServerName, server.SkipTLSVerify, server.Proxy) + tlsSessionKeySuffix(server)
+	poolKey := c.poolKeyFor(server)
 
 	if c.dtlsPool != nil {
 		pc, acqErr := c.dtlsPool.AcquireBare(ctx, poolKey, server.Address, func(dialCtx context.Context, addr string) (net.Conn, error) {
