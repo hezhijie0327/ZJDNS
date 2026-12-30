@@ -156,7 +156,9 @@ source PDF's `hcno` is recorded in each file's header.
 | rfc9905.txt | Deprecating the Use of SHA-1 in DNSSEC Signature Algorithms |
 | rfc9906.txt | Deprecate Usage of ECC-GOST within DNSSEC |
 | rfc5280.txt | Internet X.509 Public Key Infrastructure Certificate and CRL Profile |
+| rfc5246.txt | The Transport Layer Security (TLS) Protocol Version 1.2 (obsoleted by 8446; client-auth semantics for the TLS 1.2 floor) |
 | rfc10029.txt | Multiple QTYPEs in a Single DNS Query (MQTYPE-Query/Response) |
+| rfc9001.txt | Using TLS to Secure QUIC (QUIC-TLS; handshake-time client auth, post-handshake auth forbidden) |
 
 ## National standards
 

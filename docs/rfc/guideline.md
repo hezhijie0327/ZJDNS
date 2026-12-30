@@ -1332,6 +1332,7 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 - 服务端：`MinVersion = eTLS.VersionTLS12`（DoT/DoH 双栈刻意兼容 1.2+，RFC 8310 要求 1.2+；QUIC 路径强制 1.3——RFC 9001 要求）✓
 - 客户端：`MinVersion = eTLS.VersionTLS12`（允许 TLS 1.2 兼容）
 
+- 入站 mTLS（客户端认证 §4.3.2/§4.4.2）：`certificate.tls.client_ca_file` → RequireAndVerifyClientCert，1.2/1.3 双栈同时生效；恢复连接的证书链随 ticket 携带并重验（详见 RFC 5246 条目） ✓
 ---
 
 ## RFC 8467/7830 — EDNS Padding  `[RFC 8467: Experimental | RFC 7830: Proposed Standard]`  ✅ ✅
@@ -2463,3 +2464,35 @@ Verify: 按 issuer+serial 在证书集合找 signer
 | ODoH 中继丢弃目标错误响应（非 2xx 且无 ODoH Content-Type）的 body | RFC 9230 §4.3 "without modifications"（非 2119 关键字） | 低 — 合规客户端不读取该 body | 防目标错误页/内部信息泄露；带 ODoH Content-Type 的错误响应原样转发 |
 | ODoH 中继对 2xx 但缺 ODoH Content-Type 的目标响应回 502 | RFC 9230（spec-silent，未定义代理此时行为） | 无 — 合规路径不受影响 | 将 §4.3 违规目标视为网关故障（`Proxy-Status: http_response_error`） |
 | DTLS 会话空闲超时发送 close_notify 而非 fatal alert | RFC 8094 §3（"after idle timeout, the server MUST send a DTLS fatal alert and then destroy its DTLS state"） | 低 — 两种 alert 都终结客户端会话，wire 上仅 alert 类型不同 | pion/dtls 固定版本只提供 `Close()`（发 close_notify），没有发送 fatal alert 的 API；2026-12 审计记录 |
+
+## RFC 5246 — The Transport Layer Security (TLS) Protocol Version 1.2  `[RFC 5246: Historic (obsoleted by 8446)]`  参考
+**TLS 1.2 规范文本。8446 已废弃本 RFC，但 DoT/DoH 双栈仍接受 1.2 客户端（RFC 7858/8310 要求 1.2+），其客户端认证语义仍是这一路径的规范依据。**
+
+### 关键要点
+
+- §7.4.4 CertificateRequest：服务端请求客户端证书；携带 certificate_types（rsa_sign/ecdsa_sign）与 certificate_authorities（可接受 CA 的 DN 列表，空列表 = 任意证书）
+- §7.4.6 Client Certificate：客户端收到请求后必须回 Certificate（无合适证书发空链）；服务端校验失败按 ClientAuth 策略中止（fatal alert）
+- 会话恢复（§7.3 / Appendix F.1.4）：1.2 恢复不重验客户端证书，身份沿用原会话
+
+### 我们的实现
+
+- 入站 mTLS 与 1.3 共用同一开关：`certificate.tls.client_ca_file` → eTLS `ClientAuth = RequireAndVerifyClientCert`（fork 同时承载 1.2/1.3 握手） ✓
+- fork 恢复时随 session ticket 携带并重验客户端证书链（`checkCertsFromClientResumption`），强于 1.2 原语义 ✓
+
+---
+
+## RFC 9001 — Using TLS to Secure QUIC  `[RFC 9001: Proposed Standard]`  参考
+**QUIC 承载 TLS 1.3 握手的规范。DoQ/DoH3 的 mTLS 语义全部来自 TLS 1.3（RFC 8446），本 RFC 只加传输约束。**
+
+### 关键要点
+
+- §4.4 Peer Authentication：服务端 MAY 在握手期请求客户端认证，MAY 在客户端无法认证时拒绝连接
+- §4.4 硬约束：服务端禁止 post-handshake client authentication（RFC 8446 §4.6.2）——QUIC 多路复用使客户端无法关联请求与应用层事件；客户端收到 post-handshake CertificateRequest 必须以 PROTOCOL_VIOLATION 中止
+- §4.5 会话恢复：NewSessionTicket 在握手后经 CRYPTO 帧承载；恢复连接的客户端身份由 8446 的 ticket 携带机制保持
+
+### 我们的实现
+
+- DoQ/DoH3 入站 mTLS：`baseQUICConfig.ClientAuth = RequireAndVerifyClientCert`（握手期，无 post-handshake） ✓
+- 身份提取自 `ConnectionState().TLS.PeerCertificates`（quic-go 透传 stdlib 握手状态） ✓
+
+---
