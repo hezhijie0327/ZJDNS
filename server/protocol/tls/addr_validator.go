@@ -3,7 +3,10 @@ package tls
 import (
 	"net"
 	"time"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/lrumap"
+
+	"github.com/quic-go/quic-go"
 )
 
 // addrCacheTTL bounds how long a verified source address skips the QUIC
@@ -36,12 +39,33 @@ func makeAddrValidator(cache *lrumap.Map[string, time.Time]) func(net.Addr) bool
 	}
 }
 
-// markAddrVerified whitelists an address after the client has demonstrably
-// completed a handshake (DoQ Accept) or served a request (DoH3), so its
-// next connection skips the Retry.
+// markAddrVerified whitelists an address whose ownership has been proven by
+// a completed handshake.  Call it AFTER the handshake — see
+// markWhenHandshakeComplete.
 func markAddrVerified(cache *lrumap.Map[string, time.Time], ip net.IP) {
 	if cache == nil || ip == nil {
 		return
 	}
 	cache.Set(ip.String(), time.Now())
+}
+
+// markWhenHandshakeComplete waits for the connection's handshake and only
+// then whitelists its source address.  EarlyListener.Accept hands over 0-RTT
+// connections BEFORE the handshake completes — the accept-time mark this
+// replaces let a never-completing replay (e.g. a stolen 0-RTT ticket against
+// a mutual-TLS listener) launder its address into the Retry whitelist
+// without proving ownership (RFC 9000 §8.1.1).  The connection's own context
+// cancels the wait when the handshake fails.
+func markWhenHandshakeComplete(conn *quic.Conn, cache *lrumap.Map[string, time.Time]) {
+	defer zdnsutil.HandlePanic("Retry whitelist marker")
+	if cache == nil || conn == nil {
+		return
+	}
+	select {
+	case <-conn.HandshakeComplete():
+		if udpAddr, ok := conn.RemoteAddr().(*net.UDPAddr); ok {
+			markAddrVerified(cache, udpAddr.IP)
+		}
+	case <-conn.Context().Done():
+	}
 }

@@ -137,14 +137,6 @@ func (s *Server) handleHTTP3Connections(h3Listener *quic.EarlyListener, addrCach
 			continue
 		}
 
-		// The handshake completed — the peer owns its source address, so its
-		// next connection skips the Retry (RFC 9000 §8.1.1).  Marked here
-		// (this shard's cache) rather than in ServeHTTP so the whitelist
-		// pairs with the transport that validates it.
-		if udpAddr, ok := conn.RemoteAddr().(*net.UDPAddr); ok {
-			markAddrVerified(addrCache, udpAddr.IP)
-		}
-
 		// Admission cap: quic.Config only limits streams, not
 		// connections — a single client could otherwise open
 		// unbounded QUIC connections and exhaust goroutines.
@@ -167,6 +159,10 @@ func (s *Server) handleHTTP3Connections(h3Listener *quic.EarlyListener, addrCach
 				_ = conn.CloseWithError(quic.ApplicationErrorCode(0), "h3 server not started")
 				return nil
 			}
+			// The Retry whitelist only takes addresses whose handshake
+			// COMPLETED (RFC 9000 §8.1.1) — the mark waits for the
+			// handshake instead of riding the accept.
+			go markWhenHandshakeComplete(conn, addrCache)
 			// Inbound mTLS × 0-RTT (RFC 8446 §4.4.2 ordering × §8 replay,
 			// RFC 9001 §4.6): the http3 server serves request streams the
 			// moment they arrive — a 0-RTT request rides the ClientHello and
@@ -183,7 +179,11 @@ func (s *Server) handleHTTP3Connections(h3Listener *quic.EarlyListener, addrCach
 					cancelHandshake()
 					return nil
 				case <-handshakeCtx.Done():
+					// The handshake never completed within the budget —
+					// close the conn instead of letting it drift until
+					// quic-go's own idle/handshake ceiling.
 					cancelHandshake()
+					_ = conn.CloseWithError(doq.QUICCodeNoError, "handshake timeout")
 					return nil
 				}
 				cancelHandshake()

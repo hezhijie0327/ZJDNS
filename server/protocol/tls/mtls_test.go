@@ -35,7 +35,7 @@ type mtlsFixture struct {
 	clientDomain string
 }
 
-func mintMTLSFixture(t *testing.T, domain, name string) *mtlsFixture {
+func mintMTLSFixture(t testing.TB, domain, name string) *mtlsFixture {
 	t.Helper()
 	dir := t.TempDir()
 

@@ -19,7 +19,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"zjdns/config"
 	"zjdns/edns"
+	"zjdns/internal/lrumap"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
@@ -241,35 +243,31 @@ func TestMTLSDoQZeroRTTRejectedWhenArmed(t *testing.T) {
 		},
 	}
 
-	// An armed listener refuses 0-RTT outright: quic-go's early connection
-	// never becomes ready, so DialEarly cannot hand out a 0-RTT conn — it
-	// runs into the (short) context deadline instead.  Under the mutation
-	// (0-RTT accepted) DialEarly returns immediately and the early query
-	// below is served BEFORE the delayed certificate flight lands.
-	dialCtx, cancelDial := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancelDial()
+	// quic-go's DialEarly returns as soon as the LOCAL ticket restoration
+	// completes (connection.go closes earlyConnReady on
+	// EventRestoredTransportParameters — no server response needed), so this
+	// always hands out an early conn, armed listener or not.  What differs
+	// is the server side: an armed listener refuses the early data outright
+	// (Allow0RTT=false) and waits for the certificate flight before serving
+	// — a 0-RTT-accepting listener (the mutation) would serve the query
+	// inside the delayed-flight window with an EMPTY identity.
 	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatalf("client UDP socket: %v", err)
 	}
 	defer func() { _ = udp.Close() }()
-	earlyConn, dialErr := quic.DialEarly(dialCtx, udp, mustUDPAddr(t, addr), tlsCfg, &quic.Config{})
-	if dialErr == nil {
-		// Mutation path: 0-RTT was accepted.  Fire the query inside the
-		// delayed-flight window and watch it reach the handler unverified.
-		doqQueryBestEffort(earlyConn, "early")
-		time.Sleep(200 * time.Millisecond)
-		_ = earlyConn.CloseWithError(0, "")
-		time.Sleep(600 * time.Millisecond) // the delayed flight lands; let the server settle
-		if unauth := h.unauthenticated(); unauth > 0 {
-			t.Fatalf("%d query(s) served with an empty ClientName — they reached the handler before the client certificate was verified", unauth)
-		}
-		return
+	earlyConn, err := quic.DialEarly(context.Background(), udp, mustUDPAddr(t, addr), tlsCfg, &quic.Config{})
+	if err != nil {
+		t.Fatalf("DialEarly: %v", err)
 	}
-	// Armed path: no 0-RTT conn was ever handed out, and no query was served.
-	time.Sleep(700 * time.Millisecond) // let the background handshake settle
+	// Fire the query in 0-RTT — inside the delayed-flight window, before
+	// the certificate flight can possibly have been verified.
+	doqQueryBestEffort(earlyConn, "early")
+	time.Sleep(200 * time.Millisecond)
+	_ = earlyConn.CloseWithError(0, "")
+	time.Sleep(600 * time.Millisecond) // the delayed flight lands; let the server settle
 	if unauth := h.unauthenticated(); unauth > 0 {
-		t.Fatalf("%d query(s) served with an empty ClientName — 0-RTT data was processed on an armed listener", unauth)
+		t.Fatalf("%d query(s) served with an empty ClientName — they reached the handler before the client certificate was verified", unauth)
 	}
 }
 
@@ -348,5 +346,85 @@ func TestMTLSDoQZeroRTTDisallowedWhenArmed(t *testing.T) {
 	}
 	if h3QUICConfig(time.Second, false).Allow0RTT != false {
 		t.Fatal("h3QUICConfig(allow0RTT=false).Allow0RTT = true")
+	}
+}
+
+// TestMTLSDoQHandshakeFailureNeverMarksRetryWhitelist: the Retry whitelist
+// (RFC 9000 §8.1.1) marks addresses that have demonstrably completed a
+// handshake — EarlyListener.Accept hands over 0-RTT connections BEFORE that,
+// so a never-completing replay must not launder its source address into the
+// whitelist and skip the Retry for the next connection.
+func TestMTLSDoQHandshakeFailureNeverMarksRetryWhitelist(t *testing.T) {
+	const domain = "dns.example.org"
+	fx := mintMTLSFixture(t, domain, "alice")
+	h := &mtlsCountHandler{}
+	ln, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("grab free port: %v", err)
+	}
+	port := strconv.Itoa(ln.LocalAddr().(*net.UDPAddr).Port)
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close port probe: %v", err)
+	}
+	srv, err := New(h, &Config{
+		QUICPort:     port,
+		SelfSigned:   true,
+		Domain:       domain,
+		ClientCAFile: fx.caFile,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	// Bind the SAME port the Config advertises — the client dials it.
+	udpConn, err := net.ListenUDP("udp", mustUDPAddr(t, "127.0.0.1:"+port))
+	if err != nil {
+		t.Fatalf("listen UDP: %v", err)
+	}
+	t.Cleanup(func() { _ = udpConn.Close(); _ = srv.Shutdown() })
+	addrCache := lrumap.New[string, time.Time](config.DefaultQUICAddrCacheSize)
+	transport := &quic.Transport{
+		Conn:                udpConn,
+		VerifySourceAddress: makeAddrValidator(addrCache),
+	}
+	t.Cleanup(func() { _ = transport.Close() })
+	quicTLSConfig := srv.QUICTLSConfig().Clone()
+	quicTLSConfig.NextProtos = config.NextProtoDOQ
+	listener, err := transport.ListenEarly(quicTLSConfig, doqQUICConfig(config.DefaultQUICServerIdleTimeout, false))
+	if err != nil {
+		t.Fatalf("listen early: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	srv.groups.quic.Go(func() error {
+		defer zdnsutil.HandlePanic("DoQ server")
+		srv.handleDOQConnections(listener, addrCache)
+		return nil
+	})
+
+	// A client with NO certificate: the armed listener aborts its handshake
+	// with certificate_required — address ownership is never proven.  (A
+	// seeded 0-RTT client would legitimately mark the loopback address via
+	// its own completed handshake, so the replay shape must use a fresh
+	// client that fails; the accept-time mark could not tell the two apart.)
+	noCert := &stdtls.Config{ //nolint:gosec // self-signed test server
+		InsecureSkipVerify: true, //nolint:gosec // G402: self-signed test server
+		ServerName:         domain,
+		MinVersion:         stdtls.VersionTLS13,
+		NextProtos:         []string{"doq"},
+	}
+	dialCtx, cancelDial := context.WithTimeout(context.Background(), 700*time.Millisecond)
+	defer cancelDial()
+	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("client UDP socket: %v", err)
+	}
+	defer func() { _ = udp.Close() }()
+	conn, err := quic.Dial(dialCtx, udp, mustUDPAddr(t, "127.0.0.1:"+port), noCert, &quic.Config{})
+	if err == nil {
+		_ = conn.CloseWithError(0, "")
+	}
+	time.Sleep(500 * time.Millisecond) // let the accept loop and the handshake settle
+
+	if _, marked := addrCache.Get("127.0.0.1"); marked {
+		t.Fatal("handshake-failure connection marked its address into the Retry whitelist — RFC 9000 §8.1.1 ownership was never proven")
 	}
 }

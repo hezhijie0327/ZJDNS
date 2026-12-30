@@ -20,7 +20,7 @@ import (
 func benchDOTHandshake(b *testing.B, clientCA bool) {
 	b.Helper()
 	const domain = "bench.example.org"
-	fx := mintMTLSFixture(&testing.T{}, domain, "alice")
+	fx := mintMTLSFixture(b, domain, "alice")
 
 	eCert, err := generateSelfSignedCert(domain)
 	if err != nil {

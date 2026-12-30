@@ -144,12 +144,6 @@ func (s *Server) handleDOQConnections(doqListener *quic.EarlyListener, addrCache
 			continue
 		}
 
-		// The handshake completed — the peer owns its source address, so
-		// its next connection skips the Retry (RFC 9000 §8.1.1).
-		if udpAddr, ok := conn.RemoteAddr().(*net.UDPAddr); ok {
-			markAddrVerified(addrCache, udpAddr.IP)
-		}
-
 		if log.IsDebug() {
 			log.Debugf("TLS: DoQ connection from %s — cipher=%s, resumed=%v, 0-RTT=%v",
 				conn.RemoteAddr(), tls.CipherSuiteName(conn.ConnectionState().TLS.CipherSuite),
@@ -169,16 +163,21 @@ func (s *Server) handleDOQConnections(doqListener *quic.EarlyListener, addrCache
 		s.groups.quic.Go(func() error {
 			defer zdnsutil.HandlePanic("DoQ connection handler")
 			defer func() { <-s.quicConnSem }()
-			s.handleDOQConnection(conn)
+			s.handleDOQConnection(conn, addrCache)
 			return nil
 		})
 	}
 }
 
-func (s *Server) handleDOQConnection(conn *quic.Conn) {
+func (s *Server) handleDOQConnection(conn *quic.Conn, addrCache *lrumap.Map[string, time.Time]) {
 	if conn == nil {
 		return
 	}
+
+	// The Retry whitelist only takes addresses whose handshake COMPLETED
+	// (RFC 9000 §8.1.1) — EarlyListener.Accept hands over 0-RTT connections
+	// before that, so the mark waits here instead of riding the accept.
+	go markWhenHandshakeComplete(conn, addrCache)
 
 	// Graceful close: send CONNECTION_CLOSE with NO_ERROR and trust
 	// quic-go's internal closing/drain state to finish on its own — the
