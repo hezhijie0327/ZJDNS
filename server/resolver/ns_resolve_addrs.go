@@ -5,6 +5,7 @@ package resolver
 
 import (
 	"context"
+	"net"
 	"sync"
 	"zjdns/config"
 	"zjdns/server/resolver/probe"
@@ -21,9 +22,10 @@ func (r *Recursive) resolveNSAddressesConcurrent(ctx context.Context, nsRecords 
 		return nil
 	}
 
-	// Resolve NS addresses concurrently, then shuffle so the first batch is
-	// not biased toward the delegation order. Latency-probed order is
-	// restored on subsequent queries via the cache.  No query cap: SetLimit
+	// Resolve NS addresses concurrently; the merged list comes out
+	// latency-ranked when probe data exists (unprobed-only lists keep the
+	// shuffle, so the first batch is not biased toward the delegation
+	// order).  No query cap: SetLimit
 	// starved the ≥2-names-done early-exit the same way it stalled
 	// queryNameserversConcurrent (slow NS names held the slots while fast
 	// ones queued behind the launch loop).
@@ -199,9 +201,33 @@ func (r *Recursive) resolveNSAddressesConcurrent(ctx context.Context, nsRecords 
 		seen[addr] = struct{}{}
 		uniq = append(uniq, addr)
 	}
-	shuffleSlice(uniq)
+	// Latency-ranked order replaces the plain shuffle: the NS probes' samples
+	// are consumed HERE — a plain shuffle discarded the ranking, so the walk
+	// raced a randomly-shuffled first batch forever and only the root set was
+	// ever latency-ranked.  Probed addresses sort fastest-first; with no
+	// probe data at all the shuffle remains, keeping the first batch unbiased
+	// toward the delegation order among equally unmeasured hosts.
+	probed := false
+	if r.cache != nil {
+		for _, addr := range uniq {
+			host, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				host = addr
+			}
+			if _, ok := r.cache.Latency(host); ok {
+				probed = true
+				break
+			}
+		}
+	}
+	ordered := uniq
+	if probed {
+		ordered = r.sortAddrsByLatency(uniq)
+	} else {
+		shuffleSlice(uniq)
+	}
 	allMu.Unlock()
-	return uniq
+	return ordered
 }
 
 // resolveNSAddrType resolves a single NS address type (A or AAAA) and appends

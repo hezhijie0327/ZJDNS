@@ -140,3 +140,62 @@ func TestResolveNSAddressesConcurrent_EarlyExitCancelsStragglers(t *testing.T) {
 		t.Fatalf("fan-out ran %v — the early exit waited for the hanging NS name's flight budget", elapsed)
 	}
 }
+
+// TestResolveNSAddresses_LatencyOrderSurvivesCollection pins the probe
+// funnel's last consumer: the NS probes' latency samples must reach the
+// walk's first batch.  The pre-fix path shuffled the merged address list
+// unconditionally — the ranking was measured, EWMA'd, sorted per entry and
+// then destroyed at the one point the fan-out consumes it, so the walk
+// raced a random first batch forever and only the root set was ever
+// latency-ranked.
+func TestResolveNSAddresses_LatencyOrderSurvivesCollection(t *testing.T) {
+	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
+		"10.0.0.1:53": func(ctx context.Context, msg *dns.Msg) *transport.Result {
+			if len(msg.Question) == 0 {
+				return &transport.Result{Error: errors.New("unscripted questionless query")}
+			}
+			q := msg.Question[0]
+			if dns.RRToType(q) != dns.TypeA {
+				return nsReply(msg, dns.RcodeSuccess) // NODATA for AAAA
+			}
+			name := dnsutil.Fqdn(q.Header().Name)
+			ip := map[string]string{
+				"ns1.example.net.": "192.0.2.1",
+				"ns2.example.net.": "192.0.2.3",
+			}[name]
+			return nsAuthAnswer(msg, []dns.RR{aRec(name, ip)})
+		},
+	}}
+	r := newTestRecursive()
+	r.resolver.queryClient = client
+	r.resolver.buildMsg = func(question Question, _ *edns.ECSOption, _, _ bool) *dns.Msg {
+		return dnsutil.SetQuestion(new(dns.Msg), dnsutil.Fqdn(question.Name), question.Qtype)
+	}
+	r.cache = cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	r.rootCache = []string{"10.0.0.1:53"}
+	r.rootCacheTime = log.NowUnix()
+	r.addressFamily = "ipv4"
+
+	nsRecords := []*dns.NS{
+		{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET}, Ns: "ns1.example.net."},
+		{Hdr: dns.Header{Name: "example.com.", Class: dns.ClassINET}, Ns: "ns2.example.net."},
+	}
+
+	// 192.0.2.3 measured fastest; 192.0.2.1 slow but probed; both must sit
+	// ahead of everything unprobed, fastest first.
+	r.cache.UpdateLatency("192.0.2.3", 5)
+	r.cache.UpdateLatency("192.0.2.1", 40)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	// The old path shuffles: a single draw places both probed addresses in
+	// the first half only 1/6 of the time, so 12 clean passes are
+	// essentially impossible under the shuffle ((1/6)^12 ≈ 5e-10).
+	for range 12 {
+		got := r.resolveNSAddressesConcurrent(ctx, nsRecords, "www.example.com.", 0, false)
+		if len(got) < 2 || got[0] != "192.0.2.3:53" || got[1] != "192.0.2.1:53" {
+			t.Fatalf("latency-probed order lost at the consumer: %v (want 192.0.2.3 first, 192.0.2.1 second)", got)
+		}
+	}
+}
