@@ -199,7 +199,11 @@ func (r *Recursive) verifyNoDSInParent(ctx context.Context, nameservers []string
 		return false, true
 	}
 
-	validated, _, _, valErr := crypto.IsResponseValid(resp, chain.zoneDNSKEYs) // trust decision: AD suppression is irrelevant here
+	// The no-DS denial is PARENT-zone data — the draft §8.2 guard applies
+	// against the parent's own advertisement (chain.childDS), the same
+	// validateWithDowngradeGuard every walk verdict sink shares.  AD
+	// suppression is irrelevant to this trust decision.
+	validated, _, _, _, valErr := r.validateWithDowngradeGuard(resp, chain.zoneDNSKEYs, chain.childDS)
 	if valErr != nil {
 		if log.IsDebug() {
 			log.Debugf("SECURITY: no-DS denial verification failed for %s: %v", childZone, valErr)
@@ -391,6 +395,20 @@ func (r *Recursive) verifyDelegationDSRRSIG(response *dns.Msg, childZone string,
 				continue
 			}
 			if err := crypto.VerifyRRset(rrset, rrsig, key); err == nil {
+				// Draft-westerbaan-dnssec-mldsa §8.2 (the 4th funnel): the
+				// DS RRset is PARENT-zone data — when the parent's own
+				// authenticated DS (chain.childDS) advertises ML-DSA-44, a
+				// classically-only verification is the stripped-signature
+				// downgrade shape (an attacker holding the parent's
+				// classical key re-signs the child's DS to point at
+				// attacker keys).  Keep scanning: a later RRSIG may be the
+				// advertised algorithm-18 one.
+				if gerr := dnssec.CheckMLDSADowngrade(chain.childDS, []*dns.RRSIG{rrsig}); gerr != nil {
+					if log.IsDebug() {
+						log.Debugf("SECURITY: DS RRSIG for %s verified classically under an algorithm-18 advertisement — downgrade rejected: %v", childZone, gerr)
+					}
+					continue
+				}
 				if log.IsDebug() {
 					log.Debugf("SECURITY: DS RRSIG verified for %s (key_tag=%d)", childZone, key.KeyTag())
 				}
