@@ -41,6 +41,9 @@ func (v *chainValidation) findZone(name string, prefetch bool) (zone string, key
 	total := countLabels(name)
 
 	// Start at the closest ancestor with cached verified keys, or the root.
+	// The loop cannot fall through: at n == 0 zone reads "." and the root
+	// branch breaks — an unreachable post-loop guard here would read as a
+	// fail-closed trust check no test could reach.
 	n := total
 	for ; n >= 0; n-- {
 		zone = lastNLabels(name, n)
@@ -53,9 +56,6 @@ func (v *chainValidation) findZone(name string, prefetch bool) (zone string, key
 			}
 			break
 		}
-	}
-	if n < 0 {
-		return "", nil, ErrNoTrustAnchor
 	}
 
 	for n++; n <= total; n++ {

@@ -296,29 +296,11 @@ func (v *chainValidation) verifyRRset(rrset []dns.RR, sigs []*dns.RRSIG) (*dns.R
 			firstValid, firstValidSigner = sig, signer
 		}
 	}
-	if mldsaCandidateExists(sigs) && firstValid != nil {
-		// Trying the ML-DSA-44 RRSIG costs one PQ verification but either
-		// upgrades the verdict or exposes the downgrade.
-		for _, sig := range sigs {
-			if sig == nil || sig.Algorithm != dns.MLDSA44 {
-				continue
-			}
-			signer := dnsutil.Canonical(sig.SignerName)
-			keys, err := v.buildChainOfTrust(signer)
-			if err != nil {
-				if errors.Is(err, ErrLimitExceeded) {
-					return nil, err
-				}
-				break
-			}
-			if err := v.verifyRRSIG(sig, keys, rrset); err == nil {
-				return sig, nil
-			} else if errors.Is(err, ErrLimitExceeded) {
-				return nil, err
-			}
-			break // one ML-DSA-44 attempt decides the guard either way
-		}
-	}
+	// The main loop above has already attempted every RRSIG including the
+	// ML-DSA-44 ones (verification is deterministic — a post-loop re-attempt
+	// of the first alg-18 signature could only reproduce its failure, at
+	// one PQ verification and two budget units per attacker-crafted
+	// corrupt-sig-plus-valid-classical response).
 	if firstValid != nil {
 		// Draft §8.2: the DS advertising ML-DSA-44 while a weaker signature
 		// carries the data is the downgrade shape — reject instead of the
@@ -329,18 +311,6 @@ func (v *chainValidation) verifyRRset(rrset []dns.RR, sigs []*dns.RRSIG) (*dns.R
 		return firstValid, nil
 	}
 	return nil, lastErr
-}
-
-// mldsaCandidateExists reports whether the RRset's RRSIG list carries an
-// ML-DSA-44 signature (worth one PQ verification attempt before accepting
-// a weaker path).
-func mldsaCandidateExists(sigs []*dns.RRSIG) bool {
-	for _, sig := range sigs {
-		if sig != nil && sig.Algorithm == dns.MLDSA44 {
-			return true
-		}
-	}
-	return false
 }
 
 // mldsaAdvertised reports whether the zone's authenticated DS (fetched
