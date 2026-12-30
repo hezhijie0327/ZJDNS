@@ -41,6 +41,12 @@ const Magic = "ZJSP"
 // Version is the file layout version.
 const Version = 2
 
+// Record flags (1 byte, big-endian layout's byte 15).
+const (
+	flagValidated = 1 << 0
+	flagDeleted   = 1 << 1
+)
+
 // acquireBlockBuf returns a buffer of at least n bytes from the smallest
 // tier that fits; oversized blocks allocate fresh (never pooled).
 func acquireBlockBuf(n int) []byte {
@@ -157,13 +163,13 @@ func (s *Store) scan() error {
 	// scan position (tracked manually — the fd position is meaningless under
 	// the buffered reader), skipping the wire without allocating.  Returns
 	// false on EOF/truncation/corruption — the caller drops the tail there.
-	readRecord := func() (key string, ts int64, ttl int, validated bool, wireLen int, ok bool) {
+	readRecord := func() (key string, ts int64, ttl int, validated, deleted bool, wireLen int, ok bool) {
 		if _, err := io.ReadFull(br, keyLenBuf[:]); err != nil {
-			return "", 0, 0, false, 0, false
+			return "", 0, 0, false, false, 0, false
 		}
 		keyLen := int(binary.BigEndian.Uint16(keyLenBuf[:]))
 		if keyLen == 0 || keyLen > maxKeyLen {
-			return "", 0, 0, false, 0, false
+			return "", 0, 0, false, false, 0, false
 		}
 		need := recordHeaderLen - 2 + keyLen // key + ts(8) + ttl(4) + flags(1) + wire_len(4)
 		if cap(recBuf) < need {
@@ -172,30 +178,31 @@ func (s *Store) scan() error {
 			recBuf = recBuf[:need]
 		}
 		if _, err := io.ReadFull(br, recBuf); err != nil {
-			return "", 0, 0, false, 0, false
+			return "", 0, 0, false, false, 0, false
 		}
 		ts = int64(binary.BigEndian.Uint64(recBuf[keyLen : keyLen+8]))   //nolint:gosec // G115: unix seconds fit int64
 		ttl = int(binary.BigEndian.Uint32(recBuf[keyLen+8 : keyLen+12])) //nolint:gosec // G115: ttl is uint32, fits int on all platforms
-		validated = recBuf[keyLen+12]&1 != 0
+		validated = recBuf[keyLen+12]&flagValidated != 0
+		deleted = recBuf[keyLen+12]&flagDeleted != 0
 		wireLen = int(binary.BigEndian.Uint32(recBuf[keyLen+13 : keyLen+17])) //nolint:gosec // G115: wire length bounded by maxWireLen
 		if wireLen > maxWireLen {
-			return "", 0, 0, false, 0, false
+			return "", 0, 0, false, false, 0, false
 		}
 		// Skip the wire; the bound check preserves the EOF semantics (a
 		// record claiming bytes past the physical EOF is corrupt).
 		if pos+recordHeaderLen+int64(keyLen)+int64(wireLen) > s.tail {
-			return "", 0, 0, false, 0, false
+			return "", 0, 0, false, false, 0, false
 		}
 		if _, err := br.Discard(wireLen); err != nil {
-			return "", 0, 0, false, 0, false
+			return "", 0, 0, false, false, 0, false
 		}
-		return string(recBuf[:keyLen]), ts, ttl, validated, wireLen, true
+		return string(recBuf[:keyLen]), ts, ttl, validated, deleted, wireLen, true
 	}
 
 	// Sorted region: group records into blocks for the sparse index.
 	for pos < s.sortedEnd {
 		off := pos
-		key, _, _, _, wireLen, ok := readRecord()
+		key, _, _, _, deleted, wireLen, ok := readRecord()
 		if !ok {
 			// Corrupt record — fold the in-progress partial block into the
 			// sparse index, then cut the file back (append-order trust).
@@ -208,8 +215,15 @@ func (s *Store) scan() error {
 			blockStart = off
 			firstKey = key
 		}
-		records++
 		recLen := int64(recordHeaderLen + len(key) + wireLen)
+		if deleted {
+			// A tombstoned record never reaches the sorted region from this
+			// store's own writers (tombstones append to the tail); skip it
+			// defensively rather than index it.
+			pos = off + recLen
+			continue
+		}
+		records++
 		if records == blockRecords {
 			s.sparse = append(s.sparse, sparseEntry{firstKey: firstKey, blockStart: blockStart, blockEnd: off + recLen, records: blockRecords})
 			records = 0
@@ -226,13 +240,13 @@ func (s *Store) scan() error {
 	// earlier ones by position).
 	for pos < s.tail {
 		off := pos
-		key, ts, ttl, validated, wireLen, ok := readRecord()
+		key, ts, ttl, validated, deleted, wireLen, ok := readRecord()
 		if !ok {
 			return s.truncateAt(off)
 		}
 		recLen := int64(recordHeaderLen + len(key) + wireLen)
 		s.tailMap[key] = tailEntry{
-			ts: ts, ttl: ttl, validated: validated,
+			ts: ts, ttl: ttl, validated: validated, deleted: deleted,
 			wireOff: off + int64(recordHeaderLen+len(key)), wireLen: int32(wireLen), //nolint:gosec // G115: wire length bounded by maxWireLen
 		}
 		pos = off + recLen
@@ -257,6 +271,22 @@ func (s *Store) truncateAt(off int64) error {
 	return nil
 }
 
+// tombstoneBytes builds the persisted delete marker: a record header with
+// the deleted flag set and no wire bytes.  A tail-map-only marker is lost
+// on Close — the next Open resurrected every deleted key.
+func tombstoneBytes(key string, ts int64) []byte {
+	rec := make([]byte, 0, recordHeaderLen+len(key)) //nolint:gosec // G115: key length bounded by maxKeyLen
+	var buf [8]byte
+	binary.BigEndian.PutUint16(buf[:2], uint16(len(key))) //nolint:gosec // G115: key length bounded by maxKeyLen
+	rec = append(rec, buf[:2]...)
+	rec = append(rec, key...)
+	binary.BigEndian.PutUint64(buf[:], uint64(ts)) //nolint:gosec // G115: unix seconds fit uint64
+	rec = append(rec, buf[:8]...)
+	// ttl 0, deleted flag, wire_len 0.
+	rec = append(rec, 0, 0, 0, 0, flagDeleted, 0, 0, 0, 0)
+	return rec
+}
+
 // recordBytes serialises one record (see package doc for the layout).
 func recordBytes(key string, ts int64, ttl int, validated bool, wire []byte) []byte {
 	rec := make([]byte, 0, recordHeaderLen+len(key)+len(wire))
@@ -270,7 +300,7 @@ func recordBytes(key string, ts int64, ttl int, validated bool, wire []byte) []b
 	rec = append(rec, buf[:4]...)
 	flags := byte(0)
 	if validated {
-		flags = 1
+		flags |= flagValidated
 	}
 	rec = append(rec, flags)
 	binary.BigEndian.PutUint32(buf[:4], uint32(len(wire))) //nolint:gosec // G115: wire length bounded by maxWireLen

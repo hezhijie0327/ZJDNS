@@ -869,3 +869,38 @@ func TestAsyncWriterSurvivesPutPanic(t *testing.T) {
 		t.Fatal("the write after a panicking record was lost — the drain goroutine died")
 	}
 }
+
+// TestDeleteSurvivesRestart pins Delete's durability: a tombstone must
+// reach the file — Close+Open resurrecting a deleted key contradicts the
+// store's own contract and the statestore's delete-then-compact lifecycle.
+func TestDeleteSurvivesRestart(t *testing.T) {
+	path := tmpPath(t)
+	st, err := Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Put("a", 100, 3600, true, []byte("wire-a")); err != nil {
+		t.Fatal(err)
+	}
+	// Fold into the sorted region: the tail-map-only tombstone would still
+	// mask the key in-session; the restart is the observable.
+	if err := st.Compact(func(string, int64, int) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	st.Delete("a")
+	if _, _, _, _, ok := st.Get("a"); ok {
+		t.Fatal("deleted key still readable in-session")
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st2.Close() }()
+	if _, _, _, _, ok := st2.Get("a"); ok {
+		t.Fatal("deleted key resurrected after restart — Delete never touched the file")
+	}
+}

@@ -29,6 +29,8 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
+	"zjdns/internal/log"
 )
 
 // Entry is a snapshot of one indexed record, used by callers for startup
@@ -245,16 +247,29 @@ func (s *Store) Put(key string, ts int64, ttl int, validated bool, wire []byte) 
 	return nil
 }
 
-// Delete removes key from the store.  A record in the tail region is marked
-// deleted in the tail map; a record in the sorted region gets a tombstone.
-// The physical record stays on disk until the next merge.
+// Delete removes key from the store: the tail map marks the entry deleted
+// in-session AND a tombstone record (deleted flag, no wire) appends to the
+// tail region — a tail-map-only marker is lost on Close, and the next Open
+// resurrected every deleted key.  The physical record stays on disk until
+// the next merge; compaction drops it through the tombstoned tail entry.
 func (s *Store) Delete(key string) {
+	if key == "" || len(key) > maxKeyLen {
+		return
+	}
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.gen++
 	s.forgetMiss(key)
+	rec := tombstoneBytes(key, time.Now().Unix())
+	if _, err := s.fref.Load().f.WriteAt(rec, s.tail); err != nil {
+		// The in-memory marker still stands; a failed tombstone write
+		// resurrects the key on the next Open — the operator must know.
+		log.Warnf("STATE: delete tombstone write failed: %v — key resurrects on next open", err)
+		return
+	}
+	s.tail += int64(len(rec))
 	if te, found := s.tailMap[key]; found {
 		te.deleted = true
 		s.tailMap[key] = te

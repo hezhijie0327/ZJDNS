@@ -66,7 +66,7 @@ func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 			// every record it held vanishes from the rewrite.  That must be
 			// visible — a silent shrink of the persisted set is exactly the
 			// spill-persistence failure mode the log contract forbids.
-			log.Warnf("CACHE: compact block read failed — dropping its records: block=%d-%d: %v", blk.blockStart, blk.blockEnd, err)
+			log.Warnf("STATE: compact block read failed — dropping its records: block=%d-%d: %v", blk.blockStart, blk.blockEnd, err)
 			continue
 		}
 		scanBlock(blk.blockStart, buf, func(key string, ts int64, ttl int, validated bool, wireOff int64, wireLen int) bool {
