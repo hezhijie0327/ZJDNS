@@ -1167,3 +1167,43 @@ func TestEvaluator_FileMatchNegate(t *testing.T) {
 		t.Errorf("non-gateway client: A = %s, want 10.0.0.1", a.A.String())
 	}
 }
+
+// TestEvaluator_FileImport_BadMatchFailsClosed pins the fail-closed
+// symmetry: an invalid file-level Match tag must fail the load like the
+// inline rules and the bypass rules do — the pre-fix code degraded the
+// rule to untagged, which matches EVERY client (a fail-open widening of
+// the operator's scope).
+func TestEvaluator_FileImport_BadMatchFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "zone.txt")
+	content := ".tagged.example.com match=corp\n" +
+		"  1  10.0.0.1  300\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	z := New()
+	err := z.LoadRules([]config.ZoneRule{{File: path, Match: []string{"!"}}})
+	if err == nil {
+		t.Fatal("invalid file-level Match tag loaded silently — the rule degraded to untagged (matches every client)")
+	}
+}
+
+// TestEvaluator_FileImport_InlineMatchTagFailsClosed pins the same
+// fail-closed symmetry for the file's inline match= parameter: an invalid
+// tag there must fail the load, not degrade the rule to untagged behind a
+// Warn.
+func TestEvaluator_FileImport_InlineMatchTagFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "zone.txt")
+	content := ".tagged.example.com match=!\n" +
+		"  1  10.0.0.1  300\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	z := New()
+	if err := z.LoadRules([]config.ZoneRule{{File: path}}); err == nil {
+		t.Fatal("invalid inline match= tag loaded silently — the rule degraded to untagged (matches every client)")
+	}
+}

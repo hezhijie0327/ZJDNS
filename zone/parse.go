@@ -108,7 +108,14 @@ func (e *Evaluator) loadFile(table *zoneTable, parent *config.ZoneRule) (int, er
 			}
 			curWildcard = isWildcard
 			curRcode = parent.Rcode
-			curTags, _ = parseMatchTags(parent.Match) // _ = error: an invalid file-level tag degrades to untagged; inline rules hard-fail in loadInline
+			// Fail closed, like the inline rules in loadInline: degrading an
+			// invalid tag list to untagged would match EVERY client — a
+			// fail-open widening of the operator's scope.
+			var matchErr error
+			curTags, matchErr = parseMatchTags(parent.Match)
+			if matchErr != nil {
+				return 0, fmt.Errorf("zone file %s match tags: %w", parent.File, matchErr)
+			}
 			curRecords = nil
 			curAuth = nil
 			curAddl = nil
@@ -123,8 +130,9 @@ func (e *Evaluator) loadFile(table *zoneTable, parent *config.ZoneRule) (int, er
 				} else if strings.HasPrefix(f, "match=") {
 					tags, err := parseMatchTags(strings.Split(f[6:], ","))
 					if err != nil {
-						log.Warnf("ZONE: invalid match tags %q in %s: %v", f[6:], curDomain, err)
-						tags = nil
+						// Fail closed, like loadInline: nil tags match every
+						// client.
+						return 0, fmt.Errorf("zone file %s match tags for %s: %w", parent.File, curDomain, err)
 					}
 					curTags = tags
 				}
