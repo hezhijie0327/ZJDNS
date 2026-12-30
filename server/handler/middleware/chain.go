@@ -97,7 +97,7 @@ func AssembleChain(deps *Dependencies) handler.QueryHandler {
 		// after CacheStore has built qctx.Res from ResolutionResult (miss
 		// path), and inside EDNS so the MQTYPE-Query option is visible in
 		// Pseudo before pre runs.
-		&MQType{store: deps.Cache, secondary: secondary},
+		&MQType{store: deps.Cache, secondary: secondary, slots: make(chan struct{}, DefaultMQTypeQTxConcurrency)},
 		// Cache storage: runs after resolution, writes to cache + starts
 		// probes.
 		&CacheStore{store: deps.Cache, prober: deps.Prober, resolver: deps.Resolver},

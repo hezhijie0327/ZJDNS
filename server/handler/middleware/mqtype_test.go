@@ -1063,3 +1063,34 @@ func TestMQTYPE_NonINClass_NoFanOut(t *testing.T) {
 		t.Fatalf("resolver entered %d time(s) for a CHAOS query — the QTx fan-out bypassed the terminal's class gate", n)
 	}
 }
+
+// TestMQTYPE_RefusedPrimary_NoQTxResolution pins the spawn gate: a query the
+// ACL or a zone policy REFUSES must not drive the additional-type lookups —
+// with the spawn before next.ServeDNS, a refused query still resolved up to
+// DefaultMQTypeMaxQTx names upstream, teaching the upstream a name the
+// policy exists to keep it from seeing (and amplifying load at the
+// attacker's send rate).
+func TestMQTYPE_RefusedPrimary_NoQTxResolution(t *testing.T) {
+	store := mqTestStore(t)
+	defer func() { _ = store.Close() }()
+
+	counting := &countingMQResolver{}
+	m := &MQType{store: store, secondary: handler.NewSecondary(store, counting, nil)}
+	chain := m.Wrap(handler.QueryHandlerFunc(func(_ context.Context, qctx *handler.QueryContext) error {
+		qctx.Res = handler.BuildResponseMsg(qctx.Req)
+		qctx.Res.Rcode = dns.RcodeRefused // the shape ACL/zone policy produces
+		return nil
+	}))
+
+	qctx := initQuestion(&handler.QueryContext{Req: mqQuery(t, dns.TypeAAAA, dns.TypeMX)})
+	if err := chain.ServeDNS(context.Background(), qctx); err != nil {
+		t.Fatal(err)
+	}
+	// Give a prematurely-spawned QTx goroutine its scheduling window: under
+	// the old spawn order the goroutines are already launched when the
+	// handler returns, and Query's counter increment runs within this sleep.
+	time.Sleep(200 * time.Millisecond)
+	if n := counting.entered.Load(); n != 0 {
+		t.Fatalf("a REFUSED primary drove %d QTx resolutions — the spawn must wait for the policy verdict", n)
+	}
+}
