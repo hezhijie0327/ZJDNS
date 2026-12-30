@@ -495,7 +495,9 @@ func (c *Client) deleteState(addr, providerName string) {
 		c.cache.Delete(cacheKey)
 	}
 	c.cacheMu.Unlock()
-	log.Debugf("UPSTREAM: DNSCrypt cert cache invalidated for %s", cacheKey)
+	if log.IsDebug() {
+		log.Debugf("UPSTREAM: DNSCrypt cert cache invalidated for %s", cacheKey)
+	}
 }
 
 // parseCert parses and verifies DNSCrypt certificates from DNS TXT answer

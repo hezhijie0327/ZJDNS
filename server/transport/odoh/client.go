@@ -250,7 +250,12 @@ func (c *Client) executeODoH(ctx context.Context, msg *dns.Msg, server *config.U
 	if errors.Is(err, errKeyRejected) {
 		// RFC 9230 §8 step 1: the target no longer knows our key_id — its
 		// configs rotated.  Refetch and re-seal (fresh HPKE per attempt).
-		log.Debugf("UPSTREAM: ODoH target %s rejected key id, refetching configs", ep.url.Host)
+		// Debug-gated: an adversarial target that always rejects key ids
+		// drives this branch per query — the refetch loop must not become a
+		// per-query log storm.
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: ODoH target %s rejected key id, refetching configs", ep.url.Host)
+		}
 		c.configs.Delete(ep.url.Host)
 		targetCfg, err = c.odohConfigFor(ctx, ep, server)
 		if err != nil {
@@ -408,7 +413,9 @@ func (c *Client) fetchODoHConfig(ctx context.Context, ep *Endpoint, server *conf
 	if c.configs != nil {
 		c.configs.Set(ep.url.Host, entry)
 	}
-	log.Debugf("UPSTREAM: fetched ODoH configs from %s (key_id %x)", cfgURL.String(), entry.prepared.KeyID())
+	if log.IsDebug() {
+		log.Debugf("UPSTREAM: fetched ODoH configs from %s (key_id %x)", cfgURL.String(), entry.prepared.KeyID())
+	}
 	return entry, nil
 }
 

@@ -48,8 +48,10 @@ func (c *Client) fetchCert(ctx context.Context, addr string, query []byte, prefe
 
 	// UDP failed or truncated — fall back to TCP.
 	if err != nil {
-		log.Debugf("UPSTREAM: DNSCrypt cert UDP failed: %v, falling back to TCP", err)
-	} else {
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: DNSCrypt cert UDP failed: %v, falling back to TCP", err)
+		}
+	} else if log.IsDebug() {
 		log.Debugf("UPSTREAM: DNSCrypt cert response truncated, retrying over TCP")
 	}
 
@@ -59,7 +61,9 @@ func (c *Client) fetchCert(ctx context.Context, addr string, query []byte, prefe
 			return nil, fmt.Errorf("udp: %w; tcp: %w", err, tcpErr)
 		}
 		// TCP failed but the truncated UDP response is better than nothing.
-		log.Debugf("UPSTREAM: DNSCrypt cert TCP retry failed: %v", tcpErr)
+		if log.IsDebug() {
+			log.Debugf("UPSTREAM: DNSCrypt cert TCP retry failed: %v", tcpErr)
+		}
 		return resp, nil
 	}
 	return tcpResp, nil
@@ -111,12 +115,16 @@ func (c *Client) fetchCertUDP(ctx context.Context, addr string, query []byte, se
 				if unpackErr == nil {
 					return resp, nil
 				}
-				log.Debugf("UPSTREAM: DNSCrypt cert pooled UDP unpack failed: %v", unpackErr)
+				if log.IsDebug() {
+					log.Debugf("UPSTREAM: DNSCrypt cert pooled UDP unpack failed: %v", unpackErr)
+				}
 			} else {
 				if uc.IsDead() {
 					c.udpPool.Remove(uc)
 				}
-				log.Debugf("UPSTREAM: DNSCrypt cert pooled UDP failed: %v, falling back to raw dial", err)
+				if log.IsDebug() {
+					log.Debugf("UPSTREAM: DNSCrypt cert pooled UDP failed: %v, falling back to raw dial", err)
+				}
 			}
 		}
 	}
