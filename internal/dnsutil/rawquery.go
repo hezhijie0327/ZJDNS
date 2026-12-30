@@ -41,6 +41,12 @@ func RawQueryForEach(rawQuery string, fn func(key, value string)) {
 		if seg == "" {
 			continue
 		}
+		// ParseQuery rejects any semicolon-carrying segment outright and
+		// Query() discards the error — the whole segment must go, not just
+		// its key side (ParseQuery checks before the '=' split).
+		if strings.Contains(seg, ";") {
+			continue
+		}
 		k, v := seg, ""
 		if i := strings.IndexByte(seg, '='); i >= 0 {
 			k, v = seg[:i], seg[i+1:]
@@ -48,11 +54,6 @@ func RawQueryForEach(rawQuery string, fn func(key, value string)) {
 		dk, err := url.QueryUnescape(k)
 		if err != nil {
 			continue // the segment's key does not decode — Query() would have errored past it
-		}
-		if strings.Contains(k, ";") {
-			// ParseQuery rejects a semicolon-carrying segment outright and
-			// Query() discards the error — the segment must not match a key.
-			continue
 		}
 		dv, err := url.QueryUnescape(v)
 		if err != nil {

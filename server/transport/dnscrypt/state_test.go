@@ -732,3 +732,76 @@ func TestStateCacheKeyDistinguishesPQPosture(t *testing.T) {
 		t.Fatal("the strict-PQ upstream served the cached classical State — the posture is not part of the cache identity (draft-denis-dprive-dnscrypt §11.9)")
 	}
 }
+
+// TestStateFollowerPinMismatchFails pins the post-Do pin compare: a query
+// carrying a rotated pin that joins an in-flight cert fetch under the SAME
+// cache key (addr|provider|posture) receives the leader's State — it must
+// be rejected, not served with the old identity's certificates (CWE-298).
+// The leader here is seeded by an in-flight goroutine whose pin differs.
+func TestStateFollowerPinMismatchFails(t *testing.T) {
+	rc := testResolverConfig(t)
+	now := uint32(time.Now().Unix()) //nolint:gosec // G115: Unix fits uint32 until 2106; cert windows are unsigned by protocol
+	classical, err := rc.NewCert(now-60, now+3600)
+	if err != nil {
+		t.Fatalf("NewCert: %v", err)
+	}
+	answer := []dns.RR{
+		&dns.TXT{Hdr: dns.Header{Name: rc.ProviderName + ".", Class: dns.ClassINET}, Txt: certTXTChunks(t, classical)},
+	}
+	tr := startFramedTCPTracker(t, answer)
+	c := New(nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// The singleflight key the caller builds from a DIFFERENT pin: same
+	// addr/provider/posture, pin bytes swapped.  The closure the leader
+	// runs carries the rig's real pin and succeeds; the follower's caller
+	// pin must fail the post-Do compare rather than ride the leader's
+	// state.  Drive it directly through the group: prime the group with a
+	// leader that returns the rig's state, then call state() — which
+	// short-circuits on its own cachedState pin check OR joins the flight.
+	// The flight shape is what the fix guards; the sequential shape is
+	// covered by TestDNSCryptCertPinMismatch.
+	addr := tr.addr()
+	provider := dnsutil.Fqdn(rc.ProviderName)
+	publicKey, err := dnscryptcrypto.HexDecodeKey(rc.PublicKey)
+	if err != nil {
+		t.Fatalf("HexDecodeKey: %v", err)
+	}
+	wrongPin := make([]byte, len(publicKey))
+	copy(wrongPin, publicKey)
+	wrongPin[0] ^= 0xFF
+
+	// Seed an in-flight leader under the SAME key the mismatched caller
+	// will join: the group dedups by cacheKey, which does not include the
+	// pin — that is exactly the gap.
+	base := &config.UpstreamServer{
+		Address:    addr,
+		ServerName: rc.ProviderName,
+		PublicKey:  rc.PublicKey,
+	}
+	stateGroupKey := dnscryptStateCacheKey(addr, provider, false, true)
+	leaderDone := make(chan struct{})
+	go func() {
+		defer close(leaderDone)
+		_, _, _ = c.stateGroup.Do(ctx, stateGroupKey, func(workCtx context.Context) (*State, error) {
+			time.Sleep(50 * time.Millisecond) // hold the flight open
+			st := &State{serverAddress: addr, serverPK: publicKey}
+			return st, nil
+		})
+	}()
+	time.Sleep(10 * time.Millisecond) // let the leader enter the flight
+
+	rotated := *base
+	rotated.PublicKey = dnscryptcrypto.HexEncodeKey(wrongPin)
+	wrongKey, err := dnscryptcrypto.HexDecodeKey(rotated.PublicKey)
+	if err != nil {
+		t.Fatalf("HexDecodeKey: %v", err)
+	}
+	_, err = c.state(ctx, addr, provider, wrongKey, &rotated, true, nil)
+	<-leaderDone
+	if err == nil {
+		t.Fatal("a rotated-pin caller joined an in-flight fetch and rode the leader's State — the post-Do pin compare is missing (CWE-298)")
+	}
+}

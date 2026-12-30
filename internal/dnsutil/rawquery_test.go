@@ -42,6 +42,11 @@ func TestRawQueryParamMatchesURLQuery(t *testing.T) {
 			}
 		}
 	}
+	// A semicolon anywhere in a segment drops the whole segment (ParseQuery
+	// rejects it before the '=' split): "a=1;b=2" parses to NOTHING.
+	if _, ok := RawQueryParam("a=1;b=2", "a"); ok {
+		t.Error("a semicolon-carrying segment must be dropped whole")
+	}
 	// Malformed segments: url.Query() discards the parse error and keeps the
 	// parsed remainder — the scanner skips the bad segment and keeps finding
 	// the rest.

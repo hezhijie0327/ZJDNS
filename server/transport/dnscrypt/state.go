@@ -322,6 +322,15 @@ func (c *Client) state(
 	if err != nil {
 		return nil, err
 	}
+	// The Do result is the LEADER's — a follower whose caller carries a
+	// different pin (a stamp-rotation window sharing addr, provider name
+	// and posture) must not accept it unvalidated: the closure's own
+	// re-check ran with the leader's captured publicKey only.  Compare the
+	// pins and fail this query if they differ; the next one refetches
+	// against the new pin (CWE-298).
+	if state != nil && !bytes.Equal(state.serverPK, publicKey) {
+		return nil, fmt.Errorf("dnscrypt state pin mismatch after singleflight for %s", providerName)
+	}
 	return state, nil
 }
 
