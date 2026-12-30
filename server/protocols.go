@@ -312,12 +312,7 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 			if slices.Contains(g.protos, config.ProtoDNSCrypt) {
 				group.ServeDNSCrypt = s.dnscryptServer.HandleSharedUDPPacket
 				group.ServeDNSCryptSaturated = s.dnscryptServer.HandleSharedUDPPacketSaturated
-				group.ClassifyDNSCrypt = func(data []byte) string {
-					if s.dnscryptServer.HasClientMagic(data) {
-						return "dnscrypt"
-					}
-					return ""
-				}
+				group.ClassifyDNSCrypt = s.classifySharedDNSCrypt
 			}
 			if slices.Contains(g.protos, config.ProtoHTTP3) {
 				group.HTTP3Handler = s.tls.HandleHTTP3FromPacketConn
@@ -334,6 +329,18 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 	s.plain = serverplain.New(cfg)
 	s.listeners = s.buildListeners(dc)
 	return nil
+}
+
+// classifySharedDNSCrypt is the shared-port DNSCrypt classification the
+// wiring hands to the UDP demux.  Relay queries route with the encrypted
+// ones: the anonymized magic opens 0xff×8, so demux's QUIC long-header rule
+// (first byte ≥ 0xC0, ≥1200B) would swallow every large relay datagram —
+// the PQ inner query rides exactly there — as an invalid QUIC Initial.
+func (s *Server) classifySharedDNSCrypt(data []byte) string {
+	if s.dnscryptServer.HasClientMagic(data) || s.dnscryptServer.RelayHandles(data) {
+		return "dnscrypt"
+	}
+	return ""
 }
 
 // warnRelayOverlaps surfaces relay policies whose allow entries silently

@@ -354,6 +354,15 @@ func (s *Server) HasClientMagic(data []byte) bool {
 		bytes.Equal(data[:dnscryptcrypto.PQResumeMagicLen], dnscryptcrypto.PQResumeMagic[:])
 }
 
+// RelayHandles reports whether data is an anonymized relay query and the
+// relay is configured.  The shared-port classifier must consult it: the
+// relay magic opens with 0xff×8, so demux's QUIC long-header rule (first
+// byte ≥ 0xC0, ≥1200B) would otherwise swallow every large relay datagram —
+// the PQ inner query rides exactly there — as an invalid QUIC Initial.
+func (s *Server) RelayHandles(data []byte) bool {
+	return s.relayHandles(data)
+}
+
 // Start begins listening for DNSCrypt queries on UDP and TCP.
 // Start binds UDP and TCP listeners (standalone mode).
 func (s *Server) Start(dnsHandler edns.DNSHandler) error {
