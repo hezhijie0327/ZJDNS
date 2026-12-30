@@ -44,8 +44,11 @@ var ecsEchoMismatchCount atomic.Uint64
 func StoreIfCacheable(store cache.Store, qname string, qtype, qclass uint16, ecs *edns.ECSOption, qr *QueryResult) bool {
 	// Belt-and-suspenders beside qr.Cacheable: a response carrying a
 	// ZJDNS no-cache EDE (fallback provenance, defense uncertainty) is
-	// refused even if a producer forgot to clear Cacheable.
-	if !qr.Cacheable || qr.Truncated || edns.IsZJDNSNoCacheEDE(qr.UpstreamEDE) || !DNSSECCacheable(qr.Validated, qr.DNSSECEDE) {
+	// refused even if a producer forgot to clear Cacheable, and a walk
+	// that observed a poisoned response never populates the cache — the
+	// TCP restart after it serves the clean answer, but the observation
+	// means the name is contested.
+	if !qr.Cacheable || qr.Truncated || qr.Poisoned || edns.IsZJDNSNoCacheEDE(qr.UpstreamEDE) || !DNSSECCacheable(qr.Validated, qr.DNSSECEDE) {
 		return false
 	}
 	// RFC 2308 §3: cacheable negative answers are NXDOMAIN and NODATA

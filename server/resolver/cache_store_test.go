@@ -167,3 +167,32 @@ func TestWarmFromMQResponse_ECSMismatchNotWarmed(t *testing.T) {
 	}
 	entry.ReleaseOffsets()
 }
+
+// TestStoreIfCacheable_RefusesPoisoned pins the poison gate on the single
+// cache funnel: a walk that observed a VerdictPoisoned response must never
+// populate the cache — even though the TCP restart after it produced a
+// clean answer, the observation means the name is contested and the
+// forged RRsets of a later attempt must not be pinned for their TTL.
+func TestStoreIfCacheable_RefusesPoisoned(t *testing.T) {
+	_, store := newCacheStoreTestResolver(t)
+	q := Question{Name: "example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
+	poisoned := &QueryResult{
+		Cacheable: true, Poisoned: true, Rcode: dns.RcodeSuccess,
+		Answer: aAnswerForA("example.com.", "192.0.2.1"),
+	}
+	if StoreIfCacheable(store, q.Name, q.Qtype, q.Qclass, nil, poisoned) {
+		t.Fatal("poisoned result was written to the cache")
+	}
+	if _, found, _ := store.Get(q.Name, q.Qtype, q.Qclass, nil); found {
+		t.Fatal("poisoned result cached")
+	}
+	// A clean twin (same shape, no poison flag) still stores — the gate
+	// keys on the poison observation, not the answer shape.
+	clean := &QueryResult{
+		Cacheable: true, Rcode: dns.RcodeSuccess,
+		Answer: aAnswerForA("example.com.", "192.0.2.1"),
+	}
+	if !StoreIfCacheable(store, q.Name, q.Qtype, q.Qclass, nil, clean) {
+		t.Fatal("clean twin refused")
+	}
+}
