@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"syscall"
 	"testing"
 	"time"
 	"zjdns/config"
+	ztransport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
+	eTLS "gitlab.com/go-extension/tls"
 )
 
 // seededClient is a test Client whose transport cache holds the sentinel;
@@ -58,5 +61,46 @@ func TestDoHTTPSWithRetryCallerDeadlineStops(t *testing.T) {
 		})
 	if attempts != 1 {
 		t.Fatalf("attempts = %d, want 1 (caller-side deadline never retries)", attempts)
+	}
+}
+
+// TestDoHTTPSWithRetryJoinsDistinctAttemptErrors pins the retry-error
+// discipline: after a retried exchange fails every attempt, the returned
+// error carries each attempt's cause via errors.Join — the first attempt's
+// transport failure (the 0-RTT rejection) must not be overwritten by the
+// retry's own (the follow-up dial failure).
+func TestDoHTTPSWithRetryJoinsDistinctAttemptErrors(t *testing.T) {
+	first := fmt.Errorf("first attempt: %w", syscall.ECONNRESET) // retryable
+	second := fmt.Errorf("retry: %w", syscall.ECONNREFUSED)      // also retryable
+	sentinel := &http.Client{}
+	c, ep := seededClient(t, "join2", sentinel)
+	// The retry loop rebuilds a client for the endpoint — a real base
+	// client and a parsed URL are required for the rebuilt path.
+	c.Close()
+	c = clientFor(&ztransport.Deps{})
+	t.Cleanup(c.Close)
+	c.dohTransports.Set(ep.key, sentinel)
+	// The retry loop rebuilds a client from the endpoint: a parsed URL and
+	// a clonable TLS config are both required.
+	ep.url = &url.URL{Scheme: "https", Host: "t.example"}
+	ep.eTLSCfg = &eTLS.Config{}
+	// The cache returns the sentinel on the first attempt; the eviction
+	// (retry path) removes it, and createDOHClient then builds a fresh one.
+	// Both attempts fail through the injected attempt func: first with
+	// `first`, afterwards with `second`.
+	calls := 0
+	_, got := c.doHTTPSWithRetry(context.Background(), &config.UpstreamServer{}, ep,
+		func(*http.Client) (*dns.Msg, error) {
+			calls++
+			if calls == 1 {
+				return nil, first
+			}
+			return nil, second
+		})
+	if calls < 2 {
+		t.Fatalf("attempts = %d, want >= 2 (the first failure is retryable)", calls)
+	}
+	if !errors.Is(got, first) || !errors.Is(got, second) {
+		t.Fatalf("returned error lost an attempt's cause: %v (want both %v and %v)", got, first, second)
 	}
 }

@@ -118,10 +118,15 @@ func (c *Client) doH3WithRetry(ctx context.Context, server *config.UpstreamServe
 		}
 
 		client = c.createDOH3Client(key, ep.url.Host, server.Proxy, ep.stdTLSCfg)
-		resp, err = attempt(client)
-		if err == nil {
+		var attemptErr error
+		resp, attemptErr = attempt(client)
+		if attemptErr == nil {
 			return resp, nil
 		}
+		// Every failed attempt joins the returned error — the caller sees
+		// each attempt's cause (the 0-RTT rejection AND the follow-up dial
+		// failure, not just the last one's).
+		err = errors.Join(err, attemptErr)
 	}
 
 	// Evict only on QUIC/connection-level failures. Caller-side cancellation,

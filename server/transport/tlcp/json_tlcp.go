@@ -40,17 +40,21 @@ func (c *Client) ExecuteJSONTLCP(ctx context.Context, msg *dns.Msg, server *conf
 	var err error
 	for attempt := 0; ; attempt++ {
 		httpClient := c.dohClientFor(ep.key, name, server)
-		resp, err = zdnsutil.ExecuteJSONAPIRequest(ctx, msg, ep.url, httpClient, http.MethodGet, config.MimeTypeDNSJSON)
-		if err == nil {
+		var attemptErr error
+		resp, attemptErr = zdnsutil.ExecuteJSONAPIRequest(ctx, msg, ep.url, httpClient, http.MethodGet, config.MimeTypeDNSJSON)
+		if attemptErr == nil {
 			return resp, nil
 		}
+		// Every failed attempt joins the returned error — the caller sees
+		// each attempt's cause, not just the last one's.
+		err = errors.Join(err, attemptErr)
 		// Transient transport failures retry with a rebuilt client — the
 		// same policy the json and json3 lines get from doHTTPSWithRetry
 		// and doH3WithRetry; decode-class answers and caller-side budgets
 		// fail the exchange.  CompareAndDelete evicts only if the cached
 		// client is still ours; the map's on-evict hook closes its idle
 		// TLCP connections.
-		if attempt >= config.DefaultSecureTransportRetries || !odohclient.ShouldRetryHTTP(err) {
+		if attempt >= config.DefaultSecureTransportRetries || !odohclient.ShouldRetryHTTP(attemptErr) {
 			return nil, err
 		}
 		c.httpClient.CompareAndDelete(ep.key, httpClient)

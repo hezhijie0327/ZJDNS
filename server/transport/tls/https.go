@@ -58,7 +58,9 @@ func (c *Client) doHTTPSWithRetry(ctx context.Context, server *config.UpstreamSe
 
 	// Fresh (uncached) clients retry too: first-use failures (TLS handshake
 	// races, 0-RTT rejection) strike new transports exactly as cached ones —
-	// ExecuteHTTP3 applies the same policy.
+	// ExecuteHTTP3 applies the same policy.  Every failed attempt joins the
+	// returned error: the caller sees each attempt's cause, not just the
+	// last one's.
 	for i := 0; shouldRetryHTTP(err) && i < config.DefaultSecureTransportRetries; i++ {
 		// Atomic compare-and-delete: another goroutine may have replaced
 		// the transport for this key — only evict if it is still ours (a
@@ -70,10 +72,12 @@ func (c *Client) doHTTPSWithRetry(ctx context.Context, server *config.UpstreamSe
 		}
 
 		client = c.createDOHClient(ep.url.Host, server.ServerName, server.SkipTLSVerify, server.Proxy, ep.eTLSCfg, tlsSessionKeySuffix(server))
-		resp, err = attempt(client)
-		if err == nil {
+		var attemptErr error
+		resp, attemptErr = attempt(client)
+		if attemptErr == nil {
 			return resp, nil
 		}
+		err = errors.Join(err, attemptErr)
 	}
 
 	// Evict the transport only on transport-level failures — the retry
