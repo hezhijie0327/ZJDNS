@@ -3,6 +3,7 @@ package handler
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"zjdns/config"
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
@@ -34,10 +35,13 @@ type PendingRequests struct {
 // SERVFAIL for CD=0 and serves it for CD=1), so a CD=0 and a CD=1 query for
 // the same name must never share one dedup result.
 type PendingKey struct {
-	qname     string
-	qtype     uint16
-	qclass    uint16
-	ecsAddr   string
+	qname  string
+	qtype  uint16
+	qclass uint16
+	// ecsAddr holds the ECS source address as a comparable value — the
+	// per-query String() a string key paid allocated on every leader join.
+	// The zero Addr means "no ECS".
+	ecsAddr   netip.Addr
 	ecsPrefix uint8
 	cd        bool
 }
@@ -139,9 +143,9 @@ func cloneQueryResult(qr *resolver.QueryResult) *resolver.QueryResult {
 
 // BuildPendingKey constructs a PendingKey from the given parameters.
 func BuildPendingKey(qname string, qtype, qclass uint16, ecsOpt *edns.ECSOption, cd bool) PendingKey {
-	ecsAddr, ecsPrefix := "", uint8(0)
-	if ecsOpt != nil && ecsOpt.Address != nil {
-		ecsAddr = ecsOpt.Address.String()
+	ecsAddr, ecsPrefix := netip.Addr{}, uint8(0)
+	if ecsOpt != nil && len(ecsOpt.Address) > 0 {
+		ecsAddr, _ = netip.AddrFromSlice(ecsOpt.Address)
 		ecsPrefix = ecsOpt.SourcePrefix
 	}
 	return PendingKey{
