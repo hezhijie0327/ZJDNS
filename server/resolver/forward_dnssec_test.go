@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto"
 	"errors"
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"zjdns/config"
 	"zjdns/edns"
 	"zjdns/server/resolver/dnssec"
+	"zjdns/server/resolver/probe"
 	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
@@ -314,4 +316,93 @@ func TestForwardDNSSEC_PropagatesCDWhenNotValidating(t *testing.T) {
 			t.Errorf("non-validating forwarder clientCD=%t: outbound CD=%t, want %t", clientCD, sawCD, clientCD)
 		}
 	}
+}
+
+// TestConfigureServers_WarmsRootKeys pins the background root-DNSKEY
+// prefetch: ConfigureServers must fire the warm-up so the first signed
+// query no longer pays the cold fetch inside its validation (on real
+// networks that fetch is a UDP truncation plus a TCP fallback — measured
+// ~2 s against a distant upstream).
+func TestConfigureServers_WarmsRootKeys(t *testing.T) {
+	root := newForwardZone(t, ".")
+	signed := newForwardZone(t, "signed.")
+	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
+		"10.0.0.1:53": makeForwardMock(t, root, signed, false, nil),
+	}}
+	r := newForwardDNSSECResolver(t, client, root.ksk, []config.UpstreamServer{
+		{Address: "10.0.0.1:53", Protocol: config.ProtoUDP},
+	})
+
+	// The warm-up is asynchronous — poll until the root keys land in the
+	// validator's cache (bounded, so a regression fails fast instead of
+	// hanging the suite).
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if keys := r.validator.Crypto.ZoneKeys("."); len(keys) > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("ConfigureServers did not warm the root DNSKEY set — the first signed query pays the cold fetch (~2 s on real networks)")
+}
+
+// TestConfigureServers_ProbesUpstreamLatency pins the hedge's ranking
+// input: ConfigureServers must measure the configured upstream addresses
+// into ip_latency — the hedge's latency-ranked launch (planHedge) reads
+// that table, but no writer ever measured an upstream, so a pure-forward
+// deployment silently degraded the ranking to rotation while the hedge
+// hold still delayed wave-2 primaries.
+func TestConfigureServers_ProbesUpstreamLatency(t *testing.T) {
+	// RFC 6666 discard-only addresses: public to probeableIP, so the gate
+	// admits them and the seam keeps the test hermetic (no real dial).
+	probe1 := netip.MustParseAddr("100::1").String()
+	probe2 := netip.MustParseAddr("100::2").String()
+	restored := probe.ProbeOneUpstream
+	probe.ProbeOneUpstream = func(ctx context.Context, ip net.IP) (time.Duration, bool) {
+		return 30 * time.Millisecond, true
+	}
+	t.Cleanup(func() { probe.ProbeOneUpstream = restored })
+
+	root := newForwardZone(t, ".")
+	signed := newForwardZone(t, "signed.")
+	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
+		"10.0.0.1:53": makeForwardMock(t, root, signed, false, nil),
+	}}
+	store := cache.New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
+	t.Cleanup(func() { _ = store.Close() })
+	cv := dnssec.NewCryptoValidator(store)
+	cv.SetRootKeys([]*dns.DNSKEY{root.ksk})
+	ednsHandler, err := edns.NewHandler(config.ECSConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(&Config{
+		QueryClient: client,
+		Crypto:      cv,
+		EDNS:        ednsHandler,
+		BuildMsg: func(q Question, ecs *edns.ECSOption, rd, secure bool) *dns.Msg {
+			m := dnsutil.SetQuestion(new(dns.Msg), dnsutil.Fqdn(q.Name), q.Qtype)
+			m.Security = true
+			return m
+		},
+		Cache: store,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.ConfigureServers([]config.UpstreamServer{
+		{Address: "[" + probe1 + "]:53", Protocol: config.ProtoUDP},
+		{Address: "[" + probe2 + "]:53", Protocol: config.ProtoUDP},
+	})
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok := store.Latency(probe1); ok {
+			if _, ok := store.Latency(probe2); ok {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("ConfigureServers never measured the upstream addresses — the hedge ranking has no input")
 }

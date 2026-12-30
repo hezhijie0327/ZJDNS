@@ -15,11 +15,14 @@ import (
 	"zjdns/edns"
 	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/lrumap"
+	"zjdns/internal/pool"
 	"zjdns/internal/statestore"
 	"zjdns/server/resolver/dnssec"
+	"zjdns/server/resolver/probe"
 	transport "zjdns/server/transport"
 
 	"codeberg.org/miekg/dns"
+	dnsforkutil "codeberg.org/miekg/dns/dnsutil"
 )
 
 // Question is a DNS question decoupled from the underlying DNS library's representation.
@@ -281,7 +284,7 @@ func (r *Resolver) ConfigureServers(servers []config.UpstreamServer) {
 		// so this is a no-op in practice and a safety net for hand-built
 		// configs.
 		s.Protocol = strings.ToLower(s.Protocol)
-		if s.IsRecursive() {
+		if s.IsRecursive() && r.recursive != nil {
 			if s.Proxy != "" {
 				r.recursiveProxyURL = s.Proxy
 			}
@@ -304,6 +307,76 @@ func (r *Resolver) ConfigureServers(servers []config.UpstreamServer) {
 		active = append(active, s)
 	}
 	r.upstream.store(active)
+	r.warmRootKeys(active)
+}
+
+// warmRootKeys spawns the background root-DNSKEY prefetch: the first signed
+// query otherwise pays the whole cold fetch (a UDP truncation plus a TCP
+// fallback on real networks — measured ~2 s against a distant upstream)
+// inside its validation.  Best-effort: one goroutine per ConfigureServers,
+// bound to the resolver's lifecycle context, failures silent (the first
+// query re-runs the fetch through the same singleflight).
+func (r *Resolver) warmRootKeys(active []*config.UpstreamServer) {
+	if r.recursive == nil || !r.forwardDNSSECEnabled() || len(active) == 0 || r.validator.Crypto == nil {
+		return
+	}
+	ctx := r.recursive.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	server := active[0]
+	go func() {
+		defer zdnsutil.HandlePanic("root DNSKEY warm-up")
+		_ = r.validator.Crypto.WarmRootKeys(ctx, server.Address, r.forwardLookupFor(server))
+	}()
+	// The hedge's latency-ranked launch consumes ip_latency; measure the
+	// configured upstreams once at startup so the ranking has an input
+	// (a pure-forward deployment previously degraded to rotation).
+	if r.cache != nil {
+		addrs := make([]string, 0, len(active))
+		for _, s := range active {
+			addrs = append(addrs, s.Address)
+		}
+		go func() {
+			defer zdnsutil.HandlePanic("upstream latency probe")
+			probe.ProbeUpstreamAddrs(ctx, r.cache, addrs)
+		}()
+	}
+}
+
+// forwardLookupFor builds the auxiliary DO=1, CD=1 DS/DNSKEY lookup closure
+// the forward validator resolves its chain through — the same closure
+// validateForwardResponse uses, extracted so the warm-up shares it.
+func (r *Resolver) forwardLookupFor(server *config.UpstreamServer) dnssec.LookupFunc {
+	return func(lctx context.Context, name string, qtype uint16) (*dns.Msg, error) {
+		qctx, cancel := context.WithTimeout(lctx, config.DefaultDNSQueryTimeout)
+		defer cancel()
+		q := pool.DefaultMessage.Get()
+		defer pool.DefaultMessage.Put(q)
+		dnsforkutil.SetQuestion(q, dnsforkutil.Fqdn(name), qtype)
+		q.RecursionDesired = true
+		q.CheckingDisabled = true
+		q.Security = true
+		q.UDPSize = pool.UDPBufferSize
+
+		res := r.queryClient.ExecuteQuery(qctx, q, server)
+		if res.Error != nil {
+			return nil, res.Error
+		}
+		if res.Response == nil {
+			return nil, errors.New("empty response")
+		}
+		defer pool.DefaultMessage.Put(res.Response)
+		// Detach RR slices from the pooled message before returning it to the
+		// pool so the validator never reads a recycled msg header.
+		return &dns.Msg{
+			Rcode: res.Response.Rcode, Truncated: res.Response.Truncated,
+			Question: append([]dns.RR(nil), res.Response.Question...),
+			Answer:   append([]dns.RR(nil), res.Response.Answer...),
+			Ns:       append([]dns.RR(nil), res.Response.Ns...),
+			Extra:    append([]dns.RR(nil), res.Response.Extra...),
+		}, nil
+	}
 }
 
 // UpstreamServers returns the current list of primary upstream servers.

@@ -67,7 +67,14 @@ var (
 	nsProber     *latency.Prober
 )
 
+// ProbeOneUpstream is the measurement seam — a package var so tests can
+// substitute the prober without touching the spawn discipline.
+//
 //nolint:gochecknoglobals // cross-query singleflight + shared probe engine: intentional globals
+var ProbeOneUpstream = func(ctx context.Context, ip net.IP) (time.Duration, bool) {
+	return sharedNSProber().ProbeIPLatency(ctx, ip)
+}
+
 func sharedNSProber() *latency.Prober {
 	nsProberOnce.Do(func() {
 		nsProber = latency.New(defaultNSProbeSteps(), context.Background())
@@ -388,4 +395,52 @@ func buildNSProbeKey(ips []net.IP) string {
 	}
 	slices.Sort(strs)
 	return strings.Join(strs, ",")
+}
+
+// ProbeUpstreamAddrs measures the configured upstream servers' addresses
+// into ip_latency.  The forward hedge's latency-ranked launch reads
+// ip_latency (planHedge), but no writer ever measured an upstream: a
+// pure-forward deployment silently degraded the ranking to rotation while
+// the hedge hold still delayed wave-2 primaries.  One spawn per
+// ConfigureServers call; per-IP recency gating reuses the NS probe window.
+func ProbeUpstreamAddrs(ctx context.Context, cache CacheSetter, addrs []string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if cache == nil || len(addrs) <= 1 {
+		// One address needs no ranking — probing it would be a measurement
+		// with no consumer.
+		return
+	}
+	now := log.NowUnix()
+	var needProbe []net.IP
+	for _, addr := range addrs {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			continue
+		}
+		ip := net.ParseIP(strings.Trim(host, "[]"))
+		if ip == nil || !probeableIP(ip) {
+			continue
+		}
+		if last, ok := cache.LatencyLastProbe(ip.String()); !ok || now-last >= int64(config.DefaultLatencyProbeMinInterval) {
+			needProbe = append(needProbe, ip)
+		}
+	}
+	if len(needProbe) <= 1 {
+		return
+	}
+	// Deduplicate concurrent probes of the same set (shared with the NS path).
+	key := buildNSProbeKey(needProbe)
+	if !nsPending.Start(key) {
+		return
+	}
+	defer nsPending.Done(key)
+	ctx, cancel := context.WithTimeout(ctx, config.DefaultNSProbeTimeout)
+	defer cancel()
+	for _, ip := range needProbe {
+		if d, ok := ProbeOneUpstream(ctx, ip); ok {
+			cache.UpdateLatency(ip.String(), int(d/time.Millisecond))
+		}
+	}
 }

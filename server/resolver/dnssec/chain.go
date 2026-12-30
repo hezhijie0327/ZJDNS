@@ -470,3 +470,31 @@ func groupSection(section []dns.RR) (rrsets map[rrsetKey][]dns.RR, sigs map[rrse
 	}
 	return rrsets, sigs
 }
+
+// WarmRootKeys pre-fetches and verifies the root DNSKEY set through the
+// given lookup.  The cold-start path otherwise pays the fetch — on real
+// networks a UDP truncation plus a TCP fallback, ~2 s against a distant
+// upstream — inside the FIRST signed query.  Best-effort: called from the
+// resolver's background warm-up, a failure is non-fatal (the first query
+// re-runs the fetch through the same singleflight).
+func (c *CryptoValidator) WarmRootKeys(ctx context.Context, scope string, lookup LookupFunc) error {
+	if c == nil || !c.HasTrustAnchors() {
+		return nil
+	}
+	if keys := c.ZoneKeys("."); len(keys) > 0 {
+		return nil // memoized (in-memory or a state-file restore)
+	}
+	vctx, cancel := context.WithTimeout(ctx, config.DefaultDNSSECValidationTimeout)
+	defer cancel()
+	val := &chainValidation{
+		cv:      c,
+		ctx:     vctx,
+		scope:   scope,
+		lookup:  lookup,
+		budget:  newWorkBudget(),
+		noDS:    make(map[string]bool),
+		dsAlg18: make(map[string]bool),
+	}
+	_, err := val.rootZoneKeys()
+	return err
+}
