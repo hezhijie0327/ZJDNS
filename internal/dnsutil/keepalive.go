@@ -26,7 +26,9 @@ type TCPKeepAliveListener struct {
 // admission cap on the handler loop is not possible.
 type LimitListener struct {
 	net.Listener
-	sem chan struct{}
+	sem  chan struct{}
+	done chan struct{} // closed by Close — wakes an Accept parked on the sem
+	once sync.Once
 }
 
 // limitConn releases the admission slot when closed.
@@ -57,19 +59,41 @@ func NewLimitListener(l net.Listener, limit int) net.Listener {
 	if limit <= 0 {
 		return l
 	}
-	return &LimitListener{Listener: l, sem: make(chan struct{}, limit)}
+	return &LimitListener{Listener: l, sem: make(chan struct{}, limit), done: make(chan struct{})}
 }
 
 // Accept implements net.Listener.  The slot is released when the returned
 // connection is closed — the server must close the connection it accepted.
+// Close wakes an Accept parked at the cap: a plain semaphore send would hold
+// the accept loop hostage for as long as the active connections live.
 func (l *LimitListener) Accept() (net.Conn, error) {
-	l.sem <- struct{}{} // blocks at the cap — connections queue in the kernel backlog
+	select {
+	case l.sem <- struct{}{}:
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
 	conn, err := l.Listener.Accept()
 	if err != nil {
 		<-l.sem
+		select {
+		case <-l.done:
+			// Close landed while this Accept held the slot: surface the
+			// close so the accept loop exits instead of retrying a dead
+			// listener.
+			return nil, net.ErrClosed
+		default:
+		}
 		return nil, err
 	}
 	return &limitConn{Conn: conn, release: func() { <-l.sem }}, nil
+}
+
+// Close closes the underlying listener and wakes an Accept parked on the
+// admission semaphore.
+func (l *LimitListener) Close() error {
+	err := l.Listener.Close()
+	l.once.Do(func() { close(l.done) })
+	return err
 }
 
 // Close releases the admission slot exactly once, even on double close.

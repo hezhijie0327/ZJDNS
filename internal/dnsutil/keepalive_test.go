@@ -86,3 +86,49 @@ func TestLimitListener_Unlimited(t *testing.T) {
 		t.Error("max<=0 must return the listener unwrapped")
 	}
 }
+
+// TestLimitListenerCloseWakesParkedAccept pins the shutdown fix: an Accept
+// parked on the admission semaphore (every slot taken, the holders still
+// open) must return when the listener is closed — Close only closed the
+// underlying listener before, so the accept loop leaked on the semaphore
+// send for as long as the active connections lived.
+func TestLimitListenerCloseWakesParkedAccept(t *testing.T) {
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	l := dnsutil.NewLimitListener(raw, 1)
+
+	// Fill the only slot with an accepted connection that stays open —
+	// the shape of a server mid-shutdown with live handlers.
+	client, err := net.Dial("tcp", raw.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+	c1, err := l.Accept()
+	if err != nil {
+		t.Fatalf("accept 1: %v", err)
+	}
+	defer func() { _ = c1.Close() }()
+
+	parked := make(chan error, 1)
+	go func() {
+		_, err := l.Accept()
+		parked <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // let the goroutine park on the semaphore
+
+	if err := l.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	select {
+	case err := <-parked:
+		if err == nil {
+			t.Fatal("parked Accept returned a connection after Close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("parked Accept never woke on Close — the accept loop leaks on the semaphore send")
+	}
+}
