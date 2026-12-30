@@ -42,9 +42,16 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request, f *familyState, 
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// SNI fallback: "{name}.{domain}" names the client without a path
-	// segment (only when the path form carried none) — the DoH handlers'
-	// rule.
+	// Credential precedence, strongest first: the verified mTLS client
+	// certificate (RFC 8446 §4.4.2 — armed by certificate.tls
+	// client_ca_file on the hosting listener, inherited by every family
+	// form including the standalone site), then the "{path}/{name}" path
+	// form, then the "{name}.{domain}" SNI form.
+	if dnsNames, cn := f.certIdentity(r); len(dnsNames) > 0 || cn != "" {
+		if name := zdnsutil.ClientNameFromCert(dnsNames, cn, s.domain); name != "" {
+			clientName = name
+		}
+	}
 	if clientName == "" {
 		clientName = zdnsutil.ClientNameFromSNI(f.serverName(r), s.domain)
 	}

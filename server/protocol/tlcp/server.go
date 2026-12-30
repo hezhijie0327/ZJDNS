@@ -73,11 +73,17 @@ type Options struct {
 	Certificate *config.TLCPCertificate
 	// Domain is the certificate domain — the "{name}.{domain}" SNI
 	// client-name suffix and the self-signed SAN base.
-	Domain      string
-	DOTPort     string
-	DOHPort     string
-	DOHEndpoint string
-	DTLCPPort   string
+	Domain string
+	// ClientCAFile arms inbound mTLS on the TLCP family (GB/T 38636-2020
+	// §6.4.5.5): non-empty makes the TLCP and DTLCP listeners request a
+	// client certificate (the §6.4.5.7 dual certificate) and abort the
+	// handshake unless its chain verifies against this SM2 CA bundle.
+	// Validated at config validation; loaded here.
+	ClientCAFile string
+	DOTPort      string
+	DOHPort      string
+	DOHEndpoint  string
+	DTLCPPort    string
 	// Riders wrap the DoH-over-TLCP HTTP stack (ODoH routes its TLCP
 	// family here), injected by the wiring as plain HTTP middlewares —
 	// applied in slice order, first entry outermost; empty = no rider on
@@ -130,10 +136,11 @@ func New(opts *Options) (*Server, error) {
 		log.Debugf("TLCP: using SM2 certificates from files")
 	}
 
-	// ECC only: the ECDHE suites require a client certificate (GB/T 38636
-	// §6.4.5.8) and gotlcp demands both sign and enc client certs, but ZJDNS
-	// has no client-CA configuration to verify them — ECC uses the server
-	// encryption certificate and needs none.
+	// ECC only: the ECDHE suites demand a client certificate for key
+	// exchange (GB/T 38636 §6.4.5.8 — gotlcp requires both the sign and
+	// enc halves there); inbound mTLS instead rides the ECC suites' own
+	// certificate-request path (§6.4.5.5) — ECC uses the server
+	// encryption certificate and needs no client certs to exchange keys.
 	tlcpConfig := &tlcp.Config{
 		Certificates:     []tlcp.Certificate{signCert, encCert},
 		CipherSuites:     []uint16{tlcp.ECC_SM4_GCM_SM3, tlcp.ECC_SM4_CBC_SM3},
@@ -184,6 +191,26 @@ func New(opts *Options) (*Server, error) {
 			}
 			return nil
 		},
+	}
+
+	// Inbound mTLS (GB/T 38636-2020 §6.4.5.5): a configured client CA
+	// bundle arms RequireAndVerifyClientCert on the TLCP DoT, DoH and
+	// DTLCP configs.  The §6.4.5.7 client certificate is the dual
+	// certificate and the §6.4.5.9 CertificateVerify signs over the
+	// encryption certificate too, so gotlcp verifies both halves.  gotlcp's
+	// session cache stores the client chain (createSessionState) and
+	// restores it on resumption, so ConnectionState().PeerCertificates
+	// stays populated on resumed connections.
+	if opts.ClientCAFile != "" {
+		pool, err := config.SMClientCAPool(opts.ClientCAFile)
+		if err != nil {
+			return nil, fmt.Errorf("load TLCP client CA file: %w", err)
+		}
+		tlcpConfig.ClientAuth = tlcp.RequireAndVerifyClientCert
+		tlcpConfig.ClientCAs = pool
+		dtlcpConfig.ClientAuth = dtlcp.RequireAndVerifyClientCert
+		dtlcpConfig.ClientCAs = pool
+		log.Infof("TLCP: mutual TLS enabled — client certificates required (CA: %s)", opts.ClientCAFile)
 	}
 
 	ctx, cancel := context.WithCancelCause(context.Background())

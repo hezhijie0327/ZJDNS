@@ -19,6 +19,7 @@ import (
 	"gitee.com/Trisia/gotlcp/tlcp"
 
 	"codeberg.org/miekg/dns"
+	"github.com/emmansun/gmsm/smx509"
 )
 
 // connCtxKey is the request-context key under which StashConn parks the
@@ -50,6 +51,35 @@ func ServerName(r *http.Request) string {
 		return ""
 	}
 	return tc.ConnectionState().ServerName
+}
+
+// PeerCertificates returns the client certificate chain the request's TLCP
+// connection presented (empty without inbound mTLS or a non-TLCP conn):
+// the strongest client-name credential source for the services riding this
+// listener — PeerCertificates[0] is the §6.4.5.7 sign certificate, verified
+// against ClientCAs by the handshake.
+func PeerCertificates(r *http.Request) []*smx509.Certificate {
+	conn, ok := r.Context().Value(connCtxKey{}).(net.Conn)
+	if !ok {
+		return nil
+	}
+	tc, ok := conn.(*tlcp.Conn)
+	if !ok {
+		return nil
+	}
+	return tc.ConnectionState().PeerCertificates
+}
+
+// CertIdentity converts the request's verified client certificate into the
+// (SAN DNS names, CN) pair the JSON API's client-name credential consumes —
+// the TLCP family's override for r.TLS, which stays nil on TLCP
+// connections.
+func CertIdentity(r *http.Request) (dnsNames []string, commonName string) {
+	certs := PeerCertificates(r)
+	if len(certs) == 0 {
+		return nil, ""
+	}
+	return certs[0].DNSNames, certs[0].Subject.CommonName
 }
 
 func (s *Server) startDOHServer() error {
@@ -114,19 +144,24 @@ func (s *Server) serveDOH(w http.ResponseWriter, r *http.Request) {
 
 	endpoint := zdnsutil.NormalizeHTTPPath(s.dohEndpoint, config.DefaultQueryPath)
 
-	// Path forms: the endpoint itself, or "{endpoint}/{name}" carrying a
-	// client-name credential (mirrors tls/https.go).  Unknown extra
-	// segments 404.
+	// Credential precedence, strongest first: the verified mTLS client
+	// certificate (§6.4.5.7 sign cert), the "{endpoint}/{name}" path form
+	// (NextDNS-style), then the "{name}.{domain}" SNI form.  The path match
+	// still runs first: pathOK drives the 404, the certificate only claims
+	// the name.  r.TLS stays nil — net/http only populates it for
+	// *crypto/tls.Conn — so ServerName and PeerCertificates read the TLCP
+	// conn stashed by the ConnContext hook; the handshake has completed by
+	// the time the request is served.
 	clientName, pathOK := zdnsutil.ClientNameFromPath(r.URL.Path, endpoint)
 	if !pathOK {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	// SNI fallback: "https://{name}.{domain}{endpoint}" (path form wins).
-	// r.TLS stays nil — net/http only populates it for *crypto/tls.Conn —
-	// so ServerName reads the TLCP conn stashed by the ConnContext hook;
-	// the handshake has completed by the time the request is served, and
-	// ConnectionState() then reports the client's ServerName.
+	if certs := PeerCertificates(r); len(certs) > 0 {
+		if name := zdnsutil.ClientNameFromCert(certs[0].DNSNames, certs[0].Subject.CommonName, s.domain); name != "" {
+			clientName = name
+		}
+	}
 	if clientName == "" {
 		clientName = zdnsutil.ClientNameFromSNI(ServerName(r), s.domain)
 	}

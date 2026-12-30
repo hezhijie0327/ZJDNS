@@ -2,6 +2,8 @@ package jsonapi
 
 import (
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"encoding/json"
 	"net/http"
@@ -756,5 +758,44 @@ func TestParseECSMappedPrefixRejected(t *testing.T) {
 	v := url.Values{"name": []string{"example.com"}, "edns_client_subnet": []string{"::ffff:1.2.3.4/128"}}
 	if _, err := parseQuery(v); err == nil {
 		t.Fatalf("parseQuery accepted ::ffff:1.2.3.4/128 — a family-1 /128 option must be rejected")
+	}
+}
+
+// TestServeJSONAPICertIdentity pins the mTLS client-name credential (RFC
+// 8446 §4.4.2 — armed by certificate.tls client_ca_file on the hosting
+// listener): a verified client certificate's "{name}.{domain}" SAN or CN
+// names the client, OUTRANKING the client-chosen path and SNI forms; a
+// certificate without a usable identity falls back to them.
+func TestServeJSONAPICertIdentity(t *testing.T) {
+	leaf := &x509.Certificate{
+		DNSNames: []string{"alice.dns.example.com"},
+		Subject:  pkix.Name{CommonName: "ignored"},
+	}
+	for _, tc := range []struct {
+		name      string
+		cert      *x509.Certificate
+		path, sni string
+		want      string
+	}{
+		{"SAN wins over path", leaf, "/resolve/bob?name=example.com", "", "alice"},
+		{"SAN wins over SNI", leaf, "/resolve?name=example.com", "bob.dns.example.com", "alice"},
+		{"CN fallback", &x509.Certificate{Subject: pkix.Name{CommonName: "carol"}}, "/resolve/bob?name=example.com", "", "carol"},
+		{"no identity falls back to path", &x509.Certificate{DNSNames: []string{"dns.example.com"}}, "/resolve/bob?name=example.com", "", "bob"},
+		{"no certificate keeps path", nil, "/resolve/bob?name=example.com", "", "bob"},
+	} {
+		h := &stubHandler{build: answer}
+		s, f, next := newTestService(t, h)
+		r := jsonReq(tc.path)
+		if tc.cert != nil {
+			r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{tc.cert}, ServerName: tc.sni}
+		} else {
+			r.TLS = &tls.ConnectionState{ServerName: tc.sni}
+		}
+		if rec := serve(t, s, f, next, r); rec.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d", tc.name, rec.Code)
+		}
+		if h.meta == nil || h.meta.ClientName != tc.want {
+			t.Errorf("%s: client name = %q, want %q", tc.name, h.meta.ClientName, tc.want)
+		}
 	}
 }

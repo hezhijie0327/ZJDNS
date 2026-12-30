@@ -24,9 +24,16 @@ type CertificateSettings struct {
 // TLSCertificate holds the X.509 certificate configuration for TLS-based listeners
 // (DoT, DoQ, DoH, DoH3).
 type TLSCertificate struct {
-	CertFile   string `json:"cert_file,omitzero"`
-	KeyFile    string `json:"key_file,omitzero"`
-	SelfSigned bool   `json:"self_signed,omitzero"`
+	CertFile string `json:"cert_file,omitzero"`
+	KeyFile  string `json:"key_file,omitzero"`
+	// ClientCAFile arms inbound mTLS (RFC 8446 §4.4.2.4): when set, every
+	// TLS-family listener (DoT, DoH, DoQ, DoH3, DTLS, the standalone JSON
+	// and ODoH sites) requests a client certificate (§4.3.2) and aborts
+	// the handshake with certificate_required unless one chaining to a CA
+	// in this PEM bundle verifies.  The verified identity lands in
+	// RequestMeta.ClientName ahead of the weaker path/SNI credentials.
+	ClientCAFile string `json:"client_ca_file,omitzero"`
+	SelfSigned   bool   `json:"self_signed,omitzero"`
 }
 
 // TLCPCertificate holds the SM2 certificate configuration for TLCP listeners
@@ -37,6 +44,11 @@ type TLCPCertificate struct {
 	SignKeyFile  string `json:"sign_key_file,omitzero"`
 	EncCertFile  string `json:"enc_cert_file,omitzero"`
 	EncKeyFile   string `json:"enc_key_file,omitzero"`
+	// ClientCAFile arms inbound mTLS on the TLCP family (GB/T 38636-2020
+	// §6.4.5.5): the server requests a client certificate, the client
+	// answers with the dual certificate (§6.4.5.7), and the handshake
+	// verifies the chain against this SM2 CA bundle.
+	ClientCAFile string `json:"client_ca_file,omitzero"`
 	SelfSigned   bool   `json:"self_signed,omitzero"`
 }
 

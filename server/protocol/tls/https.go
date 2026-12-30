@@ -100,8 +100,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	expectedPath := zdnsutil.NormalizeHTTPPath(s.cfg.HTTPSEndpoint, config.DefaultQueryPath)
 	expectedPath3 := zdnsutil.NormalizeHTTPPath(s.cfg.HTTP3Endpoint, config.DefaultQueryPath)
 
-	// Path forms: the endpoint itself, or "{endpoint}/{name}" carrying a
-	// client-name credential (NextDNS-style).  Unknown extra segments 404.
+	// Credential precedence, strongest first: the verified mTLS client
+	// certificate (RFC 8446 §4.4.2 — the chain validated against
+	// ClientCAs) overwrites the path and SNI forms, which are
+	// client-chosen strings.  The path match still runs first: pathOK
+	// drives the 404, the certificate only claims the name.
 	clientName, pathOK := zdnsutil.ClientNameFromPath(r.URL.Path, expectedPath)
 	if !pathOK {
 		if name3, ok3 := zdnsutil.ClientNameFromPath(r.URL.Path, expectedPath3); ok3 {
@@ -111,6 +114,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !pathOK {
 		http.NotFound(w, r)
 		return
+	}
+	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+		leaf := r.TLS.PeerCertificates[0]
+		if name := zdnsutil.ClientNameFromCert(leaf.DNSNames, leaf.Subject.CommonName, s.cfg.Domain); name != "" {
+			clientName = name
+		}
 	}
 	// SNI fallback: "https://{name}.{domain}{endpoint}" names the client
 	// without a path segment (only when the path form didn't carry one).

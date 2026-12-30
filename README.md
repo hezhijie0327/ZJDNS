@@ -1,6 +1,6 @@
 # ZJDNS
 
-[![Version](https://img.shields.io/badge/Version-8.3.1-informational)](https://github.com/hezhijie0327/ZJDNS/releases)
+[![Version](https://img.shields.io/badge/Version-8.4.0-informational)](https://github.com/hezhijie0327/ZJDNS/releases)
 [![License](https://img.shields.io/badge/License-Apache%202.0--Commons%20Clause-blue)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go)](https://go.dev/)
 
@@ -157,6 +157,34 @@ ODoH 三族（`https` / `http3` / `http-tlcp` rider 或独立 `odoh` 条目）�
 | `dnssec_enforce` | bogus 应答 fail-closed（SERVFAIL + EDE）：递归上游默认开启（RFC 4035 §5.5），转发上游默认关闭 |
 | `privacy_profile` | `strict`（默认）/ `opportunistic`（RFC 8310 §5） |
 | `skip_tls_verify` / `skip_cache` | 跳过证书验证（仅 `privacy_profile: "opportunistic"` 下允许，否则配置加载失败）/ 禁缓存 |
+| `client_cert` | 出站 mTLS 客户端证书（嵌套块，字段名与 certificate 块一致，见下方"双向认证"） |
+
+### 双向认证（mTLS）
+
+入站（服务端要求客户端证书；`certificate.tls` 管标准 TLS 家族，`certificate.tlcp` 管 TLCP 家族）：
+
+```json
+"certificate": {
+  "tls":  { "cert_file": "cert.pem", "key_file": "key.pem", "client_ca_file": "client-ca.pem" },
+  "tlcp": { "sign_cert_file": "sign.pem", "sign_key_file": "sign.key", "enc_cert_file": "enc.pem", "enc_key_file": "enc.key", "client_ca_file": "client-ca.pem" }
+}
+```
+
+`client_ca_file` 存在即启用 `RequireAndVerifyClientCert`（RFC 8446 §4.3.2/§4.4.2，GB/T 38636-2020 §6.4.5.5）：无证书或链不信任的客户端在握手期被 `certificate_required` 拒绝。客户端证书身份映射到 client-name——SAN DNS 的 `{name}.{domain}` 优先、CN 兜底，凭证优先级 **证书 > path > SNI**；ACL 的 client-name 条目与按名统计直接生效。会话恢复时证书链随 ticket 携带并重新校验，身份稳定。可与 kTLS 同时开启（认证在握手期完成，record 层随后才移交内核）。
+
+rider 与 standalone 形态自动继承：`json` rider（DoH/DoH3/HTTP-TLCP 挂载）与独立 `json` 监听、ODoH 三个家族站点（含 standalone）都从同一武装后的 TLS 配置派生，无需单独配置；JSON API 的客户端证书身份在全部四种形态生效（TLCP 家族经 stashed-conn 读取）。出站 `json` / `json3` / `json-tlcp` / `odoh` 上游沿对应协议栈携带同一 `client_cert`。
+
+出站（向要求客户端证书的上游出示身份）：
+
+```json
+{ "address": "203.0.113.1:853", "proto": "tls", "server_name": "dns.example.net",
+  "client_cert": { "cert_file": "client.pem", "key_file": "client.key" } }
+{ "address": "203.0.113.3:953", "proto": "tlcp", "server_name": "dns.example.net",
+  "client_cert": { "sign_cert_file": "sign.pem", "sign_key_file": "sign.key",
+                   "enc_cert_file": "enc.pem", "enc_key_file": "enc.key" } }
+```
+
+标准 TLS 家族（`tls` `quic` `https` `json` `json3` `http3` `dtls` `odoh` `odoh3`）用 `cert_file`/`key_file` 单证书；TLCP 家族（`tlcp` `http-tlcp` `json-tlcp` `odoh-tlcp` `dtlcp`）按国标双证书（§6.4.5.7，CertificateVerify 覆盖加密证书 §6.4.5.9）。家族不匹配、字段不成对、文件缺失在配置校验期报错。
 
 ### 完整示例
 

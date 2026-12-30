@@ -3,6 +3,7 @@
 package tlcp
 
 import (
+	"errors"
 	"net/http"
 	"time"
 	"zjdns/config"
@@ -29,6 +30,10 @@ type Client struct {
 	// UpstreamServer — built once per upstream instead of once per query.
 	dohEndpoints *lrumap.Map[*config.UpstreamServer, *dohEndpoint]
 
+	// clientCerts caches the loaded outbound-mTLS dual client identity per
+	// upstream — see clientCert.
+	clientCerts *lrumap.Map[*config.UpstreamServer, *clientCertPair]
+
 	// tlcpPool multiplexes pipelined TLCP connections per upstream (RFC 7766)
 	// so a batch of N queries shares handshakes instead of dialing N
 	// connections.  nil in tests.
@@ -37,6 +42,17 @@ type Client struct {
 	// dtlcpPool multiplexes pipelined DTLCP connections per upstream, same
 	// shape as tlcpPool (DTLCP is the datagram variant of TLCP).
 	dtlcpPool *connpool.ConnPool
+}
+
+// clientCertPair holds one upstream's loaded outbound-mTLS dual identity in
+// the two wire forms this package needs: gotlcp's certificates for TLCP and
+// the dtlcp fork's for DTLCP (the GB/T 38636 §6.4.5.7 client certificate is
+// the sign/enc pair — gotlcp demands both halves on a mutual handshake).
+type clientCertPair struct {
+	tlcpCerts  []tlcp.Certificate
+	dtlcpCerts []dtlcp.Certificate
+
+	failed bool // load error already warned — the config files are static, stop re-reading them per dial
 }
 
 // New creates a Client for TLCP and DTLCP DNS queries.
@@ -48,6 +64,7 @@ func New(getProxy func(*config.UpstreamServer) proxy.Dialer, timeout time.Durati
 		dtlcpSession: dtlcp.NewLRUSessionCache(config.DefaultDTLCPSessionCacheSize),
 		httpClient:   lrumap.New[string, *http.Client](config.DefaultHTTPTLCPClientMax * 2),
 		dohEndpoints: lrumap.New[*config.UpstreamServer, *dohEndpoint](config.DefaultHTTPTLCPClientMax * 2),
+		clientCerts:  lrumap.New[*config.UpstreamServer, *clientCertPair](config.DefaultHTTPTLCPClientMax * 2),
 		tlcpPool:     connpool.NewConnPool(config.DefaultMaxConns, config.DefaultMaxPipe, config.DefaultMaxPoolTotalConns),
 		dtlcpPool:    connpool.NewConnPool(config.DefaultMaxConns, config.DefaultMaxPipe, config.DefaultMaxPoolTotalConns),
 	}
@@ -93,6 +110,52 @@ func (c *Client) ReapDead() {
 	}
 }
 
+// clientCert loads (once per upstream, cached by identity) the configured
+// outbound-mTLS client identity (GB/T 38636-2020 §6.4.5.5 — the upstream
+// requests the dual certificate; the sign/enc file pairs were validated at
+// config load).  nil when the upstream carries no client_cert block.
+func (c *Client) clientCert(server *config.UpstreamServer) *clientCertPair {
+	cc := server.ClientCert
+	if cc == nil || cc.SignCertFile == "" || cc.SignKeyFile == "" || cc.EncCertFile == "" || cc.EncKeyFile == "" {
+		return nil
+	}
+	if pair, ok := c.clientCerts.Get(server); ok {
+		return pair
+	}
+	pair := &clientCertPair{}
+	if c.clientCerts != nil {
+		if err := c.loadClientCertInto(server, pair); err != nil {
+			pair.failed = true
+			log.Warnf("TLCP: client certificate load failed for %s: %v — continuing without one", server.Address, err)
+		}
+		c.clientCerts.Set(server, pair)
+		return pair
+	}
+	// Zero-value Client (a few tests build one directly): load without the
+	// cache rather than panic on the nil map.
+	if err := c.loadClientCertInto(server, pair); err != nil {
+		return nil
+	}
+	return pair
+}
+
+// loadClientCertInto loads the sign/enc file pairs into pair's two wire
+// forms.  The error is a load failure (unreadable or unparsable files) — the
+// caller marks the pair failed and continues without a certificate.
+func (c *Client) loadClientCertInto(server *config.UpstreamServer, pair *clientCertPair) error {
+	cc := server.ClientCert
+	signTlcp, errSign := tlcp.LoadX509KeyPair(cc.SignCertFile, cc.SignKeyFile)
+	encTlcp, errEnc := tlcp.LoadX509KeyPair(cc.EncCertFile, cc.EncKeyFile)
+	signDt, errSignDt := dtlcp.LoadX509KeyPair(cc.SignCertFile, cc.SignKeyFile)
+	encDt, errEncDt := dtlcp.LoadX509KeyPair(cc.EncCertFile, cc.EncKeyFile)
+	if err := errors.Join(errSign, errEnc, errSignDt, errEncDt); err != nil {
+		return err
+	}
+	pair.tlcpCerts = []tlcp.Certificate{signTlcp, encTlcp}
+	pair.dtlcpCerts = []dtlcp.Certificate{signDt, encDt}
+	return nil
+}
+
 // tlcpClientConfig builds a gotlcp/tlcp Config for upstream TLCP connections.
 //
 // NOTE: this project has no per-upstream SM2 CA-file config, so verification
@@ -106,7 +169,7 @@ func (c *Client) tlcpClientConfig(server *config.UpstreamServer) *tlcp.Config {
 	if pool, err := smx509.SystemCertPool(); err == nil {
 		rootCAs = pool
 	}
-	return &tlcp.Config{
+	cfg := &tlcp.Config{
 		CipherSuites:       []uint16{tlcp.ECC_SM4_GCM_SM3, tlcp.ECC_SM4_CBC_SM3},
 		CurvePreferences:   []tlcp.CurveID{tlcp.CurveSM2},
 		InsecureSkipVerify: server.SkipTLSVerify,
@@ -142,6 +205,12 @@ func (c *Client) tlcpClientConfig(server *config.UpstreamServer) *tlcp.Config {
 			return nil
 		},
 	}
+	// Outbound mTLS (GB/T 38636 §6.4.5.5): present the configured dual
+	// identity when the upstream requests one.
+	if pair := c.clientCert(server); pair != nil && !pair.failed {
+		cfg.Certificates = pair.tlcpCerts
+	}
+	return cfg
 }
 
 // dtlcpClientConfig builds a dtlcp.Config for upstream DTLCP connections.
@@ -154,7 +223,7 @@ func (c *Client) dtlcpClientConfig(server *config.UpstreamServer) *dtlcp.Config 
 	if pool, err := smx509.SystemCertPool(); err == nil {
 		rootCAs = pool
 	}
-	return &dtlcp.Config{
+	cfg := &dtlcp.Config{
 		InsecureSkipVerify: server.SkipTLSVerify,
 		ServerName:         server.ServerName,
 		CipherSuites:       []uint16{dtlcp.ECC_SM4_GCM_SM3, dtlcp.ECC_SM4_CBC_SM3},
@@ -186,4 +255,10 @@ func (c *Client) dtlcpClientConfig(server *config.UpstreamServer) *dtlcp.Config 
 			return nil
 		},
 	}
+	// Outbound mTLS (GB/T 38636 §6.4.5.5): present the configured dual
+	// identity when the upstream requests one.
+	if pair := c.clientCert(server); pair != nil && !pair.failed {
+		cfg.Certificates = pair.dtlcpCerts
+	}
+	return cfg
 }

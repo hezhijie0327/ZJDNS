@@ -32,6 +32,12 @@ type Family struct {
 	// nil reads r.TLS (crypto/tls and QUIC connections); the TLCP family
 	// overrides it with its stashed-conn reader (r.TLS stays nil there).
 	ServerName func(r *http.Request) string
+	// CertIdentity returns the verified mTLS client certificate's SAN DNS
+	// names and CN (no certificate = nil, "") — the strongest client-name
+	// credential (RFC 8446 §4.4.2), armed by certificate.tls
+	// client_ca_file on the hosting listener.  nil reads r.TLS; the TLCP
+	// family overrides it with its stashed-conn reader.
+	CertIdentity func(r *http.Request) (dnsNames []string, commonName string)
 }
 
 // FamilyStatus is the resolved listener-facing state of one family: what

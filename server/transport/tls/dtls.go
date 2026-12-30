@@ -157,6 +157,11 @@ func (c *Client) dialDTLSConn(ctx context.Context, addr string, server *config.U
 	if server.SkipTLSVerify {
 		dtlsOpts = append(dtlsOpts, dtls.WithInsecureSkipVerify(true))
 	}
+	// Outbound mTLS (RFC 8446 §4.3.2/§4.4.2): present the configured
+	// identity when the upstream requests one.
+	if pair := c.clientCert(server); pair != nil && !pair.failed {
+		dtlsOpts = append(dtlsOpts, dtls.WithCertificates(pair.std))
+	}
 	sni := tlsConfig.ServerName
 	if sni == "" && !server.SkipTLSVerify {
 		// pion derives SNI from the dial addr when ServerName is unset — with

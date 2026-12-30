@@ -27,6 +27,16 @@ func (s *Service) StandaloneHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		// Credential precedence, strongest first: the verified mTLS client
+		// certificate (RFC 8446 §4.4.2 — armed by certificate.tls
+		// client_ca_file, which the standalone listener inherits through
+		// ETLSConfigForDOH), then the "{path}/{name}" path form.
+		if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+			leaf := r.TLS.PeerCertificates[0]
+			if name := zdnsutil.ClientNameFromCert(leaf.DNSNames, leaf.Subject.CommonName, s.domain); name != "" {
+				clientName = name
+			}
+		}
 		w.Header().Set("Vary", "Accept")
 		if !acceptsJSON(r.Header.Values("Accept")) {
 			http.NotFound(w, r)

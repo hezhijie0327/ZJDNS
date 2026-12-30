@@ -284,13 +284,22 @@ func (s *Server) serveDTLCPClient(cfg *dtlcp.Config, dc *shared.DemuxPacketConn,
 			conn.ConnectionState().Version, dtlcp.CipherSuiteName(conn.ConnectionState().CipherSuite))
 	}
 
-	// Client-name credential: "{name}.{domain}" SNI ("" when absent).
+	// Client-name credential, strongest first: the verified mTLS client
+	// certificate ("" without mTLS), then the "{name}.{domain}" SNI form.
 	defer zdnsutil.CloseWithLog(conn, "TLCP DTLCP connection", "TLCP")
+	dtlcpName := ""
+	if cs := conn.ConnectionState(); len(cs.PeerCertificates) > 0 {
+		leaf := cs.PeerCertificates[0]
+		dtlcpName = zdnsutil.ClientNameFromCert(leaf.DNSNames, leaf.Subject.CommonName, s.domain)
+	}
+	if dtlcpName == "" {
+		dtlcpName = zdnsutil.ClientNameFromSNI(conn.ConnectionState().ServerName, s.domain)
+	}
 	shared.ServeDatagrams(conn, s.handler, &shared.DatagramConfig{
 		Prefix: "TLCP",
 		Name:   "DTLCP",
 		Meta: &edns.RequestMeta{
-			ClientName: zdnsutil.ClientNameFromSNI(conn.ConnectionState().ServerName, s.domain),
+			ClientName: dtlcpName,
 			IsSecure:   true,
 			Protocol:   config.ProtoDTLCP,
 		},

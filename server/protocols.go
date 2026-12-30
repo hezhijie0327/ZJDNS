@@ -115,10 +115,11 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 			DOHRiders: dohRiders,
 			H3Riders:  h3Riders,
 
-			SelfSigned: cfg.Server.Certificate.TLS.SelfSigned,
-			CertFile:   cfg.Server.Certificate.TLS.CertFile,
-			KeyFile:    cfg.Server.Certificate.TLS.KeyFile,
-			Domain:     cfg.Server.Certificate.Domain,
+			SelfSigned:   cfg.Server.Certificate.TLS.SelfSigned,
+			CertFile:     cfg.Server.Certificate.TLS.CertFile,
+			KeyFile:      cfg.Server.Certificate.TLS.KeyFile,
+			ClientCAFile: cfg.Server.Certificate.TLS.ClientCAFile,
+			Domain:       cfg.Server.Certificate.Domain,
 
 			TrustedProxies: trustedProxies,
 
@@ -179,12 +180,13 @@ func (s *Server) initProtocolListeners(cfg *config.ServerConfig, h *handler.Hand
 			return rerr
 		}
 		tlcpSrv, err := servertlcp.New(&servertlcp.Options{
-			Certificate: &cfg.Server.Certificate.TLCP,
-			Domain:      cfg.Server.Certificate.Domain,
-			DOTPort:     cfg.ListenerPort(config.ProtoTLCP),
-			DOHPort:     cfg.ListenerPort(config.ProtoHTTPTLCP),
-			DOHEndpoint: listenerEndpoint(httpTLCP),
-			DTLCPPort:   cfg.ListenerPort(config.ProtoDTLCP),
+			Certificate:  &cfg.Server.Certificate.TLCP,
+			Domain:       cfg.Server.Certificate.Domain,
+			ClientCAFile: cfg.Server.Certificate.TLCP.ClientCAFile,
+			DOTPort:      cfg.ListenerPort(config.ProtoTLCP),
+			DOHPort:      cfg.ListenerPort(config.ProtoHTTPTLCP),
+			DOHEndpoint:  listenerEndpoint(httpTLCP),
+			DTLCPPort:    cfg.ListenerPort(config.ProtoDTLCP),
 			// The odoh TLCP family rides the DoH-TLCP listener: the TLCP
 			// server wraps its DoH handler with the registry-resolved
 			// rider middlewares.
@@ -405,5 +407,6 @@ func jsonAPIConfig(cfg *config.ServerConfig) *jsonapisvc.Config {
 		out.Standalone = jsonapisvc.Family{Port: cfg.ListenerPort(config.ProtoJSON), Path: l.Path}
 	}
 	out.TLCP.ServerName = servertlcp.ServerName
+	out.TLCP.CertIdentity = servertlcp.CertIdentity
 	return out
 }

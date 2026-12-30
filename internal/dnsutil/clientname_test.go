@@ -72,3 +72,31 @@ func TestClientNameFromPath(t *testing.T) {
 		}
 	}
 }
+
+// TestClientNameFromCert pins the mTLS identity extraction: a SAN DNS entry
+// shaped "{name}.{domain}" wins, the CN is the fallback (bare label only),
+// and anything without a usable identity yields "" — the connection stays
+// authenticated but per-name rules do not apply.
+func TestClientNameFromCert(t *testing.T) {
+	tests := []struct {
+		name   string
+		sans   []string
+		cn     string
+		domain string
+		want   string
+	}{
+		{"SAN match", []string{"alice.dns.example.org", "other.example.org"}, "ignored", "dns.example.org", "alice"},
+		{"SAN first wins", []string{"bob.dns.example.org", "alice.dns.example.org"}, "", "dns.example.org", "bob"},
+		{"CN fallback", []string{"dns.example.org"}, "alice", "dns.example.org", "alice"},
+		{"CN folded", nil, "Alice", "dns.example.org", "alice"},
+		{"CN with dots invalid", nil, "alice.dns.example.org", "dns.example.org", ""},
+		{"bare domain no name", []string{"dns.example.org"}, "", "dns.example.org", ""},
+		{"foreign SAN", []string{"alice.other.org"}, "", "dns.example.org", ""},
+		{"empty domain disables", []string{"alice.anything.org"}, "alice", "", ""},
+	}
+	for _, tt := range tests {
+		if got := ClientNameFromCert(tt.sans, tt.cn, tt.domain); got != tt.want {
+			t.Errorf("%s: ClientNameFromCert(%v, %q, %q) = %q, want %q", tt.name, tt.sans, tt.cn, tt.domain, got, tt.want)
+		}
+	}
+}

@@ -1,6 +1,8 @@
 package tls
 
 import (
+	"crypto/x509"
+	"fmt"
 	"net"
 	"time"
 	"zjdns/config"
@@ -23,13 +25,29 @@ func (s *Server) startDTLSServer() error {
 		return err
 	}
 
+	// Inbound mTLS (RFC 8446 §4.4.2.4 over DTLS): a configured client CA
+	// bundle requires and verifies a client certificate on every DTLS
+	// handshake.  Loaded once for all bind addresses.
+	var clientAuthOpts []dtls.ServerOption
+	if s.cfg.ClientCAFile != "" {
+		caPool, err := config.StdClientCAPool(s.cfg.ClientCAFile)
+		if err != nil {
+			return fmt.Errorf("load client CA file: %w", err)
+		}
+		clientAuthOpts = append(clientAuthOpts,
+			dtls.WithClientAuth(dtls.RequireAndVerifyClientCert),
+			dtls.WithClientCAs(caPool),
+		)
+		log.Infof("TLS: DTLS mutual TLS enabled — client certificates required (CA: %s)", s.cfg.ClientCAFile)
+	}
+
 	for _, addr := range addrs {
 		udpAddr, err := net.ResolveUDPAddr("udp", addr)
 		if err != nil {
 			return err
 		}
 
-		listener, err := dtls.ListenAddr("udp", udpAddr,
+		opts := append([]dtls.ServerOption{
 			// Dual-stack [1.2,1.3]: the pion dual-stack server HRR deadlock
 			// (Flight 0 could not complete the HelloRetryRequest exchange with a
 			// client still in version negotiation) is fixed upstream —
@@ -51,7 +69,8 @@ func (s *Server) startDTLSServer() error {
 				}
 				return nil
 			}),
-		)
+		}, clientAuthOpts...)
+		listener, err := dtls.ListenAddr("udp", udpAddr, opts...)
 		if err != nil {
 			return err
 		}
@@ -101,16 +120,40 @@ func (s *Server) handleDTLSConnections(listener net.Listener) {
 		s.groups.dtls.Go(func() error {
 			defer zdnsutil.HandlePanic("DTLS connection")
 			defer zdnsutil.CloseWithLog(conn, "DTLS connection", "TLS")
+			// Client-name credential: the verified mTLS client
+			// certificate's "{name}.{domain}" SAN/CN ("" without mTLS) —
+			// DTLS has no SNI form.
+			clientName := dtlsClientName(conn, s.cfg.Domain)
 			shared.ServeDatagrams(conn, s.handler, &shared.DatagramConfig{
 				Prefix:      "TLS",
 				Name:        "DTLS",
-				Meta:        &edns.RequestMeta{IsSecure: true, Protocol: config.ProtoDTLS},
+				Meta:        &edns.RequestMeta{IsSecure: true, Protocol: config.ProtoDTLS, ClientName: clientName},
 				IdleTimeout: config.DefaultDTLSIdleTimeout,
 				Write:       s.sendDTLSResponse,
 			})
 			return nil
 		})
 	}
+}
+
+// dtlsClientName extracts the client-name credential from a DTLS
+// connection's verified client certificate: pion reports the chain as raw
+// DER (dtls.State.PeerCertificates [][]byte), so the leaf is parsed here —
+// once per connection, ahead of the datagram loop.
+func dtlsClientName(conn net.Conn, domain string) string {
+	dc, ok := conn.(*dtls.Conn)
+	if !ok {
+		return ""
+	}
+	state, ok := dc.ConnectionState()
+	if !ok || len(state.PeerCertificates) == 0 {
+		return ""
+	}
+	leaf, err := x509.ParseCertificate(state.PeerCertificates[0])
+	if err != nil {
+		return ""
+	}
+	return zdnsutil.ClientNameFromCert(leaf.DNSNames, leaf.Subject.CommonName, domain)
 }
 
 // sendDTLSResponse writes a DTLS response in the framing the query used:

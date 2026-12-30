@@ -50,8 +50,13 @@ type Config struct {
 	SelfSigned bool
 	CertFile   string
 	KeyFile    string
-	Domain     string
-	KTLS       *KTLSSettings
+	// ClientCAFile arms inbound mTLS (RFC 8446 §4.4.2.4): non-empty makes
+	// every TLS-family listener require a client certificate chaining to a
+	// CA in the bundle and abort with certificate_required otherwise.  The
+	// file is validated at config validation; loaded here.
+	ClientCAFile string
+	Domain       string
+	KTLS         *KTLSSettings
 	// TrustedProxies gates proxy-header client-IP extraction on the HTTP
 	// listeners (DoH, DoH3): CF-Connecting-IP / X-Forwarded-For are honoured
 	// only when the socket peer falls inside one of these networks.  Nil
@@ -221,6 +226,29 @@ func New(dnsHandler edns.DNSHandler, cfg *Config) (*Server, error) {
 	// Each listener sets its own GetConfigForClient via getConfigForClient()
 	// so that NextProtos is scoped to the correct ALPN protocol (dot vs h2).
 	tlsConfig := baseConfig.Clone()
+
+	// Inbound mTLS (RFC 8446 §4.3.2/§4.4.2): a configured client CA bundle
+	// arms RequireAndVerifyClientCert on the two base configs — the DoT and
+	// DoH listeners clone baseConfig (the clone carries ClientAuth and
+	// ClientCAs), DoQ and DoH3 ride baseQUICConfig, and the standalone
+	// JSON/ODoH sites take ETLSConfigForDOH clones of the same.  A client
+	// that presents no chain, or one that fails verification, is aborted
+	// at handshake time with certificate_required / bad_certificate — the
+	// §4.4.2.4 abort alternative.  Resumption keeps the identity: this
+	// fork carries the verified client chain inside the session ticket and
+	// re-verifies it on resume, so ConnectionState().PeerCertificates stays
+	// populated on resumed connections too.
+	if cfg.ClientCAFile != "" {
+		pool, err := config.StdClientCAPool(cfg.ClientCAFile)
+		if err != nil {
+			return nil, fmt.Errorf("load client CA file: %w", err)
+		}
+		baseConfig.ClientAuth = eTLS.RequireAndVerifyClientCert
+		baseConfig.ClientCAs = pool
+		baseQUICConfig.ClientAuth = stdtls.RequireAndVerifyClientCert
+		baseQUICConfig.ClientCAs = pool
+		log.Infof("TLS: mutual TLS enabled — client certificates required (CA: %s)", cfg.ClientCAFile)
+	}
 
 	ctx, cancel := context.WithCancelCause(context.Background())
 	// ctx is stored as s.ctx: all goroutines derive from it, and cancel

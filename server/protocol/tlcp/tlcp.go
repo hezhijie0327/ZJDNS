@@ -104,12 +104,22 @@ func (s *Server) handleDOTConn(conn net.Conn) {
 		// gotlcp's listener hands over the conn with a lazy handshake —
 		// ConnectionState() before the first read returns a zero state, so
 		// the client name resolves after the first frame arrives.
+		// Credential precedence: the verified mTLS client certificate
+		// (GB/T 38636 §6.4.5.7 dual certificate — PeerCertificates[0] is
+		// the sign cert) outranks the client-chosen SNI string.
 		ClientName: func(c net.Conn) string {
 			tc, ok := c.(*tlcp.Conn)
 			if !ok {
 				return ""
 			}
-			return zdnsutil.ClientNameFromSNI(tc.ConnectionState().ServerName, domain)
+			cs := tc.ConnectionState()
+			if len(cs.PeerCertificates) > 0 {
+				leaf := cs.PeerCertificates[0]
+				if name := zdnsutil.ClientNameFromCert(leaf.DNSNames, leaf.Subject.CommonName, domain); name != "" {
+					return name
+				}
+			}
+			return zdnsutil.ClientNameFromSNI(cs.ServerName, domain)
 		},
 	})
 }

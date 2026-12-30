@@ -83,6 +83,31 @@ type UpstreamServer struct {
 	// whichever protocol rides it.  Empty sends queries directly to the
 	// target (address).
 	Relay string `json:"relay,omitzero"`
+	// ClientCert holds the optional client-certificate identity this
+	// resolver presents when the upstream requests one (outbound mTLS;
+	// RFC 8446 §4.3.2/§4.4.2, GB/T 38636-2020 §6.4.5.5 for the TLCP
+	// dual-certificate form).  nil (default) sends no certificate.  See
+	// ClientCertSettings for the per-family field split.
+	ClientCert *ClientCertSettings `json:"client_cert,omitzero"`
+}
+
+// ClientCertSettings carries the client-certificate files one upstream
+// presents when the upstream requests one — mTLS on the outbound side
+// (RFC 8446 §4.3.2/§4.4.2).  The field names deliberately mirror the
+// certificate blocks: CertFile/KeyFile are the single-identity pair of the
+// standard TLS family (certificate.tls), SignCertFile/SignKeyFile and
+// EncCertFile/EncKeyFile the GB/T 38636 dual certificate
+// (certificate.tlcp) — the TLCP CertificateVerify signs over the
+// encryption certificate (§6.4.5.9), so both pairs ride every mutual TLCP
+// handshake.  Which pair applies is decided by the upstream's protocol
+// family; a family mismatch is a config error, not a silent drop.
+type ClientCertSettings struct {
+	CertFile     string `json:"cert_file,omitzero"`
+	KeyFile      string `json:"key_file,omitzero"`
+	SignCertFile string `json:"sign_cert_file,omitzero"`
+	SignKeyFile  string `json:"sign_key_file,omitzero"`
+	EncCertFile  string `json:"enc_cert_file,omitzero"`
+	EncKeyFile   string `json:"enc_key_file,omitzero"`
 }
 
 // Defense pipeline names for UpstreamServer.Defense — each entry is a

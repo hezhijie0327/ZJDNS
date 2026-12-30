@@ -51,6 +51,26 @@ func ClientNameFromSNI(sni, domain string) string {
 	return ParseClientName(sni[:sep])
 }
 
+// ClientNameFromCert extracts the client name from a verified client
+// certificate (RFC 8446 §4.4.2 — the TLS stack verifies the chain against
+// the configured ClientCAs before the identity is read): a SAN DNS entry
+// shaped "{name}.{domain}" wins, the CN is the fallback and must be a bare
+// valid label.  "" = no usable identity — the connection stays
+// authenticated, but per-name ACL rules and stats do not apply to it.  The
+// caller passes the leaf certificate's SAN DNS names and CN so this stays
+// free of any one TLS stack's certificate type.
+func ClientNameFromCert(dnsNames []string, commonName, domain string) string {
+	if domain == "" {
+		return ""
+	}
+	for _, name := range dnsNames {
+		if n := ClientNameFromSNI(name, domain); n != "" {
+			return n
+		}
+	}
+	return ParseClientName(commonName)
+}
+
 // NormalizeHTTPPath applies an HTTP endpoint path's default and its leading
 // slash — the one form every endpoint path takes before it is matched
 // (ClientNameFromPath) or compared (config validation, the rider wiring).

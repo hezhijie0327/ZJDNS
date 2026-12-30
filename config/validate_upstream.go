@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	zdnsutil "zjdns/internal/dnsutil"
 	zstamp "zjdns/internal/stamp"
 
 	"codeberg.org/miekg/dns"
@@ -32,6 +33,33 @@ var tlsFingerprintProtocols = map[string]bool{
 	ProtoHTTPS: true,
 	ProtoJSON:  true,
 	ProtoODoH:  true,
+}
+
+// clientCertTLSProtocols names the upstream protocols that present a single
+// client certificate (the standard TLS family — eTLS, the stdlib QUIC
+// handshake and pion DTLS each take one identity pair).
+var clientCertTLSProtocols = map[string]bool{
+	ProtoTLS:   true,
+	ProtoQUIC:  true,
+	ProtoHTTPS: true,
+	ProtoJSON:  true,
+	ProtoJSON3: true,
+	ProtoHTTP3: true,
+	ProtoDTLS:  true,
+	ProtoODoH:  true,
+	ProtoODoH3: true,
+}
+
+// clientCertTLCPProtocols names the upstream protocols that present the
+// GB/T 38636 dual client certificate (sign + enc pair) — the TLCP
+// CertificateVerify signs over the encryption certificate, so the stack
+// demands both (§6.4.5.9).
+var clientCertTLCPProtocols = map[string]bool{
+	ProtoTLCP:     true,
+	ProtoHTTPTLCP: true,
+	ProtoJSONTLCP: true,
+	ProtoODoHTLCP: true,
+	ProtoDTLCP:    true,
 }
 
 func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) error {
@@ -185,6 +213,10 @@ func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) err
 		if err := validateTLSFingerprint(server); err != nil {
 			return fmt.Errorf("upstream server %d: %w", i, err)
 		}
+
+		if err := validateClientCert(server); err != nil {
+			return fmt.Errorf("upstream server %d: %w", i, err)
+		}
 	}
 
 	// Fallback upstreams are only meaningful alongside at least one primary:
@@ -327,6 +359,47 @@ func validateTLSFingerprint(server *UpstreamServer) error {
 	if !tlsFingerprintProtocols[server.Protocol] {
 		return fmt.Errorf("tls_fingerprint is only valid for %s/%s/%s/%s upstreams (protocol %q sends the stdlib or its own handshake)",
 			ProtoTLS, ProtoHTTPS, ProtoJSON, ProtoODoH, server.Protocol)
+	}
+	return nil
+}
+
+// validateClientCert checks the outbound mTLS client-certificate block
+// (RFC 8446 §4.3.2/§4.4.2; GB/T 38636-2020 §6.4.5.5 for the dual form):
+// the protocol family selects which pair applies, the fields must be
+// complete, and the referenced files must exist.
+func validateClientCert(server *UpstreamServer) error {
+	cc := server.ClientCert
+	if cc == nil {
+		return nil
+	}
+	protocol := strings.ToLower(server.Protocol)
+	switch {
+	case clientCertTLSProtocols[protocol]:
+		if cc.SignCertFile != "" || cc.SignKeyFile != "" || cc.EncCertFile != "" || cc.EncKeyFile != "" {
+			return errors.New("client_cert: sign_cert_file/sign_key_file/enc_cert_file/enc_key_file are only valid for TLCP-family upstreams")
+		}
+		if cc.CertFile == "" || cc.KeyFile == "" {
+			return errors.New("client_cert.cert_file and client_cert.key_file must be configured together")
+		}
+		for _, f := range []string{cc.CertFile, cc.KeyFile} {
+			if !zdnsutil.IsValidFilePath(f) {
+				return fmt.Errorf("client_cert file not found: %s", f)
+			}
+		}
+	case clientCertTLCPProtocols[protocol]:
+		if cc.CertFile != "" || cc.KeyFile != "" {
+			return errors.New("client_cert: cert_file/key_file are only valid for standard-TLS-family upstreams — a TLCP upstream presents the sign/enc pair (GB/T 38636 §6.4.5.7)")
+		}
+		if cc.SignCertFile == "" || cc.SignKeyFile == "" || cc.EncCertFile == "" || cc.EncKeyFile == "" {
+			return errors.New("client_cert: TLCP upstreams require sign_cert_file, sign_key_file, enc_cert_file and enc_key_file together")
+		}
+		for _, f := range []string{cc.SignCertFile, cc.SignKeyFile, cc.EncCertFile, cc.EncKeyFile} {
+			if !zdnsutil.IsValidFilePath(f) {
+				return fmt.Errorf("client_cert file not found: %s", f)
+			}
+		}
+	default:
+		return fmt.Errorf("client_cert is only valid for TLS-family and TLCP-family upstreams (protocol %q)", server.Protocol)
 	}
 	return nil
 }

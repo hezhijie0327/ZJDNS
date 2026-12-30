@@ -24,6 +24,19 @@ func validateTLSCertificateConfig(cfg *ServerConfig) error {
 		return nil
 	}
 
+	// Inbound mTLS (RFC 8446 §4.4.2.4): a client_ca_file arms
+	// RequireAndVerifyClientCert on the TLS-family listeners.  It is
+	// independent of the server-certificate origin, so it is checked
+	// before the self-signed early return.
+	if tlsCert.ClientCAFile != "" {
+		if !zdnsutil.IsValidFilePath(tlsCert.ClientCAFile) {
+			return fmt.Errorf("TLS client CA file not found: %s", tlsCert.ClientCAFile)
+		}
+		if _, err := StdClientCAPool(tlsCert.ClientCAFile); err != nil {
+			return fmt.Errorf("load TLS client CA file: %w", err)
+		}
+	}
+
 	if tlsCert.SelfSigned {
 		if tlsCert.CertFile != "" || tlsCert.KeyFile != "" {
 			log.Warnf("CONFIG: TLS: self-signed enabled, ignoring cert/key files")
@@ -60,6 +73,19 @@ func validateTLCPCertificateConfig(cfg *ServerConfig) error {
 	// listen).
 	if !listenerCertEnabled(cfg, "tlcp") {
 		return nil
+	}
+
+	// Inbound mTLS (GB/T 38636-2020 §6.4.5.5): a client_ca_file arms
+	// RequireAndVerifyClientCert on the TLCP-family listeners — the client
+	// answers with the dual certificate (§6.4.5.7).  Checked before the
+	// self-signed early return, same as the TLS block.
+	if tlcpCert.ClientCAFile != "" {
+		if !zdnsutil.IsValidFilePath(tlcpCert.ClientCAFile) {
+			return fmt.Errorf("TLCP client CA file not found: %s", tlcpCert.ClientCAFile)
+		}
+		if _, err := SMClientCAPool(tlcpCert.ClientCAFile); err != nil {
+			return fmt.Errorf("load TLCP client CA file: %w", err)
+		}
 	}
 
 	if tlcpCert.SelfSigned {

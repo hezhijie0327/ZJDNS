@@ -137,10 +137,20 @@ func (s *Server) handleDOTConnection(conn net.Conn) {
 		Meta:             &edns.RequestMeta{IsSecure: true, Protocol: config.ProtoTLS},
 		IdleTimeout:      config.DefaultTCPPoolIdleTimeout,
 		HandshakeTimeout: config.DefaultTLSHandshakeTimeout,
-		// Client-name credential: "{name}.{domain}" SNI ("" when absent) —
-		// ConnectionState() before the first read returns a zero state.
+		// Client-name credential, strongest first: "{name}.{domain}" SAN or
+		// CN of the verified mTLS client certificate ("" without mTLS or
+		// when the certificate carries no usable identity), then the
+		// "{name}.{domain}" SNI form.  ConnectionState() before the first
+		// read returns a zero state.
 		ClientName: func(net.Conn) string {
-			return zdnsutil.ClientNameFromSNI(tlsConn.ConnectionState().ServerName, s.cfg.Domain)
+			cs := tlsConn.ConnectionState()
+			if len(cs.PeerCertificates) > 0 {
+				leaf := cs.PeerCertificates[0]
+				if name := zdnsutil.ClientNameFromCert(leaf.DNSNames, leaf.Subject.CommonName, s.cfg.Domain); name != "" {
+					return name
+				}
+			}
+			return zdnsutil.ClientNameFromSNI(cs.ServerName, s.cfg.Domain)
 		},
 	})
 }

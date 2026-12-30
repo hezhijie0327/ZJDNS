@@ -48,11 +48,24 @@ type Client struct {
 	// see dohEndpoint.
 	dohEndpoints *lrumap.Map[*config.UpstreamServer, *dohEndpoint]
 
+	// clientCerts caches the loaded outbound-mTLS client identity per
+	// upstream — see clientCert.
+	clientCerts *lrumap.Map[*config.UpstreamServer, *clientCertPair]
+
 	getProxy func(*config.UpstreamServer) proxy.Dialer
 
 	ktlsTX  bool
 	ktlsRX  bool
 	timeout time.Duration
+}
+
+// clientCertPair holds one upstream's loaded outbound-mTLS identity in the
+// two wire forms this package needs: the eTLS certificate (DoT, DoH, the
+// ODoH TLS hop) and the standard certificate (DoQ, DoH3, DTLS).
+type clientCertPair struct {
+	etls   eTLS.Certificate
+	std    tls.Certificate
+	failed bool // load error already warned — the config files are static, stop re-reading them per dial
 }
 
 // New creates a Client for encrypted DNS transports.
@@ -80,6 +93,7 @@ func New(
 		dohTransports:    lrumap.New[string, *http.Client](config.DefaultTransportMax * 2),
 		doh3Transports:   lrumap.New[string, *http.Client](config.DefaultTransportMax),
 		dohEndpoints:     lrumap.New[*config.UpstreamServer, *dohEndpoint](config.DefaultTransportMax * 2),
+		clientCerts:      lrumap.New[*config.UpstreamServer, *clientCertPair](config.DefaultTransportMax * 2),
 		getProxy:         getProxy,
 		timeout:          timeout,
 	}
@@ -156,6 +170,54 @@ func (c *Client) Close() {
 	}
 }
 
+// clientCert loads (once per upstream, cached by identity) the configured
+// outbound-mTLS client identity (RFC 8446 §4.3.2/§4.4.2 — the upstream
+// requests a certificate; the cert_file/key_file pair was validated at
+// config load).  nil when the upstream carries no client_cert block.
+func (c *Client) clientCert(server *config.UpstreamServer) *clientCertPair {
+	if server.ClientCert == nil || server.ClientCert.CertFile == "" || server.ClientCert.KeyFile == "" {
+		return nil
+	}
+	if c.clientCerts == nil {
+		// Zero-value Client (a few tests build one directly): load without
+		// the cache rather than panic on the nil map.
+		pair := &clientCertPair{}
+		if err := c.loadClientCertInto(server, pair); err != nil {
+			pair.failed = true
+		}
+		return pair
+	}
+	if pair, ok := c.clientCerts.Get(server); ok {
+		return pair
+	}
+	pair := &clientCertPair{}
+	if err := c.loadClientCertInto(server, pair); err != nil {
+		pair.failed = true
+		log.Warnf("TLS: client certificate load failed for %s: %v — continuing without one", server.Address, err)
+	}
+	c.clientCerts.Set(server, pair)
+	return pair
+}
+
+// loadClientCertInto loads the cert_file/key_file pair into pair's two wire
+// forms.  The error is a load failure (unreadable or unparsable files) — the
+// caller marks the pair failed and continues without a certificate.
+func (c *Client) loadClientCertInto(server *config.UpstreamServer, pair *clientCertPair) error {
+	eCert, err := eTLS.LoadX509KeyPair(server.ClientCert.CertFile, server.ClientCert.KeyFile)
+	if err != nil {
+		return err
+	}
+	pair.etls = eCert
+	pair.std = tls.Certificate{
+		Certificate:                 eCert.Certificate,
+		PrivateKey:                  eCert.PrivateKey,
+		OCSPStaple:                  eCert.OCSPStaple,
+		SignedCertificateTimestamps: eCert.SignedCertificateTimestamps,
+		Leaf:                        eCert.Leaf,
+	}
+	return nil
+}
+
 // eTLSClientConfig builds a go-extension/tls Config with kernel TLS offload
 // (KTLS) for TCP-based upstream protocols (DoT, DoH): the upstream's
 // ClientHello profile (fingerprintConfig) under this upstream's identity,
@@ -169,6 +231,12 @@ func (c *Client) eTLSClientConfig(server *config.UpstreamServer) *eTLS.Config {
 	cfg.MinVersion = eTLS.VersionTLS12
 	cfg.ServerName = server.ServerName
 	cfg.ClientSessionCache = c.sessionCache
+	// Outbound mTLS (RFC 8446 §4.3.2/§4.4.2): present the configured
+	// identity when the upstream requests one.  The certificate rides the
+	// post-ClientHello flight, so the ClientHello profile is unchanged.
+	if pair := c.clientCert(server); pair != nil && !pair.failed {
+		cfg.Certificates = []eTLS.Certificate{pair.etls}
+	}
 	cfg.VerifyConnection = func(cs eTLS.ConnectionState) error {
 		// Stamp certificate pins (draft-denis-dns-stamps §6.2.1) after the
 		// normal chain validation, also with skip_tls_verify.  Gated on the
@@ -200,7 +268,7 @@ func (c *Client) eTLSClientConfig(server *config.UpstreamServer) *eTLS.Config {
 // protocols (DoQ, DoH3). KTLS does not apply to QUIC.
 func (c *Client) stdTLSConfig(server *config.UpstreamServer) *tls.Config {
 	certPins, pinName := server.CertHashes, ztransport.StampPinnedName(server)
-	return &tls.Config{
+	cfg := &tls.Config{
 		CurvePreferences:   []tls.CurveID{},
 		InsecureSkipVerify: server.SkipTLSVerify, //nolint:gosec // G402: user-configured TLS verification
 		MinVersion:         tls.VersionTLS12,
@@ -230,6 +298,11 @@ func (c *Client) stdTLSConfig(server *config.UpstreamServer) *tls.Config {
 			return nil
 		},
 	}
+	// Outbound mTLS (RFC 8446 §4.3.2/§4.4.2) for the QUIC lines.
+	if pair := c.clientCert(server); pair != nil && !pair.failed {
+		cfg.Certificates = []tls.Certificate{pair.std}
+	}
+	return cfg
 }
 
 // getQUICConfig returns a cached QUIC config for the given upstream key.

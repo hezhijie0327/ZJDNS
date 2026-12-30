@@ -36,6 +36,9 @@ type familyState struct {
 	// serverName reads the SNI the client presented ("" = none on this
 	// connection).
 	serverName func(r *http.Request) string
+	// certIdentity reads the verified mTLS client certificate's identity
+	// (nil values = no certificate on this connection).
+	certIdentity func(r *http.Request) (dnsNames []string, commonName string)
 }
 
 // New resolves the configured sites.  A site whose Port is empty is not
@@ -47,7 +50,7 @@ func New(handler edns.DNSHandler, trustedProxies []*net.IPNet, cfg *Config) *Ser
 		domain:         cfg.Domain,
 		families:       make(map[string]*familyState),
 	}
-	for _, fam := range []struct {
+	fams := []struct {
 		f     Family
 		proto string
 		label string
@@ -57,7 +60,9 @@ func New(handler edns.DNSHandler, trustedProxies []*net.IPNet, cfg *Config) *Ser
 		{cfg.TLS, config.ProtoHTTPS, config.ProtoJSON, "DoH", "TLS"},
 		{cfg.QUIC, config.ProtoHTTP3, config.ProtoJSON3, "DoH3", "TLS"},
 		{cfg.TLCP, config.ProtoHTTPTLCP, config.ProtoJSONTLCP, "DoH-TLCP", "TLCP"},
-	} {
+	}
+	for i := range fams {
+		fam := &fams[i]
 		if fam.f.Port == "" {
 			continue // not mounted on this family
 		}
@@ -82,15 +87,20 @@ func newFamilyState(proto, label, name, log, defPath string, f Family) *familySt
 	if serverName == nil {
 		serverName = stdlibServerName
 	}
+	certIdentity := f.CertIdentity
+	if certIdentity == nil {
+		certIdentity = stdlibCertIdentity
+	}
 	return &familyState{
-		proto:      proto,
-		label:      label,
-		name:       name,
-		logPrefix:  log,
-		port:       f.Port,
-		path:       zdnsutil.NormalizeHTTPPath(f.Path, defPath),
-		dohPath:    zdnsutil.NormalizeHTTPPath(f.DOHPath, ""),
-		serverName: serverName,
+		proto:        proto,
+		label:        label,
+		name:         name,
+		logPrefix:    log,
+		port:         f.Port,
+		path:         zdnsutil.NormalizeHTTPPath(f.Path, defPath),
+		dohPath:      zdnsutil.NormalizeHTTPPath(f.DOHPath, ""),
+		serverName:   serverName,
+		certIdentity: certIdentity,
 	}
 }
 
@@ -101,6 +111,17 @@ func stdlibServerName(r *http.Request) string {
 		return r.TLS.ServerName
 	}
 	return ""
+}
+
+// stdlibCertIdentity reads the verified mTLS client certificate's identity
+// off r.TLS — populated for crypto/tls (DoH, the standalone listener) and
+// QUIC (DoH3) connections.
+func stdlibCertIdentity(r *http.Request) (dnsNames []string, commonName string) {
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return nil, ""
+	}
+	leaf := r.TLS.PeerCertificates[0]
+	return leaf.DNSNames, leaf.Subject.CommonName
 }
 
 // TLSStatus reports the DoH-family mount (zero value = not mounted).
