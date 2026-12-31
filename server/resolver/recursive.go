@@ -212,12 +212,23 @@ func (r *Recursive) resolve(ctx context.Context, question Question, ecs *edns.EC
 			return QueryResult{Cacheable: true, Poisoned: poisonSeen, Err: fmt.Errorf("root domain query: %w", err)}
 		}
 		cryptoValidated := r.isValidWithDNSSEC(response, currentDomain, chain)
+		// Root NODATA: the main loop's denial validation
+		// (validateNODATAWithNSEC) never ran for the root branch — a signed
+		// root denial served unvalidated with no RFC 8198 aggressive-cache
+		// proof, unlike the same answer for any deeper name.  The shared
+		// helper consults the draft §8.2 guard; chain.childDS is empty at
+		// the root, so the guard no-ops (the trust-anchor match is the
+		// root's whole advertisement check).
+		var denialProof []dns.RR
+		if len(response.Answer) == 0 {
+			cryptoValidated, denialProof = r.validateNODATAWithNSEC(ctx, response, nameservers, currentDomain, chain, cryptoValidated)
+		}
 		ecsResponse := r.resolver.edns.ParseFromDNS(response)
 		rcode := response.Rcode
 		truncated := response.Truncated
 		answer, authority, additional := response.Answer, response.Ns, response.Extra
 		pool.DefaultMessage.Put(response)
-		qr := QueryResult{Cacheable: true, Answer: answer, Authority: authority, Additional: additional, Rcode: rcode, Validated: cryptoValidated, CryptoValidated: cryptoValidated, ECS: ecsResponse, Server: config.ProtoRecursive, Poisoned: poisonSeen, DNSSECEDE: chain.lastEDECode, DNSSECADSuppressed: chain.adSuppressed, Truncated: truncated}
+		qr := QueryResult{Cacheable: true, Answer: answer, Authority: authority, Additional: additional, Rcode: rcode, Validated: cryptoValidated, CryptoValidated: cryptoValidated, ECS: ecsResponse, Server: config.ProtoRecursive, Poisoned: poisonSeen, DNSSECEDE: chain.lastEDECode, DNSSECSigner: chain.lastSigner, DNSSECKeyTag: chain.lastKeyTag, DNSSECADSuppressed: chain.adSuppressed, DenialProof: denialProof, Truncated: truncated}
 		return qr
 	}
 
