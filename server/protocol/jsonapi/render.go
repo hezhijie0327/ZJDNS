@@ -10,6 +10,7 @@ import (
 	"strings"
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
+	"zjdns/internal/ede"
 	"zjdns/internal/log"
 
 	"codeberg.org/miekg/dns"
@@ -177,26 +178,33 @@ func rdata(rr dns.RR) string {
 }
 
 // comments renders the EDE options (RFC 8914) as the Comment field: one
-// "code text[: extra]" per option, "; "-joined.
+// "code text[: extra]" per option, "; "-joined.  A registered code with no
+// per-query ExtraText falls back to the internal/ede registry description
+// (the centrally managed copy) — an API client gets the code's meaning
+// without a code-table lookup, Cloudflare's documented pattern.
 func comments(pseudo []dns.RR) string {
 	var sb strings.Builder
 	for _, rr := range pseudo {
-		ede, ok := rr.(*dns.EDE)
+		opt, ok := rr.(*dns.EDE)
 		if !ok {
 			continue
 		}
 		if sb.Len() > 0 {
 			sb.WriteString("; ")
 		}
-		if text, ok := dns.ExtendedErrorToString[ede.InfoCode]; ok {
+		if text, ok := dns.ExtendedErrorToString[opt.InfoCode]; ok {
 			sb.WriteString(text)
 		} else {
 			sb.WriteString("EDE ")
-			sb.WriteString(strconv.Itoa(int(ede.InfoCode)))
+			sb.WriteString(strconv.Itoa(int(opt.InfoCode)))
 		}
-		if ede.ExtraText != "" {
+		switch {
+		case opt.ExtraText != "":
 			sb.WriteString(": ")
-			sb.WriteString(ede.ExtraText)
+			sb.WriteString(opt.ExtraText)
+		case ede.Desc(opt.InfoCode) != "":
+			sb.WriteString(": ")
+			sb.WriteString(ede.Desc(opt.InfoCode))
 		}
 	}
 	return sb.String()

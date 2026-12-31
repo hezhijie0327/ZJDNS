@@ -470,6 +470,25 @@ func TestDocument(t *testing.T) {
 			// the option — this query sends none; the Cache-Control stays
 			// private (the response's scope drives it).
 		}, "private, max-age=300"},
+		{"ede comment registry-desc fallback", func(req *dns.Msg) *dns.Msg {
+			resp := answer(req)
+			resp.Pseudo = []dns.RR{
+				&dns.EDE{InfoCode: dns.ExtendedErrorStaleAnswer},
+				&dns.EDE{InfoCode: edns.EDEZJDNSFallback},
+			}
+			return resp
+		}, http.StatusOK, map[string]any{
+			"Status": float64(0), "TC": false, "RD": true, "RA": true, "AD": false, "CD": false,
+			"Question": []any{map[string]any{"name": "example.com.", "type": float64(1)}},
+			"Answer": []any{map[string]any{
+				"name": "example.com.", "type": float64(1), "TTL": float64(300), "data": "192.0.2.1",
+			}},
+			// Empty ExtraText falls back to the internal/ede registry
+			// description; the private-use mark carries no fork name, so it
+			// renders as "EDE 65280" with the registry text.
+			"Comment": "Stale Answer: expired cache entry served stale while the refresh runs; " +
+				"EDE 65280: response served from a fallback upstream — cascaded instances must not cache (private use)",
+		}, "max-age=300"},
 		{"txt quotes and generic rdata", func(req *dns.Msg) *dns.Msg {
 			resp := answer(req)
 			resp.RecursionAvailable = true
