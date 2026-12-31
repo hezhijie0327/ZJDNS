@@ -3,6 +3,7 @@ package dnsutil
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -11,6 +12,13 @@ import (
 // directory) must fail closed — the writability check skipped would load
 // trust material of unknowable tamper-resistance.
 func TestResolveDataFileFailsClosedOnStatError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// The gate itself is Windows-disabled (download.go: Mode().Perm()
+		// is meaningless without POSIX mode bits), and os.Chmod only flips
+		// the read-only attribute there — the rig cannot fabricate EACCES
+		// and the pinned scenario cannot occur.
+		t.Skip("stat-permission gate is Unix-only: no POSIX mode and no chmod-produced EACCES on Windows")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root can stat through any permission mask")
 	}
