@@ -140,7 +140,7 @@ func TestResinfoKeys_ExterrMatchesEmitted(t *testing.T) {
 	// codebase-wide truthfulness check (deleting an EDE emission site
 	// elsewhere would not move it; the advertised list is the table in
 	// resinfo.go).
-	want := "exterr=0,1,3,6,7,8,10,12,15,18,22,23,26,30,65280"
+	want := "exterr=0,1,2,3,6,7,8,9,10,11,12,15,18,22,23,26,27,30,65280,65281"
 	if exterr != want {
 		t.Errorf("exterr = %q, want %q", exterr, want)
 	}

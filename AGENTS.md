@@ -462,6 +462,9 @@ PQC RFC/I-D landscape (mirrored where referenced): DNSSEC PQ is I-D stage — `d
 - No domain↔domain imports (except `edns→config`).
 - No `internal/`→domain imports (except `internal/latency→config`).
 
+### Gotchas
+- **EDE emission sites and the `exterr` advertisement move together**: every new RFC 8914 EDE info code the codebase starts emitting — middleware (`qctx.EDE`), resolver verdicts (`QueryResult.DNSSECEDE`, `dnssec.ErrorToEDE`), listener OPTs (DoQ's Too Early 26) — must land in the same change as the RFC 9606 `exterr` literal and its comment in `config/resinfo.go`, plus `resinfo_test.go`'s `want`. The test PINS the literal, it does not derive it from emission sites, so the advertised list silently rots (found 2026-12 against Cloudflare's EDE documentation: 2/9/11/27/65281 were emitted but unadvertised). The reverse direction is equally binding: never list a code nothing emits (ForgedAnswer(4) — zone blocks emit Blocked(15)).
+
 ## Key Types
 
 | Type | Package | Notes |

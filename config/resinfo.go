@@ -22,15 +22,18 @@ func resinfoKeys(cfg *ServerConfig) []string {
 	// exterr: the EDE codes ZJDNS can actually return (RFC 9606 §5) —
 	// derived from every ExtendedError* emission site across the middleware
 	// chain, the DNSSEC validator and the protocol listeners: Other(0),
-	// UnsupportedDNSKEYAlgorithm(1), StaleAnswer(3), DNSBogus(6),
-	// SignatureExpired(7), SignatureNotYetValid(8), RRSIGsMissing(10),
-	// NSECMissing(12), Blocked(15), Prohibited(18), NoReachableAuthority(22),
-	// NetworkError(23), TooEarly(26, DoQ early-data refusal),
-	// InvalidQueryType(30), plus the ZJDNS-private fallback mark 65280 that
-	// cascaded instances consume.  ForgedAnswer(4) is deliberately absent:
+	// UnsupportedDNSKEYAlgorithm(1), UnsupportedDSDigestType(2),
+	// StaleAnswer(3), DNSBogus(6), SignatureExpired(7),
+	// SignatureNotYetValid(8), DNSKEYMissing(9), RRSIGsMissing(10),
+	// NoZoneKeyBitSet(11), NSECMissing(12), Blocked(15), Prohibited(18),
+	// NoReachableAuthority(22), NetworkError(23), TooEarly(26, DoQ
+	// early-data refusal), UnsupportedNSEC3IterValue(27, RFC 9276 §3.2),
+	// InvalidQueryType(30), plus the two ZJDNS-private marks: the fallback
+	// mark 65280 cascaded instances consume and the validation-limit 65281
+	// (dnssec.ErrorToEDE).  ForgedAnswer(4) is deliberately absent:
 	// zone-rule blocks emit Blocked(15) — the list must not advertise codes
 	// the codebase never emits.
-	keys = append(keys, "exterr=0,1,3,6,7,8,10,12,15,18,22,23,26,30,65280")
+	keys = append(keys, "exterr=0,1,2,3,6,7,8,9,10,11,12,15,18,22,23,26,27,30,65280,65281")
 
 	if cfg != nil && cfg.Server.Features.DDR.InfoURL != "" {
 		// RFC 9606 §5 requires an https:// URI; RFC 6763 §6.1 caps a TXT
