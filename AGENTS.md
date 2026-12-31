@@ -464,6 +464,7 @@ PQC RFC/I-D landscape (mirrored where referenced): DNSSEC PQ is I-D stage — `d
 
 ### Gotchas
 - **EDE emission sites are registry-managed**: a new RFC 8914 EDE info code emitted anywhere (middleware `qctx.EDE`, resolver `QueryResult.DNSSECEDE`/`dnssec.ErrorToEDE`, listener OPTs) is registered by ONE act — an entry in `internal/ede`'s `Emissions` table (name, code, description). `config/resinfo.go` derives the RFC 9606 `exterr` advertisement from the registry, and `internal/ede/registry_test.go` AST-scans production sources so both drift directions fail tests (emitted-but-unregistered; registered-but-never-emitted). Private-use marks get their canonical constant in `internal/ede` (`edns.EDEZJDNSFallback`/`dnssec.EDEZJDNSValidationLimit` alias it). Codes routed through variable indirection (`InfoCode: someVar`) escape the scan — emit through an identifier.
+- **A walk-side EDE verdict travels as a PAIR**: `chain.lastEDECode` set without `chain.lastSigner` never reaches the client — `handleRecursiveQuery`'s failure capture requires BOTH non-empty (the RFC 6840 §3.1 bad-cache identity). Every new `lastEDECode` site must set the signer (and key tag when a key exists) in the same branch, or the verdict degrades to the network-error EDE 23 default. Prefer `dnssec.ErrorToEDE(err)` over hand-written codes wherever an error is in hand (found 2026-12: five sites hardcoded DNSBogus/RRSIGsMissing with the precise error available; live cross-check against 1.1.1.1's EDE 9 for dnssec-failed.org).
 
 ## Key Types
 

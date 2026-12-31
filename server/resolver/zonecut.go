@@ -297,7 +297,10 @@ func (r *Recursive) resolveZoneCut(ctx context.Context, response *dns.Msg, names
 		if log.IsDebug() {
 			log.Debugf("SECURITY: zone cut — DS→DNSKEY verification failed for %s: %v", childZone, dsMatchErr)
 		}
-		chain.lastEDECode = dns.ExtendedErrorDNSBogus
+		// ErrorToEDE, not the blanket DNSBogus: a DS↔DNSKEY mismatch is EDE 9
+		// (RFC 8914 §4.9, the code 1.1.1.1 returns for the same shape); every
+		// other verifyDNSKEYWithDS failure keeps its precise verdict too.
+		chain.lastEDECode = dnssec.ErrorToEDE(dsMatchErr)
 		chain.lastSigner, chain.lastKeyTag = zdnsutil.Canonical(dnsutil.Fqdn(childZone)), 0
 		return false, nil
 	}
@@ -341,7 +344,10 @@ func (r *Recursive) resolveZoneCut(ctx context.Context, response *dns.Msg, names
 		if log.IsDebug() {
 			log.Debugf("SECURITY: zone cut — answer RRSIG verification failed for %s: %v", question.Name, valErr)
 		}
-		chain.lastEDECode = dns.ExtendedErrorDNSBogus
+		// ErrorToEDE like the walk-side mirror (dnssec_chain.go:380): the
+		// precise verdict (expired/not-yet-valid/algorithm/…) instead of the
+		// blanket DNSBogus.
+		chain.lastEDECode = dnssec.ErrorToEDE(valErr)
 		chain.lastSigner, chain.lastKeyTag = dnssecFailureIdentity(response, question, childZone)
 		return false, nil
 	}

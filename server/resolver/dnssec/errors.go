@@ -71,7 +71,14 @@ func ErrorToEDE(err error) uint16 {
 		return dns.ExtendedErrorNSECMissing
 	case errors.Is(err, ErrMissingRRSIG), errors.Is(err, ErrNoRRSIG):
 		return dns.ExtendedErrorRRSIGsMissing
-	case errors.Is(err, ErrNoDNSKEY), errors.Is(err, ErrNoTrustAnchor):
+	case errors.Is(err, ErrNoDNSKEY), errors.Is(err, ErrNoTrustAnchor), errors.Is(err, ErrDSMismatch):
+		// ErrDSMismatch is RFC 8914 §4.9's exact shape at both its wrap
+		// sites: "no DNSKEY matches the DS records" (crypto.go) and "root
+		// DNSKEY set does not match trust anchor" (chain_trust.go — the
+		// §4.9 "or the trust anchor" variant) — the chain never links, no
+		// cryptography ran.  Live cross-check: 1.1.1.1 answers EDE 9 for
+		// the same deliberately mismatched DS (dnssec-failed.org) we used
+		// to report as the catch-all EDE 6.
 		return dns.ExtendedErrorDNSKEYMissing
 	case errors.Is(err, ErrUnsupportedNSEC3Iterations):
 		return dns.ExtendedErrorUnsupportedNSEC3IterValue

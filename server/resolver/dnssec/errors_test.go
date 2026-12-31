@@ -29,6 +29,7 @@ func TestValidationEDE(t *testing.T) {
 		{ErrMissingRRSIG, dns.ExtendedErrorRRSIGsMissing, true},
 		{ErrNoRRSIG, dns.ExtendedErrorRRSIGsMissing, true},
 		{ErrNoDNSKEY, dns.ExtendedErrorDNSKEYMissing, true},
+		{ErrDSMismatch, dns.ExtendedErrorDNSKEYMissing, true},
 		{ErrNoTrustAnchor, dns.ExtendedErrorDNSKEYMissing, true},
 		{ErrUnsupportedNSEC3Iterations, dns.ExtendedErrorUnsupportedNSEC3IterValue, true},
 		{ErrBogusSignature, dns.ExtendedErrorDNSBogus, true},

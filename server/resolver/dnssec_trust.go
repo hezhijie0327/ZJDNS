@@ -304,7 +304,8 @@ func (r *Recursive) fetchZoneDNSKEYs(ctx context.Context, nameservers []string, 
 	// match AND the matched key's signature over the whole RRset must
 	// both hold (RFC 4035 §5.2) — see verifyDNSKEYWithDS.
 	if len(chain.childDS) > 0 {
-		if matchedKey, err := verifyDNSKEYWithDS(crypto, chain.childDS, dnskeyRecords, dnskeyRRSIGs); err == nil && matchedKey != nil {
+		matchedKey, dsErr := verifyDNSKEYWithDS(crypto, chain.childDS, dnskeyRecords, dnskeyRRSIGs)
+		if dsErr == nil && matchedKey != nil {
 			chain.zoneDNSKEYs = dnskeyRecords
 			// Same parent-DS TTL cap as the chain side (RFC 4035 §5.3.3): the
 			// walk's DS-proven key set expires with the delegation DS's TTL.
@@ -314,8 +315,21 @@ func (r *Recursive) fetchZoneDNSKEYs(ctx context.Context, nameservers []string, 
 			}
 			return
 		}
+		// The precise verdict rides the chain: ErrorToEDE maps the failure
+		// (ErrDSMismatch → EDE 9 DNSKEY Missing for a DS↔DNSKEY mismatch —
+		// 1.1.1.1's answer for the same deliberately broken zone) instead
+		// of the caller's generic DNSBogus default; isValidWithDNSSEC's
+		// lastEDECode==0 guard keeps the more specific code.  lastSigner
+		// MUST ride too: handleRecursiveQuery's failure capture requires
+		// BOTH fields non-empty (RFC 6840 §3.1 bad-cache identity) — the
+		// code alone never reaches the client.  No key matched, so there
+		// is no key tag to name (0, the dnssec_chain fallback's shape).
+		if dsErr != nil {
+			chain.lastEDECode = dnssec.ErrorToEDE(dsErr)
+			chain.lastSigner = zdnsutil.Canonical(dnsutil.Fqdn(zone))
+		}
 		if log.IsDebug() {
-			log.Debugf("SECURITY: DS→DNSKEY mismatch for %s", zone)
+			log.Debugf("SECURITY: DS→DNSKEY mismatch for %s: %v", zone, dsErr)
 		}
 		return
 	}
@@ -325,12 +339,21 @@ func (r *Recursive) fetchZoneDNSKEYs(ctx context.Context, nameservers []string, 
 	if zone == config.DNSRootZone {
 		trustedRoot := crypto.MatchingRootKeys(dnskeyRecords)
 		if len(trustedRoot) == 0 {
+			// Mirrors the forward path's diagnosis (chain_trust.go wraps
+			// ErrDSMismatch for the same shape): a trust anchor no key
+			// matches is RFC 8914 §4.9's "or the trust anchor" variant —
+			// EDE 9, not the caller's generic DNSBogus.  lastSigner rides
+			// alongside (the failure capture requires both).
+			chain.lastEDECode = dnssec.ErrorToEDE(fmt.Errorf("%w: root DNSKEY set does not match trust anchor", dnssec.ErrDSMismatch))
+			chain.lastSigner = zdnsutil.Canonical(dnsutil.Fqdn(zone))
 			if log.IsDebug() {
 				log.Debugf("SECURITY: root DNSKEY set does not match embedded trust anchors")
 			}
 			return
 		}
 		if err := crypto.VerifyDNSKEYWithTrusted(dnskeyRecords, trustedRoot, dnskeyRRSIGs); err != nil {
+			chain.lastEDECode = dnssec.ErrorToEDE(err)
+			chain.lastSigner = zdnsutil.Canonical(dnsutil.Fqdn(zone))
 			if log.IsDebug() {
 				log.Debugf("SECURITY: root DNSKEY trust-anchor verification failed: %v", err)
 			}
