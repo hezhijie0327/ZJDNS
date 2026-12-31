@@ -2,6 +2,7 @@ package edns
 
 import (
 	"zjdns/config"
+	"zjdns/internal/ede"
 
 	"codeberg.org/miekg/dns"
 )
@@ -11,8 +12,9 @@ import (
 // of the RFC 8914 Extended DNS Errors registry (the 0–24 range is
 // IANA-assigned) — ZJDNS private use, never registered.  Downstream ZJDNS
 // instances seeing it must not cache the response; the local cache-write
-// gate refuses it too.
-const EDEZJDNSFallback uint16 = 65280
+// gate refuses it too.  Canonical value and registry entry:
+// internal/ede (every emitted EDE code must be registered there).
+const EDEZJDNSFallback = ede.FallbackMark
 
 // FallbackEDEText is the human-readable ExtraText attached to fallback
 // responses (RFC 8914 §2 allows arbitrary diagnostic text), prefixed with
@@ -24,6 +26,6 @@ func FallbackEDEText() string {
 // IsZJDNSNoCacheEDE reports whether the EDE carries a ZJDNS private
 // do-not-cache mark.  The cache-write gate and the upstream-receive path
 // both refuse these.
-func IsZJDNSNoCacheEDE(ede *dns.EDE) bool {
-	return ede != nil && ede.InfoCode == EDEZJDNSFallback
+func IsZJDNSNoCacheEDE(opt *dns.EDE) bool {
+	return opt != nil && opt.InfoCode == EDEZJDNSFallback
 }

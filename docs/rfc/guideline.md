@@ -1922,7 +1922,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 ### 我们的实现
 
 - ✓ `config/resinfo.go`：随 DDR 一起发布（`ddr.infourl` 可选）——DDR 开启时注入 `resolver.arpa`（+ DDR 域名）的 RESINFO zone 规则，本地应答
-- 键: `qnamemin`（✓ 9156 已实现）、`exterr=0,1,2,3,6,7,8,9,10,11,12,15,18,22,23,26,27,30,65280,65281`（实际发出的 EDE 码，含 ZJDNS 私有 65280 fallback 标记与 65281 验证限额）、可选 `infourl`（`ddr.infourl` 配置）
+- 键: `qnamemin`（✓ 9156 已实现）、`exterr`（从 `internal/ede` 注册表派生——`registry_test.go` AST 扫描生产源码钉住"发射集合=注册集合"，含私有 65280/65281，注册即广告、忘注册即测试红）、可选 `infourl`（`ddr.infourl` 配置）
 
 ---
 

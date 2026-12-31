@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"zjdns/internal/ede"
 
 	"codeberg.org/miekg/dns"
 )
@@ -121,10 +122,11 @@ func TestAddResolverInfoRecords_DDRDisabled(t *testing.T) {
 }
 
 // TestResinfoKeys_ExterrMatchesEmitted pins RFC 9606 §5 truthfulness: the
-// advertised exterr list is exactly the EDE code set the codebase emits
-// (grep ExtendedError* emission sites) — no unemitted codes (e.g. the old
-// ForgedAnswer(4) — zone blocks emit Blocked(15)), no missing ones (the ACL
-// Prohibited(18) was unlisted).
+// advertised exterr value is DERIVED from the internal/ede registry, whose
+// own test AST-scans production sources so the registry equals the emitted
+// set (no unemitted codes — e.g. ForgedAnswer(4); no missing ones — the ACL
+// Prohibited(18) was once unlisted).  This test pins the derivation itself:
+// resinfoKeys must carry the registry's value verbatim.
 func TestResinfoKeys_ExterrMatchesEmitted(t *testing.T) {
 	keys := resinfoKeys(testDDRConfig(""))
 	var exterr string
@@ -136,12 +138,10 @@ func TestResinfoKeys_ExterrMatchesEmitted(t *testing.T) {
 	if exterr == "" {
 		t.Fatal("resinfo keys missing the exterr entry (RFC 9606 §5)")
 	}
-	// This pins resinfo.go's literal against regression — it is NOT a
-	// codebase-wide truthfulness check (deleting an EDE emission site
-	// elsewhere would not move it; the advertised list is the table in
-	// resinfo.go).
-	want := "exterr=0,1,2,3,6,7,8,9,10,11,12,15,18,22,23,26,27,30,65280,65281"
+	// The literal order/format pin lives in internal/ede's own tests —
+	// one literal, one place.
+	want := "exterr=" + ede.Exterr()
 	if exterr != want {
-		t.Errorf("exterr = %q, want %q", exterr, want)
+		t.Errorf("exterr = %q, want %q (derived from internal/ede)", exterr, want)
 	}
 }

@@ -5,6 +5,7 @@ package dnssec
 
 import (
 	"errors"
+	"zjdns/internal/ede"
 
 	"codeberg.org/miekg/dns"
 )
@@ -13,9 +14,10 @@ import (
 // reserved range) reported when a response's local validation gives up on
 // its work budget or wall-clock deadline — a limit of the validator, never
 // a verdict about the data.  Sits next to edns.EDEZJDNSFallback (65280) in
-// the same private block; defined here so the mapping stays beside
-// ErrorToEDE.
-const EDEZJDNSValidationLimit uint16 = 65281
+// the same private block; canonical value and registry entry live in
+// internal/ede (the registry every emitted EDE code must be registered in),
+// defined here so the mapping stays beside ErrorToEDE.
+const EDEZJDNSValidationLimit = ede.ValidationLimit
 
 // Common DNSSEC-related errors.
 var (
