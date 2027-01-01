@@ -230,6 +230,15 @@ func validateListeners(cfg *ServerConfig) error {
 				return err
 			}
 		}
+		// The relay policy is the ODoH families' forwarding policy — its
+		// sole consumer is the standalone odoh site (protocols_odoh.go).
+		// On any other listener the block is a silently ignored
+		// misconfiguration: reject it instead of validating it into a
+		// no-op (the same fail-loud rule the standalone json entry
+		// enforces for ODoH rider settings).
+		if l.Relay != nil && l.Proto != ProtoODoH {
+			return fmt.Errorf("listeners[%d] (%s): relay is an ODoH-only forwarding policy — this listener has no relay role", i, l.Proto)
+		}
 		if l.Relay != nil {
 			if err := validateRelayPolicy(fmt.Sprintf("listeners[%d] (%s) relay", i, l.Proto), l.Relay); err != nil {
 				return err

@@ -63,37 +63,13 @@ var clientCertTLCPProtocols = map[string]bool{
 }
 
 func validateUpstreamServers(cfg *ServerConfig, rulesetTags map[string]bool) error {
-	validProtocols := map[string]bool{
-		// Built-in recursive
-		ProtoRecursive: true,
-
-		// Plain DNS
-		ProtoUDP: true,
-		ProtoTCP: true,
-
-		// TLS-based
-		ProtoTLS:   true,
-		ProtoQUIC:  true,
-		ProtoHTTPS: true,
-		ProtoJSON:  true,
-		ProtoJSON3: true,
-		ProtoHTTP3: true,
-		ProtoDTLS:  true,
-		ProtoODoH:  true,
-		ProtoODoH3: true,
-
-		// DNSCrypt
-		ProtoDNSCrypt:    true,
-		ProtoDNSCryptTCP: true,
-
-		// TLCP-based (GB/T 38636-2020)
-		ProtoTLCP:     true,
-		ProtoHTTPTLCP: true,
-		ProtoJSONTLCP: true,
-		ProtoODoHTLCP: true,
-
-		// DTLS-based (GM/T 0128-2023)
-		ProtoDTLCP: true,
+	// The one protocol vocabulary: the descriptor table IS the accepted
+	// upstream set.  A hand-built literal copy drifted once already (json3/
+	// json-tlcp skipped the secure gates) — a transport added to
+	// protocolDescriptors is valid here by construction.
+	validProtocols := make(map[string]bool, len(TransportProtocols()))
+	for _, d := range TransportProtocols() {
+		validProtocols[d.Name] = true
 	}
 
 	for i := range cfg.Upstream {

@@ -72,3 +72,28 @@ func TestValidateConfig_JSONLineSecureGates(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateUpstreamAcceptsEveryDescriptorTransport pins the single
+// vocabulary: the upstream protocol check must accept exactly the
+// TransportProtocols() set.  validProtocols was a hand-built literal map —
+// a transport added only to the descriptor table was rejected here (the
+// json3/json-tlcp incident shape).  The probe relies on the protocol check
+// running FIRST: a valid name must surface a NON-protocol error (address
+// checks next), a bogus name the protocol error.
+func TestValidateUpstreamAcceptsEveryDescriptorTransport(t *testing.T) {
+	for _, p := range TransportProtocols() {
+		cfg := NewDefaultServerConfig()
+		cfg.Upstream = []UpstreamServer{{Address: "", Protocol: p.Name}}
+		err := validateUpstreamServers(cfg, map[string]bool{})
+		if err != nil && strings.Contains(err.Error(), "protocol invalid") {
+			t.Errorf("%s: descriptor transport rejected by the upstream protocol check: %v", p.Name, err)
+		}
+	}
+	if err := func() error {
+		cfg := NewDefaultServerConfig()
+		cfg.Upstream = []UpstreamServer{{Address: "", Protocol: "no-such-transport"}}
+		return validateUpstreamServers(cfg, map[string]bool{})
+	}(); err == nil || !strings.Contains(err.Error(), "protocol invalid") {
+		t.Fatalf("bogus protocol err = %v, want the protocol-invalid rejection", err)
+	}
+}

@@ -131,6 +131,16 @@ func TestValidateJSONRiderMounts(t *testing.T) {
 				Relay: &RelayPolicy{Ports: &RelayPorts{Allow: []RelayPort{{Lo: 443, Hi: 443}}}},
 			})
 		}, false},
+		// The relay policy is the ODoH families' forwarding policy: on any
+		// other listener it is validated, then silently never consumed (the
+		// sole consumer is the standalone odoh site) — the same
+		// silently-ignored-block rule the json entry enforces above.
+		{"udp listener with a relay policy", func(cfg *ServerConfig) {
+			cfg.Listener(ProtoUDP).Relay = &RelayPolicy{Ports: &RelayPorts{Allow: []RelayPort{{Lo: 443, Hi: 443}}}}
+		}, false},
+		{"https listener with a relay policy", func(cfg *ServerConfig) {
+			cfg.Listener(ProtoHTTPS).Relay = &RelayPolicy{Ports: &RelayPorts{Allow: []RelayPort{{Lo: 443, Hi: 443}}}}
+		}, false},
 	}
 	for _, tc := range tests {
 		cfg := base()
