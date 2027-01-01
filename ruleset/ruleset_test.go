@@ -123,15 +123,22 @@ func TestEngine_MatchTags_NetIPDirect(t *testing.T) {
 		{Tag: "corp", Type: "ip", Rule: []string{"10.0.0.0/8"}},
 		{Tag: "v6", Type: "ip", Rule: []string{"2001:db8::/32"}},
 	})
-	for _, ip := range []string{"10.1.2.3", "192.0.2.9", "2001:db8::1", "2001:db9::1"} {
-		want := e.MatchTags("www.google.com.", net.ParseIP(ip))
+	// Expected tag sets pinned per family (not self-compared): the
+	// google tag rides the domain rule, corp/v6 ride the matching CIDR.
+	wantByIP := map[string][]string{
+		"10.1.2.3":    {"google", "corp"},
+		"192.0.2.9":   {"google"},
+		"2001:db8::1": {"google", "v6"},
+		"2001:db9::1": {"google"},
+	}
+	for ip, want := range wantByIP {
 		got := e.MatchTags("www.google.com.", net.ParseIP(ip))
 		if len(got) != len(want) {
-			t.Fatalf("MatchTags(%s) = %v, Match(%q) = %v — results diverge", ip, got, ip, want)
+			t.Fatalf("MatchTags(%s) = %v, want tags %v", ip, got, want)
 		}
-		for tag := range want {
+		for _, tag := range want {
 			if !got[tag] {
-				t.Fatalf("MatchTags(%s) = %v, missing tag %q present in Match", ip, got, tag)
+				t.Fatalf("MatchTags(%s) = %v, missing tag %q", ip, got, tag)
 			}
 		}
 	}

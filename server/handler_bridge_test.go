@@ -433,8 +433,8 @@ func TestTruncateWireStaged_KeepsOPTWhenOnlyItOverflows(t *testing.T) {
 	wire := full[dns.MsgPrefixSize:]
 	ansStart, _ := zdnsutil.SkipWireName(wire, dns.MsgHeaderSize)
 	ansStart += 4
-	ansEnd, _ := skipWireRRs(wire, ansStart, 1)
-	nsStart, _ := skipWireRRs(wire, ansStart, 0)
+	ansEnd, _ := skipWireRRs(wire, ansStart, 1) // end of answers == start of authority
+	nsStart := ansEnd
 	addStart, _ := skipWireRRs(wire, ansEnd, 1)
 	optStart, optEnd, ok := lastWireOPT(wire, addStart)
 	if !ok {
