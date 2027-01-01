@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"syscall"
 	"testing"
 	"zjdns/config"
 )
@@ -33,6 +36,32 @@ func TestQueryOnceSurvivesRepeatedPanics(t *testing.T) {
 	for range 8 {
 		if ok, _, _ := queryOnce(context.Background(), nil, server, "www.bench.test."); ok {
 			t.Fatalf("queryOnce succeeded on a nil stack")
+		}
+	}
+}
+
+// TestIsPortExhaustion pins the client-side classification: only the load
+// generator's own ephemeral-port exhaustion (EADDRNOTAVAIL/EADDRINUSE,
+// however deeply wrapped) counts as the port= class — every other error is
+// a transport-real failure and must land in fail=.
+func TestIsPortExhaustion(t *testing.T) {
+	for _, err := range []error{
+		syscall.EADDRNOTAVAIL,
+		fmt.Errorf("dialing dnscrypt server: %w", syscall.EADDRNOTAVAIL),
+		fmt.Errorf("dial tcp 127.0.0.1:12443: %w", syscall.EADDRINUSE),
+	} {
+		if !isPortExhaustion(err) {
+			t.Errorf("isPortExhaustion(%v) = false, want the port class", err)
+		}
+	}
+	for _, err := range []error{
+		nil,
+		errors.New("i/o timeout"),
+		fmt.Errorf("exchange: %w", context.DeadlineExceeded),
+		fmt.Errorf("dial tcp 127.0.0.1:1: connect: %w", syscall.ECONNREFUSED),
+	} {
+		if isPortExhaustion(err) {
+			t.Errorf("isPortExhaustion(%v) = true, want a real failure", err)
 		}
 	}
 }

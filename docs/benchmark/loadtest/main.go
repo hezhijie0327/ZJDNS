@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"zjdns/config"
 	zdnsutil "zjdns/internal/dnsutil"
@@ -49,6 +51,13 @@ type counters struct {
 	latSum atomic.Int64
 	latMax atomic.Int64
 	latMin atomic.Int64
+	// port counts client-side ephemeral-port exhaustion (EADDRNOTAVAIL/
+	// EADDRINUSE on the load generator's own dial) — an environment
+	// artifact of the dial-per-query rows on loopback, counted separately
+	// so fail= carries only transport-real failures; retried counts the
+	// port-class errors a single immediate retry recovered.
+	port    atomic.Int64
+	retried atomic.Int64
 }
 
 func (c *counters) init() { c.latMin.Store(1 << 62) }
@@ -164,6 +173,19 @@ func main() {
 					qn = qnameList[int(qc.Add(1))%len(qnameList)]
 				}
 				ok, lat, qerr := queryOnce(ctx, client, server, qn)
+				if lat >= 0 && !ok && isPortExhaustion(qerr) {
+					// One immediate retry: a fresh dial picks a different
+					// source port, and the exhaustion window (TIME_WAIT
+					// recycling) is per-port — the retry almost always
+					// lands.  A second port error counts as port=, never
+					// fail= (the transport under test did not fail).
+					c.retried.Add(1)
+					ok, lat, qerr = queryOnce(ctx, client, server, qn)
+					if lat >= 0 && !ok && isPortExhaustion(qerr) {
+						c.port.Add(1)
+						continue
+					}
+				}
 				if lat < 0 {
 					// A panicked iteration carries no latency sample — it
 					// counts as a failure only.
@@ -211,8 +233,8 @@ func main() {
 	if *relay != "" {
 		label += "-relay"
 	}
-	line := fmt.Sprintf("proto=%-10s ok=%-8d fail=%-6d qps=%-10.1f avg=%-8.2fms min=%-8.2fms max=%-8.2fms\n",
-		label, ok, fail, float64(ok)/elapsed,
+	line := fmt.Sprintf("proto=%-10s ok=%-8d fail=%-6d port=%-6d retried=%-6d qps=%-10.1f avg=%-8.2fms min=%-8.2fms max=%-8.2fms\n",
+		label, ok, fail, c.port.Load(), c.retried.Load(), float64(ok)/elapsed,
 		float64(c.latSum.Load())/float64(max(ok, 1))/1000.0,
 		float64(c.latMin.Load())/1000.0, float64(c.latMax.Load())/1000.0)
 	fmt.Print(line)
@@ -253,4 +275,13 @@ func queryOnce(ctx context.Context, client *transport.Stack, server *config.Upst
 		return answered, latUs, nil
 	}
 	return answered, latUs, result.Error
+}
+
+// isPortExhaustion reports whether err is the load generator's own
+// ephemeral-port exhaustion (EADDRNOTAVAIL/EADDRINUSE on dial) — the
+// documented artifact of dial-per-query rows at loopback rates (the
+// draft §5.4.4 one-transaction-per-connection shape), not a failure of
+// the transport under test.
+func isPortExhaustion(err error) bool {
+	return err != nil && (errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EADDRINUSE))
 }
