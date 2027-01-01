@@ -134,7 +134,7 @@ func TestPureRelayRefusesRegularQueries(t *testing.T) {
 	// A well-formed-looking regular query: plain-DNS-shaped datagram (no
 	// relay magic) would normally fall to the handshake/decrypt paths —
 	// the pure-relay gate must refuse it before either runs.  The refusal
-	// is a silent drop, so the assertion is that handleUDPPacket returns
+	// is a silent drop, so the assertion is that processUDPPacket returns
 	// without writing (no panic, no response path taken is covered by the
 	// gate placement — exercised here via the shared handler).
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
