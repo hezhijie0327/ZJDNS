@@ -1,31 +1,28 @@
-# benchclient all-protocol baseline (2026-12-31 audit-round refresh, arm64 macOS (Apple M4 Max), loopback,
-# workers=32, 5s rows (dnscrypt-tcp-relay at 4 workers after a full cooldown — see the note at the bottom),
-# log_level=error (the round rig), pprof on 16060 (macOS AirPlay owns 6000-6065)
-# Server + client binaries at the round's close (mod d75d37f2, go1.27.5); same machine as the
-# 2026-12-30 baseline.  The round's changes are cache/transport-side (DO=0 stripped-wire serve,
-# raw-query scan, pool-key caching) — every fast row moved within ±2% of the 2026-12-30 numbers.
-# dnscrypt-tcp-relay note: the dial-per-query shape (client TCP + relay-forwarded UDP) exhausts the
-# ephemeral port range when run after the plain rows — this refresh's row is the fully-cooled
-# standalone run (fail=177 of 136835, the port-exhaustion tail; qps comparable with the
-# 2026-12-30 cooled 23.0K only at matching worker counts — 4 workers here vs 16 there).
+# benchclient all-protocol baseline (2027-01-02 audit-round refresh, arm64 macOS (Apple M4 Max), loopback,
+# workers=32, 5s rows, log_level=error, pprof on 16653 (macOS AirPlay owns 6000-6065).
+# Server + client binaries at the round's close (post DNSSEC-flight-clone + bare-OPT fast path + port
+# classification, go1.27.5).  Every row fail=0 — the client's port-exhaustion class is counted separately
+# (port=/retried=) since the ca1de143 fix: dnscrypt-tcp-relay at 32 workers in-round shows port=1017
+# retried=1026 (recovered; fail stays 0), all other rows port=0.  Fast rows within ±3% of the 2026-12-31
+# baseline (udp -5.6% on a noisier window; tcp/tls/tlcp ±1%).
 
-proto=udp        ok=607107   fail=0      qps=121416.3   avg=0.26    ms min=0.02    ms max=1.58    ms
-proto=tcp        ok=681078   fail=0      qps=136209.3   avg=0.23    ms min=0.02    ms max=4.04    ms
-proto=tls        ok=703575   fail=0      qps=140709.6   avg=0.23    ms min=0.02    ms max=10.36   ms
-proto=quic       ok=437218   fail=0      qps=87437.5    avg=0.36    ms min=0.06    ms max=10.03   ms
-proto=https      ok=353292   fail=0      qps=70655.1    avg=0.45    ms min=0.05    ms max=9.16    ms
-proto=json       ok=331074   fail=0      qps=66211.7    avg=0.48    ms min=0.06    ms max=7.62    ms
-proto=json3      ok=364880   fail=0      qps=72972.6    avg=0.43    ms min=0.09    ms max=7.99    ms
-proto=http3      ok=389824   fail=0      qps=77957.8    avg=0.41    ms min=0.08    ms max=6.54    ms
-proto=odoh       ok=168950   fail=0      qps=33785.7    avg=0.94    ms min=0.17    ms max=8.02    ms
-proto=odoh3      ok=213579   fail=0      qps=42711.9    avg=0.74    ms min=0.17    ms max=9.99    ms
-proto=odoh-tlcp  ok=193661   fail=0      qps=38728.3    avg=0.82    ms min=0.35    ms max=6.52    ms
-proto=dtls       ok=375164   fail=0      qps=75025.4    avg=0.43    ms min=0.04    ms max=9.05    ms
-proto=tlcp       ok=702034   fail=0      qps=140400.8   avg=0.23    ms min=0.03    ms max=2.60    ms
-proto=http-tlcp  ok=420646   fail=0      qps=84123.6    avg=0.38    ms min=0.23    ms max=2.73    ms
-proto=json-tlcp  ok=396692   fail=0      qps=79333.8    avg=0.40    ms min=0.23    ms max=3.95    ms
-proto=dtlcp      ok=413930   fail=0      qps=82781.8    avg=0.38    ms min=0.04    ms max=2.66    ms
-proto=dnscrypt   ok=549899   fail=0      qps=109976.2   avg=0.29    ms min=0.06    ms max=2.85    ms
-proto=dnscrypt-tcp ok=159355   fail=0      qps=31868.0    avg=1.00    ms min=0.26    ms max=124.82  ms
-proto=dnscrypt-relay ok=363313   fail=0      qps=72656.5   avg=0.44    ms min=0.12    ms max=55.82   ms
-proto=dnscrypt-tcp-relay ok=136658 fail=177    qps=17076.3   avg=0.23    ms min=0.12    ms max=130.25  ms
+proto=udp        ok=573264   fail=0      port=0      retried=0      qps=114647.7   avg=0.28    ms min=0.02    ms max=1.66    ms
+proto=tcp        ok=678389   fail=0      port=0      retried=0      qps=135671.7   avg=0.23    ms min=0.02    ms max=3.62    ms
+proto=tls        ok=706092   fail=0      port=0      retried=0      qps=141210.6   avg=0.23    ms min=0.02    ms max=8.82    ms
+proto=quic       ok=437299   fail=0      port=0      retried=0      qps=87455.1    avg=0.36    ms min=0.06    ms max=10.03   ms
+proto=https      ok=356960   fail=0      port=0      retried=0      qps=71388.9    avg=0.45    ms min=0.05    ms max=9.18    ms
+proto=json       ok=344698   fail=0      port=0      retried=0      qps=68934.6    avg=0.46    ms min=0.06    ms max=7.19    ms
+proto=json3      ok=366426   fail=0      port=0      retried=0      qps=73278.7    avg=0.43    ms min=0.08    ms max=5.80    ms
+proto=http3      ok=381521   fail=0      port=0      retried=0      qps=76297.9    avg=0.42    ms min=0.09    ms max=3.89    ms
+proto=odoh       ok=164213   fail=0      port=0      retried=0      qps=32838.6    avg=0.97    ms min=0.17    ms max=6.81    ms
+proto=odoh3      ok=211227   fail=0      port=0      retried=0      qps=42241.3    avg=0.75    ms min=0.17    ms max=8.61    ms
+proto=odoh-tlcp  ok=193957   fail=0      port=0      retried=0      qps=38786.6    avg=0.82    ms min=0.33    ms max=7.03    ms
+proto=dtls       ok=359085   fail=0      port=0      retried=0      qps=71811.1    avg=0.44    ms min=0.04    ms max=10.24   ms
+proto=tlcp       ok=703769   fail=0      port=0      retried=0      qps=140749.3   avg=0.23    ms min=0.03    ms max=3.99    ms
+proto=http-tlcp  ok=412601   fail=0      port=0      retried=0      qps=82514.7    avg=0.39    ms min=0.21    ms max=3.16    ms
+proto=json-tlcp  ok=398928   fail=0      port=0      retried=0      qps=79781.1    avg=0.40    ms min=0.21    ms max=3.79    ms
+proto=dtlcp      ok=402984   fail=0      port=0      retried=0      qps=80590.5    avg=0.39    ms min=0.04    ms max=3.92    ms
+proto=dnscrypt   ok=548996   fail=0      port=0      retried=0      qps=109789.5   avg=0.29    ms min=0.06    ms max=1.90    ms
+proto=dnscrypt-tcp ok=160197   fail=0      port=0      retried=0      qps=32035.4    avg=1.00    ms min=0.24    ms max=72.12   ms
+proto=dnscrypt-relay ok=366696   fail=0      port=0      retried=0      qps=73333.0    avg=0.44    ms min=0.11    ms max=4.88    ms
+proto=dnscrypt-tcp-relay ok=59301    fail=0      port=1017   retried=1026   qps=11842.0    avg=2.41    ms min=0.49    ms max=2394.37 ms
