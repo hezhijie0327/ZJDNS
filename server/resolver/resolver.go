@@ -403,14 +403,19 @@ func (r *Resolver) forwardLookupFor(server *config.UpstreamServer) dnssec.Lookup
 			return nil, errors.New("empty response")
 		}
 		defer pool.DefaultMessage.Put(res.Response)
-		// Detach RR slices from the pooled message before returning it to the
-		// pool so the validator never reads a recycled msg header.
+		// Detach DEEP from the pooled message before returning it to the
+		// pool: the fork's RRSIG.Verify canonicalizes the RRset it verifies
+		// IN PLACE ("This changes the RR itself"), so two concurrent
+		// validations sharing RR POINTERS (the chain prefetch beside the
+		// main query — both resolve through this closure) write-read race
+		// on the same records.  Slice copies detach nothing; every section
+		// is cloned per caller.
 		return &dns.Msg{
 			Rcode: res.Response.Rcode, Truncated: res.Response.Truncated,
-			Question: append([]dns.RR(nil), res.Response.Question...),
-			Answer:   append([]dns.RR(nil), res.Response.Answer...),
-			Ns:       append([]dns.RR(nil), res.Response.Ns...),
-			Extra:    append([]dns.RR(nil), res.Response.Extra...),
+			Question: zdnsutil.CloneRRs(res.Response.Question),
+			Answer:   zdnsutil.CloneRRs(res.Response.Answer),
+			Ns:       zdnsutil.CloneRRs(res.Response.Ns),
+			Extra:    zdnsutil.CloneRRs(res.Response.Extra),
 		}, nil
 	}
 }

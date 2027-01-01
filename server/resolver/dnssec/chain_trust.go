@@ -129,8 +129,34 @@ func (v *chainValidation) startKeyFetch(zone string) <-chan keyFetchResult {
 			rrset, sigs, _, err := v.fetchRaw(ctx, zone, dns.TypeDNSKEY)
 			return keyFetch{rrset: rrset, sigs: sigs}, err
 		})
+		// The flight hands the SAME keyFetch value to every joiner (the
+		// chain prefetch beside the main query is the common pair), and
+		// every joiner then VERIFIES it: the fork's RRSIG.Verify
+		// canonicalizes the RRset it verifies IN PLACE (it even assigns
+		// sig.Hdr.Name from rrset[0]), so two joiners verifying one shared
+		// rrset/sigs write-read race.  Clone per receiver — the fetch is
+		// the cold path, one delegation change.
+		if err == nil {
+			fetch.rrset = zdnsutil.CloneRRs(fetch.rrset)
+			fetch.sigs = cloneRRSIGs(fetch.sigs)
+		}
 	}()
 	return ch
+}
+
+// cloneRRSIGs deep-copies a signature slice for the same reason
+// startKeyFetch clones its rrset: Verify mutates the RRSIG's own header.
+func cloneRRSIGs(sigs []*dns.RRSIG) []*dns.RRSIG {
+	if len(sigs) == 0 {
+		return nil
+	}
+	out := make([]*dns.RRSIG, len(sigs))
+	for i, sig := range sigs {
+		if sig != nil {
+			out[i] = sig.Clone().(*dns.RRSIG)
+		}
+	}
+	return out
 }
 
 func (v *chainValidation) rootZoneKeys() ([]*dns.DNSKEY, error) {
