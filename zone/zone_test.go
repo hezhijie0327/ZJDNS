@@ -3,6 +3,7 @@ package zone
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"zjdns/config"
 	"zjdns/internal/ttl"
@@ -1205,5 +1206,27 @@ func TestEvaluator_FileImport_InlineMatchTagFailsClosed(t *testing.T) {
 	z := New()
 	if err := z.LoadRules([]config.ZoneRule{{File: path}}); err == nil {
 		t.Fatal("invalid inline match= tag loaded silently — the rule degraded to untagged (matches every client)")
+	}
+}
+
+// TestEvaluator_FileImport_OverlongDomainRejected pins the file-branch
+// length cap: the inline loader skips an over-long rule name with a warn
+// (zone.go loadInline), the file branch fails closed like its own tag
+// handling — an over-max domain must abort the load, never register.
+func TestEvaluator_FileImport_OverlongDomainRejected(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "zone.txt")
+	long := "." + strings.Repeat("a", config.MaxDomainLength) + ".com"
+	content := "# over-long domain\n" + long + " rcode=3\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	z := New()
+	err := z.LoadRules([]config.ZoneRule{{File: path}})
+	if err == nil {
+		t.Fatalf("zone file with a %d-byte domain loaded — the length cap must fail closed in the file branch too", len(long))
+	}
+	if !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("err = %v, want the domain-length rejection", err)
 	}
 }

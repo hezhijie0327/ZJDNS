@@ -952,7 +952,13 @@ func TestValidateConfig_ODoHSingleSiteRejected(t *testing.T) {
 // and must not slip past.
 func TestValidateConfig_EncryptedUDPNotOnPort53(t *testing.T) {
 	for _, tc := range []struct{ proto, port string }{
-		{"quic", "53"}, {"quic", "053"}, {"dtls", "53"},
+		{"quic", "53"},
+		{"quic", "053"},
+		{"dtls", "53"},
+		// HTTP/3 initials are byte-identical QUIC and DTLCP is the DTLS
+		// record shape — the same plain-port confusion applies.
+		{"http3", "53"},
+		{"dtlcp", "53"},
 	} {
 		tmpDir := t.TempDir()
 		path := filepath.Join(tmpDir, "config.json")

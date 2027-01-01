@@ -160,8 +160,10 @@ func validateListeners(cfg *ServerConfig) error {
 			l.Port = port
 			// RFC 9250 §4.1.1 / RFC 8094 §3: an encrypted UDP listener never
 			// shares the plain-DNS port — the RFCs forbid it to avoid confusion
-			// with cleartext DNS over UDP.
-			if l.Proto == ProtoQUIC || l.Proto == ProtoDTLS {
+			// with cleartext DNS over UDP.  HTTP/3 initials are byte-identical
+			// QUIC and DTLCP is the DTLS record shape: the same refusal covers
+			// all four encrypted-UDP listeners.
+			if l.Proto == ProtoQUIC || l.Proto == ProtoDTLS || l.Proto == ProtoHTTP3 || l.Proto == ProtoDTLCP {
 				if p, err := strconv.Atoi(l.Port); err == nil && strconv.Itoa(p) == DefaultUDPPort {
 					return fmt.Errorf("listeners[%d] (%s): port %s is reserved for plain DNS (RFC 9250 §4.1.1, RFC 8094 §3)", i, l.Proto, DefaultUDPPort)
 				}

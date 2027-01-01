@@ -116,7 +116,7 @@ func (q *EncryptedQuery) EncryptPQ(
 			}
 		} else {
 			floor := max(q.MinQueryLen, PQMinPaddingResumed)
-			padded = PQPad(packet, floor)
+			padded = Pad(packet, floor)
 		}
 		var ct []byte
 		ct, err = XchachaSeal(nil, clientNonce[:], padded, sharedKey[:])
@@ -146,7 +146,7 @@ func (q *EncryptedQuery) EncryptPQ(
 			return nil, Nonce{}, err
 		}
 	} else {
-		padded = PQPad(packet, PQMinPaddingInitial)
+		padded = Pad(packet, PQMinPaddingInitial)
 	}
 	var ct []byte
 	ct, err = XchachaSeal(nil, clientNonce[:], padded, sharedKey[:])

@@ -106,6 +106,12 @@ func (e *Evaluator) loadFile(table *zoneTable, parent *config.ZoneRule) (int, er
 			if isWildcard {
 				curRawName = "*." + curRawName
 			}
+			// Same cap the inline loader applies (loadInline): a domain past
+			// MaxDomainLength can never match a well-formed query — fail
+			// closed like this branch's own tag handling, never register.
+			if len(curDomain)+1 > config.MaxDomainLength {
+				return 0, fmt.Errorf("zone file %s: domain too long (%d bytes, max %d): %s", parent.File, len(curDomain), config.MaxDomainLength, curRawName)
+			}
 			curWildcard = isWildcard
 			curRcode = parent.Rcode
 			// Fail closed, like the inline rules in loadInline: degrading an

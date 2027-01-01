@@ -5,6 +5,7 @@ import (
 	stdtls "crypto/tls"
 	"errors"
 	"net"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -123,5 +124,53 @@ func TestNewLimitListenerZeroLimitPassthrough(t *testing.T) {
 	inner := &chanListener{conns: make(chan net.Conn, 1)}
 	if got := NewLimitListener(inner, 0); got != net.Listener(inner) {
 		t.Error("limit <= 0 must return the listener unwrapped")
+	}
+}
+
+// TestLimitListenerCloseWakesParkedAccept pins the shutdown contract: an
+// Accept parked at the admission cap (plain semaphore send) must wake on
+// Close with net.ErrClosed — otherwise a full listener holds the accept
+// loop hostage for as long as the active connections live (the same
+// shape dnsutil.LimitListener solved with its done channel).
+func TestLimitListenerCloseWakesParkedAccept(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("ktls offload is Linux/FreeBSD-only; the listener still binds but the test rig is unix")
+	}
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	l := NewLimitListener(inner, 1)
+	defer func() { _ = l.Close() }()
+
+	// Fill the cap: one accepted connection stays open.
+	c1, err := net.Dial("tcp", l.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = c1.Close() }()
+	got, err := l.Accept()
+	if err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	defer func() { _ = got.Close() }()
+
+	// Park a second Accept at the cap, then Close and require the wake.
+	acceptDone := make(chan error, 1)
+	go func() {
+		_, err := l.Accept()
+		acceptDone <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // let the goroutine park on the send
+	if err := l.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		t.Logf("close: %v", err)
+	}
+	select {
+	case err := <-acceptDone:
+		if !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("parked accept returned %v, want net.ErrClosed", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("parked accept never woke on Close — the semaphore send holds the accept loop hostage at shutdown")
 	}
 }

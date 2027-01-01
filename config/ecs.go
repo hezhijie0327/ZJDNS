@@ -128,6 +128,10 @@ func (c ECSConfig) HasAuto() bool {
 }
 
 // Validate checks that the ECS configuration contains valid subnet values.
+// A prefix clamp without a subnet is rejected deliberately (pinned by
+// TestValidateConfig_ECSPrefixRejected): it would enable the handler with
+// no way to derive options for address-less clients — failing loud beats a
+// silently-degraded ECS handler.
 func (c ECSConfig) Validate() error {
 	if c.IPv4 == "" && c.IPv6 == "" {
 		return errors.New("ecs must specify ipv4 and/or ipv6")

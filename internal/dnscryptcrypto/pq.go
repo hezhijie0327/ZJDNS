@@ -282,18 +282,6 @@ func PQParseControlBlock(control []byte) (ticket []byte, lifetime uint32, err er
 // Padding
 // ---------------------------------------------------------------------------
 
-// PQPad returns packet padded to at least floor bytes using ISO/IEC 7816-4 padding (multiple of 64).
-func PQPad(packet []byte, floor int) []byte {
-	padded := make([]byte, len(packet), len(packet)+64)
-	copy(padded, packet)
-	padded = append(padded, 0x80)
-	target := max((len(padded)+63)&^63, floor)
-	for len(padded) < target {
-		padded = append(padded, 0)
-	}
-	return padded
-}
-
 // PQResumedOverhead returns the number of unencrypted header bytes in a resumed
 // PQ query: PQResumeMagic(8) + ticket-len(2) + ticket + nonce/2(12) + Tag(16).
 func PQResumedOverhead(ticketLen int) int {

@@ -11,7 +11,9 @@ import (
 // limitListener caps concurrent connections ABOVE the TLS layer.
 type limitListener struct {
 	net.Listener
-	sem chan struct{}
+	sem  chan struct{}
+	done chan struct{} // closed by Close — wakes an Accept parked at the cap
+	once sync.Once
 }
 
 // limitConn releases its admission slot on Close and keeps the conn
@@ -60,17 +62,40 @@ func NewLimitListener(l net.Listener, limit int) net.Listener {
 	if limit <= 0 {
 		return l
 	}
-	return &limitListener{Listener: l, sem: make(chan struct{}, limit)}
+	return &limitListener{Listener: l, sem: make(chan struct{}, limit), done: make(chan struct{})}
 }
 
 // Accept implements net.Listener.  The slot is released when the returned
 // connection is closed — the server must close the connection it accepted.
+// Close wakes an Accept parked at the cap: a plain semaphore send would hold
+// the accept loop hostage for as long as the active connections live (the
+// same shape dnsutil.LimitListener solves).
 func (l *limitListener) Accept() (net.Conn, error) {
-	l.sem <- struct{}{} // blocks at the cap — connections queue in the kernel backlog
+	select {
+	case l.sem <- struct{}{}:
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
 	conn, err := l.Listener.Accept()
 	if err != nil {
 		<-l.sem
+		select {
+		case <-l.done:
+			// Close landed while this Accept held the slot: surface the
+			// close so the accept loop exits instead of retrying a dead
+			// listener.
+			return nil, net.ErrClosed
+		default:
+		}
 		return nil, err
 	}
 	return &limitConn{Conn: conn, release: func() { <-l.sem }}, nil
+}
+
+// Close closes the underlying listener and wakes an Accept parked on the
+// admission semaphore.
+func (l *limitListener) Close() error {
+	err := l.Listener.Close()
+	l.once.Do(func() { close(l.done) })
+	return err
 }
