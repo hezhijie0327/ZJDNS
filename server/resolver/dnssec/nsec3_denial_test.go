@@ -33,7 +33,7 @@ func TestMatchesNSEC3Denial_NXDOMAIN(t *testing.T) {
 	}
 
 	verified := []*dns.NSEC3{universalCover, ceMatch}
-	if !matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NXDOMAIN", dns.SHA1, 0, "", nil) {
+	if proven, _ := matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NXDOMAIN", dns.SHA1, 0, "", nil); !proven {
 		t.Error("full NXDOMAIN proof should pass")
 	}
 	// Assert wildcard hash is covered.
@@ -56,7 +56,7 @@ func TestMatchesNSEC3Denial_NXDOMAIN_SingleNSEC3Zone(t *testing.T) {
 		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: hCE, TypeBitMap: []uint16{dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC3},
 	}
 	verified := []*dns.NSEC3{ceMatch}
-	if !matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NXDOMAIN", dns.SHA1, 0, "", nil) {
+	if proven, _ := matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NXDOMAIN", dns.SHA1, 0, "", nil); !proven {
 		t.Error("single-NSEC3 zone (next == owner) should cover the whole ring and prove NXDOMAIN")
 	}
 }
@@ -74,7 +74,7 @@ func TestMatchesNSEC3Denial_NXDOMAIN_MissingNextCloserCover(t *testing.T) {
 		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: hQname, TypeBitMap: []uint16{dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC3},
 	}
 	verified := []*dns.NSEC3{directMatch}
-	if matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NXDOMAIN", dns.SHA1, 0, "", nil) {
+	if proven, _ := matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NXDOMAIN", dns.SHA1, 0, "", nil); proven {
 		t.Error("direct match without prior cover should fail NXDOMAIN")
 	}
 }
@@ -89,7 +89,7 @@ func TestMatchesNSEC3Denial_NODATA_Match(t *testing.T) {
 		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: hQname, TypeBitMap: []uint16{dns.TypeRRSIG, dns.TypeNSEC3},
 	}
 	verified := []*dns.NSEC3{nsec3}
-	if !matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "", nil) {
+	if proven, _ := matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "", nil); !proven {
 		t.Error("NODATA with matching NSEC3 and absent qtype should pass")
 	}
 }
@@ -105,7 +105,7 @@ func TestMatchesNSEC3Denial_NODATA_CNAMEBit(t *testing.T) {
 		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: hQname, TypeBitMap: []uint16{dns.TypeCNAME, dns.TypeRRSIG, dns.TypeNSEC3},
 	}
 	verified := []*dns.NSEC3{nsec3}
-	if matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "", nil) {
+	if proven, _ := matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "", nil); proven {
 		t.Error("CNAME bit set should return false for NODATA")
 	}
 }
@@ -121,7 +121,7 @@ func TestMatchesNSEC3Denial_NODATA_QtypePresent(t *testing.T) {
 		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: hQname, TypeBitMap: []uint16{dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC3},
 	}
 	verified := []*dns.NSEC3{nsec3}
-	if matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "", nil) {
+	if proven, _ := matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "", nil); proven {
 		t.Error("qtype present in bitmap should return false for NODATA")
 	}
 }
@@ -137,7 +137,7 @@ func TestMatchesNSEC3Denial_NODATA_EmptyNonTerminal(t *testing.T) {
 		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "", NextDomain: hQname, TypeBitMap: []uint16{},
 	}
 	verified := []*dns.NSEC3{nsec3}
-	if !matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "", nil) {
+	if proven, _ := matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "", nil); !proven {
 		t.Error("empty non-terminal (empty bitmap) should pass NODATA")
 	}
 }
@@ -172,11 +172,11 @@ func TestMatchesNSEC3Denial_WildcardNODATA(t *testing.T) {
 
 	verified := []*dns.NSEC3{universalCover, ceMatch, wildcardMatch}
 	// Query for AAAA which is NOT in the wildcard bitmap → NODATA should pass.
-	if !matchesNSEC3DenialWithBudget(verified, qname, dns.TypeAAAA, "NODATA", dns.SHA1, 0, "", nil) {
+	if proven, _ := matchesNSEC3DenialWithBudget(verified, qname, dns.TypeAAAA, "NODATA", dns.SHA1, 0, "", nil); !proven {
 		t.Error("wildcard NODATA (AAAA absent from *.ce bitmap) should pass")
 	}
 	// But query for A (which IS in the bitmap) should fail.
-	if matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "", nil) {
+	if proven, _ := matchesNSEC3DenialWithBudget(verified, qname, dns.TypeA, "NODATA", dns.SHA1, 0, "", nil); proven {
 		t.Error("wildcard NODATA (A present in *.ce bitmap) should fail")
 	}
 }
@@ -252,10 +252,15 @@ func TestIsResponseValid_NSEC3NODATA(t *testing.T) {
 	}
 }
 
+// TestIsResponseValid_NSEC3OptOut pins the Opt-Out half of the walk-side
+// §9.2 rule through the public validator face: the cover spanning the
+// next-closer name carries the Opt-Out flag, so the NXDOMAIN proof stays
+// valid with AD suppressed.  (The fixture once ran through the NODATA face
+// with no exact-match record — a proof that never held, passing an
+// error-expectation for the wrong reason.)
 func TestIsResponseValid_NSEC3OptOut(t *testing.T) {
 	cv := NewCryptoValidator(nil)
 	zone := "example.com."
-	_, _ = genTestKey(zone, dns.FlagSEP|dns.FlagZONE)
 	zsk, zskPriv := genTestKey(zone, dns.FlagZONE)
 
 	qname := "nonexist.example.com."
@@ -266,7 +271,10 @@ func TestIsResponseValid_NSEC3OptOut(t *testing.T) {
 	cover := nsec3Rec(zone, zone, nsec3OptOutFlag, highHash, []uint16{})
 	cover.Hdr.Name = lowHash + "." + zone
 
-	ceMatch := nsec3Rec(zone, zone, 0, nsec3HashName(zone, dns.SHA1, 0, ""), []uint16{dns.TypeA, dns.TypeNSEC3, dns.TypeRRSIG})
+	// Bitmap in ascending wire order — RFC 4034 §6.2: the verifier's
+	// canonical form sorts the bitmap, so a non-ascending input fails
+	// Verify (the fixture's historical bug).
+	ceMatch := nsec3Rec(zone, zone, 0, nsec3HashName(zone, dns.SHA1, 0, ""), []uint16{dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC3})
 
 	rrsigCover := signRRset([]dns.RR{cover}, zone, zskPriv, zsk.KeyTag(), dns.ECDSAP256SHA256)
 	rrsigCE := signRRset([]dns.RR{ceMatch}, zone, zskPriv, zsk.KeyTag(), dns.ECDSAP256SHA256)
@@ -277,9 +285,12 @@ func TestIsResponseValid_NSEC3OptOut(t *testing.T) {
 	}
 	dnsutil.SetQuestion(response, qname, dns.TypeA)
 
-	_, _, _, err := cv.IsResponseValid(response, []*dns.DNSKEY{zsk})
-	if err == nil {
-		t.Error("Opt-Out proof should suppress AD (return error)")
+	validated, adSuppressed, _, err := cv.IsResponseValid(response, []*dns.DNSKEY{zsk})
+	if err != nil || !validated {
+		t.Fatalf("Opt-Out proof must stay valid: validated=%t err=%v", validated, err)
+	}
+	if !adSuppressed {
+		t.Error("next-closer cover with Opt-Out must suppress AD (RFC 5155 §9.2)")
 	}
 }
 
@@ -377,7 +388,7 @@ outer:
 	}
 	verified := []*dns.NSEC3{span}
 
-	if !matchesNSEC3DenialWithBudget(verified, qname, dns.TypeDS, "NODATA", dns.SHA1, 0, "", nil) {
+	if proven, _ := matchesNSEC3DenialWithBudget(verified, qname, dns.TypeDS, "NODATA", dns.SHA1, 0, "", nil); !proven {
 		t.Error("DS NODATA: Opt-Out cover of the next closer must prove the insecure delegation (RFC 5155 §8.6)")
 	}
 }
@@ -419,7 +430,7 @@ outer:
 	}
 	verified := []*dns.NSEC3{span}
 
-	if !matchesNSEC3DenialWithBudget(verified, qname, dns.TypeDS, "NODATA", dns.SHA1, 0, "", nil) {
+	if proven, _ := matchesNSEC3DenialWithBudget(verified, qname, dns.TypeDS, "NODATA", dns.SHA1, 0, "", nil); !proven {
 		t.Error("DS NODATA with CE == parent(qname): the Opt-Out cover of H(qname) must prove the insecure delegation")
 	}
 }

@@ -35,8 +35,8 @@ func TestNSEC3OptOutSuppressesAD(t *testing.T) {
 		t.Fatalf("non-Opt-Out: (%t, %t, %v), want (true, false, nil)", validated, suppressed, err)
 	}
 	validated, suppressed, _, err = cv.isDenialOfExistenceValidNODATA(build(1), qname, dns.TypeA, []*dns.DNSKEY{zsk})
-	if err != nil || !validated || !suppressed {
-		t.Fatalf("Opt-Out: (%t, %t, %v), want (true, true, nil) — proof holds, AD suppressed", validated, suppressed, err)
+	if err != nil || !validated || suppressed {
+		t.Fatalf("Opt-Out: (%t, %t, %v), want (true, false, nil) — §8.5 exact-match NODATA carries no closest-encloser proof, so the Opt-Out flag must not suppress AD (RFC 5155 §9.2)", validated, suppressed, err)
 	}
 }
 
@@ -94,10 +94,10 @@ func TestMatchesNSEC3NODATA_OptOutCoverOnlyForDS(t *testing.T) {
 	}
 	verified := []*dns.NSEC3{cover, ce}
 
-	if matchesNSEC3NODATA(verified, "a.example.com.", dns.TypeA, dns.SHA1, 0, "", nil) {
+	if proven, _ := matchesNSEC3NODATA(verified, "a.example.com.", dns.TypeA, dns.SHA1, 0, "", nil); proven {
 		t.Fatal("non-DS NODATA accepted an Opt-Out cover with no matching wildcard NSEC3 (RFC 5155 §8.7)")
 	}
-	if !matchesNSEC3NODATA(verified, "a.example.com.", dns.TypeDS, dns.SHA1, 0, "", nil) {
+	if proven, _ := matchesNSEC3NODATA(verified, "a.example.com.", dns.TypeDS, dns.SHA1, 0, "", nil); !proven {
 		t.Fatal("DS NODATA must still accept the Opt-Out insecure-delegation cover (RFC 5155 §8.6)")
 	}
 }
@@ -121,27 +121,45 @@ func TestMatchesNSEC3NXDOMAIN_CompactNXNAME(t *testing.T) {
 	}
 	verified := []*dns.NSEC3{record}
 
-	if !matchesNSEC3NXDOMAIN(verified, "nx.example.com.", dns.SHA1, 0, "", nil) {
+	if proven, _ := matchesNSEC3NXDOMAIN(verified, "nx.example.com.", dns.SHA1, 0, "", nil); !proven {
 		t.Fatal("NXNAME-carrying NSEC3 matching H(qname) must prove the compact NXDOMAIN (RFC 9824 §5.1)")
 	}
 	record.TypeBitMap = []uint16{dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC3}
-	if matchesNSEC3NXDOMAIN(verified, "nx.example.com.", dns.SHA1, 0, "", nil) {
+	if proven, _ := matchesNSEC3NXDOMAIN(verified, "nx.example.com.", dns.SHA1, 0, "", nil); proven {
 		t.Fatal("an NSEC3 without the NXNAME bit must not prove NXDOMAIN")
 	}
 }
 
-func TestHasOptOutInProof(t *testing.T) {
-	noOptOut := []*dns.NSEC3{
-		{Hdr: dns.Header{Name: "abc.com.", Class: dns.ClassINET, TTL: 300}, Hash: dns.SHA1, Flags: 0},
+func TestNextCloserCoverOptsOut(t *testing.T) {
+	// A cover spanning H(next-closer) with the Opt-Out flag, plus an
+	// unrelated Opt-Out record whose span touches nothing the proof uses.
+	zone := "example.com."
+	qname := "a.example.com."
+	h := func(name string) string { return nsec3HashName(name, dns.SHA1, 0, "") }
+	cover := &dns.NSEC3{
+		Hdr:  dns.Header{Name: strings.Repeat("0", 32) + "." + zone, Class: dns.ClassINET, TTL: 300},
+		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "",
+		NextDomain: strings.Repeat("V", 32), TypeBitMap: nil,
 	}
-	if hasOptOutInProof(noOptOut) {
-		t.Fatal("no Opt-Out: should return false")
+	ce := &dns.NSEC3{
+		Hdr:  dns.Header{Name: h(zone) + "." + zone, Class: dns.ClassINET, TTL: 300},
+		Hash: dns.SHA1, Flags: 0, Iterations: 0, Salt: "",
+		NextDomain: strings.Repeat("V", 32), TypeBitMap: []uint16{dns.TypeA, dns.TypeRRSIG, dns.TypeNSEC3},
 	}
-	withOptOut := []*dns.NSEC3{
-		{Hdr: dns.Header{Name: "abc.com.", Class: dns.ClassINET, TTL: 300}, Hash: dns.SHA1, Flags: 1},
+	verified := []*dns.NSEC3{cover, ce}
+	if nextCloserCoverOptsOut(verified, qname, zone, dns.SHA1, 0, "", nil) {
+		t.Fatal("next-closer cover without Opt-Out must not suppress AD (RFC 5155 §9.2)")
 	}
-	if !hasOptOutInProof(withOptOut) {
-		t.Fatal("Opt-Out flag set: should return true")
+	cover.Flags = nsec3OptOutFlag
+	if !nextCloserCoverOptsOut(verified, qname, zone, dns.SHA1, 0, "", nil) {
+		t.Fatal("next-closer cover with Opt-Out must suppress AD (RFC 5155 §9.2)")
+	}
+	// An Opt-Out flag on the CE match (an exact-match record, never the
+	// next-closer cover) must not suppress AD.
+	cover.Flags = 0
+	ce.Flags = nsec3OptOutFlag
+	if nextCloserCoverOptsOut(verified, qname, zone, dns.SHA1, 0, "", nil) {
+		t.Fatal("Opt-Out on the exact-match CE record must not suppress AD (RFC 5155 §9.2)")
 	}
 }
 

@@ -23,16 +23,17 @@ import (
 // base the RFC 5155 §9.2 Opt-Out AD-suppression decision on exactly the
 // records relied upon, not on unrelated NSEC3s in the response — and so RFC
 // 8198 aggressive negative caching indexes only individually verified records.
-func (c *CryptoValidator) verifyNSEC3(authSigs []*dns.RRSIG, nsec3s []*dns.NSEC3, verifiedDNSKEYs []*dns.DNSKEY, normalizedQname string, qtype uint16, denialType string, budget *workBudget) ([]*dns.NSEC3, bool) {
+func (c *CryptoValidator) verifyNSEC3(authSigs []*dns.RRSIG, nsec3s []*dns.NSEC3, verifiedDNSKEYs []*dns.DNSKEY, normalizedQname string, qtype uint16, denialType string, budget *workBudget) ([]*dns.NSEC3, bool, bool) {
 	verified := c.filterVerifiedNSEC3(authSigs, nsec3s, verifiedDNSKEYs, qtype, budget)
 	if len(verified) == 0 {
-		return verified, false
+		return verified, false, false
 	}
 	if !nsec3ParamsConsistent(verified) {
-		return verified, false
+		return verified, false, false
 	}
 	params := verified[0]
-	return verified, matchesNSEC3DenialWithBudget(verified, normalizedQname, qtype, denialType, params.Hash, params.Iterations, params.Salt, budget)
+	valid, adSuppressed := matchesNSEC3DenialWithBudget(verified, normalizedQname, qtype, denialType, params.Hash, params.Iterations, params.Salt, budget)
+	return verified, valid, adSuppressed
 }
 
 // filterVerifiedNSEC3 returns the subset of NSEC3 records whose RRSIGs verify
@@ -96,14 +97,14 @@ func (c *CryptoValidator) verifyNSEC3RRSIG(nsec3 *dns.NSEC3, rrsigs []*dns.RRSIG
 // matchesNSEC3Denial checks whether the verified NSEC3 set proves the
 // requested denial (RFC 5155 §8.4 NXDOMAIN, §8.5 NODATA, §8.7 wildcard NODATA).
 
-func matchesNSEC3DenialWithBudget(verified []*dns.NSEC3, normalizedQname string, qtype uint16, denialType string, hashAlg uint8, iterations uint16, salt string, budget *workBudget) bool {
+func matchesNSEC3DenialWithBudget(verified []*dns.NSEC3, normalizedQname string, qtype uint16, denialType string, hashAlg uint8, iterations uint16, salt string, budget *workBudget) (proven, adSuppressed bool) {
 	switch denialType {
 	case "NXDOMAIN":
 		return matchesNSEC3NXDOMAIN(verified, normalizedQname, hashAlg, iterations, salt, budget)
 	case "NODATA":
 		return matchesNSEC3NODATA(verified, normalizedQname, qtype, hashAlg, iterations, salt, budget)
 	}
-	return false
+	return false, false
 }
 
 // matchesNSEC3NXDOMAIN implements RFC 5155 §8.4.
@@ -111,47 +112,55 @@ func matchesNSEC3DenialWithBudget(verified []*dns.NSEC3, normalizedQname string,
 //     match and the next-closer cover in a single traversal.
 //  2. Wildcard denial: an NSEC3 must cover H(*.closest_encloser) — a matching
 //     record would mean the wildcard exists, which contradicts NXDOMAIN.
-func matchesNSEC3NXDOMAIN(verified []*dns.NSEC3, qname string, hashAlg uint8, iterations uint16, salt string, budget *workBudget) bool {
+func matchesNSEC3NXDOMAIN(verified []*dns.NSEC3, qname string, hashAlg uint8, iterations uint16, salt string, budget *workBudget) (proven, adSuppressed bool) {
 	// RFC 9824 §5.1: a compact answer's restored NXDOMAIN proof is a single
 	// NSEC3 matching H(qname) whose bitmap carries the NXNAME pseudo-type —
 	// an exact match never satisfies the closest-encloser proof below.
 	if h := nsec3HashNameWithBudget(qname, hashAlg, iterations, salt, budget); h != "" {
 		if matched := matchNSEC3(verified, h); matched != nil && slices.Contains(matched.TypeBitMap, dns.TypeNXNAME) {
-			return true
+			return true, false
 		}
 	}
 	ce, ok := findClosestEncloserWithBudget(verified, qname, hashAlg, iterations, salt, budget)
 	if !ok {
-		return false
+		return false, false
 	}
 	wildcardHash := nsec3HashNameWithBudget(wildcardAtEncloser(ce), hashAlg, iterations, salt, budget)
 	if wildcardHash == "" {
-		return false
+		return false, false
 	}
-	return hasNSEC3Covering(verified, wildcardHash)
+	if !hasNSEC3Covering(verified, wildcardHash) {
+		return false, false
+	}
+	// RFC 5155 §9.2: AD is suppressed only when the NSEC3 RR covering the
+	// next-closer name of this closest-encloser proof has the Opt-Out flag —
+	// an unrelated Opt-Out NSEC3 in the verified set must not suppress it.
+	return true, nextCloserCoverOptsOut(verified, qname, ce, hashAlg, iterations, salt, budget)
 }
 
 // matchesNSEC3NODATA implements RFC 5155 §8.5 and §8.7.
-func matchesNSEC3NODATA(verified []*dns.NSEC3, qname string, qtype uint16, hashAlg uint8, iterations uint16, salt string, budget *workBudget) bool {
+func matchesNSEC3NODATA(verified []*dns.NSEC3, qname string, qtype uint16, hashAlg uint8, iterations uint16, salt string, budget *workBudget) (proven, adSuppressed bool) {
 	qnameHash := nsec3HashNameWithBudget(qname, hashAlg, iterations, salt, budget)
 	if qnameHash == "" {
-		return false
+		return false, false
 	}
 
-	// §8.5: exact match on H(qname)
+	// §8.5: exact match on H(qname) — no closest-encloser proof, so §9.2
+	// opt-out suppression never applies.
 	if matched := matchNSEC3(verified, qnameHash); matched != nil {
-		return !bitmapHasType(matched.TypeBitMap, qtype)
+		return !bitmapHasType(matched.TypeBitMap, qtype), false
 	}
 
 	// §8.7: no QNAME match — try wildcard NODATA
 	ce, ok := findClosestEncloserWithBudget(verified, qname, hashAlg, iterations, salt, budget)
 	if !ok {
-		return false
+		return false, false
 	}
 	wildcardHash := nsec3HashNameWithBudget(wildcardAtEncloser(ce), hashAlg, iterations, salt, budget)
 	if wildcardHash == "" {
-		return false
+		return false, false
 	}
+	optOut := nextCloserCoverOptsOut(verified, qname, ce, hashAlg, iterations, salt, budget)
 	matched := matchNSEC3(verified, wildcardHash)
 	if matched == nil {
 		// RFC 5155 §8.6: for DS the Opt-Out cover of the NEXT CLOSER name
@@ -163,13 +172,27 @@ func matchesNSEC3NODATA(verified []*dns.NSEC3, qname string, qtype uint16, hashA
 		if qtype == dns.TypeDS {
 			ncHash := nsec3HashNameWithBudget(nsec3NextCloser(qname, ce), hashAlg, iterations, salt, budget)
 			if ncHash == "" {
-				return false
+				return false, false
 			}
-			return nsec3CoveringHasOptOut(verified, ncHash)
+			return nsec3CoveringHasOptOut(verified, ncHash), true
 		}
+		return false, false
+	}
+	// §8.7 wildcard NODATA still rests on a closest-encloser proof: AD
+	// follows the Opt-Out flag of the next-closer cover (RFC 5155 §9.2).
+	return !bitmapHasType(matched.TypeBitMap, qtype), optOut
+}
+
+// nextCloserCoverOptsOut reports whether the NSEC3 covering the next-closer
+// name (the immediate child of the closest encloser toward qname, RFC 5155
+// §8.3) carries the Opt-Out flag — the single record §9.2 keys AD
+// suppression on inside a closest-encloser proof.
+func nextCloserCoverOptsOut(verified []*dns.NSEC3, qname, ce string, hashAlg uint8, iterations uint16, salt string, budget *workBudget) bool {
+	ncHash := nsec3HashNameWithBudget(nsec3NextCloser(qname, ce), hashAlg, iterations, salt, budget)
+	if ncHash == "" {
 		return false
 	}
-	return !bitmapHasType(matched.TypeBitMap, qtype)
+	return nsec3CoveringHasOptOut(verified, ncHash)
 }
 
 // ── NSEC3 proof helpers ─────────────────────────────────────────────────────
@@ -321,16 +344,6 @@ func isAncestorDelegationNSEC3(nsec3 *dns.NSEC3) bool {
 	return hasNS && !hasSOA
 }
 
-// hasOptOutInProof returns true if any NSEC3 in the proof set has Opt-Out.
-func hasOptOutInProof(nsec3s []*dns.NSEC3) bool {
-	for _, n := range nsec3s {
-		if n.Flags&nsec3OptOutFlag != 0 {
-			return true
-		}
-	}
-	return false
-}
-
 // ── NSEC3 denial-of-existence ────────────────────────────────────────────────
 
 // matchNSEC3 returns the first NSEC3 whose owner hash label equals hash,
@@ -395,20 +408,18 @@ func (c *CryptoValidator) isDenialOfExistenceValid(response *dns.Msg, qname stri
 	}
 
 	nsec3s := findNSEC3(response.Ns)
-	verifiedNSEC3, valid := c.verifyNSEC3(authSigs, nsec3s, verifiedDNSKEYs, normalizedQname, qtype, denialType, budget)
+	verifiedNSEC3, valid, adSuppressed := c.verifyNSEC3(authSigs, nsec3s, verifiedDNSKEYs, normalizedQname, qtype, denialType, budget)
 	if valid {
 		// RFC 5155 §9.2: an Opt-Out proof is cryptographically valid — the
-		// validator SHOULD NOT set the AD bit for such a response. The
-		// decision is based on exactly the records the proof relied upon
-		// (the RRSIG-verified subset), not on unrelated Opt-Out NSEC3s in
-		// the response.
-		if hasOptOutInProof(verifiedNSEC3) {
-			if log.IsDebug() {
-				log.Debugf("SECURITY: NSEC3 Opt-Out proof for %s of %s — AD suppressed (RFC 5155 §9.2)", denialType, qname)
-			}
-			return true, true, asProofRRs(verifiedNSEC3), nil
+		// validator SHOULD NOT set the AD bit for such a response.  The
+		// decision keys on the NSEC3 covering the next-closer name of the
+		// closest-encloser proof, not on unrelated Opt-Out NSEC3s in the
+		// response, and never applies to a proof without a closest-encloser
+		// component (an exact-match NODATA).
+		if adSuppressed && log.IsDebug() {
+			log.Debugf("SECURITY: NSEC3 Opt-Out proof for %s of %s — AD suppressed (RFC 5155 §9.2)", denialType, qname)
 		}
-		return true, false, asProofRRs(verifiedNSEC3), nil
+		return true, adSuppressed, asProofRRs(verifiedNSEC3), nil
 	}
 	if budget != nil && budget.cryptoOps <= 0 {
 		return false, false, nil, ErrLimitExceeded
@@ -431,8 +442,8 @@ func (c *CryptoValidator) isDenialOfExistenceValid(response *dns.Msg, qname stri
 // RFC 8198 §5.3 aggressive negative caching).
 func (c *CryptoValidator) harvestVerifiedDenials(response *dns.Msg, verifiedDNSKEYs []*dns.DNSKEY, budget *workBudget) ([]*dns.NSEC, []*dns.NSEC3) {
 	authSigs := CollectRRSIGs(response.Ns, response.Extra)
-	verifiedNSEC, _ := c.verifyNSEC(authSigs, findNSEC(response.Ns), verifiedDNSKEYs, "", 0, "", budget)    // _ = bool: harvest collects verified records only
-	verifiedNSEC3, _ := c.verifyNSEC3(authSigs, findNSEC3(response.Ns), verifiedDNSKEYs, "", 0, "", budget) // _ = bool: harvest collects verified records only
+	verifiedNSEC, _ := c.verifyNSEC(authSigs, findNSEC(response.Ns), verifiedDNSKEYs, "", 0, "", budget)       // _ = bool: harvest collects verified records only
+	verifiedNSEC3, _, _ := c.verifyNSEC3(authSigs, findNSEC3(response.Ns), verifiedDNSKEYs, "", 0, "", budget) // _ = bool: harvest collects verified records only
 	return verifiedNSEC, verifiedNSEC3
 }
 
