@@ -2,7 +2,7 @@
 
 ## Directory Layout
 
-```
+```text
 docs/debug/
 ├── debug.md                # this file
 ├── pprof-dual.sh           # dual-end load test & pprof collection script (see the "Dual-End Load Test" section)

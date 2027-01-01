@@ -4,7 +4,7 @@
 
 格式：**概述 → 常量 → 关键要求 → 协议流程 → 我们的实现**
 
-### 状态图例
+## 状态图例
 
 Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
@@ -21,13 +21,12 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 | 标记 | 合规状态 | 说明 |
 |------|----------|------|
-| ✅ | 合规 | 已完整实现 |
-| ⚠️ | 部分合规 | 已知差距，见条目详情 |
-| ⚪ | 参考 | 不适用（非递归解析器职责）或仅供参考 |
-| ❌ | 不合规 | 要求未实现（当前无此项） |
+| `[OK]` | 合规 | 已完整实现 |
+| `[PARTIAL]` | 部分合规 | 已知差距，见条目详情 |
+| `[REF]` | 参考 | 不适用（非递归解析器职责）或仅供参考 |
+| `[MISSING]` | 不合规 | 要求未实现（当前无此项） |
 
-## RFC 768 — User Datagram Protocol  `[RFC 768: Standard (STD 6)]`  ✅
-
+## RFC 768 — User Datagram Protocol  `[RFC 768: Standard (STD 6)]`  `[OK]`
 **DNS 的 UDP 传输基础（端口 53、最大 512 字节消息、无连接语义）。**
 
 - UDP 头 8 字节；IPv4 最小 MTU 68、IPv6 最小 MTU 1280
@@ -35,12 +34,11 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 ### 我们的实现
 
-- 全链路 UDP 支持（服务端 + 上游客户端），EDNS 载荷 1232 ✓
+- 全链路 UDP 支持（服务端 + 上游客户端），EDNS 载荷 1232——已验证
 
 ---
 
-## RFC 1034 — DNS 概念与设施  `[RFC 1034: Internet Standard (STD 13)]`  ✅
-
+## RFC 1034 — DNS 概念与设施  `[RFC 1034: Internet Standard (STD 13)]`  `[OK]`
 **域名系统（DNS）的概念基础：命名空间、资源记录、名称服务器、解析器算法。**
 
 ### 关键常量
@@ -79,8 +77,7 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 - `zonecut.go`：区域切割检测与 glue 记录处理
 - CNAME 链处理在 `cname.go` 带循环检测
 
-## RFC 1035 — DNS 实现规范  `[RFC 1035: Internet Standard (STD 13)]`  ✅
-
+## RFC 1035 — DNS 实现规范  `[RFC 1035: Internet Standard (STD 13)]`  `[OK]`
 **域名系统（DNS）的线格式、消息结构、传输协议和查询语义。**
 
 ### 关键常量
@@ -106,47 +103,43 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 ---
 
-## RFC 1348 — NSAP Records（已废弃）  `[RFC 1348: Historic (Obsoleted by RFC 1706)]`  ⚪
-
+## RFC 1348 — NSAP Records（已废弃）  `[RFC 1348: Historic (Obsoleted by RFC 1706)]`  `[REF]`
 **NSAP RR（22）：OSI NSAP 地址的 DNS 发布（后被 RFC 1706 取代并从标准中移除）。**
 
 ### 我们的实现
 
-- ⚪ 历史参考
+- `[REF]` 历史参考
 
 ---
 
-## RFC 1876 — LOC Record  `[RFC 1876: Experimental]`  ✅
-
+## RFC 1876 — LOC Record  `[RFC 1876: Experimental]`  `[OK]`
 **LOC RR（29）：地理定位（纬度/经度/高度/精度）。**
 
 ### 我们的实现
 
-- miekg/dns 类型支持；zone 规则可配置 ✓
+- miekg/dns 类型支持；zone 规则可配置——已验证
 
 ---
 
-## RFC 1995 — Incremental Zone Transfer (IXFR)  `[RFC 1995: Proposed Standard]`  ⚪
-
+## RFC 1995 — Incremental Zone Transfer (IXFR)  `[RFC 1995: Proposed Standard]`  `[REF]`
 **增量区域传输：仅传输变化的 RRset（SOA SERIAL 比较）。**
 
 ### 我们的实现
 
-- ⚪ 参考：ZJDNS 不做区域传输（非权威）；AXFR/IXFR 查询被拒绝（REFUSED + EDE 30）✓；ANY 不拒绝——按 RFC 8482 以 HINFO "RFC8482" 最小应答 ✓
+- `[REF]` 参考：ZJDNS 不做区域传输（非权威）；AXFR/IXFR 查询被拒绝（REFUSED + EDE 30）——已验证；ANY 不拒绝——按 RFC 8482 以 HINFO "RFC8482" 最小应答——已验证
 
 ---
 
-## RFC 1996 — DNS NOTIFY  `[RFC 1996: Proposed Standard]`  ⚪
-
+## RFC 1996 — DNS NOTIFY  `[RFC 1996: Proposed Standard]`  `[REF]`
 **区域变更提示：主服务器通知辅助服务器"区域变了"，辅助再发起 SOA 查询/传输。**
 
 ### 我们的实现
 
-- ⚪ 参考：非权威/辅助场景，ZJDNS 无此职责
+- `[REF]` 参考：非权威/辅助场景，ZJDNS 无此职责
 
 ---
 
-## RFC 2065 / 2537 / 3110 / 3445 — DNSSEC 历史与旧算法  `[RFC 2065: Historic (Obsoleted by RFC 4033–4035) | RFC 2537: Historic (Obsoleted by RFC 3110) | RFC 3110: Historic (Obsoleted) | RFC 3445: Historic (Obsoleted by RFC 4033–4035)]`  ⚪ ⚪ ⚪ ⚪
+## RFC 2065 / 2537 / 3110 / 3445 — DNSSEC 历史与旧算法  `[RFC 2065: Historic (Obsoleted by RFC 4033–4035) | RFC 2537: Historic (Obsoleted by RFC 3110) | RFC 3110: Historic (Obsoleted) | RFC 3445: Historic (Obsoleted by RFC 4033–4035)]`  `[REF]` `[REF]` `[REF]` `[REF]`
 
 **历史参考：**
 - 2065: DNSSEC 原始规范（被 2535 取代）
@@ -156,12 +149,11 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 ### 我们的实现
 
-- ⚪ 历史参考：现代 DNSSEC 见 RFC 4033/4034/4035、5702、6605、8080 条目
+- `[REF]` 历史参考：现代 DNSSEC 见 RFC 4033/4034/4035、5702、6605、8080 条目
 
 ---
 
-## RFC 2136 — Dynamic Updates in the DNS (DNS UPDATE)  `[RFC 2136: Proposed Standard]`  ⚪
-
+## RFC 2136 — Dynamic Updates in the DNS (DNS UPDATE)  `[RFC 2136: Proposed Standard]`  `[REF]`
 **DNS 动态更新协议（UPDATE 消息、Prerequisite 与 Update 段、SOA 序列号递增）。**
 
 ### 关键点
@@ -171,12 +163,11 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 ### 我们的实现
 
-- ⚪ 参考：ZJDNS 非权威服务器，不提供动态更新；Validation 中间件拒绝非 QUERY opcode（NOTIMP）✓
+- `[REF]` 参考：ZJDNS 非权威服务器，不提供动态更新；Validation 中间件拒绝非 QUERY opcode（NOTIMP）——已验证
 
 ---
 
-## RFC 2181 — DNS 规范澄清  `[RFC 2181: Proposed Standard]`  ✅
-
+## RFC 2181 — DNS 规范澄清  `[RFC 2181: Proposed Standard]`  `[OK]`
 **对 RFC 1034/1035 的关键澄清：RRsets、TC 位语义、TTL 一致性、缓存信任等级。**
 
 ### 关键要求
@@ -218,8 +209,7 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 - 源地址选择：多宿主主机按 §4.1 将应答源地址写为查询目的地址——listener 经 `ipv4.ReadBatch` + `FlagDst` 捕获 dst 入 `sess.OOB`，fork 的 `Msg.WriteTo` 内置 `udpoob.Source` 回写 Src=dst（单地址主机无差异；非 unix 平台回退内核默认）
 - §5.2 混合 TTL：`cache.cacheTTL` 取全段最低 TTL——任一字面零 TTL 记录钳制整条为 0、不缓存（`TestSet_ZeroTTLNotCached`）；MSB 置位的 TTL 按正值处理（RFC 8767 §4，取代 §8 的"视为 0"）并照常封顶（`TestCacheTTL_MSBSetPositive`）
 
-## RFC 2308 — Negative Caching of DNS Queries (DNS NCACHE)  `[RFC 2308: Proposed Standard]`  ✅
-
+## RFC 2308 — Negative Caching of DNS Queries (DNS NCACHE)  `[RFC 2308: Proposed Standard]`  `[OK]`
 **负缓存：NXDOMAIN/NODATA 响应的缓存规则——TTL = min(SOA 的 MINIMUM 字段, SOA 自身 TTL)，无 SOA 不缓存。**
 
 ### 关键要求
@@ -235,8 +225,7 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 - 回归：`TestSet_NegativeTTL`（5 例：minimum 优先/soa ttl 优先/无 SOA/零 minimum/封顶）
 - （此前实现取全段最小正 TTL——典型为 SOA 自身 TTL，负缓存超存数倍；2026-09 修复）
 
-## RFC 2671 — Extension Mechanisms for DNS (EDNS0)  `[RFC 2671: Historic (Obsoleted by RFC 6891)]`  ⚪
-
+## RFC 2671 — Extension Mechanisms for DNS (EDNS0)  `[RFC 2671: Historic (Obsoleted by RFC 6891)]`  `[REF]`
 **EDNS(0) 原始规范（被 RFC 6891 取代）：OPT 伪记录、UDP 载荷扩展、扩展 RCODE。**
 
 ### 我们的实现
@@ -245,8 +234,7 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 ---
 
-## RFC 2782 — SRV Record  `[RFC 2782: Proposed Standard]`  ✅
-
+## RFC 2782 — SRV Record  `[RFC 2782: Proposed Standard]`  `[OK]`
 **SRV RR（33）：服务定位（`_service._proto.name` → 目标 + 端口 + 权重/优先级）。**
 
 ### 关键点
@@ -256,11 +244,11 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 ### 我们的实现
 
-- miekg/dns 类型支持；zone 规则可配置 ✓
+- miekg/dns 类型支持；zone 规则可配置——已验证
 
 ---
 
-## RFC 2845 / 4635 — TSIG  `[RFC 2845: Proposed Standard | RFC 4635: Proposed Standard]`  ⚪ ⚪
+## RFC 2845 / 4635 — TSIG  `[RFC 2845: Proposed Standard | RFC 4635: Proposed Standard]`  `[REF]` `[REF]`
 
 **TSIG（250）：事务签名（HMAC-SHA* 的共享密钥认证，4635 定义 HMAC-SHA1/224/256/384/512 算法标识）。**
 
@@ -271,11 +259,11 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 ### 我们的实现
 
-- ⚪ 参考：ZJDNS 上游查询/客户端不启用 TSIG（RFC 8945 提及但无部署需求）；miekg/dns 类型支持
+- `[REF]` 参考：ZJDNS 上游查询/客户端不启用 TSIG（RFC 8945 提及但无部署需求）；miekg/dns 类型支持
 
 ---
 
-## RFC 2915 / 3401 / 3402 / 3403 — NAPTR 与 DDDS  `[RFC 2915: Proposed Standard (Obsoleted by RFC 3401–3403) | RFC 3401: Informational | RFC 3402: Proposed Standard | RFC 3403: Proposed Standard]`  ⚪ ✅ ✅ ✅
+## RFC 2915 / 3401 / 3402 / 3403 — NAPTR 与 DDDS  `[RFC 2915: Proposed Standard (Obsoleted by RFC 3401–3403) | RFC 3401: Informational | RFC 3402: Proposed Standard | RFC 3403: Proposed Standard]`  `[REF]` `[OK]` `[OK]` `[OK]`
 
 **NAPTR RR（35）+ DDDS 框架三部曲：字符串重写规则驱动的服务解析（ENUM、SIP 等）。**
 
@@ -284,32 +272,30 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 ### 我们的实现
 
-- miekg/dns 类型支持；zone 规则可配置 ✓
+- miekg/dns 类型支持；zone 规则可配置——已验证
 
 ---
 
-## RFC 2929 / 6895 — DNS IANA Considerations  `[RFC 2929: Best Current Practice (BCP 42) | RFC 6895: Best Current Practice (BCP 182)]`  ⚪ ⚪
+## RFC 2929 / 6895 — DNS IANA Considerations  `[RFC 2929: Best Current Practice (BCP 42) | RFC 6895: Best Current Practice (BCP 182)]`  `[REF]` `[REF]`
 
 **DNS 参数注册表管理：类型/类/操作码/RCODE 的分配政策与保留。**
 
 ### 我们的实现
 
-- ⚪ 参考：类型/选项号与 miekg/dns 一致
+- `[REF]` 参考：类型/选项号与 miekg/dns 一致
 
 ---
 
-## RFC 3123 — APL Record  `[RFC 3123: Experimental]`  ✅
-
+## RFC 3123 — APL Record  `[RFC 3123: Experimental]`  `[OK]`
 **APL RR（42）：地址前缀列表（IPv4/IPv6 CIDR + 否定标记）。**
 
 ### 我们的实现
 
-- miekg/dns 类型支持 ✓
+- miekg/dns 类型支持——已验证
 
 ---
 
-## RFC 3225 — DO bit (DNSSEC OK)  `[RFC 3225: Proposed Standard]`  ✅
-
+## RFC 3225 — DO bit (DNSSEC OK)  `[RFC 3225: Proposed Standard]`  `[OK]`
 **EDNS0 扩展位（DO）：客户端声明理解 DNSSEC 记录；无 DO 的响应不应包含 DNSSEC 记录。**
 
 ### 关键要求
@@ -319,22 +305,20 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 ### 我们的实现
 
-- `msg.Security`（DO 位）解析/设置 ✓；缓存按 dnssec_ok 键隔离 DO=0/1 内容；DO=0 命中过滤 DNSSEC 证明 ✓
+- `msg.Security`（DO 位）解析/设置 ——已验证；缓存按 dnssec_ok 键隔离 DO=0/1 内容；DO=0 命中过滤 DNSSEC 证明——已验证
 
 ---
 
-## RFC 3596 — AAAA Record  `[RFC 3596: Proposed Standard]`  ✅
-
+## RFC 3596 — AAAA Record  `[RFC 3596: Proposed Standard]`  `[OK]`
 **AAAA RR（28）：IPv6 地址。更新 RFC 1886。**
 
 ### 我们的实现
 
-- 全链路支持（含 DNS64 合成）✓
+- 全链路支持（含 DNS64 合成）——已验证
 
 ---
 
-## RFC 3597 — Handling of Unknown DNS RR Types  `[RFC 3597: Proposed Standard]`  ✅
-
+## RFC 3597 — Handling of Unknown DNS RR Types  `[RFC 3597: Proposed Standard]`  `[OK]`
 **未知 RR 类型的通用表示（TYPE=\<any\>、`\#` 格式的 RDATA 十六进制编码），允许 DNS 软件在不更新代码的情况下处理新 RR 类型。**
 
 ### 关键点
@@ -344,27 +328,26 @@ Section 标题栏位格式：`[RFC NNNN: 状态]` `合规标记`
 
 ### 我们的实现
 
-- miekg/dns 完整支持 RFC 3597 未知类型表示；ZJDNS 透传所有未知类型 ✓
+- miekg/dns 完整支持 RFC 3597 未知类型表示；ZJDNS 透传所有未知类型——已验证
 
 ---
 
-## RFC 4025 — IPSECKEY Record  `[RFC 4025: Proposed Standard]`  ✅
-
+## RFC 4025 — IPSECKEY Record  `[RFC 4025: Proposed Standard]`  `[OK]`
 **IPSECKEY RR（45）：存储 IPsec 网关信息与密钥材料。**
 
 ### 我们的实现
 
-- miekg/dns 类型支持 ✓
+- miekg/dns 类型支持——已验证
 
 ---
 
-## RFC 4033/4034/4035 — DNSSEC  `[RFC 4033: Proposed Standard | RFC 4034: Proposed Standard | RFC 4035: Proposed Standard]`  ✅ ✅ ✅
+## RFC 4033/4034/4035 — DNSSEC  `[RFC 4033: Proposed Standard | RFC 4034: Proposed Standard | RFC 4035: Proposed Standard]`  `[OK]` `[OK]` `[OK]`
 
 **DNS 安全扩展，通过数字签名保证 DNS 数据的完整性和真实性。**
 
 ### 信任链
 
-```
+```text
 DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名验证)
 ```
 
@@ -388,18 +371,16 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ---
 
-## RFC 4255 — SSHFP Record  `[RFC 4255: Proposed Standard]`  ✅
-
+## RFC 4255 — SSHFP Record  `[RFC 4255: Proposed Standard]`  `[OK]`
 **SSHFP RR（44）：SSH 主机密钥指纹，SSH 证书验证用。**
 
 ### 我们的实现
 
-- miekg/dns 类型支持；zone 规则可配置 ✓
+- miekg/dns 类型支持；zone 规则可配置——已验证
 
 ---
 
-## RFC 4343 — DNS Case Insensitivity Clarification  `[RFC 4343: Proposed Standard]`  ✅
-
+## RFC 4343 — DNS Case Insensitivity Clarification  `[RFC 4343: Proposed Standard]`  `[OK]`
 **澄清 DNS 名称大小写不敏感的确切语义：比较时 ASCII 字母的高零位（0x20 位）必须被忽略，但其他位精确匹配。**
 
 ### 关键要求
@@ -410,32 +391,29 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ### 我们的实现
 
-- Go `strings.EqualFold` + miekg/dns `dns.Equal()` 严格执行 DNS 大小写规则 ✓
+- Go `strings.EqualFold` + miekg/dns `dns.Equal()` 严格执行 DNS 大小写规则——已验证
 
 ---
 
-## RFC 4408 — Sender Policy Framework (SPF)  `[RFC 4408: Experimental]`  ✅
-
+## RFC 4408 — Sender Policy Framework (SPF)  `[RFC 4408: Experimental]`  `[OK]`
 **SPF RR（99）：邮件发件人授权验证（后被 RFC 7208 TXT 取代，类型不再推荐使用）。**
 
 ### 我们的实现
 
-- miekg/dns 类型支持 ✓
+- miekg/dns 类型支持——已验证
 
 ---
 
-## RFC 4509 — SHA-256 in DS RRs  `[RFC 4509: Proposed Standard]`  ✅
-
+## RFC 4509 — SHA-256 in DS RRs  `[RFC 4509: Proposed Standard]`  `[OK]`
 \*\*DNSSEC DS 摘要 MUST 支持 SHA-256（更新 RFC 4034）。\*\*
 
 ### 我们的实现
 
-- `dnssec/algo.go` 验证器支持 DS 摘要类型 2（SHA-256）✓
+- `dnssec/algo.go` 验证器支持 DS 摘要类型 2（SHA-256）——已验证
 
 ---
 
-## RFC 4592 — The Role of Wildcards in the DNS  `[RFC 4592: Proposed Standard]`  ✅
-
+## RFC 4592 — The Role of Wildcards in the DNS  `[RFC 4592: Proposed Standard]`  `[OK]`
 **泛域名（`*.example.com`）语义的权威澄清：匹配规则、与显式数据的优先级、委托取消。**
 
 ### 关键点
@@ -450,29 +428,26 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ---
 
-## RFC 4701 — DHCID Record  `[RFC 4701: Proposed Standard]`  ✅
-
+## RFC 4701 — DHCID Record  `[RFC 4701: Proposed Standard]`  `[OK]`
 **DHCID RR（49）：DHCP 客户端身份标识，用于 FQDN 更新冲突检测。**
 
 ### 我们的实现
 
-- miekg/dns 类型支持 ✓
+- miekg/dns 类型支持——已验证
 
 ---
 
-## RFC 4892 — Requirements for a Mechanism Identifying a Name Server Instance  `[RFC 4892: Informational]`  ✅
-
+## RFC 4892 — Requirements for a Mechanism Identifying a Name Server Instance  `[RFC 4892: Informational]`  `[OK]`
 **NSID 的需求文档（`id.server`/`hostname.bind` CHAOS 查询作为临时方案），RFC 5001 的动机。**
 
 ### 我们的实现
 
-- CHAOS 类查询已放行（Validation 中间件允许 ClassCHAOS），内省支持在 handler 层：`id.server`/`hostname.bind` 返回本机主机名，`version.bind`/`version.server` 返回版本（均 CH TXT）✓
+- CHAOS 类查询已放行（Validation 中间件允许 ClassCHAOS），内省支持在 handler 层：`id.server`/`hostname.bind` 返回本机主机名，`version.bind`/`version.server` 返回版本（均 CH TXT）——已验证
 - CHAOS 只由 zone 规则应答：未命中任何规则的 CH 类查询走到 Resolution 终端即被 REFUSED + EDE 18（RFC 8914 §4.19），不会转发给上游
 
 ---
 
-## RFC 5001 — DNS Name Server Identifier (NSID)  `[RFC 5001: Proposed Standard]`  ✅
-
+## RFC 5001 — DNS Name Server Identifier (NSID)  `[RFC 5001: Proposed Standard]`  `[OK]`
 **EDNS0 选项（OPTION-CODE 3）：响应中携带服务器实例标识，用于 anycast/负载均衡环境识别应答者。**
 
 - 载荷为服务器自选的字节串（通常含主机名）
@@ -480,13 +455,12 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ### 我们的实现
 
-- ✓ EDNS 请求携带 NSID 选项 → 响应回填本机标识（OS 主机名，sync.Once 缓存，≤128 字节，`edns/nsid.go`）；仅请求带 NSID 时回显（§2.2 门）；请求载荷按 §2.2 MUST-ignore 处理
+- done: EDNS 请求携带 NSID 选项 → 响应回填本机标识（OS 主机名，sync.Once 缓存，≤128 字节，`edns/nsid.go`）；仅请求带 NSID 时回显（§2.2 门）；请求载荷按 §2.2 MUST-ignore 处理
 - 备选保留：`id.server` CHAOS 查询（等价内省信息）
 
 ---
 
-## RFC 5011 — Trust Anchor 自动化  `[RFC 5011: Proposed Standard]`  ✅
-
+## RFC 5011 — Trust Anchor 自动化  `[RFC 5011: Proposed Standard]`  `[OK]`
 **DNSSEC 信任锚的自动化管理（Add Hold-Down、定时重查、REVOKE 状态机）。**
 
 ### 我们的实现
@@ -501,18 +475,16 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ---
 
-## RFC 9077 — NSEC/NSEC3 TTLs and Aggressive Use  `[RFC 9077: Proposed Standard]`  ✅
-
+## RFC 9077 — NSEC/NSEC3 TTLs and Aggressive Use  `[RFC 9077: Proposed Standard]`  `[OK]`
 **Updates 4034/4035/5155/8198——NSEC/NSEC3 的 TTL 语义与验证器的激进否定缓存使用（与信任锚无关；旧条目误归入 5011，已拆分）。**
 
-- 验证器侧：NSEC/NSEC3 有效 TTL = min(SOA TTL, MINIMUM)（§3.2），负 TTL ≤ 10800 封顶（§3.4 RECOMMENDED）——`cache/nsec.go` 与负缓存条目实现 ✓
-- 激进使用：经 RFC 8198 缓存合成 NXDOMAIN/NODATA ✓（§3.3，见 RFC 8198 条目）
+- 验证器侧：NSEC/NSEC3 有效 TTL = min(SOA TTL, MINIMUM)（§3.2），负 TTL ≤ 10800 封顶（§3.4 RECOMMENDED）——`cache/nsec.go` 与负缓存条目实现——已验证
+- 激进使用：经 RFC 8198 缓存合成 NXDOMAIN/NODATA ——已验证（§3.3，见 RFC 8198 条目）
 - 权威侧 MUST（签名区 TTL 处理）与 ZJDNS 无关（非权威）
 
 ---
 
-## RFC 5077 — TLS Session Resumption (Session Tickets)  `[RFC 5077: Proposed Standard, 已被 RFC 9846 废弃]`  ✅
-
+## RFC 5077 — TLS Session Resumption (Session Tickets)  `[RFC 5077: Proposed Standard, 已被 RFC 9846 废弃]`  `[OK]`
 **通过 Session Ticket 恢复 TLS 会话，避免完整握手（减少 1 RTT）。**
 
 ### 关键常量
@@ -529,8 +501,7 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ---
 
-## RFC 5155 — NSEC3（哈希认证的否定存在证明）  `[RFC 5155: Proposed Standard]`  ✅
-
+## RFC 5155 — NSEC3（哈希认证的否定存在证明）  `[RFC 5155: Proposed Standard]`  `[OK]`
 **NSEC3 替代 NSEC 提供否定存在证明，同时防止区域枚举（zone walking）。**
 
 ### 关键常量
@@ -552,7 +523,7 @@ DNSKEY (自签名) → DS (父域授权) → DNSKEY (子域) → RRSIG (签名�
 
 ### 哈希计算（§5）
 
-```
+```text
 IH(salt, x, 0) = H(x || salt)
 IH(salt, x, k) = H(IH(salt, x, k-1) || salt), k > 0
 Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
@@ -579,18 +550,16 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ---
 
-## RFC 5205 — HIP Record  `[RFC 5205: Experimental]`  ✅
-
+## RFC 5205 — HIP Record  `[RFC 5205: Experimental]`  `[OK]`
 **HIP RR（55）：Host Identity Protocol 的 DNS 扩展（HIT、RVS 服务器）。**
 
 ### 我们的实现
 
-- miekg/dns 类型支持 ✓
+- miekg/dns 类型支持——已验证
 
 ---
 
-## RFC 5652 — Cryptographic Message Syntax (CMS)  `[RFC 5652: Proposed Standard (Obsoletes RFC 3852)]`  ⚠️
-
+## RFC 5652 — Cryptographic Message Syntax (CMS)  `[RFC 5652: Proposed Standard (Obsoletes RFC 3852)]`  `[PARTIAL]`
 **通用密码消息语法（RFC 2315 → RFC 2630 → RFC 3369 → RFC 3852 → 本文档）。本项目只实现 detached signed-data 的验签，供 RFC 7958 §4 使用（IANA 的 root-anchors.p7s）。**
 
 ### 关键要求
@@ -609,33 +578,30 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 - 属性：§11.1–§11.3 逐条执行；签名覆盖属性集合的 DER 编码且先验签后信属性——传输字节必须等于规范编码，乱序或非 DER 直接拒绝；证书链按已认证的 signing-time 对应的时刻验证（签名比证书活得久），无该属性时按当前时钟；`ExtKeyUsageAny`
 - 算法（`algorithms.go`）：RSA PKCS #1 v1.5（`rsaEncryption` 与 RFC 5754 的 `shaNNNWithRSAEncryption`）、RSASSA-PSS（RFC 4056：hashAlgorithm 即 digestAlgorithm、MGF1 同摘要、trailerField 1；saltLength 按声明精确校验，0 即空盐；id-RSASSA-PSS 主题公钥做 §3 四项核对——同摘要、同 MGF1、签名盐长不短于密钥的、同 trailerField）、ECDSA（RFC 5753）、Ed25519 / Ed448（RFC 8419，纯模式无 context）、ML-DSA-44/65/87（RFC 9882 表 1 的摘要强度）、SLH-DSA 十二个参数集（RFC 9814 各配其摘要）——纯模式算法无属性时直接签内容本身，ML-DSA / SLH-DSA 此时按各自 RFC 忽略 digestAlgorithm；SHA-1、DSA、SHA-3 摘要按名拒绝
 - 只收 DER：不定长/非最短编码由解码器直接拒绝；解析按固定 Go 类型递归，嵌套深度由类型决定（`TestVerifyDetachedDeepNesting`）
-- 未实现（故标 ⚠️）：签名生成、enveloped / signed-and-enveloped / digested / encrypted 内容类型、带内 eContent（非 detached）、unsignedAttrs 语义（counterSignature 等）、CRL 吊销检查、属性证书作为链的一环
+- 未实现（故标 `[PARTIAL]`）：签名生成、enveloped / signed-and-enveloped / digested / encrypted 内容类型、带内 eContent（非 detached）、unsignedAttrs 语义（counterSignature 等）、CRL 吊销检查、属性证书作为链的一环
 - 国密侧：同一结构叠加 SM2 profile（GB/T 35275-2026 §8），SM2-1 与 SM3 作为普通算法标识符加入算法表——详见下文「GB/T 35275-2026 — SM2 加密签名消息格式」
 
 ---
 
-## RFC 5702 — SHA-2 in DNSSEC  `[RFC 5702: Proposed Standard]`  ✅
-
+## RFC 5702 — SHA-2 in DNSSEC  `[RFC 5702: Proposed Standard]`  `[OK]`
 **SHA-256/SHA-512 的 DNSSEC 支持：算法 8（RSASHA256）/10（RSASHA512）、DS 摘要 2（SHA-256）/4（SHA-384）。**
 
 ### 我们的实现
 
-- `dnssec/algo.go` 验证器支持 RSASHA256(8)/RSASHA512(10) + SHA-256 DS ✓
+- `dnssec/algo.go` 验证器支持 RSASHA256(8)/RSASHA512(10) + SHA-256 DS——已验证
 
 ---
 
-## RFC 5936 — Zone Transfer Protocol (AXFR)  `[RFC 5936: Proposed Standard]`  ⚪
-
+## RFC 5936 — Zone Transfer Protocol (AXFR)  `[RFC 5936: Proposed Standard]`  `[REF]`
 **完整区域传输协议：序列化传输整个 zone（SOA 起始与结束）。**
 
 ### 我们的实现
 
-- ⚪ 参考：AXFR 查询被拒绝（REFUSED）；加密传输变体见 RFC 9103 条目
+- `[REF]` 参考：AXFR 查询被拒绝（REFUSED）；加密传输变体见 RFC 9103 条目
 
 ---
 
-## RFC 5966 — DNS Transport over TCP  `[RFC 5966: Historic (Obsoleted by RFC 7766)]`  ⚪
-
+## RFC 5966 — DNS Transport over TCP  `[RFC 5966: Historic (Obsoleted by RFC 7766)]`  `[REF]`
 **TCP 传输要求（RFC 7766 的前身与基础）：所有实现 MUST 同时支持 UDP 与 TCP。**
 
 - TCP 帧 = 2 字节长度前缀 + 消息
@@ -644,11 +610,11 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ### 我们的实现
 
-- 已实现（与 RFC 7766 条目合并）：TCP 管线化连接池、TC → TCP 自动重试 ✓
+- 已实现（与 RFC 7766 条目合并）：TCP 管线化连接池、TC → TCP 自动重试——已验证
 
 ---
 
-## RFC 6052/6147 — DNS64  `[RFC 6052: Proposed Standard | RFC 6147: Proposed Standard]`  ✅ ✅
+## RFC 6052/6147 — DNS64  `[RFC 6052: Proposed Standard | RFC 6147: Proposed Standard]`  `[OK]` `[OK]`
 
 **IPv6-only 客户端访问 IPv4-only 服务器的 NAT64 过渡技术。**
 
@@ -658,7 +624,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ### 协议流程
 
-```
+```text
 客户端查询 AAAA → 无 AAAA 记录
   → 查询 A 记录（IPv4 地址）
   → 合成 AAAA = Prefix + IPv4
@@ -668,13 +634,12 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 ### 我们的实现
 
 - §5.1.4：默认排除表将 IPv4-mapped AAAA（::ffff:0:0/96）视为"无 AAAA"，仅含映射地址的答案继续走合成（`hasUsableAAAA`，2026-09；可配置排除表未做——无配置面需求）
-- `config.DefaultDNS64Prefix = "64:ff9b::/96"` ✓；§3.1：WKP 下非全球 IPv4（RFC1918/CGNAT/保留段）不合成，自定义前缀不受限（2026-09 修复）
+- `config.DefaultDNS64Prefix = "64:ff9b::/96"` ——已验证；§3.1：WKP 下非全球 IPv4（RFC1918/CGNAT/保留段）不合成，自定义前缀不受限（2026-09 修复）
 - `middleware/dns64.go`：AAAA 合成逻辑
 
 ---
 
-## RFC 6125 — TLS 证书名验证  `[RFC 6125: Proposed Standard]`  ✅
-
+## RFC 6125 — TLS 证书名验证  `[RFC 6125: Proposed Standard]`  `[OK]`
 **TLS 客户端如何验证服务端证书中的标识名（SAN/CN）。**
 
 ### 关键要求
@@ -686,12 +651,11 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 ### 我们的实现
 
 - Go `crypto/tls` 库默认执行 RFC 6125 验证
-- `ServerName` 字段设置 TLS SNI + 证书验证 ✓
+- `ServerName` 字段设置 TLS SNI + 证书验证——已验证
 
 ---
 
-## RFC 6303 — Locally Served DNS Zones  `[RFC 6303: Best Current Practice]`  ✅
-
+## RFC 6303 — Locally Served DNS Zones  `[RFC 6303: Best Current Practice]`  `[OK]`
 **特殊用途地址空间的反向映射区域应本地空应答（NXDOMAIN），避免向上游转发永不存在的名字。**
 
 ### 我们的实现
@@ -702,7 +666,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ---
 
-## RFC 6604/6840/7344 — DNSSEC 补充  `[RFC 6604: Proposed Standard | RFC 6840: Proposed Standard | RFC 7344: Informational]`  ✅ ✅ ⚪
+## RFC 6604/6840/7344 — DNSSEC 补充  `[RFC 6604: Proposed Standard | RFC 6840: Proposed Standard | RFC 7344: Informational]`  `[OK]` `[OK]` `[REF]`
 
 **对 DNSSEC 的澄清和自动化更新。**
 
@@ -714,18 +678,16 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ---
 
-## RFC 6605 — ECDSA P-256 for DNSSEC  `[RFC 6605: Proposed Standard]`  ✅
-
+## RFC 6605 — ECDSA P-256 for DNSSEC  `[RFC 6605: Proposed Standard]`  `[OK]`
 **算法 13（ECDSAP256SHA256）：DNSSEC 椭圆曲线签名（含 GOST 与 P-384 的讨论）。**
 
 ### 我们的实现
 
-- 验证器支持 ECDSAP256SHA256(13) ✓（cloudflare 等主流 zone 默认算法）
+- 验证器支持 ECDSAP256SHA256(13) ——已验证（cloudflare 等主流 zone 默认算法）
 
 ---
 
-## RFC 6672 — DNAME  `[RFC 6672: Proposed Standard]`  ✅
-
+## RFC 6672 — DNAME  `[RFC 6672: Proposed Standard]`  `[OK]`
 **将整个子树重定向到另一个域名的 DNS RR 类型（类似 CNAME 但对整个 zone）。**
 
 ### 协议行为
@@ -737,32 +699,29 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ### 我们的实现
 
-- `ns_concurrent.go`（CNAME/DNAME-in-NXDOMAIN 处理，191-216）：在 NXDOMAIN 响应中处理 `*dns.CNAME` 和 `*dns.DNAME` 记录 ✓
+- `ns_concurrent.go`（CNAME/DNAME-in-NXDOMAIN 处理，191-216）：在 NXDOMAIN 响应中处理 `*dns.CNAME` 和 `*dns.DNAME` 记录——已验证
 
 ---
 
-## RFC 6725 — DNSKEY Algorithm IANA Registry Updates  `[RFC 6725: Proposed Standard; 后续由 RFC 8624 接替，RFC 8624 已被 RFC 9904 废止（9905/9906 同月更新其注册表条目）]`  ⚪
-
+## RFC 6725 — DNSKEY Algorithm IANA Registry Updates  `[RFC 6725: Proposed Standard; 后续由 RFC 8624 接替，RFC 8624 已被 RFC 9904 废止（9905/9906 同月更新其注册表条目）]`  `[REF]`
 **DNSKEY 算法注册表状态整理（划分 MUST/MAY 支持等）。**
 
 ### 我们的实现
 
-- ⚪ 参考：算法支持状态与验证器一致。接替链：RFC 8624（MUST-verify: RSASHA256/ECDSAP256）→ **RFC 9904**（2025-11 废止 8624：推荐级别权威源移入 IANA 注册表，新增 Use/Implement-for-Signing/Validation 四列，初值转录自 8624——Implement-Validation MUST：5/7/8/10/13；Use-Validation 列禁用 MUST（§2.2）故为 RECOMMENDED：5/7/10/14/15/16）→ **RFC 9905**（同月，updates 4034/5155：弃用 SHA-1 签名——DS 记录 alg 5/7 MUST 按 insecure 处理、无其他可用 DS 则子域 insecure；RRSIG 验证 MUST 继续支持；DS digest SHA-1 条目 Use-Delegation MUST NOT、Implement-Validation MUST）→ **RFC 9906**（同月：ECC-GOST 算法 12 与 GOST-94 digest 3 四列全 MUST NOT，RFC 5933 转 Historic）。我们的支持集覆盖全部 Implement-Validation MUST/RECOMMENDED（算法 5/7/8/10/13/14/15/16 + digest 1/2/4），MUST NOT 全部不支持（算法 1/3/6/12、digest 0/3）；`isSupportedDS` 按 9905 §2 拒绝 DS alg 5/7 作信任链而 RRSIG 验证保留；谓词派生的 DAU/DHU 清单自动对齐
+- `[REF]` 参考：算法支持状态与验证器一致。接替链：RFC 8624（MUST-verify: RSASHA256/ECDSAP256）→ **RFC 9904**（2025-11 废止 8624：推荐级别权威源移入 IANA 注册表，新增 Use/Implement-for-Signing/Validation 四列，初值转录自 8624——Implement-Validation MUST：5/7/8/10/13；Use-Validation 列禁用 MUST（§2.2）故为 RECOMMENDED：5/7/10/14/15/16）→ **RFC 9905**（同月，updates 4034/5155：弃用 SHA-1 签名——DS 记录 alg 5/7 MUST 按 insecure 处理、无其他可用 DS 则子域 insecure；RRSIG 验证 MUST 继续支持；DS digest SHA-1 条目 Use-Delegation MUST NOT、Implement-Validation MUST）→ **RFC 9906**（同月：ECC-GOST 算法 12 与 GOST-94 digest 3 四列全 MUST NOT，RFC 5933 转 Historic）。我们的支持集覆盖全部 Implement-Validation MUST/RECOMMENDED（算法 5/7/8/10/13/14/15/16 + digest 1/2/4），MUST NOT 全部不支持（算法 1/3/6/12、digest 0/3）；`isSupportedDS` 按 9905 §2 拒绝 DS alg 5/7 作信任链而 RRSIG 验证保留；谓词派生的 DAU/DHU 清单自动对齐
 
 ---
 
-## RFC 6742 — ILNP Records  `[RFC 6742: Experimental]`  ✅
-
+## RFC 6742 — ILNP Records  `[RFC 6742: Experimental]`  `[OK]`
 **ILNP RR 家族（NID=104、L32=105、L64=106、LP=107）：Identifier-Locator Network Protocol 的 DNS 编码。**
 
 ### 我们的实现
 
-- miekg/dns 类型支持 ✓
+- miekg/dns 类型支持——已验证
 
 ---
 
-## RFC 6761 — 特殊域名  `[RFC 6761: Proposed Standard]`  ✅
-
+## RFC 6761 — 特殊域名  `[RFC 6761: Proposed Standard]`  `[OK]`
 **DNS 中具有特殊含义、不应全局解析的域名。**
 
 ### 关键域名
@@ -786,8 +745,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ---
 
-## RFC 6840 — DNSSEC 澄清与更新  `[RFC 6840: Proposed Standard]`  ✅
-
+## RFC 6840 — DNSSEC 澄清与更新  `[RFC 6840: Proposed Standard]`  `[OK]`
 **对 RFC 4033–4035 和 5155 的关键澄清，提升 MUST/SHOULD 级别。**
 
 ### 算法要求（§2）
@@ -830,7 +788,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ---
 
-## RFC 6844 / 8659 — Certification Authority Authorization (CAA)  `[RFC 6844: Proposed Standard | RFC 8659: Proposed Standard]`  ✅ ✅
+## RFC 6844 / 8659 — Certification Authority Authorization (CAA)  `[RFC 6844: Proposed Standard | RFC 8659: Proposed Standard]`  `[OK]` `[OK]`
 
 **CAA RR（257）：域名所有者声明允许的 CA 列表，控制证书签发。**
 
@@ -841,12 +799,11 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ### 我们的实现
 
-- miekg/dns 支持 CAA 类型；zone 规则可配置 CAA 记录 ✓
+- miekg/dns 支持 CAA 类型；zone 规则可配置 CAA 记录——已验证
 
 ---
 
-## RFC 6891 — EDNS(0)  `[RFC 6891: Proposed Standard]`  ✅
-
+## RFC 6891 — EDNS(0)  `[RFC 6891: Proposed Standard]`  `[OK]`
 **DNS 的扩展机制，支持更大的 UDP 负载、额外的 OPT 选项。**
 
 ### 关键常量
@@ -869,18 +826,16 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ---
 
-## RFC 6944 — DNSSEC DNSKEY Algorithm Status  `[RFC 6944: Proposed Standard]`  ⚪
-
+## RFC 6944 — DNSSEC DNSKEY Algorithm Status  `[RFC 6944: Proposed Standard]`  `[REF]`
 **算法状态（撤销/废弃/可选）：RSAMD5、RSASHA1、DSA 等的 MUST/MAY 清单。**
 
 ### 我们的实现
 
-- ⚪ 参考：验证器按 4035/6840 要求支持主流算法
+- `[REF]` 参考：验证器按 4035/6840 要求支持主流算法
 
 ---
 
-## RFC 6975 — Algorithm Understanding in DNSSEC  `[RFC 6975: Proposed Standard]`  ✅
-
+## RFC 6975 — Algorithm Understanding in DNSSEC  `[RFC 6975: Proposed Standard]`  `[OK]`
 **EDNS0 选项 DAU（5）/DHU（6）/N3U（7）：解析器向权威宣告支持的签名/摘要/NSEC3 哈希算法。**
 
 ### 我们的实现
@@ -893,48 +848,43 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ---
 
-## RFC 7043 — EUI48/EUI64 Records  `[RFC 7043: Informational]`  ✅
-
+## RFC 7043 — EUI48/EUI64 Records  `[RFC 7043: Informational]`  `[OK]`
 **EUI48（108）/EUI64（109）RR：IEEE EUI 标识符（MAC 地址）的 DNS 发布。**
 
 ### 我们的实现
 
-- miekg/dns 类型支持 ✓
+- miekg/dns 类型支持——已验证
 
 ---
 
-## RFC 7314 — EDNS EXPIRE Option  `[RFC 7314: Experimental]`  ⚪
-
+## RFC 7314 — EDNS EXPIRE Option  `[RFC 7314: Experimental]`  `[REF]`
 **EDNS0 选项（OPTION-CODE 9）：辅助服务器通告其 SOA EXPIRE 状态，主服务器可据此调整通知策略。**
 
 ### 我们的实现
 
-- ⚪ 参考：辅助/传输场景，ZJDNS 非权威
+- `[REF]` 参考：辅助/传输场景，ZJDNS 非权威
 
 ---
 
-## RFC 7477 — Child-to-Parent Synchronization (CSYNC)  `[RFC 7477: Proposed Standard]`  ⚪
-
+## RFC 7477 — Child-to-Parent Synchronization (CSYNC)  `[RFC 7477: Proposed Standard]`  `[REF]`
 **CSYNC RR（62）：子区向父区宣告应同步的记录（NS/DS 等），父区代理据此更新。**
 
 ### 我们的实现
 
-- ⚪ 参考：父区管理场景；miekg/dns 类型支持
+- `[REF]` 参考：父区管理场景；miekg/dns 类型支持
 
 ---
 
-## RFC 7553 — URI Record  `[RFC 7553: Informational]`  ✅
-
+## RFC 7553 — URI Record  `[RFC 7553: Informational]`  `[OK]`
 **URI RR（256）：URI 元数据发布（带优先级/权重）。**
 
 ### 我们的实现
 
-- miekg/dns 类型支持 ✓
+- miekg/dns 类型支持——已验证
 
 ---
 
-## RFC 7686 — The ".onion" Special-Use Domain Name  `[RFC 7686: Proposed Standard]`  ✅
-
+## RFC 7686 — The ".onion" Special-Use Domain Name  `[RFC 7686: Proposed Standard]`  `[OK]`
 **Tor 隐藏服务域名：非 Tor 适配的缓存服务器对 `.onion.` 查询 MUST 生成 NXDOMAIN。**
 
 ### 我们的实现
@@ -944,14 +894,13 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ---
 
-## RFC 7719 / 8499 — DNS Terminology  `[RFC 7719: Informational (Obsoleted by RFC 8499) | RFC 8499: Best Current Practice (BCP 219)]`  ✅ ✅
+## RFC 7719 / 8499 — DNS Terminology  `[RFC 7719: Informational (Obsoleted by RFC 8499) | RFC 8499: Best Current Practice (BCP 219)]`  `[OK]` `[OK]`
 
-**DNS 术语标准参考（8499 更新 7719）。** ✓
+**DNS 术语标准参考（8499 更新 7719）。**——已验证
 
 ---
 
-## RFC 7766 — DNS over TCP  `[RFC 7766: Proposed Standard]`  ✅
-
+## RFC 7766 — DNS over TCP  `[RFC 7766: Proposed Standard]`  `[OK]`
 **DNS TCP 传输的实现要求，更新 RFC 1035。**
 
 ### 关键要求
@@ -964,7 +913,7 @@ Owner Name = Base32(IH(salt, canonical_name, iterations)).zone
 
 ### 协议流程
 
-```
+```text
 Client → [2字节长度][DNS消息] → Server
 Client → [2字节长度][DNS消息] → Server  (管线化，不等响应)
 Client ← [2字节长度][DNS响应] ← Server  (按序)
@@ -977,8 +926,7 @@ Client ← [2字节长度][DNS响应] ← Server  (按序)
 
 ---
 
-## RFC 7828 — EDNS TCP Keepalive  `[RFC 7828: Proposed Standard]`  ✅
-
+## RFC 7828 — EDNS TCP Keepalive  `[RFC 7828: Proposed Standard]`  `[OK]`
 **EDNS0 选项，协商 TCP/DoT 连接的保活超时。**
 
 ### 关键常量
@@ -996,8 +944,7 @@ Client ← [2字节长度][DNS响应] ← Server  (按序)
 
 ---
 
-## RFC 7858 — DNS over TLS (DoT)  `[RFC 7858: Proposed Standard]`  ✅
-
+## RFC 7858 — DNS over TLS (DoT)  `[RFC 7858: Proposed Standard]`  `[OK]`
 **通过 TLS 加密传输 DNS 查询，防止窃听和篡改。**
 
 ### 关键常量
@@ -1008,7 +955,7 @@ Client ← [2字节长度][DNS响应] ← Server  (按序)
 
 ### 协议流程
 
-```
+```text
 Client → TLS 握手 (ALPN="dot") → Server
 Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 连接关闭 → TLS close_notify
@@ -1022,8 +969,7 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 
 ---
 
-## RFC 7871 — EDNS Client Subnet (ECS)  `[RFC 7871: Informational]`  ✅
-
+## RFC 7871 — EDNS Client Subnet (ECS)  `[RFC 7871: Informational]`  `[OK]`
 **允许递归解析器向权威服务器传递客户端子网信息（用于 CDN 定位）。**
 
 ### 关键常量
@@ -1032,7 +978,7 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 | ------------- | --------------- | -------- |
 | IPv4 源前缀长度 | **/24**（§11） | 默认 `/24`，`features.ecs.ipv4_prefix` 可配 |
 | IPv6 源前缀长度 | **/56**（§11） | 默认 `/56`，`features.ecs.ipv6_prefix` 可配 |
-| 查询中的 SCOPE | **0**（§7.1.1 MUST） | `0` ✓ |
+| 查询中的 SCOPE | **0**（§7.1.1 MUST） | `0` ——已验证 |
 
 ### 关键要求
 
@@ -1055,7 +1001,7 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 
 ---
 
-## RFC 7873/9018 — DNS Cookies  `[RFC 7873: Proposed Standard | RFC 9018: Proposed Standard]`  ✅ ✅
+## RFC 7873/9018 — DNS Cookies  `[RFC 7873: Proposed Standard | RFC 9018: Proposed Standard]`  `[OK]` `[OK]`
 
 **轻量级无状态 DNS 事务认证机制，防止放大攻击和缓存投毒。**
 
@@ -1072,7 +1018,7 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 
 ### 协议流程（RFC 9018 §4.3）
 
-```
+```text
 客户端首次查询 → Client Cookie (8B 随机)
 服务端 → BADCOOKIE + 有效 Server Cookie
 客户端后续查询 → Client Cookie + Server Cookie
@@ -1088,24 +1034,23 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 ### 我们的实现
 
 - §5.2.3：流式传输（TCP/DoT/TLCP-DoT）上无效/过期 server cookie 直接正常处理，不回 BADCOOKIE（避免同流重试循环，`TestEDNSMiddleware_BadCookieStreamExempt`，2026-09）
-- `edns/cookie.go`: `compare1982()`, `subtract1982()` 实现序列号运算 ✓
-- `DefaultCookieSecretRotationInterval = 24h`（RFC 7873 §7.1 默认 1 天）✓
-- Cookie 生命周期常量：1h/30min/5min（硬编码，匹配 RFC 9018 §4.3）✓
-- `buildBadCookieResponse()`：使用 `RcodeBadCookie(23)` ✓
-- ✓ `rfc9018MAC()`：IPv4 使用 4 字节，IPv6 使用 16 字节（RFC 9018 §4.4 防替换攻击）
-- ✓ Reserved bytes：接收值包含在 hash 计算中（生成时为零，验证时用接收值）
+- `edns/cookie.go`: `compare1982()`, `subtract1982()` 实现序列号运算——已验证
+- `DefaultCookieSecretRotationInterval = 24h`（RFC 7873 §7.1 默认 1 天）——已验证
+- Cookie 生命周期常量：1h/30min/5min（硬编码，匹配 RFC 9018 §4.3）——已验证
+- `buildBadCookieResponse()`：使用 `RcodeBadCookie(23)`——已验证
+- done: `rfc9018MAC()`：IPv4 使用 4 字节，IPv6 使用 16 字节（RFC 9018 §4.4 防替换攻击）
+- done: Reserved bytes：接收值包含在 hash 计算中（生成时为零，验证时用接收值）
 - RDATA 合法长度（§5.2.2）："valid cookie lengths are 8 and 16 to 40 inclusive"——仅客户端 cookie 时恰 8 字节；带服务端 cookie 时总长 16–40（服务端 cookie 8–32 字节）。RDATA 9–15 与 >40 回 FORMERR（`middleware/edns.go`，`edns.MaxCookieLen = 40`）；合法范围内服务端 cookie ≠ 16 字节按无效 cookie 回 BADCOOKIE（§5.2.4）。RFC 9018 只规定自身构造的 server cookie 尺寸（§4.4），不修订选项长度上限
 - `server.certificate.cookie_secret` 种子化 anycast 共享签名密钥（RFC 9018 §4.4）；未配置则启动时随机生成
 
 ---
 
-## RFC 7958 — DNSSEC Trust Anchor Publication  `[RFC 7958: Informational]`  ✅
-
+## RFC 7958 — DNSSEC Trust Anchor Publication  `[RFC 7958: Informational]`  `[OK]`
 **根信任锚（root-anchors.xml）的发布格式与获取方式（ICANN 发布、RFC 8145 信任锚传送）。**
 
 ### 我们的实现
 
-- 根信任锚静态加载（`named.root`/`root-anchors.xml`）✓；RFC 5011 自动化见 5011 条目（`dnssec/anchor_tracker.go`，2026-12 实现）
+- 根信任锚静态加载（`named.root`/`root-anchors.xml`）——已验证；RFC 5011 自动化见 5011 条目（`dnssec/anchor_tracker.go`，2026-12 实现）
 - §2.1 锚条目校验（`dnssec/trust_anchor.go`）：每条锚必须同时带非零 KeyTag 与摘要——缺任一项即跳过并 Warn；XML KeyTag 须与重建的 DNSKEY 算得的 key tag 一致，摘要须与重建公钥的摘要一致，不支持的摘要类型跳过
 - §4 detached CMS 验签（`dnssec/cms_verify.go` + `internal/cms`，2026-12）：加载 root-anchors.xml 前必须先验随附的 root-anchors.p7s——自研的只验不签 CMS 验证器 `internal/cms.VerifyDetached`（RFC 5652，见该条目）以 XML 作为 detached 内容，对内嵌 ICANN Root CA（`icannRootCAPEM`，SHA-256 指纹 aee89906…d603d）做签名与链验证；验签失败/p7s 不可得均 fail-closed 回退内嵌 KSK（不会服务未验证的锚）；真实 IANA 文件以 testdata 固定回归（`TestVerifyRootAnchorCMS*`，signer 证书 2029-03-13 到期需换 fixture；`TestVerifyRootAnchorCMSAgreesWithGMSM` 逐字节翻转与 gmsm 交叉比对，`gmsm/pkcs7` 仅留在测试里）。p7s 在验签前仍是未认证输入——验证器只收 DER、按固定 Go 类型解析（递归深度由类型决定而非输入的嵌套深度，不定长编码由解码器直接拒绝），因此不再需要 BER 深度预扫描
 
@@ -1113,8 +1058,7 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 
 ---
 
-## RFC 8020 — NXDOMAIN Cut  `[RFC 8020: Proposed Standard]`  ✅
-
+## RFC 8020 — NXDOMAIN Cut  `[RFC 8020: Proposed Standard]`  `[OK]`
 **缓存的 NXDOMAIN 否定整个子树:后续查询命中已否认名字的后代时直接回 NXDOMAIN,不再发上游查询。**
 
 ### 关键要求
@@ -1138,7 +1082,7 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 
 ---
 
-## RFC 9558/7091/6986/7836 — GOST 2012 for DNSSEC  `[RFC 9558: Informational | RFC 7091: Informational | RFC 6986: Informational | RFC 7836: Informational]`  ✅ ✅ ✅ ✅
+## RFC 9558/7091/6986/7836 — GOST 2012 for DNSSEC  `[RFC 9558: Informational | RFC 7091: Informational | RFC 6986: Informational | RFC 7836: Informational]`  `[OK]` `[OK]` `[OK]` `[OK]`
 
 **ECC-GOST12（算法 23）与 GOST R 34.11-2012（Streebog）DS 摘要类型 5：GOST R 34.10-2012 签名、GOST R 34.11-2012 哈希、参数集 A。**
 
@@ -1163,8 +1107,7 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 
 ---
 
-## RFC 8078 — Managing DS Records from the Parent via CDS/CDNSKEY  `[RFC 8078: Proposed Standard]`  ⚪
-
+## RFC 8078 — Managing DS Records from the Parent via CDS/CDNSKEY  `[RFC 8078: Proposed Standard]`  `[REF]`
 **CDS/CDNSKEY 的三种用途（初始登记、KSK 轮换、删除 DS）与父区的接受策略；§6.1 把 RFC 7344 从 Informational 提升为 Standards Track。**
 
 ### 关键点
@@ -1176,14 +1119,13 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 
 ### 我们的实现
 
-- ⚪ DS 的增删与接受策略：父区职责，非递归解析器的事；验证器只看到结果（DS 出现 → 安全委派，DS 消失 → insecure 委派）
+- `[REF]` DS 的增删与接受策略：父区职责，非递归解析器的事；验证器只看到结果（DS 出现 → 安全委派，DS 消失 → insecure 委派）
 - §4 验证器条款：算法 0 既不在 `isVerifiedAlgorithm` 也不在 `isSupportedDSDigest` 之内，`isSupportedDS` 将其过滤；DS RRset 只剩算法 0 时降级为 insecure（RFC 4035 §5.2），与受支持的 DS 并存时照常走受支持的算法，已签名 RRset 里混入算法 0 的 DNSKEY 不影响验证（RFC 6840 §5.11）——回归 `TestValidateResponse_RFC8078AlgorithmZero`
 - 两种删除信号作为普通记录类型原样透传（RR 59/60；RFC 7344 §3.1：解析器不做特殊处理）——回归 `TestRFC8078DeleteSignalsRoundTrip`
 
 ---
 
-## RFC 8080 — EdDSA for DNSSEC  `[RFC 8080: Proposed Standard]`  ✅
-
+## RFC 8080 — EdDSA for DNSSEC  `[RFC 8080: Proposed Standard]`  `[OK]`
 **算法 15（ED25519）/16（ED448）：EdDSA 签名，DNSSEC 的最优现代算法。**
 
 ### 我们的实现
@@ -1194,8 +1136,7 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 
 ---
 
-## RFC 8094 — DNS over DTLS  `[RFC 8094: Experimental]`  ✅
-
+## RFC 8094 — DNS over DTLS  `[RFC 8094: Experimental]`  `[OK]`
 **通过 DTLS（UDP 上的 TLS）加密传输 DNS。**
 
 ### 关键常量
@@ -1214,7 +1155,7 @@ Client ⇄ [2字节长度][DNS消息] ⇄ Server  (TLS 加密通道内)
 
 ### 协议流程
 
-```
+```text
 Client → DTLS 握手 (UDP) → Server
 Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 空闲超时 → Server 发送 fatal alert → 关闭
@@ -1224,14 +1165,13 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 
 - 端口 **853**（RFC 8094 §7，与 DoQ 共享 UDP 853）
 - `DefaultDTLSIdleTimeout = 30s`
-- ✓ 空闲超时按 §3 发送 fatal close_notify——构建期补丁（`third_party/patches/dtls`）导出 pion 未导出的 `Conn.notify`（`Notify(ctx, alert.Fatal, alert.CloseNotify)`），会话结束时 `dtlsFatalIdleAlert` 先发 fatal alert 再销毁状态；对端异常断开时多发一个无人读取的 datagram，无协议危害
-- ✓ DTLS 失败时自动 fallback 到 DoT（RFC 8094 §5 PMTU 场景）
+- done: 空闲超时按 §3 发送 fatal close_notify——构建期补丁（`third_party/patches/dtls`）导出 pion 未导出的 `Conn.notify`（`Notify(ctx, alert.Fatal, alert.CloseNotify)`），会话结束时 `dtlsFatalIdleAlert` 先发 fatal alert 再销毁状态；对端异常断开时多发一个无人读取的 datagram，无协议危害
+- done: DTLS 失败时自动 fallback 到 DoT（RFC 8094 §5 PMTU 场景）
 - 上游 DTLS 线按 §3.3 发送裸 record（不加 2 字节长度前缀），响应接受裸 record 与 2 字节前缀帧两种形式
 
 ---
 
-## RFC 8198 — Aggressive NSEC Caching  `[RFC 8198: Proposed Standard]`  ✅
-
+## RFC 8198 — Aggressive NSEC Caching  `[RFC 8198: Proposed Standard]`  `[OK]`
 **利用缓存的 NSEC/NSEC3 范围推导否定回答（2026-09 实现缓存侧合成）。**
 
 - 范围覆盖/通配符证明已在 `dnssec/nsec.go`/`nsec3.go` 实现并用于响应验证（含 RFC 4035 §5.4 通配符不存在证明，2026-09 补齐 NSEC 侧）
@@ -1247,8 +1187,7 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 
 ---
 
-## RFC 8310 — DoT/DTLS Privacy Profiles  `[RFC 8310: Proposed Standard]`  ✅
-
+## RFC 8310 — DoT/DTLS Privacy Profiles  `[RFC 8310: Proposed Standard]`  `[OK]`
 **定义了 Strict 和 Opportunistic 两种隐私配置模式。**
 
 ### 两种 Profile
@@ -1269,15 +1208,14 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 
 ### 我们的实现
 
-- ✓ `PrivacyProfile` 配置字段：`"strict"`（默认，PKIX 验证）和 `"opportunistic"`（允许 `SkipTLSVerify`）
-- ✓ 默认为 Strict Privacy（RFC 8310 §6）：TLS + PKIX 证书验证
-- TLS 1.3 服务端 / TLS 1.2+ 客户端 ✓
-- 会话缓存已实现 ✓
+- done: `PrivacyProfile` 配置字段：`"strict"`（默认，PKIX 验证）和 `"opportunistic"`（允许 `SkipTLSVerify`）
+- done: 默认为 Strict Privacy（RFC 8310 §6）：TLS + PKIX 证书验证
+- TLS 1.3 服务端 / TLS 1.2+ 客户端——已验证
+- 会话缓存已实现——已验证
 
 ---
 
-## RFC 8375 — Special-Use Domain 'home.arpa.'  `[RFC 8375: Proposed Standard]`  ✅
-
+## RFC 8375 — Special-Use Domain 'home.arpa.'  `[RFC 8375: Proposed Standard]`  `[OK]`
 **家庭网络管理域：`home.arpa.` 及其子域 MUST NOT 被递归解析器转发。**
 
 ### 我们的实现
@@ -1289,8 +1227,7 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 
 ---
 
-## RFC 8427 — Representing DNS Messages in JSON  `[RFC 8427: Informational]`  ⚪
-
+## RFC 8427 — Representing DNS Messages in JSON  `[RFC 8427: Informational]`  `[REF]`
 **DNS 消息（或其组成部分）的通用 JSON 表示格式，用于数据交换（查询日志、被动 DNS、消息组装）。**
 
 ### 关键成员（均可选，profile 可自定义必需项）
@@ -1312,12 +1249,11 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 
 ### 我们的实现
 
-- ⚪ **参考级**：纯数据交换格式，无协议交互，ZJDNS 无明确的集成面（Google 的 `/json` DoH 格式非此标准）。miekg/dns 已提供 `dns.MarshalJSON/UnmarshalJSON` + `dnsjson` 子包，需要时可调用
+- `[REF]` **参考级**：纯数据交换格式，无协议交互，ZJDNS 无明确的集成面（Google 的 `/json` DoH 格式非此标准）。miekg/dns 已提供 `dns.MarshalJSON/UnmarshalJSON` + `dnsjson` 子包，需要时可调用
 
 ---
 
-## RFC 9846 — TLS 1.3 (revised)  `[RFC 9846: Proposed Standard]`  ✅
-
+## RFC 9846 — TLS 1.3 (revised)  `[RFC 9846: Proposed Standard]`  `[OK]`
 **TLS 1.3 的 bis 修订版（2026-07），废弃 RFC 8446、RFC 5246（TLS 1.2）、RFC 5077/6961/7627/8422，updates RFC 5705/6066。版本号保持 0x0304、向后兼容——现有实现无需改动即可互操作。**
 
 ### 关键要点
@@ -1331,13 +1267,12 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 ### 我们的实现
 
 - 版本号与握手形状不变（0x0304）——eTLS/stdlib QUIC 栈的 TLS 1.3 实现天然兼容，无代码改动
-- 入站 mTLS 的 CertificateRequest/Certificate 语义由 RFC 8446 条目继承（§4.3.2/§4.4.2 在 bis 中仅修 extensions 下界），`certificate.tls.client_ca_file` → RequireAndVerifyClientCert 继续有效 ✓
-- 0-RTT 与客户端认证的互斥（bis §E.5 语义未变，重放无解）落在 RFC 9001 条目的实现小节 ✓
+- 入站 mTLS 的 CertificateRequest/Certificate 语义由 RFC 8446 条目继承（§4.3.2/§4.4.2 在 bis 中仅修 extensions 下界），`certificate.tls.client_ca_file` → RequireAndVerifyClientCert 继续有效——已验证
+- 0-RTT 与客户端认证的互斥（bis §E.5 语义未变，重放无解）落在 RFC 9001 条目的实现小节——已验证
 
 ---
 
-## RFC 8446 — TLS 1.3  `[RFC 8446: Proposed Standard, 已被 RFC 9846 废弃]`  ✅
-
+## RFC 8446 — TLS 1.3  `[RFC 8446: Proposed Standard, 已被 RFC 9846 废弃]`  `[OK]`
 **TLS 协议的当前版本，废弃不安全的旧算法，强制前向安全性。**
 
 ### 关键要点
@@ -1349,13 +1284,13 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 
 ### 我们的实现
 
-- 服务端：`MinVersion = eTLS.VersionTLS12`（DoT/DoH 双栈刻意兼容 1.2+，RFC 8310 要求 1.2+；QUIC 路径强制 1.3——RFC 9001 要求）✓
+- 服务端：`MinVersion = eTLS.VersionTLS12`（DoT/DoH 双栈刻意兼容 1.2+，RFC 8310 要求 1.2+；QUIC 路径强制 1.3——RFC 9001 要求）——已验证
 - 客户端：`MinVersion = eTLS.VersionTLS12`（允许 TLS 1.2 兼容）
 
-- 入站 mTLS（客户端认证 §4.3.2/§4.4.2）：`certificate.tls.client_ca_file` → RequireAndVerifyClientCert，1.2/1.3 双栈同时生效；恢复连接的证书链随 ticket 携带并重验（详见 RFC 5246 条目） ✓
+- 入站 mTLS（客户端认证 §4.3.2/§4.4.2）：`certificate.tls.client_ca_file` → RequireAndVerifyClientCert，1.2/1.3 双栈同时生效；恢复连接的证书链随 ticket 携带并重验（详见 RFC 5246 条目）——已验证
 ---
 
-## RFC 8467/7830 — EDNS Padding  `[RFC 8467: Experimental | RFC 7830: Proposed Standard]`  ✅ ✅
+## RFC 8467/7830 — EDNS Padding  `[RFC 8467: Experimental | RFC 7830: Proposed Standard]`  `[OK]` `[OK]`
 
 **DNS 响应的填充策略，防止流量分析推断查询内容。**
 
@@ -1369,14 +1304,13 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 
 ### 我们的实现
 
-- `DefaultPaddingRequestBlockSize = 128` ✓
-- `DefaultPaddingResponseBlockSize = 468` ✓
-- `edns/padding.go:HasPaddingOption()` 检测客户端退出请求 ✓
+- `DefaultPaddingRequestBlockSize = 128`——已验证
+- `DefaultPaddingResponseBlockSize = 468`——已验证
+- `edns/padding.go:HasPaddingOption()` 检测客户端退出请求——已验证
 
 ---
 
-## RFC 8482 — Minimal-Sized Responses to DNS Queries That Have QTYPE=ANY  `[RFC 8482: Proposed Standard]`  ✅
-
+## RFC 8482 — Minimal-Sized Responses to DNS Queries That Have QTYPE=ANY  `[RFC 8482: Proposed Standard]`  `[OK]`
 **对 ANY 查询返回最小化响应（空 ANSWER + HINFO 或最小记录），避免 ANY 被滥用放大。**
 
 ### 关键要求
@@ -1386,13 +1320,12 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 
 ### 我们的实现
 
-- ✓ ANY 查询由 Any 中间件（`middleware/any.go`，位于 Zone 之后）应答 `HINFO "RFC8482" ""`（TTL 3600）；zone 规则优先；仅 IN 类——CHAOS 类的 ANY 不应答，落到 Resolution 终端被 REFUSED
-- ✓ NXNAME(128) 查询在 Validation 中间件拒绝（FORMERR + EDE 30，RFC 9824 §3.5 MUST），不转发
+- done: ANY 查询由 Any 中间件（`middleware/any.go`，位于 Zone 之后）应答 `HINFO "RFC8482" ""`（TTL 3600）；zone 规则优先；仅 IN 类——CHAOS 类的 ANY 不应答，落到 Resolution 终端被 REFUSED
+- done: NXNAME(128) 查询在 Validation 中间件拒绝（FORMERR + EDE 30，RFC 9824 §3.5 MUST），不转发
 
 ---
 
-## RFC 8484 — DNS over HTTPS (DoH)  `[RFC 8484: Proposed Standard]`  ✅
-
+## RFC 8484 — DNS over HTTPS (DoH)  `[RFC 8484: Proposed Standard]`  `[OK]`
 **通过 HTTPS 传输 DNS 查询。**
 
 ### 关键常量
@@ -1407,7 +1340,7 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 
 ### 协议流程
 
-```
+```text
 POST /dns-query HTTP/2
 Content-Type: application/dns-message
 Accept: application/dns-message
@@ -1430,14 +1363,12 @@ Body: [DNS 线格式消息]
 
 ---
 
-## RFC 8499 — DNS Terminology  `[RFC 8499: Best Current Practice (BCP 219)]`  ✅
-
-**DNS 标准术语参考。** ✓
+## RFC 8499 — DNS Terminology  `[RFC 8499: Best Current Practice (BCP 219)]`  `[OK]`
+**DNS 标准术语参考。**——已验证
 
 ---
 
-## RFC 8767 — Serving Stale Data  `[RFC 8767: Proposed Standard]`  ✅
-
+## RFC 8767 — Serving Stale Data  `[RFC 8767: Proposed Standard]`  `[OK]`
 **通过提供过期缓存数据来提高 DNS 可用性（当权威服务器不可达时）。**
 
 ### 关键常量
@@ -1448,7 +1379,7 @@ Body: [DNS 线格式消息]
 
 ### 协议流程
 
-```
+```text
 查询到达 → 缓存命中（已过期）
   → 后台刷新（异步查询权威）
   → 立即返回过期数据（stale-while-revalidate）
@@ -1460,22 +1391,20 @@ Body: [DNS 线格式消息]
 
 - `DefaultStaleMaxAge = 3 * 86400`（3 天，匹配 RFC 8767 §6 建议 1–3 天）
 - `DefaultServeExpiredClientTimeout = 600ms`
-- ✓ 入站记录 TTL 上限 `DefaultMaxCacheableTTL = 7 * 86400`（`minTTL()` 中 clamp）
+- done: 入站记录 TTL 上限 `DefaultMaxCacheableTTL = 7 * 86400`（`minTTL()` 中 clamp）
 
 ---
 
-## RFC 8777 — AMTRELAY Record  `[RFC 8777: Proposed Standard]`  ✅
-
+## RFC 8777 — AMTRELAY Record  `[RFC 8777: Proposed Standard]`  `[OK]`
 **AMTRELAY RR（260）：AMT（Automatic Multicast Tunneling）中继发现，更新 RFC 7450。反向 IP zone 发布。**
 
 ### 我们的实现
 
-- miekg/dns 类型声明（未实现 pack/unpack）；ZJDNS 仅透传 ✓
+- miekg/dns 类型声明（未实现 pack/unpack）；ZJDNS 仅透传——已验证
 
 ---
 
-## RFC 8879 — Certificate Compression in TLS  `[RFC 8879: Proposed Standard]`  ✅
-
+## RFC 8879 — Certificate Compression in TLS  `[RFC 8879: Proposed Standard]`  `[OK]`
 **TLS 握手证书链压缩：ClientHello `compress_certificate` 扩展协商 zlib/brotli/zstd，服务端以 CompressedCertificate 消息（类型 25）回传压缩链。**
 
 ### 关键点
@@ -1492,8 +1421,7 @@ Body: [DNS 线格式消息]
 
 ---
 
-## RFC 8914 — Extended DNS Errors (EDE)  `[RFC 8914: Proposed Standard]`  ✅
-
+## RFC 8914 — Extended DNS Errors (EDE)  `[RFC 8914: Proposed Standard]`  `[OK]`
 **在 DNS 响应中携带额外的错误信息（如 DNSSEC 验证失败原因）。**
 
 ### 关键 EDE 码（OPTION-CODE=15，INFO-CODE 为 16 位）
@@ -1528,8 +1456,7 @@ Body: [DNS 线格式消息]
 
 ---
 
-## RFC 8976 — Message Digest for DNS Zones (ZONEMD)  `[RFC 8976: Proposed Standard]`  ✅
-
+## RFC 8976 — Message Digest for DNS Zones (ZONEMD)  `[RFC 8976: Proposed Standard]`  `[OK]`
 **ZONEMD RR（63）：区域数据静态摘要（SHA-384 等），防区域数据篡改（配合 DNSSEC 或独立）。**
 
 ### 关键点
@@ -1539,12 +1466,11 @@ Body: [DNS 线格式消息]
 
 ### 我们的实现
 
-- miekg/dns 类型支持；解析器不校验（权威/辅助侧特性）✓
+- miekg/dns 类型支持；解析器不校验（权威/辅助侧特性）——已验证
 
 ---
 
-## RFC 8998 — ShangMi (SM) Cipher Suites for TLS 1.3  `[RFC 8998: Informational]`  ⚠️
-
+## RFC 8998 — ShangMi (SM) Cipher Suites for TLS 1.3  `[RFC 8998: Informational]`  `[PARTIAL]`
 **TLS 1.3 国密套件：TLS_SM4_GCM_SM3 / TLS_SM4_CCM_SM3（SM4 记录保护 + SM3 哈希/HKDF）+ CurveSM2 密钥交换 + sm2sig_sm3 签名。**
 
 ### 关键常量
@@ -1568,13 +1494,12 @@ Body: [DNS 线格式消息]
 - 默认开启：所有 `eTLS.Config` 构造点设置 `Defaults{AllSecureCipherSuites, AllSecureCurves, AllSupportedExtensions}`——服务端 DoT/DoH（`server/protocol/tls` baseConfig，含共享端口 demux 克隆）、上游 DoT/DoH 客户端（`server/transport/tls` eTLSClientConfig）、`--probe` 探测。`AllSupportedExtensions` 与本 RFC 无关，是为 ECH/证书压缩/委托凭证等扩展特性预解锁（eTLS 仅在对应功能配置后才真正发送）
 - 非 SM 对端不受影响：eTLS 偏好序中 SM 套件/曲线排最后，标准客户端照常协商 AES/ChaCha（`TestServerStandardClientUnchangedByRFC8998`）
 - 上游侧可选浏览器指纹：`upstreams[].tls_fingerprint` 设为 `firefox` / `chrome` / `edge` / `safari` / `go` 时，该上游的 ClientHello 不再携带 SM 套件——浏览器预设的 cipher 列表是固定的，没有浏览器提供 RFC 8998 套件；默认值 `all` 保持本节所述的全部能力。SM-only 上游不要设置浏览器指纹（`TestFingerprintBrowserMatchesPreset`）
-- ⚠️ 已知差距：eTLS 未实现 sm2sig_sm3（0x0708）签名方案 —— SM 套件可与 ECDSA/RSA 证书协商（记录层全 SM4/SM3），但不能以 SM2 签名完成证书认证；QUIC 路径（DoQ/DoH3 走 stdlib crypto/tls）不适用本 RFC
+- `[PARTIAL]` 已知差距：eTLS 未实现 sm2sig_sm3（0x0708）签名方案 —— SM 套件可与 ECDSA/RSA 证书协商（记录层全 SM4/SM3），但不能以 SM2 签名完成证书认证；QUIC 路径（DoQ/DoH3 走 stdlib crypto/tls）不适用本 RFC
 - 握手回归：`rfc8998_test.go` 双向（服务端/上游客户端对 SM-only 对端各验 GCM/CCM 两套件 + CurveSM2）
 
 ---
 
-## RFC 9000 — QUIC  `[RFC 9000: Proposed Standard]`  ✅
-
+## RFC 9000 — QUIC  `[RFC 9000: Proposed Standard]`  `[OK]`
 **UDP 上的多路复用安全传输协议（QUIC v1）。**
 
 ### 关键常量
@@ -1585,16 +1510,15 @@ Body: [DNS 线格式消息]
 
 ### 我们的实现
 
-- `DefaultQUICServerIdleTimeout = 30s` ✓
+- `DefaultQUICServerIdleTimeout = 30s`——已验证
 - `DefaultQUICClientIdleTimeout = 60s`
-- `DefaultQUICKeepAlive = 20s` ✓
+- `DefaultQUICKeepAlive = 20s`——已验证
 - Retry 白名单缓存 128 项（`DefaultQUICAddrCacheSize`），已验证地址 5 分钟内免 Retry（私有 `addrCacheTTL`）；地址仅在握手完成（DoQ Accept）/ 首个 h3 请求后入列，回调极性 = true 触发 Retry（quic-go 语义，2026-09 修正反转）
-- 地址验证器：`server/protocol/tls/addr_validator.go` — LRU cache, 128 entries ✓
+- 地址验证器：`server/protocol/tls/addr_validator.go` — LRU cache, 128 entries——已验证
 
 ---
 
-## RFC 9443 — Multiplexing Scheme Updates for QUIC  `[RFC 9443: Proposed Standard]`  ✅
-
+## RFC 9443 — Multiplexing Scheme Updates for QUIC  `[RFC 9443: Proposed Standard]`  `[OK]`
 **QUIC 与其他 UDP 协议共享接收 socket 的首字节分路规则（更新 RFC 7983/5764）。**
 
 - 首字节范围：0-3 STUN、20-63 DTLS、64-127 TURN/QUIC（源端口消歧）、128-191 RTP、192-255 QUIC
@@ -1603,8 +1527,7 @@ Body: [DNS 线格式消息]
 
 ---
 
-## RFC 9103 — DNS Zone Transfer over TLS (XoT)  `[RFC 9103: Proposed Standard]`  ⚪
-
+## RFC 9103 — DNS Zone Transfer over TLS (XoT)  `[RFC 9103: Proposed Standard]`  `[REF]`
 **通过 TLS 加密 AXFR/IXFR 区域传输，更新 RFC 1995/5936/7766。**
 
 ### 关键常量
@@ -1632,8 +1555,7 @@ Body: [DNS 线格式消息]
 
 ---
 
-## RFC 9114 — HTTP/3  `[RFC 9114: Proposed Standard]`  ✅
-
+## RFC 9114 — HTTP/3  `[RFC 9114: Proposed Standard]`  `[OK]`
 **QUIC 上的 HTTP 协议，DoH3 的基础传输层。**
 
 ### 关键点
@@ -1643,12 +1565,11 @@ Body: [DNS 线格式消息]
 
 ### 我们的实现
 
-- `server/protocol/tls/http3.go`：quic-go/http3 实现 ✓
+- `server/protocol/tls/http3.go`：quic-go/http3 实现——已验证
 
 ---
 
-## RFC 9156 — QNAME Minimisation  `[RFC 9156: Proposed Standard]`  ✅
-
+## RFC 9156 — QNAME Minimisation  `[RFC 9156: Proposed Standard]`  `[OK]`
 **通过逐步暴露查询名的最小标签数来增强 DNS 隐私。**
 
 ### 关键常量
@@ -1658,7 +1579,7 @@ Body: [DNS 线格式消息]
 
 ### 算法（§2.3）
 
-```
+```text
 第 1–4 次迭代: 每次多加 1 个标签（逐一暴露）
 第 5–10 次迭代: 按比例分配剩余标签
   perStep = labelsLeft / remainingSteps
@@ -1669,13 +1590,12 @@ Body: [DNS 线格式消息]
 
 ### 我们的实现
 
-- `DefaultQnameMinimiseCount = 10`，`DefaultMinimiseOneLabel = 4` ✓
-- `qname_minimise.go:labelsToAdd()` 精确实现比例分配算法 ✓
+- `DefaultQnameMinimiseCount = 10`，`DefaultMinimiseOneLabel = 4`——已验证
+- `qname_minimise.go:labelsToAdd()` 精确实现比例分配算法——已验证
 
 ---
 
-## RFC 9230 — Oblivious DNS over HTTPS (ODoH)  `[RFC 9230: Proposed Standard]`  ✅
-
+## RFC 9230 — Oblivious DNS over HTTPS (ODoH)  `[RFC 9230: Proposed Standard]`  `[OK]`
 **客户端与 target 之间的 HPKE 代理查询，配合 relay 隐藏客户端 IP——客户端对 target 不可见，明文对 relay 不可见。**
 
 ### 关键常量
@@ -1688,7 +1608,7 @@ Body: [DNS 线格式消息]
 
 ### 协议要点
 
-```
+```text
 Client --SealQuery(HPKE base, aad=0x01||len||key_id)--> Relay --重建转发--> Target
 Target --OpenQuery→ServeDNS→SealResponse(aad=0x02||len||resp_nonce)--> Relay --> Client
 ```
@@ -1701,19 +1621,18 @@ Target --OpenQuery→ServeDNS→SealResponse(aad=0x02||len||resp_nonce)--> Relay
 ### 我们的实现
 
 - `internal/odoh/`（wire + HPKE）、`server/protocol/odoh/`（服务端 Service：三家族 TLS / QUIC / TLCP，各自独立的 target/relay/dual 站点，共用一个 HPKE 密钥身份；Service 不依赖任何记录层——装配层把三个 `func(http.Handler) http.Handler`（`DOHMiddleware` / `H3Middleware` / `TLCPMiddleware`）交给各监听器作 rider，TLS 族没有 DoH 监听可骑时绑定 `Standalone` 监听器）、`server/transport/odoh/`（客户端，协议名 `odoh`/`odoh-tlcp`/`odoh3`；`odoh.Client` 自持 seal/open、发现与端点/配置缓存，记录层经 `HopBuilder` 注入）
-- 全部 MUST 合规（2026-12 首轮逐条审计）: 套件钉死 §9、key_id/AAD/nonce 派生逐字节对齐 odoh-go/odoh-rs、§4.1 relay 无客户端头转发、§4.3 状态码路径、§6.1 padding 全零校验 ✓
+- 全部 MUST 合规（2026-12 首轮逐条审计）: 套件钉死 §9、key_id/AAD/nonce 派生逐字节对齐 odoh-go/odoh-rs、§4.1 relay 无客户端头转发、§4.3 状态码路径、§6.1 padding 全零校验——已验证
 - **配置列表严格定长**（§5）：`ObliviousDoHConfigs` 恰为 `2 + total_length` 字节——短于即截断，长于即尾随字节，均拒绝（`internal/odoh/config.go` `ParseConfigs`）；多出或缺失的字节不会被静默忽略
-- `TestODoHGoInterop` + `TestCrossImplementationVectors`（odoh-go 与 odoh-rs 字节级相同向量）钉死全链路；`TestRefSealsQueryZJDNSOpens` 用 stdlib 独立重写 RFC 9180 双向钉住 ✓
-- **查询填充**（§11 SHOULD→RFC 8467）: 客户端将查询明文 pad 至 128B 倍数（padding 字段全零）；响应不做明文层填充（EDNS 层 128/468 块负责）✓
-- **模板校验**（§4.1 MUST）: relay URI template 结构校验——targethost/targetpath 各恰好一次、无其他变量、仅限 path/query 分量 ✓
-- **密钥轮换**（§5 RECOMMENDED 每日）: `key_rotation_period` 默认 24h（`"off"` 显式关闭），overlap 默认 24h ✓
-- 中继连接池（§11.2 RECOMMENDED）✓
+- `TestODoHGoInterop` + `TestCrossImplementationVectors`（odoh-go 与 odoh-rs 字节级相同向量）钉死全链路；`TestRefSealsQueryZJDNSOpens` 用 stdlib 独立重写 RFC 9180 双向钉住——已验证
+- **查询填充**（§11 SHOULD→RFC 8467）: 客户端将查询明文 pad 至 128B 倍数（padding 字段全零）；响应不做明文层填充（EDNS 层 128/468 块负责）——已验证
+- **模板校验**（§4.1 MUST）: relay URI template 结构校验——targethost/targetpath 各恰好一次、无其他变量、仅限 path/query 分量——已验证
+- **密钥轮换**（§5 RECOMMENDED 每日）: `key_rotation_period` 默认 24h（`"off"` 显式关闭），overlap 默认 24h——已验证
+- 中继连接池（§11.2 RECOMMENDED）——已验证
 - 刻意偏离见"已知偏离"表（非 443 targethost、relay IP host、错误 body 丢弃、502、24h TTL）
 
 ---
 
-## RFC 9250 — DNS over QUIC (DoQ)  `[RFC 9250: Proposed Standard]`  ✅
-
+## RFC 9250 — DNS over QUIC (DoQ)  `[RFC 9250: Proposed Standard]`  `[OK]`
 **通过 QUIC 传输 DNS，利用 QUIC 的 0-RTT 和多路复用能力。**
 
 ### 关键常量
@@ -1732,7 +1651,7 @@ Target --OpenQuery→ServeDNS→SealResponse(aad=0x02||len||resp_nonce)--> Relay
 
 ### 协议流程
 
-```
+```text
 Client → QUIC 握手 (ALPN="doq") → Server
 Client → STREAM[0]: [2字节长度][DNS消息(ID=0)] → FIN → Server
 Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
@@ -1740,16 +1659,15 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- `DefaultQUICPort = "853"`，ALPN `"doq"` ✓
+- `DefaultQUICPort = "853"`，ALPN `"doq"`——已验证
 - 客户端：`server/transport/tls/quic.go` — 正确设置 `msg.ID = 0`
-- ✓ §5.4 查询填充（2026-12 补齐）: 未配置 QUIC 包级 padding 时 MUST 用 EDNS(0) PADDING——客户端每查询按 RFC 8467 §4.1 的 128B 块对齐（`edns.PadQuery`；目标是 wire+4 的倍数，负边缘——对齐线与差 1-3 字节到边界——都补到下一个倍数，全偏移扫描钉住 `TestPadQuery_PadsEveryOffset`（128 探针经 EDE ExtraText 逐字节落位，覆盖断言机器钉住 128/128）；无 option 重试的重排先剥旧 PADDING，线上不出现双 option）；响应侧填充是对端服务器的同条义务
-- ✓ 服务端验证 Message ID = 0（非零 → `DOQ_PROTOCOL_ERROR`）
-- ✓ 全部 7 个 DoQ 错误码已定义（`QUICCode*`）
+- done: §5.4 查询填充（2026-12 补齐）: 未配置 QUIC 包级 padding 时 MUST 用 EDNS(0) PADDING——客户端每查询按 RFC 8467 §4.1 的 128B 块对齐（`edns.PadQuery`；目标是 wire+4 的倍数，负边缘——对齐线与差 1-3 字节到边界——都补到下一个倍数，全偏移扫描钉住 `TestPadQuery_PadsEveryOffset`（128 探针经 EDE ExtraText 逐字节落位，覆盖断言机器钉住 128/128）；无 option 重试的重排先剥旧 PADDING，线上不出现双 option）；响应侧填充是对端服务器的同条义务
+- done: 服务端验证 Message ID = 0（非零 → `DOQ_PROTOCOL_ERROR`）
+- done: 全部 7 个 DoQ 错误码已定义（`QUICCode*`）
 
 ---
 
-## RFC 9276 — NSEC3 Preparation and Validation Requirements  `[RFC 9276: Best Current Practice]`  ✅
-
+## RFC 9276 — NSEC3 Preparation and Validation Requirements  `[RFC 9276: Best Current Practice]`  `[OK]`
 **NSEC3 参数使用指引（更新 RFC 5155）：权威侧应使用 iterations=0、无 salt、保留 ENT 记录；resolver 侧的验证与激进负缓存要求。**
 
 ### 关键要求（resolver 侧）
@@ -1760,16 +1678,15 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- `cache/nsec.go` / `cache/nsec3.go`：iterations ≤ `DefaultMaxNSEC3Iterations` 才可索引/合成；参数变更（re-sign 过渡）隔离到新表 ✓
-- 激进负缓存（RFC 8198 全套：区间合成 + 通配符 + DS 例外）✓
-- Opt-Out 一律不合成 ✓
-- 验证器迭代上限：`dnssec/nsec3.go`（含上限内全部 iterations 接受）✓
+- `cache/nsec.go` / `cache/nsec3.go`：iterations ≤ `DefaultMaxNSEC3Iterations` 才可索引/合成；参数变更（re-sign 过渡）隔离到新表——已验证
+- 激进负缓存（RFC 8198 全套：区间合成 + 通配符 + DS 例外）——已验证
+- Opt-Out 一律不合成——已验证
+- 验证器迭代上限：`dnssec/nsec3.go`（含上限内全部 iterations 接受）——已验证
 - 超上限参数 fail-closed：NSEC3 迭代次数超过验证器上限的证明报 **EDE 27（Unsupported NSEC3 Iterations）**，不笼统地报 Bogus（EDE 6）。EDE 27 只在覆盖该 NSEC3 的 RRSIG 验证通过之后才报（`filterVerifiedNSEC3` 先验签、再用已验证记录的参数做哈希）——未验签就忽略应答的解析器 MUST NOT 返回该 EDE（§3.2）
 
 ---
 
-## RFC 9460 — Service Binding and Parameter Specification (SVCB and HTTPS)  `[RFC 9460: Proposed Standard]`  ✅
-
+## RFC 9460 — Service Binding and Parameter Specification (SVCB and HTTPS)  `[RFC 9460: Proposed Standard]`  `[OK]`
 **SVCB（64）/HTTPS（65）RR：服务绑定 + 参数（alpn、port、ech、dohpath…），替代 SRV 的更优方案。**
 
 ### 关键点
@@ -1780,12 +1697,11 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- 上游查询/zone 规则可配置 SVCB/HTTPS 记录（miekg/dns 类型）；DDR 场景使用 `dohpath` 等参数 ✓
+- 上游查询/zone 规则可配置 SVCB/HTTPS 记录（miekg/dns 类型）；DDR 场景使用 `dohpath` 等参数——已验证
 
 ---
 
-## RFC 9461 — Service Binding Mapping for DNS Servers (SVCB for DNS)  `[RFC 9461: Proposed Standard]`  ✅
-
+## RFC 9461 — Service Binding Mapping for DNS Servers (SVCB for DNS)  `[RFC 9461: Proposed Standard]`  `[OK]`
 **SVCB/HTTPS 记录在 DNS 服务器发现上的映射：如何用 SVCB 参数描述 DoH/DoT/DoQ 端点。**
 
 - 定义 `alpn`、`port`、`dohpath` 等参数在 DNS 服务场景的语义（与 9462 DDR 配合）
@@ -1793,12 +1709,11 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- 与 9462 一并支持（DDR 的 SVCB 应答）✓
+- 与 9462 一并支持（DDR 的 SVCB 应答）——已验证
 
 ---
 
-## RFC 9462 — Discovery of Designated Resolvers (DDR)  `[RFC 9462: Proposed Standard]`  ✅
-
+## RFC 9462 — Discovery of Designated Resolvers (DDR)  `[RFC 9462: Proposed Standard]`  `[OK]`
 **客户端通过 `_dns.resolver.arpa` 的 SVCB/HTTPS 记录发现加密 DNS 解析器（DoH/DoT/DoQ）。**
 
 ### 关键点
@@ -1815,8 +1730,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ---
 
-## RFC 9471 — DNS Glue Authority  `[RFC 9471: Proposed Standard]`  ✅
-
+## RFC 9471 — DNS Glue Authority  `[RFC 9471: Proposed Standard]`  `[OK]`
 **澄清委派 glue 的可信度分级：in-domain glue（NS 名字在受委派区域之下）可信，sibling glue（兄弟区域的 NS 名字）仅为提示，必须独立验证后才能进入缓存。**
 
 ### 关键要求
@@ -1833,8 +1747,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ---
 
-## RFC 9520 — Negative Caching of DNS Resolution Failures  `[RFC 9520: Proposed Standard]`  ✅
-
+## RFC 9520 — Negative Caching of DNS Resolution Failures  `[RFC 9520: Proposed Standard]`  `[OK]`
 **解析失败（SERVFAIL、权威全部不可达、DNSSEC 验证失败等）必须负缓存：消除对死名字的重复上游查询，同时防止失败重试风暴放大（更新 RFC 4697 §2.1.1 与 RFC 4035 §4.7）。**
 
 ### 关键要求
@@ -1856,8 +1769,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ---
 
-## RFC 9563 — SM3 Digest Algorithm in DS/CDS  `[RFC 9563: Informational]`  ✅
-
+## RFC 9563 — SM3 Digest Algorithm in DS/CDS  `[RFC 9563: Informational]`  `[OK]`
 **DS/CDS 记录的摘要算法 6 = SM3（GM/T 0004，256-bit），摘要构造与 RFC 4509 SHA-256 完全一致。**
 
 ### 关键点
@@ -1874,13 +1786,12 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ---
 
-## RFC 9567 — DNS Error Reporting  `[RFC 9567: Proposed Standard]`  ⚠️
-
+## RFC 9567 — DNS Error Reporting  `[RFC 9567: Proposed Standard]`  `[PARTIAL]`
 **通过 EDNS0 Report-Channel 选项（OPTION-CODE 0x12）+ 构造的 QNAME，把验证失败/错误上报给权威运营者。**
 
 ### 协议流程
 
-```
+```text
 权威响应 → 携带 EDNS0 Report-Channel 选项（agent domain，非请求触发）
 验证失败 → 解析器构造报告查询:
   QNAME = "_er.<QTYPE>.<失败QNAME>.<EDE码>._er.<agent-domain>"
@@ -1894,12 +1805,11 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- ⚠ **未实现**。ZJDNS 作为验证型递归解析器可选实现上报端（DNSSEC 验证失败 → 发送报告查询）；需要权威配合才有实际价值。miekg/dns 提供 `REPORTING` 选项（`CodeREPORTING=0x12`）
+- `[MISSING]` **未实现**。ZJDNS 作为验证型递归解析器可选实现上报端（DNSSEC 验证失败 → 发送报告查询）；需要权威配合才有实际价值。miekg/dns 提供 `REPORTING` 选项（`CodeREPORTING=0x12`）
 
 ---
 
-## RFC 9606 — DNS Resolver Information (RESINFO)  `[RFC 9606: Proposed Standard]`  ✅
-
+## RFC 9606 — DNS Resolver Information (RESINFO)  `[RFC 9606: Proposed Standard]`  `[OK]`
 **新 RR 类型 RESINFO（261），让 DNS 客户端查询递归解析器的能力信息（隐私/过滤/透明策略），用于解析器选择。**
 
 ### 检索方式
@@ -1921,13 +1831,12 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- ✓ `config/resinfo.go`：随 DDR 一起发布（`ddr.infourl` 可选）——DDR 开启时注入 `resolver.arpa`（+ DDR 域名）的 RESINFO zone 规则，本地应答
-- 键: `qnamemin`（✓ 9156 已实现）、`exterr`（从 `internal/ede` 注册表派生——`registry_test.go` AST 扫描生产源码钉住"发射集合=注册集合"，含私有 65280/65281，注册即广告、忘注册即测试红）、可选 `infourl`（`ddr.infourl` 配置）
+- done: `config/resinfo.go`：随 DDR 一起发布（`ddr.infourl` 可选）——DDR 开启时注入 `resolver.arpa`（+ DDR 域名）的 RESINFO zone 规则，本地应答
+- 键: `qnamemin`（——已验证 9156 已实现）、`exterr`（从 `internal/ede` 注册表派生——`registry_test.go` AST 扫描生产源码钉住"发射集合=注册集合"，含私有 65280/65281，注册即广告、忘注册即测试红）、可选 `infourl`（`ddr.infourl` 配置）
 
 ---
 
-## RFC 9660 — DNS Zone Version (ZONEVERSION)  `[RFC 9660: Proposed Standard]`  ⚪
-
+## RFC 9660 — DNS Zone Version (ZONEVERSION)  `[RFC 9660: Proposed Standard]`  `[REF]`
 **EDNS0 选项（OPTION-CODE 0x13）：权威服务器在响应中原子性地携带区域版本（SOA SERIAL），类似 NSID 的诊断用途。**
 
 ### 格式
@@ -1937,12 +1846,11 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- ⚪ 仅供参考（权威侧特性）。ZJDNS 非权威服务器，无 SOA 序列号可报。miekg/dns 提供 `ZONEVERSION` 选项（`CodeZONEVERSION=0x13`）
+- `[REF]` 仅供参考（权威侧特性）。ZJDNS 非权威服务器，无 SOA 序列号可报。miekg/dns 提供 `ZONEVERSION` 选项（`CodeZONEVERSION=0x13`）
 
 ---
 
-## RFC 9715 — IP Fragmentation Avoidance in DNS over UDP  `[RFC 9715: Informational]`  ✅
-
+## RFC 9715 — IP Fragmentation Avoidance in DNS over UDP  `[RFC 9715: Informational]`  `[OK]`
 **避免 DNS/UDP 报文 IP 分片的推荐做法（Informational，原拟 BCP）。**
 
 ### 关键要求
@@ -1964,14 +1872,13 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- 请求端（上游）: `pool.UDPBufferSize = 1232` ✓（≤1400，符合 R5）；递归路径 `RecursiveUDPBufferSize = 1400` ✓（2026-12 起同样符合 R5——更大的签名答案经 TC→TCP 由 transport Fallback 中间件升级，R7）
-- 响应端 ✓: `handler_bridge.go` 按 `min(客户端 EDNS, DefaultMaxUDPResponseSize=1400)` 截断（R3）——超限设 TC 位 + TCP 重试，避免 IP 分片
+- 请求端（上游）: `pool.UDPBufferSize = 1232` ——已验证（≤1400，符合 R5）；递归路径 `RecursiveUDPBufferSize = 1400` ——已验证（2026-12 起同样符合 R5——更大的签名答案经 TC→TCP 由 transport Fallback 中间件升级，R7）
+- 响应端 ——已验证: `handler_bridge.go` 按 `min(客户端 EDNS, DefaultMaxUDPResponseSize=1400)` 截断（R3）——超限设 TC 位 + TCP 重试，避免 IP 分片
 - 待评估: R6 分片丢弃（防火墙/系统层，非应用可做）
 
 ---
 
-## RFC 9824 — Compact Denial of Existence in DNSSEC  `[RFC 9824: Proposed Standard]`  ✅
-
+## RFC 9824 — Compact Denial of Existence in DNSSEC  `[RFC 9824: Proposed Standard]`  `[OK]`
 **紧凑否认证明（Compact Answers，更新 4034/4035）：权威对不存在的名字返回 NODATA + 单条匹配 QNAME 的 NSEC/NSEC3（bitmap 含 NXNAME 信号），替代 NXDOMAIN——响应更小、在线签名开销更低、防 zone 枚举。**
 
 ### 关键点
@@ -1986,16 +1893,15 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- ✓ 上游查询设 CO 位（`edns/edns.go:ApplyToMessage` 请求方向，miekg 已接入 OPT）
-- ✓ 验证器 §5.1: `dnssec.HasCompactNXNAME` 检测 NSEC/NSEC3 bitmap 的 NXNAME 位 → 递归路径（`recursive.go`，仅在 NSEC 证明验证通过后）与转发路径（`forward.go`）均恢复 NXDOMAIN rcode
-- ✓ Validation 中间件拒绝 NXNAME(128) 显式查询（FORMERR + EDE 30，RFC 9824 §3.5 MUST；AXFR/IXFR 仍 REFUSED）
-- ✓ 附带修复: NXDOMAIN rcode 贯通 miss 路径与缓存 wire（`cache.Set` 新增 rcode 参数）——此前 NXDOMAIN 恒被服务为 NODATA
-- ⚠ §5.1 部分实现: 恢复后的 NXDOMAIN 一旦入缓存即对所有下游服务（未记录上游应答的 CO 位）——"record the presence of this flag in associated cache data" 未做（见已知偏离表；可选机制的部分实现）
+- done: 上游查询设 CO 位（`edns/edns.go:ApplyToMessage` 请求方向，miekg 已接入 OPT）
+- done: 验证器 §5.1: `dnssec.HasCompactNXNAME` 检测 NSEC/NSEC3 bitmap 的 NXNAME 位 → 递归路径（`recursive.go`，仅在 NSEC 证明验证通过后）与转发路径（`forward.go`）均恢复 NXDOMAIN rcode
+- done: Validation 中间件拒绝 NXNAME(128) 显式查询（FORMERR + EDE 30，RFC 9824 §3.5 MUST；AXFR/IXFR 仍 REFUSED）
+- done: 附带修复: NXDOMAIN rcode 贯通 miss 路径与缓存 wire（`cache.Set` 新增 rcode 参数）——此前 NXDOMAIN 恒被服务为 NODATA
+- `[PARTIAL]` §5.1 部分实现: 恢复后的 NXDOMAIN 一旦入缓存即对所有下游服务（未记录上游应答的 CO 位）——"record the presence of this flag in associated cache data" 未做（见已知偏离表；可选机制的部分实现）
 
 ---
 
-## RFC 9859 — DNS Synchronization (DSYNC RR)  `[RFC 9859: Proposed Standard]`  ⚪
-
+## RFC 9859 — DNS Synchronization (DSYNC RR)  `[RFC 9859: Proposed Standard]`  `[REF]`
 **扩展 DNS NOTIFY 的触发机制：新 RR 类型 DSYNC（66），父区→子区（或反之）的 NS/DS 更新通知，含 DNSSEC 启动（bootstrapping）。**
 
 ### 关键点
@@ -2006,12 +1912,11 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- ⚪ 仅供参考（区同步/父区通知，非递归解析器职责）。miekg/dns 提供 `DSYNC` 类型（66）
+- `[REF]` 仅供参考（区同步/父区通知，非递归解析器职责）。miekg/dns 提供 `DSYNC` 类型（66）
 
 ---
 
-## RFC 10029 — Multiple QTYPEs in a Single DNS Query (MQTYPE-Query/Response)  `[RFC 10029: Proposed Standard]`  ✅
-
+## RFC 10029 — Multiple QTYPEs in a Single DNS Query (MQTYPE-Query/Response)  `[RFC 10029: Proposed Standard]`  `[OK]`
 **EDNS0 选项 MQTYPE-Query（20）/MQTYPE-Response（21）：客户端在查询中附加 QTYPE 列表，服务端把多类型响应合并进单个回复。**
 
 ### 配置
@@ -2033,8 +1938,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ---
 
-## RFC 10032 — The AEGIS Authenticated Encryption Algorithms  `[RFC 10032: Informational (IRTF/CFRG), 2026-09]`  ✅
-
+## RFC 10032 — The AEGIS Authenticated Encryption Algorithms  `[RFC 10032: Informational (IRTF/CFRG), 2026-09]`  `[OK]`
 **AEGIS-128L / AEGIS-256（以及并行变体 AEGIS-128X / AEGIS-256X）AES 化 AEAD 正式标准化：高吞吐应用的记录保护原语，另定义 stream cipher 与 MAC 用法。** eTLS 的两个 AEGIS TLS 1.3 套件（`TLS_AEGIS_128L_SHA256`、`TLS_AEGIS_256_SHA512`）的底层 AEAD 即为本 RFC 的算法，经 `github.com/ericlagergren/aegis` 实现。
 
 ### 关键常量
@@ -2046,9 +1950,9 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- eTLS（构建时补丁，`.patched/etls/cipher_suites.go`）：`TLS_AEGIS_128L_SHA256`（16B key）/ `TLS_AEGIS_256_SHA512`（32B key），`aeadAEGISTLS13` 记录保护 ✓
+- eTLS（构建时补丁，`.patched/etls/cipher_suites.go`）：`TLS_AEGIS_128L_SHA256`（16B key）/ `TLS_AEGIS_256_SHA512`（32B key），`aeadAEGISTLS13` 记录保护——已验证
 - 依赖侧对齐（2026-12-26 float）：ericlagergren/aegis 修正长度限制并更新 RFC 10032 测试向量——线格式不变，仅实现对 RFC 形式约束与向量的对齐；DoT/DoH/ODoH 的 eTLS 线路自动继承
-- ⚪ 记录：AEGIS 套件仅在 `tls_fingerprint: "all"` 的 ClientHello 中提供（浏览器 preset 不含 AEGIS，见 `server/transport/tls/fingerprint.go`）
+- `[REF]` 记录：AEGIS 套件仅在 `tls_fingerprint: "all"` 的 ClientHello 中提供（浏览器 preset 不含 AEGIS，见 `server/transport/tls/fingerprint.go`）
 
 ---
 
@@ -2064,7 +1968,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- ⚪ 观望：类型未分配、草案未稳定，暂不接入 zonecut/委托逻辑。miekg/dns 提供 `DELEG`/`DELEGPARAM` 类型与 `deleg` 子包
+- `[REF]` 观望：类型未分配、草案未稳定，暂不接入 zonecut/委托逻辑。miekg/dns 提供 `DELEG`/`DELEGPARAM` 类型与 `deleg` 子包
 
 ---
 
@@ -2082,14 +1986,13 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### 我们的实现
 
-- 出站：`server/defense/capsguard.go` `RandomizeCase` + `server/transport/execute.go` `ExecuteQuery` 随机化/回显校验/一次无 0x20 重试（按上游 `capsguard` 开关，全协议，转发+递归）✓
-- 入站：缓存命中响应 patch question 段回显客户端原始大小写（`server/handler/response.go` `patchQuestionCase`）✓
-- 实测（2026-08-21，递归 + 转发双路径）：root / .com TLD / 百度权威（110.242.68.x）/ bilibili 权威（1.12.14.x）/ 腾讯私有 DNS 设备（162.14.44.44, dnse2.com）**全部逐字节回显任意 case 变体**，含 CNAME 链权威——0 mismatch、0 重试；`internal/dnsutil.FoldCase` 在 `resolver.Query` 出口折叠上游回显的记录大小写（防 §5.4 压缩指针污染，覆盖实时 miss 路径与缓存）✓
+- 出站：`server/defense/capsguard.go` `RandomizeCase` + `server/transport/execute.go` `ExecuteQuery` 随机化/回显校验/一次无 0x20 重试（按上游 `capsguard` 开关，全协议，转发+递归）——已验证
+- 入站：缓存命中响应 patch question 段回显客户端原始大小写（`server/handler/response.go` `patchQuestionCase`）——已验证
+- 实测（2026-08-21，递归 + 转发双路径）：root / .com TLD / 百度权威（110.242.68.x）/ bilibili 权威（1.12.14.x）/ 腾讯私有 DNS 设备（162.14.44.44, dnse2.com）**全部逐字节回显任意 case 变体**，含 CNAME 链权威——0 mismatch、0 重试；`internal/dnsutil.FoldCase` 在 `resolver.Query` 出口折叠上游回显的记录大小写（防 §5.4 压缩指针污染，覆盖实时 miss 路径与缓存）——已验证
 
 ---
 
-## DNS Stamp (draft-denis-dns-stamps-02)  ⚠️
-
+## DNS Stamp (draft-denis-dns-stamps-02)  `[PARTIAL]`
 **DNS 服务器地址的标准化 URI 编码格式（`sdns://`）。**
 
 ### 8 种协议类型
@@ -2107,7 +2010,7 @@ Client ← STREAM[0]: [2字节长度][DNS响应(ID=0)] ← Server
 
 ### Stamp 格式
 
-```
+```text
 sdns://<base64(BinaryStamp)>
 BinaryStamp = [protocol:1][props:8][addr_len:1][addr:N][hashes...][path...]
 ```
@@ -2130,7 +2033,7 @@ BinaryStamp = [protocol:1][props:8][addr_len:1][addr:N][hashes...][path...]
 - **一个推导点**（`UpstreamAddr()`）：DoH → `https://` URL，ODoH target → target URL，DoT/DoQ → `ServerAddr()`（拨 stamp 地址，stamp 未带地址时落到主机名），其余 → 地址。配置加载器（`config.resolveStamp`）与 CLI 解码器共用这一个函数，两边不可能给出不同的上游地址
 - **上游身份钉扎**：`config.resolveStamp` 把 provider name 钉到 stamp 地址与 bootstrap 列表（`internal/hostresolve` `Cache.Pin`）——上游拨号不再经系统解析器，stamp 要消除的 bootstrap 依赖被真正消除。证书哈希经 `UpstreamServer.CertHashes` 进入 `transport.VerifyCertPins`，在每个 TLS 栈的 `VerifyConnection` 里、RFC 5280 链校验之后核对，`skip_tls_verify` 下仍然生效（按被钉扎的 provider name 门控，ODoH relay 跳不会继承 target 的哈希）
 - `internal/stamp/encode.go`：编码；端口规范化与解析侧共用同一函数
-- CLI: `--dnsstamp --decode/--encode` ✓
+- CLI: `--dnsstamp --decode/--encode`——已验证
 - Fuzz: `FuzzParse`（`internal/stamp`），属性为解析→再编码的稳定性与字段等价；失败语料留作 `testdata/fuzz/` 回归种子
 
 ---
@@ -2158,7 +2061,7 @@ BinaryStamp = [protocol:1][props:8][addr_len:1][addr:N][hashes...][path...]
 
 ### 协议流程
 
-```
+```text
 1. 客户端 → DNS TXT 查询获取证书（Ed25519 签名）
 2. 客户端 → 加密查询（Classical 或 PQ）
 3. 服务端 → 加密响应
@@ -2218,37 +2121,37 @@ BinaryStamp = [protocol:1][props:8][addr_len:1][addr:N][hashes...][path...]
 - **PQ 严格模式**（§11.9 MUST，2026-12 真正实现）: `pq_dnscrypt: true`
   （provisioned PQ knowledge）时证书响应缺可用 PQ 证书即报错，
   **拒绝 Classical 回退**；默认 false（宽松偏好 PQ、可回退）——
-  旧实现 true 仅作偏好且静默回退，旧文档的"✓"声明失实
+  旧实现 true 仅作偏好且静默回退，旧文档的"——已验证"声明失实
 - **网络切换弃票**（§11.7.3 SHOULD，2026-12 补齐）: 本机接口地址集快照
   （≥60s 节流）变化即清除 pqTicket/pqResumeSecret（ticket 是可链接句柄）
 - **服务端共享密钥缓存**: client_pk → shared_key LRU 缓存（§8 SHOULD）
 
 ### 我们的实现
 
-- `DefaultDNSCryptPort = "443"` ✓
-- XWingPQ + XChacha20Poly1305 两种构造 ✓
-- 8h 轮换 / 24h 证书有效期 ✓；证书 `Serial` = `ts_start`（§5.5 高 serial 轮换信号；
+- `DefaultDNSCryptPort = "443"`——已验证
+- XWingPQ + XChacha20Poly1305 两种构造——已验证
+- 8h 轮换 / 24h 证书有效期 ——已验证；证书 `Serial` = `ts_start`（§5.5 高 serial 轮换信号；
   参考实现恒 1，ZJDNS 选择启用该信号）
-- PQ Ticket 会话恢复 ✓；**独立 TK 环**（当前+前代，随机 32B，
+- PQ Ticket 会话恢复 ——已验证；**独立 TK 环**（当前+前代，随机 32B，
   ticket-key-id = SHA-256(TK)[:4]）随证书续期节奏轮换、换代即弃（§11.7
   erase-at-rotation；重启隐式轮换）
-- §5.4.5 确定性响应填充 ✓
-- §5.4.6 TC 截断（不静默丢弃）✓（饱和路径已一致）
-- §5.4.7 TCP 4096 字节限制 ✓
-- 证书 TC + Classical 保留 ✓
-- TCP 一次事务一连接（§5.4.4 draft-11 原文）✓
-- 证书 `<protocol-minor-version>` 非 `0x00 0x00` 即拒（§10.2 只定义 `0x00 0x00`，该字段位于签名之前；`ErrCertMinorVersion`，`internal/dnscryptcrypto/certificate.go`）✓
-- Anonymized 中继 UDP + TCP（§10.3-1）✓；special-use 目标段默认姿态内置拒绝
-  （§10.3 MUST；显式 `addresses.allow` 条目按 ACL allow-wins 放行——记入下方偏离表；宽 allow 条目 `"0.0.0.0/0"` 即实验姿态）✓
-- 客户端证书查询填充 3200B（直连 + 中继两路，§11.3）✓
-- EWMA 自适应 sizing ✓（SimpleEWMA decay 2/31；均值 < 预算一半 → 减半 ≥512；TC 翻倍 + EWMA 重置）
-- TC → 立即 TCP（§5.4.2）✓；经中继 1232B → TCP（§11.6）✓
-- 临时密钥 ✓
-- PQ 严格模式（§11.9，`pq_dnscrypt: true` 缺 PQ 即错）✓
-- 网络切换弃票（§11.7.3）✓
-- §8 共享密钥缓存（2048-entry LRU）✓
-- 弱密钥检查 ✓
-- `key_rotation_period` 校验 1m ≤ renewal ≤ 24h（防签发过期证书）✓
+- §5.4.5 确定性响应填充——已验证
+- §5.4.6 TC 截断（不静默丢弃）——已验证（饱和路径已一致）
+- §5.4.7 TCP 4096 字节限制——已验证
+- 证书 TC + Classical 保留——已验证
+- TCP 一次事务一连接（§5.4.4 draft-11 原文）——已验证
+- 证书 `<protocol-minor-version>` 非 `0x00 0x00` 即拒（§10.2 只定义 `0x00 0x00`，该字段位于签名之前；`ErrCertMinorVersion`，`internal/dnscryptcrypto/certificate.go`）——已验证
+- Anonymized 中继 UDP + TCP（§10.3-1）——已验证；special-use 目标段默认姿态内置拒绝
+  （§10.3 MUST；显式 `addresses.allow` 条目按 ACL allow-wins 放行——记入下方偏离表；宽 allow 条目 `"0.0.0.0/0"` 即实验姿态）——已验证
+- 客户端证书查询填充 3200B（直连 + 中继两路，§11.3）——已验证
+- EWMA 自适应 sizing ——已验证（SimpleEWMA decay 2/31；均值 < 预算一半 → 减半 ≥512；TC 翻倍 + EWMA 重置）
+- TC → 立即 TCP（§5.4.2）——已验证；经中继 1232B → TCP（§11.6）——已验证
+- 临时密钥——已验证
+- PQ 严格模式（§11.9，`pq_dnscrypt: true` 缺 PQ 即错）——已验证
+- 网络切换弃票（§11.7.3）——已验证
+- §8 共享密钥缓存（2048-entry LRU）——已验证
+- 弱密钥检查——已验证
+- `key_rotation_period` 校验 1m ≤ renewal ≤ 24h（防签发过期证书）——已验证
 
 ---
 
@@ -2258,7 +2161,7 @@ BinaryStamp = [protocol:1][props:8][addr_len:1][addr:N][hashes...][path...]
 
 ### 协议流程
 
-```
+```text
 Client → GREETING [0x05, 1, 0x00|0x02] → Server
 Client ← METHOD [0x05, 0x00|0x02] ← Server
 (if auth)
@@ -2277,7 +2180,7 @@ Client ⇄ 数据透传 ⇄ Target
 
 ### 我们的实现
 
-- `server/proxy/socks5/`: TCP + UDP ASSOCIATE + 认证 ✓
+- `server/proxy/socks5/`: TCP + UDP ASSOCIATE + 认证——已验证
 - **全协议池化**：12 种协议的代理路径共用池机制（key = `addr|proxy`，
   dialFunc 建立 SOCKS5 中继）—— ASSOCIATE/TCP 握手每 socket 一次而非
   每查询；证书获取同样走代理池化；裸拨号仅保留为池不可用回退
@@ -2291,8 +2194,7 @@ Client ⇄ 数据透传 ⇄ Target
 
 ---
 
-## GB/T 38636-2020 / GM/T 0024-2023 / GM/T 0128-2023 — TLCP / DTLCP  `[GB/T 38636-2020: 现行 | GM/T 0024-2023: 现行 | GM/T 0128-2023: 现行]`  ⚠️
-
+## GB/T 38636-2020 / GM/T 0024-2023 / GM/T 0128-2023 — TLCP / DTLCP  `[GB/T 38636-2020: 现行 | GM/T 0024-2023: 现行 | GM/T 0128-2023: 现行]`  `[PARTIAL]`
 **概述**：基于 SM2/SM3/SM4 的传输层密码协议。TLCP（[GB/T 38636-2020](gb-t-38636-2020.md)）是“传输层密码协议”，DTLCP（[GM/T 0128-2023](gm-t-0128-2023.md)）是其数据报版本；SSL VPN 技术规范见 [GM/T 0024-2023](gm-t-0024-2023.md)（代替 GM/T 0024-2014）。
 
 ### 关键常量
@@ -2343,7 +2245,7 @@ Type(1) + Version(2) + Epoch(2) + Sequence(6) + Length(2) + fragment
 
 - `server/protocol/tlcp/`：DoT + DoH + DTLCP 服务端；`server/transport/tlcp/`：DoT + DoH + DTLCP 客户端（连接池）；`gotlcp` 提供握手/记录层与 SM2/SM3/SM4 密码学基础
 - 证书与密钥：SM2 双证书（签名 + 加密），自签模式生成 CA 下两张证书并按 GB/T 38636 顺序发送；`smx509` 校验链；默认用户 ID `1234567812345678`
-- 密码套件：TLCP/DTLCP 只启用 `ECC_SM4_GCM_SM3` / `ECC_SM4_CBC_SM3`（0xE053/0xE013）；⚠️ `ECDHE_*` 按 §6.4.5.8 需要客户端证书（gotlcp 要求签名+加密双证），ZJDNS 没有 TLCP 客户端 CA 配置来验证客户端链，故不提供；`RSA_*` gotlcp 未实现，`IBC_*`/`IBSDH_*` 需显式 IBC 身份，未启用
+- 密码套件：TLCP/DTLCP 只启用 `ECC_SM4_GCM_SM3` / `ECC_SM4_CBC_SM3`（0xE053/0xE013）；`[PARTIAL]` `ECDHE_*` 按 §6.4.5.8 需要客户端证书（gotlcp 要求签名+加密双证），ZJDNS 没有 TLCP 客户端 CA 配置来验证客户端链，故不提供；`RSA_*` gotlcp 未实现，`IBC_*`/`IBSDH_*` 需显式 IBC 身份，未启用
 - DoH over TLCP 仅 HTTP/1.1（ALPN `http/1.1`，`config.NextProtoHTTPTLCP`；`net/http` 不把 `*tlcp.Conn` 当 TLS，不实现 HTTP/2 over TLCP）；DoT ALPN `dot`；TLS/TLCP 共享端口按记录头 demux
 - DTLCP 服务端：`net.ListenUDP` + 自定义 per-source demux listener（gotlcp 的 `Listen("udp")` 不可用）；服务端启动时生成 32 字节 `CookieSecret`（HMAC-SM3 无状态 cookie）；重放窗口默认 64；admission gate 限制并发连接（按源地址状态仍先于 cookie 建立，非完全无状态）
 - 帧格式：DoT 用 RFC 1035 §4.2.2 的 2 字节长度前缀；DTLCP 同时接受裸 DNS 报文（RFC 8094 §3.3）与 2 字节前缀，响应镜像请求形态；DTLCP 受 PMTU 限制，失败回退 TLCP
@@ -2351,8 +2253,7 @@ Type(1) + Version(2) + Epoch(2) + Sequence(6) + Length(2) + fragment
 
 ---
 
-## GB/T 35275-2026 — SM2 加密签名消息格式  `[GB/T 35275-2026: 现行]`  ⚠️
-
+## GB/T 35275-2026 — SM2 加密签名消息格式  `[GB/T 35275-2026: 现行]`  `[PARTIAL]`
 **概述**：SM2 密码算法加密签名消息格式（GB/T 35275-2026，代替 GB/T 35275-2017）——CMS signedData 的国密对应物。配套标准：[GB/T 35276-2017](gb-t-35276-2017.md)（SM2 使用规范）、[GB/T 20518-2018](gb-t-20518-2018.md)（数字证书格式）、[GB/T 33560-2026](gb-t-33560-2026.md)（密码应用标识）、[GB/T 32905-2016](gb-t-32905-2016.md)（SM3）、[GB/T 32918.2-2016](gb-t-32918-2-2016.md) / [GB/T 32918.5-2017](gb-t-32918-5-2017.md)（SM2 数字签名/参数）、[GM/T 0003.2-2012](gm-t-0003-2-2012.md)（SM2 数字签名）。本项目只实现其中 signedData 的 detached 验签（`internal/cms`），与 RFC 5652 共用同一套结构。
 
 ### 关键常量
@@ -2398,7 +2299,7 @@ Verify: 按 issuer+serial 在证书集合找 signer
 - 证书链：每张证书解析两遍——标准库视图验非 SM2 家族，gmsm `smx509` 视图验 SM2 链（`Options.SM2Roots`；消息内其余证书作中间证书、按已认证的 signing-time、`ExtKeyUsageAny`、nil 信任池拒绝）
 - SM2-1/SM3 也是普通算法标识符：`id-signedData` 下按 RFC 5652 规则（version 1/3、signedAttrs 必须含 content-type），仅链验证走 SM2 路径
 - 互操作：gmsm v0.45.6 只实现 2017 版（SignerInfo version 1）；`TestVerifyDetachedSM2AgreesWithGMSM` 双向对照
-- ⚠️ 未实现：签名生成、DigestedData/AuthEnvelopedData/EnvelopedData 等其余数据类型（只读 signedData）、带内 eContent（非 detached）、CRL 吊销检查、属性证书链
+- `[PARTIAL]` 未实现：签名生成、DigestedData/AuthEnvelopedData/EnvelopedData 等其余数据类型（只读 signedData）、带内 eContent（非 detached）、CRL 吊销检查、属性证书链
 
 ---
 
@@ -2410,8 +2311,7 @@ Verify: 按 issuer+serial 在证书集合找 signer
 
 **我们的实现**：`internal/dns64` WKP（64:ff9b::/96）合成排除私有源地址（dns64.go:131 及其测试）——依赖 RFC 1918 判定"不可路由"；ECS/ACL 相关逻辑同样引用私有段判定。
 
-## RFC 8906 — DNS 服务器常见操作问题：未能沟通 [Best Current Practice 231]  ✅
-
+## RFC 8906 — DNS 服务器常见操作问题：未能沟通 [Best Current Practice 231]  `[OK]`
 **概述**：以"查询-应答矩阵"形式规范 DNS 服务器对结构异常查询的**必答义务**——未知 RR 类型、未知 EDNS 选项、未知 EDNS 版本（BADVERS）、格式异常等，服务器必须返回某种响应而非静默丢弃。是 EDNS 行为合规的审计基准。
 
 **关键常量**：BADVERS=16（EDNS 版本过高时）；unknown RR type → NOERROR(空答)；unknown EDNS option → 忽略该选项其余照常。
@@ -2420,8 +2320,7 @@ Verify: 按 issuer+serial 在证书集合找 signer
 
 **合规验证（2026-11-14）**：raw-packet 探针 14 用例实测 14/14 PASS（BADVERS 扩展 rcode、NOTIMP、QR=1 丢弃、QDCOUNT≠1 FORMERR/丢弃、未知 EDNS option 忽略、UDP size 通告合规）。验证中修复未知 TYPE 转发整体失效（SetQuestion 对未知类型返回 nil 被忽略 → 出站 QDCOUNT=0 被上游丢弃；`dnsutil.SetQuestionAny` 以 RFC3597 问题节修复）。报告：docs/audit/2026-11-round6-audit/13-rfc8906-conformance.md。
 
-## RFC 8509 — DNSSEC Trusted Key Sentinel  `[RFC 8509: Proposed Standard]`  ✅
-
+## RFC 8509 — DNSSEC Trusted Key Sentinel  `[RFC 8509: Proposed Standard]`  `[OK]`
 **根 KSK 信任哨兵**：`root-key-sentinel-is-ta-<tag>` / `root-key-sentinel-not-ta-<tag>` 左标签使任何客户端可探测验证器当前信任的根 KSK——2026-10-11 根轮换（KSK-2017 20326 → KSK-2024 38696）的就绪检测机制。
 
 ### 规则（§2）
@@ -2438,13 +2337,13 @@ Verify: 按 issuer+serial 在证书集合找 signer
 
 ---
 
-## draft-westerbaan-dnssec-mldsa-05 — ML-DSA 用于 DNSSEC [Internet-Draft, rev 05, 2026-12-21; IANA 已分配算法号 18] ✅⚠️
+## draft-westerbaan-dnssec-mldsa-05 — ML-DSA 用于 DNSSEC [Internet-Draft, rev 05, 2026-12-21; IANA 已分配算法号 18] `[OK]``[PARTIAL]`
 
 **概述**：定义 ML-DSA-44（算法号 18）的 DNSKEY 公钥、RRSIG 签名与 DS（SHA-384 摘要）编码——DNSSEC 的后量子签名套件。
 
 **关键常量**：DNSKEY alg=18；DS 摘要类型 SHA-384；公钥/签名长度按 ML-DSA-44 参数（FIPS 204）。
 
-**我们的实现**：`server/resolver/dnssec` 的 `nativelyVerified` 接受 `dns.MLDSA44`（algo.go），`TestVerifyRRset_MLDSA44` 覆盖链路；RFC 6975 DAU 列表由谓词派生自动包含 18。⚠️ 仍是 I-D 非 RFC：rev 05 确认算法号 18 稳定（IANA 注册表引用 rev 03——码点指派版本——并注明后续版本逐比特兼容）；出版正式 RFC 后需替换本存档并复核编码是否变动。
+**我们的实现**：`server/resolver/dnssec` 的 `nativelyVerified` 接受 `dns.MLDSA44`（algo.go），`TestVerifyRRset_MLDSA44` 覆盖链路；RFC 6975 DAU 列表由谓词派生自动包含 18。`[PARTIAL]` 仍是 I-D 非 RFC：rev 05 确认算法号 18 稳定（IANA 注册表引用 rev 03——码点指派版本——并注明后续版本逐比特兼容）；出版正式 RFC 后需替换本存档并复核编码是否变动。
 
 ### §8.2 降级保护（2026-12-26 实现，dnstest.dev 真测校准）
 
@@ -2456,21 +2355,21 @@ Verify: 按 issuer+serial 在证书集合找 signer
 
 **真测校准**（dnstest.dev/post-quantum 五域矩阵，递归+forward 双模式，对照 1.1.1.1）：valid/upgrade → NOERROR+AD、invalid.alg18/alarm13 → SERVFAIL、**downgrade → SERVFAIL**（实现前为 NOERROR+AD，与 1.1.1.1 不符；实现后五域全对齐）；2420B ML-DSA 签名路径的 UDP 截断 → TCP 回退在日志中实测确认。单元回归 `downgrade_test.go`。
 
-## draft-sheth-pqc-dnssec-strategy-02 — DNSSEC 后量子密码策略 [Internet-Draft, rev 02, expires 2027-04-19, Informational] ⚪
+## draft-sheth-pqc-dnssec-strategy-02 — DNSSEC 后量子密码策略 [Internet-Draft, rev 02, expires 2027-04-19, Informational] `[REF]`
 
 **概述**：PQC 迁移的**策略建议**（非规范）：双算法组合——保守兜底类（MTL 模式的 ML-DSA、Falcon、XMSS、LMS，大签名经模式化解）+ 低冲击直插类（ML-DSA、MAYO、SNOVA 等 NIST onramp 候选），兼顾日常性能与迁移期韧性。无 MUST 级验证器要求。
 
 **我们的对照**（验证器视角）：
-- 直插类：ML-DSA-44（alg 18）✅ 已支持（见 westerbaan 条目）；MAYO/SNOVA 未定算法号，尚无可互操作对象
+- 直插类：ML-DSA-44（alg 18）`[OK]` 已支持（见 westerbaan 条目）；MAYO/SNOVA 未定算法号，尚无可互操作对象
 - 运维建议 §6"大签名 → 截断/TCP 回退"：ZJDNS 的递归出站 EDNS 已按 RFC 9715 R5 收敛到 1400，超限签名答案经 TC→TCP 由 transport Fallback 升级——正确的姿态已就位
 - §6 "KeyTrap 式 DoS 对策"：验证工作预算（`workBudget`：lookup/crypto 开销配额，超限报验证器上限而非 Bogus）正是该类对策
 - 保守类：MTL 见下条；Falcon/XMSS/LMS 未实现（无 IANA 号或无部署区，无可互操作对象）
 
-## draft-kaizer-dnsop-ml-dsa-mtl-dnssec-05 — ML-DSA-MTL 用于 DNSSEC [Internet-Draft, rev 05; IANA 已分配算法号 19] ✅⚠️
+## draft-kaizer-dnsop-ml-dsa-mtl-dnssec-05 — ML-DSA-MTL 用于 DNSSEC [Internet-Draft, rev 05; IANA 已分配算法号 19] `[OK]``[PARTIAL]`
 
 **概述**：ML-DSA-44 + SHAKE-128 以 **Merkle Tree Ladder（MTL）** 模式用于 DNSSEC：一个全签名覆盖一条梯（一簇 RRset 的 Merkle 树），其余 RRSIG 用浓缩签名（Merkle 包含证明）——把 ML-DSA 的 2420B 签名摊薄到多 RRset，缓解 PQC 签名对 UDP 的冲击。DNSKEY/DS/RRSIG 用新算法号 **MLDSA44MTLSHAKE128（TBD，未分配）**；建议验证器可选缓存已验证的梯（§7.3）。
 
-**我们的实现**：✅ 验证器侧已实现（2026-12-26）——`server/resolver/dnssec/algo_mtl.go`：RRSIG 签名字段 = MTL-Type(0x01 full) ‖ 压缩签名（flags/SID/randomizer/leaf_index/目标梯级/兄弟哈希路径）‖ 签名梯（flags/SID/rung_count/rungs/底层 ML-DSA-44 签名）；叶子哈希 cSHAKE128("MTLLEAF")、内部节点 cSHAKE128("MTLINT")（draft §5.2，stdlib `crypto/sha3.NewCSHAKE128`）；二进制梯级策略下叶子→梯级的认证路径攀爬（兄弟序 leaf-upward——draft 未定文本序，实现与测试签名器共同 pin 此约定）；底层 ML-DSA-44 签名验证走 stdlib `crypto/mldsa`（DNSKEY 编码同 westerbaan，算法号 19）。接线：`delegatedVerified`/`verifyDelegated`（fork 的 RRSIG.Verify default 分支交 VerifyFunc），DAU 谓词派生自动含 19（`TestSupportedAlgorithms` 契约）。测试：单消息/六消息双梯级/12 项结构负例矩阵（逐项 `errors.Is` 精确哨兵）+ 底层签名篡改 + `VerifyRRset` 管道集成（`TestVerifyRRset_MLDSA44MTL`）。⚠️ 仍是 I-D 非 RFC；draft 无互操作测试向量/参考实现链接——签名器侧为测试 helper（Appendix B 步骤），跨实现的兄弟序等约定待有真实部署区后对照。策略定位见 sheth 条目（保守兜底类）。
+**我们的实现**：`[OK]` 验证器侧已实现（2026-12-26）——`server/resolver/dnssec/algo_mtl.go`：RRSIG 签名字段 = MTL-Type(0x01 full) ‖ 压缩签名（flags/SID/randomizer/leaf_index/目标梯级/兄弟哈希路径）‖ 签名梯（flags/SID/rung_count/rungs/底层 ML-DSA-44 签名）；叶子哈希 cSHAKE128("MTLLEAF")、内部节点 cSHAKE128("MTLINT")（draft §5.2，stdlib `crypto/sha3.NewCSHAKE128`）；二进制梯级策略下叶子→梯级的认证路径攀爬（兄弟序 leaf-upward——draft 未定文本序，实现与测试签名器共同 pin 此约定）；底层 ML-DSA-44 签名验证走 stdlib `crypto/mldsa`（DNSKEY 编码同 westerbaan，算法号 19）。接线：`delegatedVerified`/`verifyDelegated`（fork 的 RRSIG.Verify default 分支交 VerifyFunc），DAU 谓词派生自动含 19（`TestSupportedAlgorithms` 契约）。测试：单消息/六消息双梯级/12 项结构负例矩阵（逐项 `errors.Is` 精确哨兵）+ 底层签名篡改 + `VerifyRRset` 管道集成（`TestVerifyRRset_MLDSA44MTL`）。`[PARTIAL]` 仍是 I-D 非 RFC；draft 无互操作测试向量/参考实现链接——签名器侧为测试 helper（Appendix B 步骤），跨实现的兄弟序等约定待有真实部署区后对照。策略定位见 sheth 条目（保守兜底类）。
 
 ## 已知偏离与设计权衡
 
@@ -2495,8 +2394,8 @@ Verify: 按 issuer+serial 在证书集合找 signer
 
 ### 我们的实现
 
-- 入站 mTLS 与 1.3 共用同一开关：`certificate.tls.client_ca_file` → eTLS `ClientAuth = RequireAndVerifyClientCert`（fork 同时承载 1.2/1.3 握手） ✓
-- fork 恢复时随 session ticket 携带并重验客户端证书链（`checkCertsFromClientResumption`），强于 1.2 原语义 ✓
+- 入站 mTLS 与 1.3 共用同一开关：`certificate.tls.client_ca_file` → eTLS `ClientAuth = RequireAndVerifyClientCert`（fork 同时承载 1.2/1.3 握手）——已验证
+- fork 恢复时随 session ticket 携带并重验客户端证书链（`checkCertsFromClientResumption`），强于 1.2 原语义——已验证
 
 ---
 
@@ -2511,8 +2410,8 @@ Verify: 按 issuer+serial 在证书集合找 signer
 
 ### 我们的实现
 
-- DoQ/DoH3 入站 mTLS：`baseQUICConfig.ClientAuth = RequireAndVerifyClientCert`（握手期，无 post-handshake） ✓
-- 身份提取自 `ConnectionState().TLS.PeerCertificates`（quic-go 透传 stdlib 握手状态） ✓
-- 入站 mTLS × 0-RTT：客户端认证 armed 时（`certificate.tls.client_ca_file`）入站 DoQ/DoH3 拒绝 0-RTT（`quic.Config.Allow0RTT = false`，`Server.inboundQUICConfig`/`inboundH3QUICConfig`），并在 `handleDOQConnection` / DoH3 accept 路径等待 `conn.HandshakeComplete()` 才处理流——0-RTT 应用数据随 ClientHello 先于证书 flight（§4.6），重放密文无法与原主区分（RFC 8446 §8/§8.1），拒绝是唯一 fail-closed 策略；等待有 DefaultTLSHandshakeTimeout 上界，防重放洪水占满准入槽 ✓
+- DoQ/DoH3 入站 mTLS：`baseQUICConfig.ClientAuth = RequireAndVerifyClientCert`（握手期，无 post-handshake）——已验证
+- 身份提取自 `ConnectionState().TLS.PeerCertificates`（quic-go 透传 stdlib 握手状态）——已验证
+- 入站 mTLS × 0-RTT：客户端认证 armed 时（`certificate.tls.client_ca_file`）入站 DoQ/DoH3 拒绝 0-RTT（`quic.Config.Allow0RTT = false`，`Server.inboundQUICConfig`/`inboundH3QUICConfig`），并在 `handleDOQConnection` / DoH3 accept 路径等待 `conn.HandshakeComplete()` 才处理流——0-RTT 应用数据随 ClientHello 先于证书 flight（§4.6），重放密文无法与原主区分（RFC 8446 §8/§8.1），拒绝是唯一 fail-closed 策略；等待有 DefaultTLSHandshakeTimeout 上界，防重放洪水占满准入槽——已验证
 
 ---

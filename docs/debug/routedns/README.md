@@ -16,7 +16,7 @@ wire carries the configured SAN.
 
 ## Layout
 
-```
+```text
 benchclient ──udp──▶ ZJDNS-A ──DoT+mTLS──▶ routedns-A ──udp──▶ ZJDNS-B
  (query A)            :5311   client_cert   :5314            :5321 zone
                                                             fwd.interop.mtlstest.net = 192.0.2.54

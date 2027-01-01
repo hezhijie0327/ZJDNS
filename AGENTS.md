@@ -58,7 +58,7 @@ Transform tasks into verifiable goals:
 - "Refactor X" → "Ensure tests pass before and after"
 
 For multi-step tasks, state a brief plan:
-```
+```text
 1. [Step] → verify: [check]
 2. [Step] → verify: [check]
 3. [Step] → verify: [check]
@@ -111,7 +111,7 @@ Family-wide Markdown rules, shared verbatim across all ZJ projects:
 
 Message format (all levels):
 
-```
+```text
 <PREFIX>: <lowercase phrase>[: <err>] [— follow-up action] [| key=value, ...]
 ```
 
@@ -252,7 +252,7 @@ git reset --soft HEAD~2 && git commit  # or git commit --amend for single commit
 
 ### Project Structure
 
-```
+```text
 zjdns/
 ├── cmd/zjdns/          ← binary + CLI
 ├── config/             ← ServerConfig, ListenerConfig, ProtocolDescriptor table, UpstreamServer, defaults
@@ -274,7 +274,7 @@ zjdns/
 
 ### Import Layers (strict DAG, no cycles)
 
-```
+```text
 Foundation (zero zjdns imports):
   internal/log, internal/pool, internal/ipdetect, internal/stamp, ...
 

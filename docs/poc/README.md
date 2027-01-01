@@ -44,7 +44,7 @@ pipeline, unique qnames under `.zz` — the special-use TLDs are answered
 locally before any upstream is consulted, which would fake a 100%
 intercept):
 
-```
+```text
 baseline (no guards):   real=0  leaked=30 other=0   (30/30 leak — first fake wins)
 spoof+hop+caps guards:  real=60 leaked=0  other=0   (60/60 intercepted)
 ```
@@ -98,7 +98,7 @@ upstream server. These injected responses arrive with a different IP-layer TTL
    can never win the mode competition.
 
 ### Demo Output
-```
+```text
 Scenario A: Google directly (no warm-up) → NOT ARMED (only 12 real samples)
   Result: 8/8 GFW fakes PASSED — still learning, can't reject yet
 
@@ -151,7 +151,7 @@ response arrives 65-180ms later, multi-answer (AN≥2) for major sites.
    tail-win exploitation.
 
 ### Demo Output (scenarios 1–6)
-```
+```text
 Scenario 1: www.google.com — fakes + real EDNS → real EDNS wins (CLEAN)
 Scenario 3: www.google.com — no-EDNS real + fake → re-query →
   Confirmed: round 1 and round 2 real answers match → served real
@@ -193,7 +193,7 @@ blocks the connection.
 5. The DNS server sees a normal TCP stream — TCP reassembly is transparent.
 
 ### Demo Output
-```
+```text
 Normal:    00201a2b010000010000000000000377777706676f6f676c6503636f6d0000010001
            ↑ DPI sees complete domain → blocks
 
@@ -237,7 +237,7 @@ at these levels is unambiguous.
    any hop also forces subsequent CNAME targets over TCP).
 
 ### Demo Output (scenarios 1–7)
-```
+```text
 Root server A for subdomain        → POISONED → restart the walk over TCP
 TLD server A/AAAA/CNAME for child  → POISONED → restart the walk over TCP
 Root NS/DS delegation + proofs     → CLEAN (no false positive)
@@ -285,7 +285,7 @@ unpredictable transaction entropy.
    (`handler/response.go` `patchQuestionCase`).
 
 ### Demo Output (scenarios A–E)
-```
+```text
 Scenario A: 0x20-capable server       → every query accepted first try (0 retries)
 Scenario B: case-rewriting middlebox  → DISCARD + §6.4 unrandomized retry per query
 Scenario C: spoofer (wrong echo)      → every attempt discarded → SERVFAIL
@@ -313,15 +313,11 @@ These POC programs mirror the actual ZJDNS implementation:
 | Poisonguard | `server/defense/` | `Detector.Validate()` / `Detector.IsPoisonedByTLD()` |
 | Capsguard | `server/defense/` + `server/transport/middleware/` | `RandomizeCase()` / CapsGuard.Exchange |
 
-All mechanisms are configurable per-upstream in `config.UpstreamServer`:
+All mechanisms compose per-upstream through the ordered `defense` pipeline
+(`config.UpstreamServer.Defense`, validated by name and consumed via
+`HasDefense` — the POC's demo order below is the reference combination):
 
-```go
-type UpstreamServer struct {
-    Poisonguard bool `json:"poisonguard,omitzero"`
-    Spoofguard  bool `json:"spoofguard,omitzero"`
-    Splitguard  bool `json:"splitguard,omitzero"`
-    HopGuard    bool `json:"hopguard,omitzero"`
-    CapsGuard   bool `json:"capsguard,omitzero"`
-    // ...
-}
+```json
+{ "address": "8.8.8.8:53", "proto": "udp",
+  "defense": ["spoofguard", "hopguard", "capsguard"] }
 ```
