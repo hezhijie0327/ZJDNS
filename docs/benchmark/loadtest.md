@@ -190,7 +190,7 @@ Example (single protocol, 10 seconds, 32 workers, results to file):
 
 ```bash
 /tmp/benchclient -proto quic -addr 127.0.0.1:10784 -workers 32 -seconds 10 -o /tmp/results.txt
-# proto=quic       ok=236487  fail=0      qps=23648.7    avg=1.35    ms min=0.18    ms max=204.45  ms
+# proto=quic       ok=236487  fail=0      port=0      retried=0      qps=23648.7    avg=1.35    ms min=0.18    ms max=204.45  ms
 ```
 
 One full-protocol round (5 seconds each, `-o` to file):
@@ -276,8 +276,8 @@ done
 > error however deeply wrapped, retries once (a fresh dial picks another
 > source port), and counts a second occurrence into **`port=`** —
 > `fail=` carries only transport-real failures, so a row is valid at
-> fail=0 whatever its `port=` says, and `retried=` shows how many
-> dials the retry recovered. A `max` in the seconds still means the
+> fail=0 whatever its `port=` says; `retried=` counts the port-class
+> dials the retry was attempted for (recovered ones land in ok=). A `max` in the seconds still means the
 > window overran the range hard (the retry paid the queue delay) —
 > shorten the window (or widen `net.inet.ip.portrange`) for cleaner
 > latency numbers. The server log stays error-free throughout; a

@@ -55,7 +55,8 @@ type counters struct {
 	// EADDRINUSE on the load generator's own dial) — an environment
 	// artifact of the dial-per-query rows on loopback, counted separately
 	// so fail= carries only transport-real failures; retried counts the
-	// port-class errors a single immediate retry recovered.
+	// port-class errors the single immediate retry was ATTEMPTED for
+	// (whether it recovered is visible as ok= vs port=).
 	port    atomic.Int64
 	retried atomic.Int64
 }

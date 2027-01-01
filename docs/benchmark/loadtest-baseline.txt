@@ -3,7 +3,7 @@
 # Server + client binaries at the round's close (post DNSSEC-flight-clone + bare-OPT fast path + port
 # classification, go1.27.5).  Every row fail=0 — the client's port-exhaustion class is counted separately
 # (port=/retried=) since the ca1de143 fix: dnscrypt-tcp-relay at 32 workers in-round shows port=1017
-# retried=1026 (recovered; fail stays 0), all other rows port=0.  Fast rows within ±3% of the 2026-12-31
+# retried=1026 (attempted; recovered ones land in ok=, fail stays 0), all other rows port=0.  Fast rows within ±3% of the 2026-12-31
 # baseline (udp -5.6% on a noisier window; tcp/tls/tlcp ±1%).
 
 proto=udp        ok=573264   fail=0      port=0      retried=0      qps=114647.7   avg=0.28    ms min=0.02    ms max=1.66    ms
