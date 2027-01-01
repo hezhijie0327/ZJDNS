@@ -78,3 +78,34 @@ func TestOpenWarnsOnGroupReadableFile(t *testing.T) {
 		t.Fatal("open returned nil store")
 	}
 }
+
+func TestCompactChmodsStaleTmp(t *testing.T) {
+	requireUnixPerm(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.bin")
+	// A 0644 .tmp left by a crashed pre-fix run: O_CREATE|O_TRUNC keeps the
+	// old mode, so without the chmod the rename would widen the state file.
+	stale := path + ".tmp"
+	//nolint:gosec // G306: seeds the stale wide mode the test pins against
+	if err := os.WriteFile(stale, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	if err := st.Put("k1", 100, 60, true, []byte("v1")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if err := st.Compact(func(string, int64, int) bool { return true }); err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("compacted-over state file mode %v, want owner-only 0600 (stale .tmp mode must not resurrect)", got)
+	}
+}

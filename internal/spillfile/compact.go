@@ -11,6 +11,14 @@ import (
 	"zjdns/internal/log"
 )
 
+// renameFile and openStoreFile are test seams for the platform-dependent
+// rename/reopen failure paths (a macOS rename over an open file cannot
+// fail, so the Windows double-failure branch is unreachable in-process).
+var (
+	renameFile    = os.Rename
+	openStoreFile = os.OpenFile
+)
+
 // Compact rewrites the file keeping exactly the records for which keep
 // returns true, atomically (temp + rename).  The merge folds the tail region
 // into the sorted region, deduplicates (newest ts wins; the tail record wins
@@ -23,14 +31,6 @@ import (
 // swap), but the metadata snapshot releases mu — block reads, the keep
 // filter and the rewrite run WITHOUT the metadata lock, so spill reads
 // (Get/Indexed) proceed throughout.
-// renameFile and openStoreFile are test seams for the platform-dependent
-// rename/reopen failure paths (a macOS rename over an open file cannot
-// fail, so the Windows double-failure branch is unreachable in-process).
-var (
-	renameFile    = os.Rename
-	openStoreFile = os.OpenFile
-)
-
 func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 	if s.closed.Load() {
 		return os.ErrClosed
@@ -100,7 +100,13 @@ func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 
 	// Pass 3: write the new file, key-sorted in blocks.
 	tmp := s.path + ".tmp"
-	tf, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_RDWR, stateFilePerm) //nolint:gosec // G304: path from trusted config
+	//nolint:gosec // G304: path from trusted config
+	tf, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_RDWR, stateFilePerm)
+	if err == nil {
+		// O_TRUNC keeps an existing .tmp's old mode — a 0644 leftover from a
+		// pre-fix crash would rename wide-open over the state file.
+		_ = os.Chmod(tmp, stateFilePerm)
+	}
 	if err != nil {
 		return err
 	}
