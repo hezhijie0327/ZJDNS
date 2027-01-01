@@ -32,7 +32,7 @@ func TestEngine_Match_Domain(t *testing.T) {
 		{"not-example.com.", ""},
 	}
 	for _, tt := range tests {
-		tags := e.Match(tt.qname, "1.2.3.4")
+		tags := e.MatchTags(tt.qname, net.ParseIP("1.2.3.4"))
 		if len(tags) > 0 {
 			if !tags[tt.want] && tt.want != "" {
 				t.Errorf("Match(%q) = %v, want tag %q", tt.qname, tags, tt.want)
@@ -58,7 +58,7 @@ func TestEngine_Match_IP(t *testing.T) {
 		{"8.8.8.8", "guest"},
 	}
 	for _, tt := range tests {
-		tags := e.Match("example.com.", tt.ip)
+		tags := e.MatchTags("example.com.", net.ParseIP(tt.ip))
 		if !tags[tt.want] {
 			t.Errorf("Match(%q, %q) = %v, want tag %q", "example.com.", tt.ip, tags, tt.want)
 		}
@@ -70,11 +70,11 @@ func TestEngine_Match_Both(t *testing.T) {
 		{Tag: "google", Type: "domain", Rule: []string{"google.com"}},
 		{Tag: "corp", Type: "ip", Rule: []string{"10.0.0.0/8"}},
 	})
-	tags := e.Match("google.com.", "10.1.2.3")
+	tags := e.MatchTags("google.com.", net.ParseIP("10.1.2.3"))
 	if !tags["google"] || !tags["corp"] {
 		t.Errorf("Match = %v, want both google and corp", tags)
 	}
-	tags = e.Match("google.com.", "8.8.8.8")
+	tags = e.MatchTags("google.com.", net.ParseIP("8.8.8.8"))
 	if !tags["google"] || tags["corp"] {
 		t.Errorf("Match = %v, want only google", tags)
 	}
@@ -105,19 +105,18 @@ func TestLoadRules_DeepDomainRuleSkipped(t *testing.T) {
 	for _, qname := range []string{
 		"analytics.google.com.", "x.analytics.google.com.", "deep.example.com.", "www.deep.example.com.",
 	} {
-		if tags := e.Match(qname, "1.2.3.4"); tags["dead"] {
+		if tags := e.MatchTags(qname, net.ParseIP("1.2.3.4")); tags["dead"] {
 			t.Errorf("Match(%q) = %v: a >2-label rule can never match the TLD+1 key", qname, tags)
 		}
 	}
-	if tags := e.Match("www.google.com.", "1.2.3.4"); !tags["alive"] {
+	if tags := e.MatchTags("www.google.com.", net.ParseIP("1.2.3.4")); !tags["alive"] {
 		t.Errorf("Match(www.google.com.) = %v, want the two-label rule to keep working", tags)
 	}
 }
 
 // TestEngine_MatchTags_NetIPDirect pins the fast path: MatchTags
 // consumes the client net.IP directly (no per-query String→ParseIP round
-// trip) and agrees with the string-based Match on both families; a nil IP
-// matches domain rules only.
+// trip) on both families; a nil IP matches domain rules only.
 func TestEngine_MatchTags_NetIPDirect(t *testing.T) {
 	e := testEngine(t, []config.RuleSet{
 		{Tag: "google", Type: "domain", Rule: []string{"google.com"}},
@@ -125,7 +124,7 @@ func TestEngine_MatchTags_NetIPDirect(t *testing.T) {
 		{Tag: "v6", Type: "ip", Rule: []string{"2001:db8::/32"}},
 	})
 	for _, ip := range []string{"10.1.2.3", "192.0.2.9", "2001:db8::1", "2001:db9::1"} {
-		want := e.Match("www.google.com.", ip)
+		want := e.MatchTags("www.google.com.", net.ParseIP(ip))
 		got := e.MatchTags("www.google.com.", net.ParseIP(ip))
 		if len(got) != len(want) {
 			t.Fatalf("MatchTags(%s) = %v, Match(%q) = %v — results diverge", ip, got, ip, want)

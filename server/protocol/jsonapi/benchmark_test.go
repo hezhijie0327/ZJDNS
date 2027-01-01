@@ -29,7 +29,7 @@ func BenchmarkJSONAPIParseQueryMessage(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		q, err := parseQuery(values)
+		q, err := parseRawQuery(values.Encode())
 		if err != nil {
 			b.Fatalf("parseQuery: %v", err)
 		}
@@ -41,7 +41,7 @@ func BenchmarkJSONAPIParseQueryMessage(b *testing.B) {
 // document build (flags, sections) plus the encoding — a typical positive
 // answer with three A records and an SOA authority.
 func BenchmarkJSONAPIRenderDocument(b *testing.B) {
-	q, err := parseQuery(benchValues())
+	q, err := parseRawQuery(benchValues().Encode())
 	if err != nil {
 		b.Fatalf("parseQuery: %v", err)
 	}

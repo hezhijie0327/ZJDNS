@@ -1,6 +1,7 @@
 package ruleset
 
 import (
+	"net"
 	"testing"
 	"zjdns/config"
 	"zjdns/internal/log"
@@ -14,7 +15,7 @@ func BenchmarkEngine_Match(b *testing.B) {
 	})
 	b.ResetTimer()
 	for b.Loop() {
-		_ = engine.Match("www.example.com", "192.0.2.1")
+		_ = engine.MatchTags("www.example.com.", net.ParseIP("192.0.2.1"))
 	}
 }
 

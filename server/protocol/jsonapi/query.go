@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"strconv"
 	"strings"
 	"zjdns/edns"
@@ -102,14 +101,6 @@ func parseRawQuery(rawQuery string) (*jsonQuery, error) {
 		}
 	})
 	return buildQuery(name, typ, cd, do, ecs, ct)
-}
-
-// parseQuery reads the GET parameters from a parsed url.Values map (the
-// pre-scan shape; parseRawQuery is the hot path).  Kept for callers and
-// tests that hold a parsed map.
-func parseQuery(values url.Values) (*jsonQuery, error) {
-	return buildQuery(values.Get("name"), values.Get("type"), values.Get("cd"),
-		values.Get("do"), values.Get("edns_client_subnet"), values.Get("ct"))
 }
 
 func buildQuery(name, typ, cd, do, ecs, ct string) (*jsonQuery, error) {

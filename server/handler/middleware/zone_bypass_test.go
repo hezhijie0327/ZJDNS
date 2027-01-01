@@ -32,7 +32,7 @@ func TestZone_MatchNegation(t *testing.T) {
 	}
 
 	tagMatcher := func(qname string, ip net.IP) map[string]bool {
-		return engine.Match(qname, ip.String())
+		return engine.MatchTags(qname, ip)
 	}
 
 	z := &Zone{evaluator: evaluator, tagMatcher: tagMatcher}
@@ -91,7 +91,7 @@ func TestZone_MatchNegation_TwoIPs(t *testing.T) {
 	}
 
 	tagMatcher := func(qname string, ip net.IP) map[string]bool {
-		return engine.Match(qname, ip.String())
+		return engine.MatchTags(qname, ip)
 	}
 
 	z := &Zone{evaluator: evaluator, tagMatcher: tagMatcher}

@@ -182,15 +182,9 @@ func NewBuffer(size, poolSize int) *Buffer {
 
 // Get acquires a byte slice from the pool.
 func (b *Buffer) Get() []byte {
-	bufPtr := b.pool.Get()
-	if bufPtr == nil {
-		return make([]byte, b.size)
-	}
-	buf, ok := bufPtr.(*[]byte)
-	if !ok {
-		return make([]byte, b.size)
-	}
-	return *buf
+	// New always puts *[]byte, so Get never yields nil or a foreign type —
+	// the assertion cannot fail.
+	return *b.pool.Get().(*[]byte)
 }
 
 // Put returns a byte slice to the pool. The slice must have exactly the

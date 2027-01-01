@@ -602,14 +602,10 @@ func (s *Cache) SetWithMeta(qname string, qtype, qclass uint16, ecs *config.ECSO
 // zone-key namespace (TYPE65534) is DNSKEY+RRSIG by construction: a twin
 // would strip the answer empty, so it is excluded outright.
 func dnssecQtype(qtype uint16) bool {
-	if qtype == 65534 { // TYPE65534 — the private zone-key namespace (dnssec.CacheZoneKeys), DNSKEY+RRSIG by construction
-		return true
-	}
-	switch qtype {
-	case dns.TypeRRSIG, dns.TypeNSEC, dns.TypeNSEC3, dns.TypeDNSKEY, dns.TypeDS:
-		return true
-	}
-	return false
+	// TYPE65534 — the private zone-key namespace (dnssec.CacheZoneKeys),
+	// DNSKEY+RRSIG by construction; the five proof types share
+	// dnssecProofType's list so a sixth proof type lands in both readers.
+	return qtype == 65534 || dnssecProofType(qtype)
 }
 
 // packStrippedWire packs the response again with the DNSSEC proof types

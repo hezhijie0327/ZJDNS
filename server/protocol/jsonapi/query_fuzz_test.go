@@ -20,7 +20,7 @@ func FuzzJSONAPIQueryParams(f *testing.F) {
 			"name": []string{name}, "type": []string{typ}, "cd": []string{cd},
 			"do": []string{do}, "edns_client_subnet": []string{ecs}, "ct": []string{ct},
 		}
-		q, err := parseQuery(v)
+		q, err := parseRawQuery(v.Encode())
 		if err != nil {
 			return // rejected parameters are the API's 400 — allowed
 		}

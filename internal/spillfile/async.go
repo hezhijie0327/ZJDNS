@@ -120,9 +120,6 @@ func (w *AsyncWriter) process(req putRequest) {
 	}
 }
 
-// Dropped reports how many writes overflowed the queue so far.
-func (w *AsyncWriter) Dropped() int64 { return w.dropped.Load() }
-
 // Drain waits until every write enqueued before the call has been handed to
 // the store, WITHOUT closing the writer — later Enqueues stay valid.  Bounded
 // by ctx.  Implemented as an in-band barrier: the single drain goroutine

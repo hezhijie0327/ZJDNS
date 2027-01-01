@@ -104,13 +104,6 @@ func addRule(table *ruleTable, tag, typ, value string) bool {
 	}
 }
 
-// Match returns all tags that match the given query name and client IP
-// (string form).  Hot paths already holding a net.IP must call MatchTags —
-// this wrapper re-parses the string on every query.
-func (e *Engine) Match(qname, ip string) map[string]bool {
-	return e.MatchTags(qname, net.ParseIP(ip))
-}
-
 // MatchTags returns all tags that match the given query name and client IP,
 // consuming the net.IP directly (no per-query IP→String→ParseIP round trip).
 // A nil IP skips the CIDR trie; domain rules still match.

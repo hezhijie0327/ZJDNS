@@ -221,11 +221,11 @@ func materialLatencyChange(old, newMS int) bool {
 	return newMS > old+threshold || newMS < old-threshold
 }
 
-// LatencyLastProbe returns the last probe time for an IP. Returns (0, false)
-// if the IP has never been probed or its entry is older than the stale
-// window (lazy expiry on read).
-// A memory miss is retried against the latency spill tier (promoting on hit).
-func (s *Cache) LatencyLastProbe(ip string) (int64, bool) {
+// latencyEntry resolves an IP's latency record: memory first, then the
+// spill tier (promoting on hit); entries past the stale window read as a
+// miss (lazy expiry).  Both readers share the body — they differ only in
+// the returned field.
+func (s *Cache) latencyEntry(ip string) (latEntry, bool) {
 	e, ok := s.latencies.Get(ip)
 	if !ok && s.spillLat != nil {
 		if lat, spillOK := s.getLatencyFromSpill(ip); spillOK {
@@ -233,30 +233,31 @@ func (s *Cache) LatencyLastProbe(ip string) (int64, bool) {
 		}
 	}
 	if !ok {
-		return 0, false
+		return e, false
 	}
 	// Note: lastProbe==0 is ambiguous (never probed vs. fresh entry) — both
 	// trigger a probe, which is harmless for fresh entries.
 	if e.lastProbe == 0 || e.lastProbe < log.NowUnix()-defaultStaleMaxAge {
+		return e, false
+	}
+	return e, true
+}
+
+// LatencyLastProbe returns the last probe time for an IP. Returns (0, false)
+// if the IP has never been probed or its entry is older than the stale
+// window (lazy expiry on read).
+func (s *Cache) LatencyLastProbe(ip string) (int64, bool) {
+	e, ok := s.latencyEntry(ip)
+	if !ok {
 		return 0, false
 	}
 	return e.lastProbe, true
 }
 
 // Latency returns the smoothed probe latency for an IP in milliseconds.
-// A memory miss is retried against the latency spill tier (promoting on
-// hit); entries past the stale window read as a miss (lazy expiry).
 func (s *Cache) Latency(ip string) (int, bool) {
-	e, ok := s.latencies.Get(ip)
-	if !ok && s.spillLat != nil {
-		if lat, spillOK := s.getLatencyFromSpill(ip); spillOK {
-			e, ok = lat, true
-		}
-	}
+	e, ok := s.latencyEntry(ip)
 	if !ok {
-		return 0, false
-	}
-	if e.lastProbe == 0 || e.lastProbe < log.NowUnix()-defaultStaleMaxAge {
 		return 0, false
 	}
 	return e.latency, true

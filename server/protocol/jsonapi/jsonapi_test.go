@@ -775,7 +775,7 @@ func TestServeJSONAPINoECSRenderWithoutQueryECS(t *testing.T) {
 // and an RFC 7871 §6 family-1 option with source prefix 128 is invalid.
 func TestParseECSMappedPrefixRejected(t *testing.T) {
 	v := url.Values{"name": []string{"example.com"}, "edns_client_subnet": []string{"::ffff:1.2.3.4/128"}}
-	if _, err := parseQuery(v); err == nil {
+	if _, err := parseRawQuery(v.Encode()); err == nil {
 		t.Fatalf("parseQuery accepted ::ffff:1.2.3.4/128 — a family-1 /128 option must be rejected")
 	}
 }
