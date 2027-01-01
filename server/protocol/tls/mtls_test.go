@@ -222,8 +222,8 @@ func TestMTLSDoT(t *testing.T) {
 		defer func() { _ = conn.Close() }()
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 		dotExchange(t, conn, "alice")
-		if h.name != "alice" {
-			t.Fatalf("RequestMeta.ClientName = %q, want %q (SAN %q)", h.name, "alice", fx.clientDomain)
+		if _, nameGot := h.snapshot(); nameGot != "alice" {
+			t.Fatalf("RequestMeta.ClientName = %q, want %q (SAN %q)", nameGot, "alice", fx.clientDomain)
 		}
 	})
 }
@@ -300,8 +300,8 @@ func TestMTLSDoTWithKTLS(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	dotExchange(t, conn, "alice")
-	if h.name != "alice" {
-		t.Fatalf("RequestMeta.ClientName = %q, want %q", h.name, "alice")
+	if _, nameGot := h.snapshot(); nameGot != "alice" {
+		t.Fatalf("RequestMeta.ClientName = %q, want %q", nameGot, "alice")
 	}
 }
 

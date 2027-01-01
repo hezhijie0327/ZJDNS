@@ -66,6 +66,9 @@ func BenchmarkCacheGet_LatencySort16(b *testing.B) { benchGet(b, true, 16) }
 // path's entry shell — a leaked shell drains entryPool and forces a New
 // (one allocation) on every hot-path hit.
 func TestLatencyFastPathZeroShellAlloc(t *testing.T) {
+	if raceDetectorActive {
+		t.Skip("allocation probe: the race detector's shadow allocations inflate AllocsPerRun")
+	}
 	c := New(config.LimitSettings{}, config.LimitSettings{}, nil, nil)
 	ans := []dns.RR{
 		&dns.A{Hdr: dns.Header{Name: "z.example.com.", Class: dns.ClassINET, TTL: 300}, Addr: netip.MustParseAddr("1.2.3.10")},

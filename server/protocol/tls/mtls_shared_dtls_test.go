@@ -209,7 +209,7 @@ func TestMTLSSharedDTLSRequiresClientCert(t *testing.T) {
 		[]dtls.ClientOption{dtls.WithInsecureSkipVerify(true)}) {
 		t.Fatal("a query was served over the shared-port DTLS path WITHOUT a client certificate — mTLS bypass")
 	}
-	if h.got != nil {
+	if ipGot, _ := h.snapshot(); ipGot != nil {
 		t.Fatal("handler served a query from a certificate-less DTLS client — mTLS bypass")
 	}
 }
@@ -226,7 +226,7 @@ func TestMTLSSharedDTLSAcceptsValidClient(t *testing.T) {
 		[]dtls.ClientOption{dtls.WithInsecureSkipVerify(true), dtls.WithCertificates(fx.clientCert)}) {
 		t.Fatal("a query from a valid-certificate DTLS client was NOT served — the shared-port gate over-arms")
 	}
-	if h.got == nil {
+	if ipGot, _ := h.snapshot(); ipGot == nil {
 		t.Fatal("handler did not serve the valid client's query — the shared-port gate over-arms")
 	}
 }

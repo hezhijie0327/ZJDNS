@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"zjdns/cache"
@@ -146,7 +147,7 @@ func cloneRRs(rrs []dns.RR) []dns.RR {
 	return out
 }
 
-func makeForwardMock(t testing.TB, root, signed *forwardZone, strip bool, seenCD *bool) nsScriptHandler {
+func makeForwardMock(t testing.TB, root, signed *forwardZone, strip bool, seenCD *atomic.Bool) nsScriptHandler {
 	t.Helper()
 	rootDNSKEY := root.dnskeyRRs(t)
 	signedDS := root.dsRRs(t, signed)
@@ -158,7 +159,7 @@ func makeForwardMock(t testing.TB, root, signed *forwardZone, strip bool, seenCD
 
 	return func(ctx context.Context, msg *dns.Msg) *transport.Result {
 		if seenCD != nil {
-			*seenCD = msg.CheckingDisabled
+			seenCD.Store(msg.CheckingDisabled)
 		}
 		qname := dnsutil.Canonical(msg.Question[0].Header().Name)
 		qtype := dns.RRToType(msg.Question[0])
@@ -205,7 +206,10 @@ func makeForwardMock(t testing.TB, root, signed *forwardZone, strip bool, seenCD
 func TestForwardDNSSEC_ValidatesNonValidatingUpstream(t *testing.T) {
 	root := newForwardZone(t, ".")
 	signed := newForwardZone(t, "signed.")
-	var sawCD bool
+	// atomic: the mock runs on the validation fan-out goroutines, which
+	// the warm-up prefetch can outlive past r.Query's return — a plain
+	// bool is a data race against this read.
+	var sawCD atomic.Bool
 	client := &fakeNSClient{handlers: map[string]nsScriptHandler{
 		"223.5.5.5:53": makeForwardMock(t, root, signed, false, &sawCD),
 	}}
@@ -218,7 +222,7 @@ func TestForwardDNSSEC_ValidatesNonValidatingUpstream(t *testing.T) {
 	if qr.Err != nil || !qr.Validated || !qr.CryptoValidated {
 		t.Fatalf("signed forward query: err=%v validated=%t crypto=%t, want nil/true/true", qr.Err, qr.Validated, qr.CryptoValidated)
 	}
-	if !sawCD {
+	if !sawCD.Load() {
 		t.Error("validating forward query must set CD=1 per RFC 6840 §5.9")
 	}
 

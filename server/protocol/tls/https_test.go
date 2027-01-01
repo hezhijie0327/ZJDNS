@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"zjdns/config"
@@ -25,7 +26,12 @@ import (
 )
 
 // ipCaptureHandler records the client IP the pipeline entry received.
+// The write happens on the server's datagram/stream worker goroutine and
+// the reads on the test goroutine — a mutex makes the hand-off a real
+// synchronization edge (the network round trip in between is invisible to
+// the race detector, and to the memory model).
 type ipCaptureHandler struct {
+	mu   sync.Mutex
 	got  net.IP
 	name string
 }
@@ -33,6 +39,18 @@ type ipCaptureHandler struct {
 // shortWriteRecorder simulates http.ResponseWriter's legal partial write:
 // n < len with err == nil.
 type shortWriteRecorder struct{ header http.Header }
+
+func (h *ipCaptureHandler) capture(ip net.IP, name string) {
+	h.mu.Lock()
+	h.got, h.name = ip, name
+	h.mu.Unlock()
+}
+
+func (h *ipCaptureHandler) snapshot() (got net.IP, name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.got, h.name
+}
 
 func (w *shortWriteRecorder) Header() http.Header {
 	if w.header == nil {
@@ -44,8 +62,7 @@ func (w *shortWriteRecorder) Write(b []byte) (int, error) { return len(b) - 1, n
 func (w *shortWriteRecorder) WriteHeader(int)             {}
 
 func (h *ipCaptureHandler) ServeDNS(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg {
-	h.got = meta.ClientIP
-	h.name = meta.ClientName
+	h.capture(meta.ClientIP, meta.ClientName)
 	resp := new(dns.Msg)
 	zdnsutil.SetReply(resp, req)
 	return resp
@@ -164,7 +181,8 @@ func TestServeHTTPTrustedProxyClientIP(t *testing.T) {
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 			}
-			if got := h.got.String(); got != tt.want {
+			ipGot, _ := h.snapshot()
+			if got := ipGot.String(); got != tt.want {
 				t.Errorf("client IP = %s, want %s", got, tt.want)
 			}
 		})
