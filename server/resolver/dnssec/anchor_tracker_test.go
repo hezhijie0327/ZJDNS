@@ -417,3 +417,42 @@ func TestAnchorTrackerConcurrentMutatorsPublishUnderLock(t *testing.T) {
 		t.Fatal("seeded after concurrent bootstraps")
 	}
 }
+
+// §2.2's validator clause: "if the keys originally used to validate this key
+// are revoked prior to the timer expiring, the resolver stops the acceptance
+// process and resets the timer" — an AddPend candidate whose first-entry
+// validator was revoked during the hold-down is reset, and only a fresh full
+// hold-down with a trusted validator admits it again.
+func TestAnchorTrackerValidatorRevokedResetsAcceptance(t *testing.T) {
+	ksk, kskSigner := makeRootKey(t)
+	newKey, _ := makeRootKey(t)
+	clock := &fakeClock{t: time.Now()}
+	tr := NewAnchorTracker(clock.Now)
+	tr.Bootstrap([]*dns.DNSKEY{ksk})
+
+	// B enters AddPend, validated by the trusted KSK.
+	tr.Observe([]*dns.DNSKEY{ksk, newKey}, []*dns.RRSIG{signRootRRset(t, kskSigner, ksk, []*dns.DNSKEY{ksk, newKey})}, []*dns.DNSKEY{ksk})
+	// The validator is revoked mid-hold-down (§2.1 self-signed revocation).
+	revoked := *ksk
+	revoked.Flags |= dnsFlagRevoke
+	rrset := []*dns.DNSKEY{&revoked, newKey}
+	tr.Observe(rrset, []*dns.RRSIG{signRootRRset(t, kskSigner, &revoked, rrset)}, nil)
+
+	clock.Advance(config.DefaultAnchorAddHoldDown + time.Hour)
+	// The hold-down has expired, but the first-entry validator is revoked —
+	// the acceptance process was reset, so the sighting must not accept B.
+	tr.Observe(rrset, []*dns.RRSIG{signRootRRset(t, kskSigner, &revoked, rrset)}, nil)
+	if hasTag(trustedTags(tr), newKey.KeyTag()) {
+		t.Fatal("candidate accepted after its first-entry validator was revoked (RFC 5011 §2.2)")
+	}
+
+	// A fresh full hold-down with the validator gone-but-key-reinstated
+	// path: revocation is permanent (§2.1), so B can only re-enter AddPend
+	// via a validated RRset — tracked here as the reset taking effect (B
+	// still pending, not trusted, before the fresh timer completes).
+	clock.Advance(config.DefaultAnchorAddHoldDown - time.Hour)
+	tr.Observe([]*dns.DNSKEY{newKey}, []*dns.RRSIG{signRootRRset(t, kskSigner, ksk, []*dns.DNSKEY{newKey})}, []*dns.DNSKEY{newKey})
+	if hasTag(trustedTags(tr), newKey.KeyTag()) {
+		t.Fatal("candidate trusted before the reset hold-down completed")
+	}
+}
