@@ -3,6 +3,8 @@ package dnsutil
 import (
 	"strconv"
 	"strings"
+
+	eTLS "gitlab.com/go-extension/tls"
 )
 
 // IsGREASE reports an RFC 8701 value: the two bytes equal, low nibble 0xa.
@@ -63,4 +65,18 @@ func MaxUint16(vs []uint16) uint16 {
 		}
 	}
 	return m
+}
+
+// ClientHelloJA3 renders a received eTLS ClientHello in JA3 string form
+// (JA3) for the handshake log — the version is the greatest the client
+// offered (772 for a TLS 1.3 hello), the convention tlsfinger records its
+// presets with, so a logged line compares against a preset directly.  The
+// dedicated TLS server and the shared-port callback log through this one
+// renderer.
+func ClientHelloJA3(info *eTLS.ClientHelloInfo) string {
+	groups := make([]uint16, len(info.SupportedCurves))
+	for i, c := range info.SupportedCurves {
+		groups[i] = uint16(c)
+	}
+	return JA3(MaxUint16(info.SupportedVersions), info.CipherSuites, info.Extensions, groups, info.SupportedPoints)
 }

@@ -186,7 +186,7 @@ func (s *Server) getConfigForClient(nextProtos []string) func(*eTLS.ClientHelloI
 					Resumed:    cs.DidResume,
 					// The hello's lists are still in hand here — the JA3 string
 					// reads a client's TLS library off the wire order.
-					JA3: clientHelloJA3(info),
+					JA3: zdnsutil.ClientHelloJA3(info),
 				})
 			}
 			return nil

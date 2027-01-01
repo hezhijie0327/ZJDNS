@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	zdnsutil "zjdns/internal/dnsutil"
 
 	eTLS "gitlab.com/go-extension/tls"
 	"gitlab.com/go-extension/tlsfinger"
@@ -35,7 +36,7 @@ func TestClientHelloJA3MatchesPreset(t *testing.T) {
 			cfg := srv.baseTLSConfig.Clone()
 			cfg.NextProtos = []string{"h2", "http/1.1"}
 			cfg.GetConfigForClient = func(info *eTLS.ClientHelloInfo) (*eTLS.Config, error) {
-				ja3 <- clientHelloJA3(info)
+				ja3 <- zdnsutil.ClientHelloJA3(info)
 				return nil, nil //nolint:nilnil // GetConfigForClient's contract: a nil config keeps the listener's
 			}
 			ln, err := eTLS.Listen("tcp", "127.0.0.1:0", cfg)
