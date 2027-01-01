@@ -89,8 +89,10 @@ func newHTTP3ProbeClient() (client *http.Client, closer func()) {
 	return client, func() { _ = tr.Close() }
 }
 
-// Close closes all pooled HTTP clients, releasing underlying QUIC connections
-// and file descriptors. Safe to call multiple times.
+// Close invalidates the pool: post-Close get calls build fresh clients.
+// The pooled transports run DisableKeepAlives (no idle connections to
+// release) and in-flight probes drain through probeWg, so closing the map
+// is the whole teardown. Safe to call multiple times.
 func (p *httpClientPool) Close() {
 	if p == nil {
 		return

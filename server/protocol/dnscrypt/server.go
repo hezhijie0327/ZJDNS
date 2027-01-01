@@ -104,10 +104,6 @@ type Server struct {
 	relayStats RelayRecorder
 }
 
-// New creates a new DNSCrypt Server from the given configuration.
-// port is the listener port; providerName is auto-derived as
-// "2.dnscrypt-cert.<ddr.domain>" when empty; store persists the cert
-// windows across restarts (nil disables persistence).
 // keySnapshot is the immutable view of the key windows and shared-key cache
 // published after every rotation.  The per-packet hot path (hasClientMagic,
 // decrypt) reads it atomically instead of taking s.mu.RLock per packet.
@@ -146,6 +142,10 @@ func (s *Server) hasClientMagic(b []byte) bool {
 	return false
 }
 
+// New creates a new DNSCrypt Server from the given configuration.
+// port is the listener port; providerName is auto-derived as
+// "2.dnscrypt-cert.<ddr.domain>" when empty; store persists the cert
+// windows across restarts (nil disables persistence).
 func New(certificateCfg *config.DNSCryptCertificate, anonymized *config.RelayPolicy, mode, port, providerName string, store *statestore.Namespace) (*Server, error) {
 	// Config shape before crypto: the cheap structural validation (port,
 	// relay policy, rider mode) fails fast, so an invalid mode never pays

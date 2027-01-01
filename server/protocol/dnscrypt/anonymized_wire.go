@@ -1,9 +1,7 @@
-// Anonymized DNSCrypt relay target (https://dnscrypt.info — the Anonymized
-// DNSCrypt protocol extension; reference: encrypted-dns-server
-// anonymized_dns.rs).
-//
-// A client asking for anonymization prepends a relay header to an ordinary
-// encrypted DNSCrypt query and sends it to a relay instead of the resolver:
+// Anonymized relay wire-level helpers shared by the UDP and TCP entry
+// paths — the protocol header (relay-query grammar, validation chain) and
+// the forwarding core live in anonymized.go, the socket free list in
+// anonymized_sockets.go.
 
 // The relay wire-level helpers shared by the UDP and TCP entry paths:
 // certificate-response caching (the one cache the relay keeps), the query

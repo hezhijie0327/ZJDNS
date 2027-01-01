@@ -4,7 +4,10 @@
 // control message and write the reply sourced from that destination
 // (RFC 2181 §4.1 — on multi-addressed or anycast hosts a kernel-selected
 // source can differ from the queried address and clients drop the reply as
-// unsolicited).  Every UDP listener runs its reads and replies through this.
+// unsolicited).  Adopted by the listeners reading through this package
+// (plain UDP, DNSCrypt UDP, the shared dispatch); the dedicated DTLS and
+// DTLCP listeners bind their own sockets (pion/gotlcp) and keep the
+// kernel-selected source on multi-addressed hosts.
 
 package shared
 

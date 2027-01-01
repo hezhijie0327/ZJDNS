@@ -194,13 +194,12 @@ func (n *Namespace) Entries() []spillfile.Entry {
 // Warm selects the newest topN records of this namespace (keep filters
 // stale/unwanted ones), reads their wires, and returns them ordered
 // coldest-first; the second return is the number of live (keep-passing)
-// records — the spillfile.Store.Warm contract scoped to one namespace.
+// records.
 //
-// Selection runs over the Entries snapshot because the topN cut must happen
-// per namespace (spillfile.Warm selects across all namespaces and would let
-// a dominant namespace starve this one), so memory is O(live records in this
-// namespace) rather than spillfile's O(topN) heap.  Wire reads go through
-// Get — one block pread per record — acceptable on the startup warm-up path.
+// Selection runs over the Entries snapshot (one global newest-first order —
+// spillfile has no per-namespace selection primitive), so memory is O(live
+// records in this namespace).  Wire reads go through Get — one block pread
+// per record — acceptable on the startup warm-up path.
 func (n *Namespace) Warm(topN int, keep func(ts int64, ttl int) bool) (entries []spillfile.WarmEntry, live int) {
 	if topN < 0 {
 		topN = 0

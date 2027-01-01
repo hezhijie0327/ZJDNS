@@ -58,7 +58,8 @@ type Config struct {
 	// TLCP rides the HTTP-over-TLCP handler.
 	TLCP Family
 	// Standalone is the dedicated TLS listener site ({ "proto": "json" }):
-	// Port is its enable switch, Path the API path (default /resolve).  A
+	// Port is its enable switch, Path the API path (default /dns-query,
+	// DefaultJSONPath = DefaultQueryPath).  A
 	// site of its own beside the TLS-family rider mount — the two may
 	// serve together on different ports (no shared identity, unlike the
 	// ODoH family's single TLS site).

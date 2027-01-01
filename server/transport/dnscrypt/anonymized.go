@@ -90,7 +90,9 @@ func (r *anonRoute) anonymized(payload []byte) []byte {
 
 // budgetPadding reduces the UDP padding budget by the prefix length: the
 // budget bounds the whole datagram, and the relay counts the prefix against
-// the anti-amplification response cap too.
+// the anti-amplification response cap too.  The min-query-size floor
+// (DefaultDNSCryptMinQueryLen) can push the datagram past the budget — the
+// floor wins, the budget is not a hard cap here.
 func (r *anonRoute) budgetPadding(budget int) int {
 	if r == nil {
 		return budget

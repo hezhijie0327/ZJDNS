@@ -53,6 +53,17 @@ type StatsResult struct {
 	TopByRcode map[int][]topk.Entry[string]
 }
 
+// rcodeJournal tracks per-RCODE domain counts. Each RCODE owns a bounded
+// topk.Map so the memory footprint stays bounded while the highest-count
+// domains survive eviction.
+//
+// All buckets are pre-created at construction and the map is never written
+// again — record() is a lock-free map read plus the sharded topk.Inc (the
+// per-query stats path must not serialise on a journal-wide mutex).
+type rcodeJournal struct {
+	byRcode map[int]*topk.Map[string]
+}
+
 // counters holds every aggregation dimension of the query stats.
 //
 // Dimensions are packed into combo-indexed counter arrays instead of one
@@ -72,24 +83,6 @@ type StatsResult struct {
 // the whole server — the shard pick spreads the adds across cache lines
 // while Snapshot sums them back (the pick only trades contention, never
 // accuracy: every add lands in exactly one shard).
-// rcodeJournal tracks per-RCODE domain counts. Each RCODE owns a bounded
-// topk.Map so the memory footprint stays bounded while the highest-count
-// domains survive eviction.
-//
-// All buckets are pre-created at construction and the map is never written
-// again — record() is a lock-free map read plus the sharded topk.Inc (the
-// per-query stats path must not serialise on a journal-wide mutex).
-type rcodeJournal struct {
-	byRcode map[int]*topk.Map[string]
-}
-
-// counters holds every aggregation dimension of the query stats as
-// SHARDED counter arrays: under multi-core load every hot-query goroutine
-// adds to the same combo slot (all cache hits land in the hit×udp slot),
-// so that one line serialises the whole server — the shard pick spreads
-// the adds across cache lines while Snapshot sums them back (the pick
-// only trades contention, never accuracy: every add lands in exactly one
-// shard).
 type counters struct {
 	resultProto       [cntShards][resultCount * protoCount]atomic.Int64
 	rcodeDnssecPoison [cntShards][rcodeCount * dnssecCount * poisonCount]atomic.Int64
