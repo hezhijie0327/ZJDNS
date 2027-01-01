@@ -5,7 +5,6 @@ import (
 	"sync"
 	"time"
 	zdnsutil "zjdns/internal/dnsutil"
-	"zjdns/internal/log"
 )
 
 // TCPConfig configures a TCP demux listener.
@@ -122,6 +121,14 @@ func (d *TCPDemuxListener) acceptLoop() {
 	defer close(d.done)
 	defer zdnsutil.HandlePanic("TCP demux accept")
 
+	// Same discipline as every other accept loop in the tree
+	// (plain/tcp.go, tls/tls.go, shared/tcp.go, ...): the accept streak
+	// owns the log level (temporary = Debug, sustained = Warn once per
+	// streak), and the loop backs off and keeps serving.  Returning here
+	// would silently kill the whole shared TCP port until process restart
+	// — this loop is its only accept entry — and a bare continue would
+	// spin at 100% CPU under a sustained EMFILE condition.
+	var acceptStreak zdnsutil.AcceptStreak
 	for {
 		conn, err := d.inner.Accept()
 		if err != nil {
@@ -132,22 +139,11 @@ func (d *TCPDemuxListener) acceptLoop() {
 			if closed {
 				return
 			}
-			// Same discipline as every other accept loop in the tree
-			// (plain/tcp.go, tls/tls.go, shared/tcp.go, ...): log, back
-			// off, keep serving.  Returning here would silently kill the
-			// whole shared TCP port until process restart — this loop is
-			// its only accept entry — and a bare continue would spin at
-			// 100% CPU under a sustained EMFILE condition.  A non-temporary
-			// accept error (EPERM, ENOMEM, EBADF, EINVAL) is usually a
-			// transient resource condition, not a reason to die.
-			if ne, ok := err.(interface{ Temporary() bool }); ok && ne.Temporary() {
-				time.Sleep(acceptRetryDelay)
-				continue
-			}
-			log.Warnf("PLAIN: TCP demux accept failed: %v — retrying", err)
+			acceptStreak.Failure("SHARED", "TCP demux accept", err)
 			time.Sleep(acceptRetryDelay)
 			continue
 		}
+		acceptStreak.Success()
 
 		// Sniff off the accept loop: DetectTCPProtocol blocks on the
 		// client's first bytes, and a silent client must not stall accepts

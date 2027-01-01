@@ -23,6 +23,14 @@ import (
 // swap), but the metadata snapshot releases mu — block reads, the keep
 // filter and the rewrite run WITHOUT the metadata lock, so spill reads
 // (Get/Indexed) proceed throughout.
+// renameFile and openStoreFile are test seams for the platform-dependent
+// rename/reopen failure paths (a macOS rename over an open file cannot
+// fail, so the Windows double-failure branch is unreachable in-process).
+var (
+	renameFile    = os.Rename
+	openStoreFile = os.OpenFile
+)
+
 func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 	if s.closed.Load() {
 		return os.ErrClosed
@@ -180,16 +188,22 @@ func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 	// so no read ever observes a closed handle.  Windows cannot; there the
 	// rename fails and the retry below closes the old handle first (those
 	// readers self-heal to a miss — internal/poll blocks fd reuse).
-	if err := os.Rename(tmp, s.path); err != nil {
+	if err := renameFile(tmp, s.path); err != nil {
 		_ = oldRef.f.Close()
-		if err := os.Rename(tmp, s.path); err != nil {
+		if err := renameFile(tmp, s.path); err != nil {
 			// Reopen the original file so the store stays usable after a
-			// failed rename (the tmp file is removed by the deferred cleanup).
-			nf, openErr := os.OpenFile(s.path, os.O_RDWR, stateFilePerm) //nolint:gosec // G304: path from trusted config
+			// failed rename (the tmp file is removed by the deferred
+			// cleanup).  When the reopen fails too, the only handle left
+			// is the CLOSED oldRef — refuse further compaction exactly as
+			// swapFile does: run against the closed handle, it would
+			// rewrite the file empty.
+			nf, openErr := openStoreFile(s.path, os.O_RDWR, stateFilePerm) //nolint:gosec // G304: path from trusted config
 			if openErr == nil {
 				s.mu.Lock()
 				s.fref.Store(&fileRef{f: nf})
 				s.mu.Unlock()
+			} else {
+				s.closed.Store(true)
 			}
 			return err
 		}

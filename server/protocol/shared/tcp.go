@@ -224,7 +224,7 @@ func (m *Mux) startTCPGroup(g *TCPGroup) error {
 						// listener: log and back off — a silent return kills
 						// DNSCrypt-on-shared-port until restart, and a tight
 						// continue spins the CPU on a persistent error.
-						acceptStreak.Failure("PLAIN", "shared-port DNSCrypt TCP accept", err)
+						acceptStreak.Failure("DNSCRYPT", "shared-port DNSCrypt TCP accept", err)
 						select {
 						case <-time.After(config.DefaultAcceptRetryDelay):
 						case <-m.host.Ctx().Done():
