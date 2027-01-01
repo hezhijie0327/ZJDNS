@@ -105,9 +105,11 @@ func (h *Handler) ServeDNS(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg {
 
 	// The chain operates on the fully parsed message (Pseudo options, EDNS
 	// version, flags).  No listener ever requests a question-only unpack
-	// (none sets MsgOptionUnpackQuestion), so a request that arrives with an
-	// OPT record was already fully parsed by its listener and is left
-	// untouched; a wire carrying no additional records (ARCOUNT=0) has
+	// (none sets MsgOptionUnpackQuestion): a request whose listener parse
+	// populated Pseudo is left untouched, and so is a wire whose additional
+	// section is one RDLEN-0 OPT (EnsureFullUnpack's bare-OPT fast path —
+	// nothing left to fold); a wire carrying no additional records (ARCOUNT=0)
+	// has
 	// nothing the chain could be missing and is left untouched too — the
 	// second full parse it used to pay per no-EDNS query is gone.
 	if err := EnsureFullUnpack(req); err != nil {

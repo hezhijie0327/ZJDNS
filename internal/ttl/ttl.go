@@ -74,7 +74,7 @@ func Elapsed(timestamp int64) int64 {
 // DeductInPlace subtracts elapsed seconds from every TTL header, decreasing
 // monotonically and clamping at 0 — an expired record must never be
 // re-served with a full TTL.  It mutates rrs directly, for slices the caller
-// freshly cloned (e.g. the zone middleware's per-hit cloneRRs output).
+// freshly cloned (e.g. the zone middleware's per-hit dnsutil.CloneRRs output).
 func DeductInPlace(rrs []dns.RR, elapsed int64) {
 	for _, rr := range rrs {
 		if rr == nil {

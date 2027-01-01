@@ -67,10 +67,11 @@ func writeUDPFromCapture(pc net.PacketConn, res []byte, addr net.Addr, replyOOB 
 
 // HandleSharedUDPPacket processes a single UDP datagram received via a
 // shared-port listener.  pc is the shared socket used for writing responses;
-// src is the client address.  This is the shared-port counterpart of
-// handleUDPPacket: the same decrypt/encrypt/handshake logic, but the
-// response writer targets the shared socket instead of a dedicated one
-// (which pins the RFC 2181 §4.1 reply source itself).
+// src is the client address.  This is the shared-port counterpart of the
+// standalone loop's processUDPPacket call: the same decrypt/encrypt/
+// handshake logic, but the response writer targets the shared socket
+// instead of a dedicated one (which pins the RFC 2181 §4.1 reply source
+// itself).
 func (s *Server) HandleSharedUDPPacket(ctx context.Context, b []byte, src net.Addr, pc net.PacketConn) {
 	s.processUDPPacket(ctx, b, src, pc, nil)
 }
@@ -273,8 +274,8 @@ func (s *Server) handleSaturated(ctx context.Context, b []byte, addr net.Addr, p
 	}
 }
 
-// processUDPPacket is the shared core for both the standalone UDP loop
-// mode, pc=*net.UDPConn) and HandleSharedUDPPacket (shared-port mode,
+// processUDPPacket is the shared core for both entry paths — the standalone
+// UDP loop (pc=*net.UDPConn) and HandleSharedUDPPacket (shared-port mode,
 // pc=DemuxPacketConn).  It handles encrypted queries and certificate
 // handshakes, writing responses via pc.WriteTo.  replyOOB is the standalone
 // read loop's captured pktinfo (nil on the shared-port path — the
