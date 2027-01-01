@@ -852,9 +852,7 @@ func TestAsyncWriterSurvivesPutPanic(t *testing.T) {
 	}
 	defer func() { _ = st.Close() }()
 
-	w := NewAsyncWriter(nil) // wires ch/done; store replaced below
-	w.store = &panicOnKeyStore{Store: st, panicKey: "boom"}
-	go w.loop()
+	w := newAsyncWriter(&panicOnKeyStore{Store: st, panicKey: "boom"})
 
 	if !w.Enqueue("boom", 1, 0, false, []byte("wire")) {
 		t.Fatal("enqueue before the panic dropped")

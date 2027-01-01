@@ -59,8 +59,16 @@ const DefaultAsyncQueueLen = 4096
 const drainRetryInterval = time.Millisecond
 
 // NewAsyncWriter starts the writer goroutine for store.  The goroutine owns
-// done; Close joins it.
+// done; Close joins it.  Tests inject a panicking/failing store through
+// newAsyncWriter (the putStore seam — the test's panicOnKeyStore wrapper);
+// the store must be in place BEFORE the goroutine starts, never assigned
+// after.
 func NewAsyncWriter(store *Store) *AsyncWriter {
+	return newAsyncWriter(store)
+}
+
+// newAsyncWriter is the construction seam taking any putStore.
+func newAsyncWriter(store putStore) *AsyncWriter {
 	w := &AsyncWriter{
 		store: store,
 		ch:    make(chan putRequest, DefaultAsyncQueueLen),
