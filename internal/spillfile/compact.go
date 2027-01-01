@@ -5,6 +5,7 @@ package spillfile
 
 import (
 	"encoding/binary"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -104,9 +105,13 @@ func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 	tf, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_RDWR, stateFilePerm)
 	if err == nil {
 		// O_TRUNC keeps an existing .tmp's old mode — a 0644 leftover from a
-		// pre-fix crash would rename wide-open over the state file.
+		// pre-fix crash would rename wide-open over the state file.  A chmod
+		// failure fails the compaction (retried next tick) instead of
+		// renaming the stale mode in: the failure is recoverable, the
+		// widened state file is not.
 		if chErr := os.Chmod(tmp, stateFilePerm); chErr != nil {
-			log.Warnf("STATE: tmp chmod failed: %v — the staging file keeps its stale mode and the rename resurrects it", chErr)
+			_ = tf.Close()
+			return fmt.Errorf("tmp chmod: %w", chErr)
 		}
 	}
 	if err != nil {
