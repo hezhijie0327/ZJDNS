@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"testing"
 	zdnsutil "zjdns/internal/dnsutil"
 
@@ -398,5 +399,73 @@ func TestServfailWire(t *testing.T) {
 	}
 	if !msg.Response || msg.Rcode != dns.RcodeServerFailure {
 		t.Errorf("unpacked response flag/rcode = %v/%d, want true/2", msg.Response, msg.Rcode)
+	}
+}
+
+// TestTruncateWireStaged_KeepsOPTWhenOnlyItOverflows pins RFC 6891 §6.1.1
+// end to end: when neither OPT-preserving staged view fits — the authority
+// section is smaller than the OPT itself, so both OPT rungs overflow while
+// the answer/authority rungs fit — the OPT-less cuts must not fire.  The
+// TC fallback keeps the OPT (§6.2.5): an EDNS client whose cookie echo,
+// EDE and ECS scope all ride the OPT always gets it back.
+func TestTruncateWireStaged_KeepsOPTWhenOnlyItOverflows(t *testing.T) {
+	msg := new(dns.Msg)
+	req := dnsutil.SetQuestion(new(dns.Msg), "example.com.", dns.TypeA)
+	req.ID = 0xBEEF
+	zdnsutil.SetReply(msg, req)
+	msg.RecursionAvailable = true
+	msg.Answer = []dns.RR{&dns.A{
+		Hdr:  dns.Header{Name: "example.com.", TTL: 300, Class: dns.ClassINET},
+		Addr: netip.MustParseAddr("192.0.2.1"),
+	}}
+	// A small authority section (one A RR) — smaller than the OPT below.
+	msg.Ns = []dns.RR{&dns.A{
+		Hdr:  dns.Header{Name: "host.example.com.", TTL: 300, Class: dns.ClassINET},
+		Addr: netip.MustParseAddr("192.0.2.2"),
+	}}
+	// 64 padding bytes make the OPT RR the section's largest record.
+	msg.Pseudo = append(msg.Pseudo, &dns.PADDING{Padding: strings.Repeat("00", 64)})
+	if err := msg.Pack(); err != nil {
+		t.Fatal(err)
+	}
+	full := msg.Data
+
+	wire := full[dns.MsgPrefixSize:]
+	ansStart, _ := zdnsutil.SkipWireName(wire, dns.MsgHeaderSize)
+	ansStart += 4
+	ansEnd, _ := skipWireRRs(wire, ansStart, 1)
+	nsStart, _ := skipWireRRs(wire, ansStart, 0)
+	addStart, _ := skipWireRRs(wire, ansEnd, 1)
+	optStart, optEnd, ok := lastWireOPT(wire, addStart)
+	if !ok {
+		t.Fatal("test wire carries no OPT — helper contract broken")
+	}
+	optLen := optEnd - optStart
+	if optLen <= addStart-nsStart {
+		t.Fatalf("test wire: OPT len %d must exceed the authority len %d to pin the overflow corner", optLen, addStart-nsStart)
+	}
+	budget := addStart // answer+authority fit; the OPT does not
+	if budget+optLen <= budget || nsStart+optLen <= budget {
+		t.Fatalf("test budget %d does not pin the corner (optLen=%d, addStart=%d, nsStart=%d)", budget, optLen, addStart, nsStart)
+	}
+
+	staged := truncateWireStaged(full, budget)
+
+	if staged[dns.MsgPrefixSize+2]&0x02 == 0 {
+		t.Error("TC bit not set — the OPT-overflow corner must fall to the TC path (RFC 6891 §6.1.1)")
+	}
+	an, ns, ar := stagedCounts(staged)
+	if an != 0 || ns != 0 || ar != 1 {
+		t.Fatalf("RR counts = %d/%d/%d, want 0/0/1 (header+question+OPT)", an, ns, ar)
+	}
+	parsed := new(dns.Msg)
+	parsed.Data = bytes.Clone(staged)
+	if err := parsed.Unpack(); err != nil {
+		t.Fatalf("staged wire does not parse: %v", err)
+	}
+	// The fork folds the OPT into Pseudo on Unpack — its presence shows as
+	// a non-zero UDPSize.
+	if parsed.UDPSize == 0 {
+		t.Fatal("OPT dropped on the over-budget staged path (RFC 6891 §6.1.1)")
 	}
 }

@@ -161,6 +161,9 @@ func truncateWireStaged(data []byte, budget int) []byte {
 				// the OPT sits after the glue records being dropped, so
 				// splicing it in costs optLen extra bytes — when the budget
 				// covers that, keep the OPT at the same section granularity.
+				// When neither OPT-preserving view fits, the OPT-less cuts
+				// stay OFF: serving more answer bytes without the OPT
+				// violates the MUST — the TC fallback keeps it (§6.2.5).
 				if optStart, optEnd, hasOpt := lastWireOPT(wire, addStart); hasOpt {
 					// Authority + OPT, glue dropped (ARCOUNT=1).
 					if addStart+optEnd-optStart <= budget {
@@ -170,6 +173,8 @@ func truncateWireStaged(data []byte, budget int) []byte {
 					if nsStart+optEnd-optStart <= budget {
 						return cutKeepingOPT(data, nsStart, optStart, optEnd, anCount, 0)
 					}
+					// header+question+OPT, TC=1 (the helper's documented shape).
+					return zdnsutil.TruncateWire(data)
 				}
 				if addStart <= budget {
 					return cutWireSections(data, addStart, anCount, nsCount, 0)
