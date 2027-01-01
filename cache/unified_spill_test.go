@@ -295,10 +295,16 @@ func TestSpillHitNotPromotedWhenBucketCannotServe(t *testing.T) {
 	if _, ok := c.entries.Get(lk); ok {
 		t.Fatal("unservable spill hit promoted into memory — the disk read bought an insert the gate then discarded")
 	}
-	// The exact-bucket lookup still serves from spill (promotion where it
-	// counts): bucket /16 under the entry's own key, scope 24 accepted by
-	// the exact branch.
+	// The exact-bucket lookup still serves from spill — and promotes: the
+	// two-tier LRU contract (a hot entry evicted to disk returns on its
+	// next lookup).  Deleting the promotion line after the gate turns this
+	// assert red.
 	if _, found, _ := c.Get(qname, dns.TypeA, dns.ClassINET, ecsV4(16)); !found {
 		t.Fatal("matching-bucket lookup missed a scoped spill entry")
+	}
+	pk := cacheKey{qname: qname, qtype: dns.TypeA, qclass: dns.ClassINET}
+	pk.setECS(ecsV4(16))
+	if _, ok := c.entries.Get(pk); !ok {
+		t.Fatal("serving spill hit was not promoted into memory — the two-tier LRU contract broken")
 	}
 }

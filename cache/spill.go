@@ -79,8 +79,9 @@ func (s *Cache) getFromSpill(key cacheKey) (*cacheEntry, bool) {
 // readSpill resolves one record from the spill tier without promoting it:
 // the wire is re-read per lookup and the entry stays disk-only.  Get uses
 // this form so a candidate whose serve tolerance fails (RFC 7871 §7.3.1)
-// pays the disk read but no memory insert; exact-key readers (GetTypes)
-// use getFromSpill, whose hit always serves.
+// pays the disk read but no memory insert — the caller promotes only after
+// the gate passes; exact-key readers (GetTypes) use getFromSpill, whose
+// hit always serves.
 func (s *Cache) readSpill(key cacheKey) (*cacheEntry, bool) {
 	enc := key.encode()
 	ts, entryTTL, validated, wire, ok := s.spill.Get(enc)
