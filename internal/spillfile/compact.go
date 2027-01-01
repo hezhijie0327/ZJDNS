@@ -105,7 +105,9 @@ func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 	if err == nil {
 		// O_TRUNC keeps an existing .tmp's old mode — a 0644 leftover from a
 		// pre-fix crash would rename wide-open over the state file.
-		_ = os.Chmod(tmp, stateFilePerm)
+		if chErr := os.Chmod(tmp, stateFilePerm); chErr != nil {
+			log.Warnf("STATE: tmp chmod failed: %v — the staging file keeps its stale mode and the rename resurrects it", chErr)
+		}
 	}
 	if err != nil {
 		return err

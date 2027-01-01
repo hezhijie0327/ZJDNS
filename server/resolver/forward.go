@@ -39,13 +39,13 @@ const (
 	edeTextProofStripped  = "upstream returned no NSEC/NSEC3 proof — it likely strips DNSSEC records; use a DNSSEC-preserving upstream (RFC 4035 §3.2.2)"
 )
 
-// dnssecFailureText returns the actionable EDE extra text for a forward
-// validation failure — empty when the code alone says it all.
 // query completed sentinel: the WithCancelCause cancel reason on the normal
 // exit path — a package-level value so the per-query defer allocates
 // nothing (every query paid one errors.New here).
 var errQueryCompleted = errors.New("query completed")
 
+// dnssecFailureText returns the actionable EDE extra text for a forward
+// validation failure — empty when the code alone says it all.
 func dnssecFailureText(ede uint16) string {
 	switch ede {
 	case dns.ExtendedErrorRRSIGsMissing:
