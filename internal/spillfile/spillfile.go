@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -115,6 +116,12 @@ const (
 	maxKeyLen  = math.MaxUint16
 	maxWireLen = 1 << 24 // 16 MiB — DNS responses are far smaller
 
+	// stateFilePerm is the creation mode of the state file and every file
+	// compaction stages for its atomic rename: the dnscrypt namespace
+	// carries the signing identity, so the file must stay owner-only, and
+	// the rename must not resurrect a wider mode.
+	stateFilePerm = 0o600
+
 	// headerLen = magic(4) + version(1) + sortedEnd(8) + blockCount(4).
 	headerLen = 4 + 1 + 8 + 4
 
@@ -181,10 +188,11 @@ var (
 // A truncated trailing record is dropped (the file is cut back to the last
 // complete record) since appends are atomic per record.
 func Open(path string) (*Store, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644) //nolint:gosec // G304: path from trusted config
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, stateFilePerm) //nolint:gosec // G304: path from trusted config
 	if err != nil {
 		return nil, err
 	}
+	warnInsecureStatePerm(path)
 	st := &Store{path: path, tailMap: make(map[string]tailEntry)}
 	st.fref.Store(&fileRef{f: f})
 	if err := st.scan(); err != nil {
@@ -196,10 +204,27 @@ func Open(path string) (*Store, error) {
 	return st, nil
 }
 
+// warnInsecureStatePerm flags a pre-existing state file readable by group or
+// other — the dnscrypt namespace carries the signing identity.  The mode is
+// the operator's call (the next compaction rewrites owner-only); permission
+// bits are not meaningful on Windows (every regular file reports 0666).
+func warnInsecureStatePerm(path string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		log.Warnf("STATE: state file is group/other readable (%04o) — it carries the DNSCrypt signing identity, run chmod 600 %s", perm, path)
+	}
+}
+
 // Create truncates path and returns an empty store. Tests use it to build
 // fixtures; production paths open via Open.
 func Create(path string) (*Store, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o644) //nolint:gosec // G304: path from trusted config
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_RDWR, stateFilePerm) //nolint:gosec // G304: path from trusted config
 	if err != nil {
 		return nil, err
 	}

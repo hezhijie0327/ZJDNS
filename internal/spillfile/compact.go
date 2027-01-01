@@ -92,7 +92,7 @@ func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 
 	// Pass 3: write the new file, key-sorted in blocks.
 	tmp := s.path + ".tmp"
-	tf, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o644) //nolint:gosec // G304: path from trusted config
+	tf, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_RDWR, stateFilePerm) //nolint:gosec // G304: path from trusted config
 	if err != nil {
 		return err
 	}
@@ -185,7 +185,7 @@ func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 		if err := os.Rename(tmp, s.path); err != nil {
 			// Reopen the original file so the store stays usable after a
 			// failed rename (the tmp file is removed by the deferred cleanup).
-			nf, openErr := os.OpenFile(s.path, os.O_RDWR, 0o644) //nolint:gosec // G304: path from trusted config
+			nf, openErr := os.OpenFile(s.path, os.O_RDWR, stateFilePerm) //nolint:gosec // G304: path from trusted config
 			if openErr == nil {
 				s.mu.Lock()
 				s.fref.Store(&fileRef{f: nf})
@@ -215,7 +215,7 @@ func (s *Store) Compact(keep func(key string, ts int64, ttl int) bool) error {
 // store refuses further compaction: run against the closed handle, it would
 // rewrite the file empty.
 func (s *Store) swapFile(newSparse []sparseEntry, tail int64, oldRef *fileRef) (*fileRef, error) {
-	nf, err := os.OpenFile(s.path, os.O_RDWR, 0o644) //nolint:gosec // G304: path from trusted config
+	nf, err := os.OpenFile(s.path, os.O_RDWR, stateFilePerm) //nolint:gosec // G304: path from trusted config
 	if err != nil {
 		_ = oldRef.f.Close()
 		s.closed.Store(true)
