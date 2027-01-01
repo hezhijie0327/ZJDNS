@@ -34,6 +34,11 @@ type Client struct {
 	// upstream — see clientCert.
 	clientCerts *lrumap.Map[*config.UpstreamServer, *clientCertPair]
 
+	// poolKeys caches the prebuilt pool key per upstream identity — the
+	// same string every query used to rebuild (tlcpPoolKey) on the TLCP and
+	// DTLCP pool-lookup hot paths (the tls package carries the same cache).
+	poolKeys *lrumap.Map[*config.UpstreamServer, string]
+
 	// tlcpPool multiplexes pipelined TLCP connections per upstream (RFC 7766)
 	// so a batch of N queries shares handshakes instead of dialing N
 	// connections.  nil in tests.
@@ -65,6 +70,7 @@ func New(getProxy func(*config.UpstreamServer) proxy.Dialer, timeout time.Durati
 		httpClient:   lrumap.New[string, *http.Client](config.DefaultHTTPTLCPClientMax * 2),
 		dohEndpoints: lrumap.New[*config.UpstreamServer, *dohEndpoint](config.DefaultHTTPTLCPClientMax * 2),
 		clientCerts:  lrumap.New[*config.UpstreamServer, *clientCertPair](config.DefaultHTTPTLCPClientMax * 2),
+		poolKeys:     lrumap.New[*config.UpstreamServer, string](config.DefaultHTTPTLCPClientMax * 2),
 		tlcpPool:     connpool.NewConnPool(config.DefaultMaxConns, config.DefaultMaxPipe, config.DefaultMaxPoolTotalConns),
 		dtlcpPool:    connpool.NewConnPool(config.DefaultMaxConns, config.DefaultMaxPipe, config.DefaultMaxPoolTotalConns),
 	}

@@ -31,7 +31,7 @@ func (c *Client) ExecuteTLCP(ctx context.Context, msg *dns.Msg, server *config.U
 	proxyDialer := c.getProxy(server)
 
 	if c.tlcpPool != nil {
-		pc, acqErr := c.tlcpPool.Acquire(ctx, tlcpPoolKey(server), server.Address, func(dialCtx context.Context, addr string) (net.Conn, error) {
+		pc, acqErr := c.tlcpPool.Acquire(ctx, c.poolKeyFor(server), server.Address, func(dialCtx context.Context, addr string) (net.Conn, error) {
 			// Config built only on dial — the pool-hit path skips the
 			// per-query SystemCertPool Clone.
 			tlcpCfg := c.tlcpClientConfig(server).Clone()
@@ -79,8 +79,21 @@ func (c *Client) ExecuteTLCP(ctx context.Context, msg *dns.Msg, server *config.U
 // tlcpPoolKey groups pooled TLCP connections by the parameters that shape the
 // handshake: address, server name, verification policy and proxy.  Mixing
 // them in one pool would reuse a connection negotiated under the wrong config.
+// poolKeyFor is the hot-path accessor — it builds once per upstream into
+// c.poolKeys and serves the TLCP/DTLCP pool lookups from there.
 func tlcpPoolKey(server *config.UpstreamServer) string {
 	return server.Address + "|" + server.ServerName + "|" + strconv.FormatBool(server.SkipTLSVerify) + "|" + server.Proxy
+}
+
+// poolKeyFor returns the upstream's prebuilt pool key — built once per
+// upstream instead of per query.
+func (c *Client) poolKeyFor(server *config.UpstreamServer) string {
+	if k, ok := c.poolKeys.Get(server); ok {
+		return k
+	}
+	k := tlcpPoolKey(server)
+	c.poolKeys.Set(server, k)
+	return k
 }
 
 // dialTLCPConnForDOT dials a TLCP connection and enforces the DoT ALPN: a
