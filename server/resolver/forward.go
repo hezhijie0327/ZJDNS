@@ -41,6 +41,11 @@ const (
 
 // dnssecFailureText returns the actionable EDE extra text for a forward
 // validation failure — empty when the code alone says it all.
+// query completed sentinel: the WithCancelCause cancel reason on the normal
+// exit path — a package-level value so the per-query defer allocates
+// nothing (every query paid one errors.New here).
+var errQueryCompleted = errors.New("query completed")
+
 func dnssecFailureText(ede uint16) string {
 	switch ede {
 	case dns.ExtendedErrorRRSIGsMissing:
@@ -62,7 +67,7 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 	// cross-goroutine pattern as lastUpstreamEDE; last writer wins).
 	var dnssecFailure atomic.Pointer[dnssecFailureCapture]
 
-	if log.Default.Level() >= log.Debug {
+	if log.IsDebug() {
 		serverAddrs := make([]string, 0, len(servers))
 		for _, s := range servers {
 			proto := s.Protocol
@@ -107,7 +112,7 @@ func (r *Resolver) queryUpstream(ctx context.Context, question Question, ecs *ed
 	// the deferral window, a corroborating one serves immediately.
 	nxdomainCh := make(chan struct{}, 1)
 	queryCtx, cancel := context.WithCancelCause(ctx)
-	defer cancel(errors.New("query completed"))
+	defer cancel(errQueryCompleted)
 
 	fanoutParent := queryCtx
 	var coord *fallbackCoord

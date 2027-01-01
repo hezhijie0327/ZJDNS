@@ -187,7 +187,7 @@ func (s *Server) serveUDP(ctx context.Context, udpConn *net.UDPConn) {
 			defer zdnsutil.HandlePanic("DNSCrypt UDP handler")
 			defer pool.DefaultBuffer.Put(packet)
 			defer func() { <-s.workerCap }()
-			s.handleUDPPacket(ctx, packet, addr, udpConn, replyOOB)
+			s.processUDPPacket(ctx, packet, addr, udpConn, replyOOB)
 		})
 		s.mu.RUnlock()
 	}
@@ -273,7 +273,7 @@ func (s *Server) handleSaturated(ctx context.Context, b []byte, addr net.Addr, p
 	}
 }
 
-// processUDPPacket is the shared core for both handleUDPPacket (standalone
+// processUDPPacket is the shared core for both the standalone UDP loop
 // mode, pc=*net.UDPConn) and HandleSharedUDPPacket (shared-port mode,
 // pc=DemuxPacketConn).  It handles encrypted queries and certificate
 // handshakes, writing responses via pc.WriteTo.  replyOOB is the standalone
@@ -360,12 +360,6 @@ func (s *Server) processUDPPacket(ctx context.Context, b []byte, src net.Addr, p
 			log.Debugf("DNSCRYPT: UDP serve failed: %v", err)
 		}
 	}
-}
-
-// handleUDPPacket processes a single UDP datagram (standalone mode).
-// replyOOB pins the RFC 2181 §4.1 reply source (captured at read time).
-func (s *Server) handleUDPPacket(ctx context.Context, b []byte, addr *net.UDPAddr, udpConn *net.UDPConn, replyOOB []byte) {
-	s.processUDPPacket(ctx, b, addr, udpConn, replyOOB)
 }
 
 // fitCertReplyToQuery caps a UDP certificate response at the request size

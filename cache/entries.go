@@ -143,14 +143,16 @@ func (s *Cache) Get(qname string, qtype, qclass uint16, ecs *config.ECSOption) (
 			return entry, found, expired
 		}
 		if s.spill != nil {
-			if entry, found := s.getFromSpill(key); found {
+			// readSpill, not getFromSpill: a candidate whose serve
+			// tolerance fails (RFC 7871 §7.3.1) must not buy a memory
+			// insert with its disk read — promote only after the gate.
+			if entry, found := s.readSpill(key); found {
 				if !entry.servesBucket(key.ecsPref, exact) {
 					continue
 				}
 				e, ok2, expired := s.buildEntry(entry, entry.ts, entry.ttl, entry.validated, entry.msgWire, qname, qtype)
 				if !ok2 {
-					s.spill.Delete(key.encode())
-					s.entries.DeleteNoEvict(key) // self-heal: OnEvict would re-spill the corrupt copy
+					s.spill.Delete(key.encode()) // self-heal: drop the corrupt copy
 				}
 				return e, ok2, expired
 			}

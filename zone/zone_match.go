@@ -7,6 +7,7 @@ import (
 	"net"
 	"strings"
 	"zjdns/config"
+	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 
 	"codeberg.org/miekg/dns"
@@ -119,9 +120,9 @@ func (e *Evaluator) bestMatch(rules []*zoneRule, qname string, wildcard bool, qt
 	}
 	// The winner's RRs are shared with the immutable rule table — clone
 	// them once so the caller can mutate headers in place.
-	best.Answer = cloneRRs(best.Answer)
-	best.Authority = cloneRRs(best.Authority)
-	best.Additional = cloneRRs(best.Additional)
+	best.Answer = zdnsutil.CloneRRs(best.Answer)
+	best.Authority = zdnsutil.CloneRRs(best.Authority)
+	best.Additional = zdnsutil.CloneRRs(best.Additional)
 	return best
 }
 

@@ -57,7 +57,7 @@ type exactKey struct {
 
 // zoneRule is one rule in memory.  Answer/Authority/Additional RRs are
 // parsed once at load time (buildRRs); every match clones the winning
-// rule's RRs (cloneRRs) — the zone middleware mutates the returned RRs in
+// rule's RRs (dnsutil.CloneRRs) — the zone middleware mutates the returned RRs in
 // place (rewriteOwnerNames, TTL deduction), so shared RRs would corrupt
 // each other across queries.  matchTags is pre-parsed at load time.
 type zoneRule struct {

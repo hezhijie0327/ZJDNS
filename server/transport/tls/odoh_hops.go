@@ -10,8 +10,6 @@ import (
 	"net/http"
 	"zjdns/config"
 
-	eTLS "gitlab.com/go-extension/tls"
-
 	odohclient "zjdns/server/transport/odoh"
 )
 
@@ -65,11 +63,4 @@ func (c *Client) ODoHH3Hops(server *config.UpstreamServer) odohclient.HopBuilder
 			Retryable: func(err error) bool { return isQUICRetryable(err) || shouldRetryHTTP(err) },
 		}
 	}
-}
-
-// ETLSClientConfig builds the base eTLS client config for an upstream
-// (cipher suites, ALPN, proxy awareness) — the ODoH endpoint carries it for
-// the TLS-family hop builder.
-func (c *Client) ETLSClientConfig(server *config.UpstreamServer) *eTLS.Config {
-	return c.eTLSClientConfig(server)
 }

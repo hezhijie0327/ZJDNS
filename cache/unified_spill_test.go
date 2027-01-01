@@ -260,3 +260,45 @@ func TestUnifiedFlushDBClear(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestSpillHitNotPromotedWhenBucketCannotServe pins the promotion gate: a
+// spill hit whose serve tolerance fails (RFC 7871 §7.3.1 case 3 — SCOPE
+// finer than the candidate bucket) must not be promoted into memory.
+// Promoting first paid the disk read plus a memory insert for an entry the
+// lookup can never serve, and evicted a live entry to make room.
+func TestSpillHitNotPromotedWhenBucketCannotServe(t *testing.T) {
+	store, entriesNS, _ := unifiedCacheStore(t)
+	_ = store
+	c := New(
+		config.LimitSettings{Mem: 2, Disk: 0}, config.LimitSettings{},
+		entriesNS, nil,
+	)
+	// §7.3.1 case 3: stored under the /16 bucket, SCOPE /24 — valid for
+	// exactly-same-source queries only, so the /16 candidate of a /24
+	// lookup finds it but must not serve (servesBucket false).
+	qname := dnsutil.Canonical("scoped.example.com.")
+	c.SetWithMeta(qname, dns.TypeA, dns.ClassINET, ecsV4(16), aAnswer(qname), nil, nil, false, 0, EntryMeta{Scope: 24})
+	c.Set(dnsutil.Canonical("evict-a.example.com."), dns.TypeA, dns.ClassINET, nil,
+		[]dns.RR{aRR(dnsutil.Canonical("evict-a.example.com."), 300)}, nil, nil, false, 0)
+	c.Set(dnsutil.Canonical("evict-b.example.com."), dns.TypeA, dns.ClassINET, nil,
+		[]dns.RR{aRR(dnsutil.Canonical("evict-b.example.com."), 300)}, nil, nil, false, 0)
+	waitNSCount(t, entriesNS, 1) // the scoped entry is the one on disk
+
+	// The /24 lookup's /16 fallback candidate finds the entry but cannot
+	// serve it (SCOPE /24 is finer than bucket /16).
+	if _, found, _ := c.Get(qname, dns.TypeA, dns.ClassINET, ecsV4(24)); found {
+		t.Fatal("coarser-bucket candidate served a finer-scoped spill entry (RFC 7871 §7.3.1)")
+	}
+	// The failed candidate must not have promoted the entry into memory.
+	lk := cacheKey{qname: qname, qtype: dns.TypeA, qclass: dns.ClassINET}
+	lk.setECS(ecsV4(16))
+	if _, ok := c.entries.Get(lk); ok {
+		t.Fatal("unservable spill hit promoted into memory — the disk read bought an insert the gate then discarded")
+	}
+	// The exact-bucket lookup still serves from spill (promotion where it
+	// counts): bucket /16 under the entry's own key, scope 24 accepted by
+	// the exact branch.
+	if _, found, _ := c.Get(qname, dns.TypeA, dns.ClassINET, ecsV4(16)); !found {
+		t.Fatal("matching-bucket lookup missed a scoped spill entry")
+	}
+}

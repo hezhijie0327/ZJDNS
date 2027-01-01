@@ -56,7 +56,7 @@ func clientFor(deps *transport.Deps) *Client {
 	deps.Expose(c)
 	deps.ODoHTLSHops = c.ODoHTLSHops
 	deps.ODoHH3Hops = c.ODoHH3Hops
-	deps.ODoHETLSConfig = c.ETLSClientConfig
+	deps.ODoHETLSConfig = c.eTLSClientConfig
 	lineDeps, lineClient = deps, c
 	return c
 }

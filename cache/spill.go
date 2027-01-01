@@ -68,6 +68,20 @@ func spillScope(wire []byte) uint8 {
 // expired record is dropped from the index (the file record lingers until
 // compaction).  Returns (entry, false) on miss or expiry.
 func (s *Cache) getFromSpill(key cacheKey) (*cacheEntry, bool) {
+	ce, ok := s.readSpill(key)
+	if !ok {
+		return nil, false
+	}
+	s.entries.Set(key, ce)
+	return ce, true
+}
+
+// readSpill resolves one record from the spill tier without promoting it:
+// the wire is re-read per lookup and the entry stays disk-only.  Get uses
+// this form so a candidate whose serve tolerance fails (RFC 7871 §7.3.1)
+// pays the disk read but no memory insert; exact-key readers (GetTypes)
+// use getFromSpill, whose hit always serves.
+func (s *Cache) readSpill(key cacheKey) (*cacheEntry, bool) {
 	enc := key.encode()
 	ts, entryTTL, validated, wire, ok := s.spill.Get(enc)
 	if !ok {
@@ -77,7 +91,5 @@ func (s *Cache) getFromSpill(key cacheKey) (*cacheEntry, bool) {
 		s.spill.Delete(enc)
 		return nil, false
 	}
-	ce := &cacheEntry{msgWire: wire, ts: ts, ttl: entryTTL, validated: validated, scope: spillScope(wire)}
-	s.entries.Set(key, ce)
-	return ce, true
+	return &cacheEntry{msgWire: wire, ts: ts, ttl: entryTTL, validated: validated, scope: spillScope(wire)}, true
 }

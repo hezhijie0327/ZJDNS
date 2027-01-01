@@ -4,7 +4,6 @@ import (
 	"strconv"
 	"strings"
 	"zjdns/config"
-	zdnsutil "zjdns/internal/dnsutil"
 	"zjdns/internal/log"
 
 	"codeberg.org/miekg/dns"
@@ -18,11 +17,6 @@ import (
 // rewriteOwnerNames, TTL deduction), so shared RRs would corrupt each other
 // across queries.
 // ---------------------------------------------------------------------------
-
-// cloneRRs deep-copies an RR slice so callers can mutate headers freely.
-func cloneRRs(rrs []dns.RR) []dns.RR {
-	return zdnsutil.CloneRRs(rrs)
-}
 
 // ---------------------------------------------------------------------------
 // RR builders

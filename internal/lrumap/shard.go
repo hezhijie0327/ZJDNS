@@ -63,14 +63,9 @@ func NewShardedWithHash[K comparable, V any](capacity int, hash func(K) uint64) 
 		m.hashKey = func(k K) uint64 { return maphash.Comparable(seed, k) }
 	}
 	for range shards {
-		m.slotShards = append(m.slotShards, shardSlot[K, V]{m: *newShardMap[K, V](perShard)})
+		m.slotShards = append(m.slotShards, shardSlot[K, V]{m: *New[K, V](perShard)})
 	}
 	return m
-}
-
-// newShardMap builds a single (unsharded) Map of the given capacity.
-func newShardMap[K comparable, V any](capacity int) *Map[K, V] {
-	return New[K, V](capacity)
 }
 
 // shardFor returns the shard owning key (shard 0 when no hash function).

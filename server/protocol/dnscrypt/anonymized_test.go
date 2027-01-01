@@ -148,7 +148,7 @@ func TestPureRelayRefusesRegularQueries(t *testing.T) {
 	}
 	wire := msg.Data
 	dgram := wire[dns.MsgPrefixSize:]
-	srv.handleUDPPacket(t.Context(), dgram, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 55555}, nil, nil)
+	srv.processUDPPacket(t.Context(), dgram, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 55555}, nil, nil)
 }
 
 // relayLoopbackPolicy is the common lab policy: loopback mock targets
