@@ -185,15 +185,48 @@ func (h *Handler) ServeDNS(req *dns.Msg, meta *edns.RequestMeta) *dns.Msg {
 // benchmarks) has no wire to unpack and is left untouched; a message whose
 // Pseudo is already populated was fully unpacked by its listener.  A
 // wire-bearing request with an empty Pseudo is re-parsed only when its
-// ARCOUNT is non-zero (an OPT could be sitting unparsed); with ARCOUNT=0
-// every listener has already parsed everything the chain reads, so the
-// trigger costs nothing on the ordinary no-EDNS path.
+// ARCOUNT is non-zero AND the additional section carries state a bare walk
+// could miss — an exactly-one-RDLEN-0-OPT section (a stub's default EDNS
+// line) folds entirely into UDPSize/Security/Version at the listener's
+// parse, Pseudo stays empty by construction (no options), and the re-parse
+// re-derived nothing but cost half the per-query allocation profile.
 func EnsureFullUnpack(req *dns.Msg) error {
-	if len(req.Pseudo) == 0 && req.Data != nil && wireHasAdditional(req.Data) {
+	if len(req.Pseudo) == 0 && req.Data != nil && wireHasAdditional(req.Data) && !bareAdditionalOPT(req.Data) {
 		req.Options = 0
 		return req.Unpack()
 	}
 	return nil
+}
+
+// bareAdditionalOPT reports whether the wire's additional section is
+// exactly one OPT RR with no options (RDLEN 0).  The fork's full unpack
+// folds such an OPT into the folded fields and leaves Pseudo empty, so the
+// ARCOUNT gate has nothing left to re-derive.
+func bareAdditionalOPT(data []byte) bool {
+	off := dns.MsgPrefixSize + dns.MsgHeaderSize // ARCOUNT offset end
+	if len(data) < off+2 || binary.BigEndian.Uint16(data[off-2:]) != 1 {
+		return false
+	}
+	wire := data[dns.MsgPrefixSize:]
+	pos := dns.MsgHeaderSize
+	qd := int(binary.BigEndian.Uint16(wire[4:6]))
+	for range qd {
+		p, ok := zdnsutil.SkipWireName(wire, pos)
+		if !ok || p+4 > len(wire) {
+			return false
+		}
+		pos = p + 4 // QTYPE(2) + QCLASS(2)
+	}
+	an := int(binary.BigEndian.Uint16(wire[6:8]))
+	ns := int(binary.BigEndian.Uint16(wire[8:10]))
+	if an != 0 || ns != 0 {
+		return false // additional carries more than the bare OPT
+	}
+	p, ok := zdnsutil.SkipWireName(wire, pos)
+	if !ok || p+10 != len(wire) || binary.BigEndian.Uint16(wire[p:]) != dns.TypeOPT {
+		return false
+	}
+	return binary.BigEndian.Uint16(wire[p+8:]) == 0 // RDLEN 0
 }
 
 // wireHasAdditional reports whether the wire header advertises any

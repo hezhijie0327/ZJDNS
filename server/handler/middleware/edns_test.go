@@ -145,6 +145,12 @@ func badVersRequest(t *testing.T, pseudo ...dns.RR) *dns.Msg {
 	req.Data[versionOctet] = 1
 	req.Pseudo = nil
 	req.Version = 0
+	// Mirror the production entry contract: the listener's parse folds the
+	// wire's version into the struct (the wire poke above simulates a
+	// version-only OPT whose state lands in the folded fields, not Pseudo).
+	if err := req.Unpack(); err != nil {
+		t.Fatalf("re-unpack: %v", err)
+	}
 	if err := handler.EnsureFullUnpack(req); err != nil {
 		t.Fatalf("entry unpack: %v", err)
 	}
