@@ -2,7 +2,7 @@
 # Usage:
 #   pwsh scripts/update-deps.ps1
 #
-# A patched module (eTLS, gotlcp - see third_party/patches/README.md) needs the
+# A patched module (eTLS, gotlcp, dtls - see third_party/patches/README.md) needs the
 # dropreplace / go-get / re-replace dance from the Dockerfile: with the replace
 # directive active a plain `go get` silently no-ops the module (see
 # third_party/patches/README.md "Version tracking"). A patch that no longer
@@ -35,7 +35,7 @@ function Invoke-Step {
 function Restore-Replace {
     # Re-add the replaces so go.mod stays buildable against the previously
     # prepared replacement trees.
-    go mod edit "-replace=gitlab.com/go-extension/tls=./.patched/etls" "-replace=gitee.com/Trisia/gotlcp=./.patched/gotlcp"
+    go mod edit "-replace=gitlab.com/go-extension/tls=./.patched/etls" "-replace=gitee.com/Trisia/gotlcp=./.patched/gotlcp" "-replace=github.com/pion/dtls/v4=./.patched/dtls"
 }
 
 function Bump-Patched {
@@ -54,7 +54,6 @@ Invoke-Step go get -u codeberg.org/miekg/dns@main
 Invoke-Step go get -u github.com/cloudflare/circl@main
 Invoke-Step go get -u github.com/emmansun/gmsm@develop
 Invoke-Step go get -u github.com/klauspost/compress@master
-Invoke-Step go get -u github.com/pion/dtls/v4@main
 Invoke-Step go get -u github.com/quic-go/quic-go@master
 Invoke-Step go get -u github.com/tarantool/go-gostcrypto@master
 Invoke-Step go get -u gitlab.com/go-extension/tlsfinger@master
@@ -69,6 +68,7 @@ Invoke-Step go get -u golang.org/x/sys@master
 try {
     Bump-Patched gitlab.com/go-extension/tls master ./.patched/etls
     Bump-Patched gitee.com/Trisia/gotlcp main ./.patched/gotlcp
+    Bump-Patched github.com/pion/dtls/v4 main ./.patched/dtls
 }
 catch {
     Restore-Replace

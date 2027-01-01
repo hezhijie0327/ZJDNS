@@ -1224,7 +1224,7 @@ Client ⇄ DTLS 记录 [DNS消息] ⇄ Server  (UDP 数据报)
 
 - 端口 **853**（RFC 8094 §7，与 DoQ 共享 UDP 853）
 - `DefaultDTLSIdleTimeout = 30s`
-- 空闲超时关闭 DTLS 会话——pion/dtls 的 `Close()` 发的是 close_notify，不是 §3 点名的 fatal alert：固定版本的库没有发送 fatal alert 的 API。两种 alert 都终结客户端会话，wire 上可观察到的差异仅是 alert 类型；记入"已知偏离"表
+- ✓ 空闲超时按 §3 发送 fatal close_notify——构建期补丁（`third_party/patches/dtls`）导出 pion 未导出的 `Conn.notify`（`Notify(ctx, alert.Fatal, alert.CloseNotify)`），会话结束时 `dtlsFatalIdleAlert` 先发 fatal alert 再销毁状态；对端异常断开时多发一个无人读取的 datagram，无协议危害
 - ✓ DTLS 失败时自动 fallback 到 DoT（RFC 8094 §5 PMTU 场景）
 - 上游 DTLS 线按 §3.3 发送裸 record（不加 2 字节长度前缀），响应接受裸 record 与 2 字节前缀帧两种形式
 
@@ -2483,7 +2483,6 @@ Verify: 按 issuer+serial 在证书集合找 signer
 | ODoH 中继转发 URL 的 host 使用解析后 IP 而非 targethost 字面量 | RFC 9230 §4.1（描述性句子，非 2119 关键字） | 低 — 依赖 Host 头虚拟主机路由的目标可见差异 | DNS-rebinding/SSRF 钉扎加固；SNI 与证书验证仍绑定 targethost |
 | ODoH 中继丢弃目标错误响应（非 2xx 且无 ODoH Content-Type）的 body | RFC 9230 §4.3 "without modifications"（非 2119 关键字） | 低 — 合规客户端不读取该 body | 防目标错误页/内部信息泄露；带 ODoH Content-Type 的错误响应原样转发 |
 | ODoH 中继对 2xx 但缺 ODoH Content-Type 的目标响应回 502 | RFC 9230（spec-silent，未定义代理此时行为） | 无 — 合规路径不受影响 | 将 §4.3 违规目标视为网关故障（`Proxy-Status: http_response_error`） |
-| DTLS 会话空闲超时发送 close_notify 而非 fatal alert | RFC 8094 §3（"after idle timeout, the server MUST send a DTLS fatal alert and then destroy its DTLS state"） | 低 — 两种 alert 都终结客户端会话，wire 上仅 alert 类型不同 | pion/dtls 固定版本只提供 `Close()`（发 close_notify），没有发送 fatal alert 的 API；2026-12 审计记录 |
 
 ## RFC 5246 — The Transport Layer Security (TLS) Protocol Version 1.2  `[RFC 5246: Historic (obsoleted by 8446)]`  参考
 **TLS 1.2 规范文本。8446 已废弃本 RFC，但 DoT/DoH 双栈仍接受 1.2 客户端（RFC 7858/8310 要求 1.2+），其客户端认证语义仍是这一路径的规范依据。**

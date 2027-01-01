@@ -83,3 +83,4 @@ function Prepare {
 
 Prepare etls gitlab.com/go-extension/tls
 Prepare gotlcp gitee.com/Trisia/gotlcp
+Prepare dtls github.com/pion/dtls/v4

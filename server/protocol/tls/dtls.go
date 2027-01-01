@@ -1,6 +1,7 @@
 package tls
 
 import (
+	"context"
 	"crypto/x509"
 	"fmt"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"codeberg.org/miekg/dns"
 	"github.com/pion/dtls/v4"
 	"github.com/pion/dtls/v4/pkg/protocol"
+	"github.com/pion/dtls/v4/pkg/protocol/alert"
 )
 
 // dtlsClientAuthOptions arms inbound mTLS on a DTLS listener (RFC 8446
@@ -138,6 +140,12 @@ func (s *Server) handleDTLSConnections(listener net.Listener) {
 		s.groups.dtls.Go(func() error {
 			defer zdnsutil.HandlePanic("DTLS connection")
 			defer zdnsutil.CloseWithLog(conn, "DTLS connection", "TLS")
+			// LIFO: the fatal alert leaves BEFORE CloseWithLog runs — Close
+			// alone sends warning-level close_notify, which RFC 8094 §3.3
+			// replaces with a fatal alert once the idle timeout fires.  A
+			// session that ended for another reason (peer gone, shutdown)
+			// merely sends one extra datagram nobody reads.
+			defer dtlsFatalIdleAlert(conn)
 			// Client-name credential: the verified mTLS client
 			// certificate's "{name}.{domain}" SAN/CN ("" without mTLS) —
 			// DTLS has no SNI form.
@@ -192,4 +200,17 @@ func (s *Server) sendDTLSResponse(conn net.Conn, response *dns.Msg, framed bool)
 		return zdnsutil.WriteDTLSFrame(conn, response, safeMax, config.MaxDNSMessageSize, "TLS: DTLS")
 	}
 	return shared.WriteBareDTLSFrame(conn, response, safeMax, config.MaxDNSMessageSize, "TLS: DTLS")
+}
+
+// dtlsFatalIdleAlert sends the fatal close_notify an idle DNS-over-DTLS
+// session MUST carry (RFC 8094 §3.3: "the server MUST send a DTLS fatal
+// alert and then destroy its DTLS state").  pion's Close() alone sends a
+// warning-level close_notify — the exported Notify is a build-time patch
+// (third_party/patches/dtls), pinned by TestDTLSPatchExportsNotify.
+func dtlsFatalIdleAlert(conn net.Conn) {
+	dc, ok := conn.(*dtls.Conn)
+	if !ok {
+		return
+	}
+	_ = dc.Notify(context.Background(), alert.Fatal, alert.CloseNotify)
 }

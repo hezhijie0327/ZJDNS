@@ -67,3 +67,4 @@ prepare() {
 
 prepare etls gitlab.com/go-extension/tls
 prepare gotlcp gitee.com/Trisia/gotlcp
+prepare dtls github.com/pion/dtls/v4

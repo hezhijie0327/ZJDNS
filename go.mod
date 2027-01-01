@@ -41,3 +41,4 @@ require (
 replace gitlab.com/go-extension/tls => ./.patched/etls
 
 replace gitee.com/Trisia/gotlcp => ./.patched/gotlcp
+replace github.com/pion/dtls/v4 => ./.patched/dtls

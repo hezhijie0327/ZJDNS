@@ -7,6 +7,7 @@ vendored copy or a fork:
 |---------|---------|----------------------|
 | `gitlab.com/go-extension/tls` (eTLS) | `etls/` | `./.patched/etls` |
 | `gitee.com/Trisia/gotlcp` | `gotlcp/` | `./.patched/gotlcp` |
+| `github.com/pion/dtls/v4` | `dtls/` | `./.patched/dtls` |
 
 Every replacement tree lands under the shared `./.patched/` directory (one
 subdirectory per module) — the dot prefix keeps the generated trees out of
@@ -31,7 +32,7 @@ A patch that no longer applies aborts the script — upstream drifted, see
 
 The Docker build tracks the patched modules at upstream HEAD deliberately: it
 runs `sh scripts/update-deps.sh`, which drops the replaces, `go get`s each
-upstream branch (eTLS `master`, gotlcp `main`), re-adds the replaces and
+upstream branch (eTLS `master`, gotlcp `main`, dtls `main`), re-adds the replaces and
 re-runs the prepare script — so a patch that no longer applies to upstream
 HEAD **fails the Docker build loudly**.  That failure is the intended drift
 signal: it means the patches need regenerating (or upstream fixed the bugs
@@ -118,3 +119,18 @@ Pinned by `TestDTLCPPatch_CloseNotifiesPeer`.
    patch fails to apply, regenerate it against the new source
    (`git diff --no-index --no-prefix` pristine vs patched tree, paths
    relative to the module root) and update the rationale above.
+
+## dtls
+
+Upstream at the pinned commit exposes no way to send a fatal alert: the
+only sender is the unexported `Conn.notify`, and `Close()` always emits a
+warning-level close_notify.
+
+### 0001 — conn.go: export Conn.Notify
+
+Adds a one-method exported wrapper `Notify(ctx, alert.Level,
+alert.Description)` over the internal `notify`.  RFC 8094 §3.3 mandates a
+FATAL close_notify when an idle DNS-over-DTLS session is torn down — the
+server consumes it as `dtlsFatalIdleAlert` (`server/protocol/tls/dtls.go`).
+
+Pinned by `TestDTLSPatchExportsNotify` (`server/protocol/tls/dtls_patch_test.go`).

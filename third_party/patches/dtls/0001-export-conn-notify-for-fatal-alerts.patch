@@ -1,0 +1,18 @@
+diff --git a/conn.go b/conn.go
+index 8fbec14..a34cf9d 100644
+--- a/conn.go
++++ b/conn.go
+@@ -862,6 +862,13 @@ func (c *Conn) writeApplicationData(ctx context.Context, pkts []*dtlsflight.Outb
+ 	return err
+ }
+ 
++// Notify sends an arbitrary DTLS alert before teardown — RFC 8094 §3
++// names a fatal close_notify for an idle DNS-over-DTLS session, which the
++// default warning-level Close() cannot express.
++func (c *Conn) Notify(ctx context.Context, level alert.Level, desc alert.Description) error {
++	return c.notify(ctx, level, desc)
++}
++
+ // Close closes the connection.
+ func (c *Conn) Close() error {
+ 	err := c.close(true)
